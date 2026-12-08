@@ -42,7 +42,7 @@ func failingAt(id, merge, result string) dispatch.CheckBlock {
 	return block
 }
 
-// readAt is the outbox's read of issue's checks queued at generation coming back, begun a minute
+// readAt is the outbox's read of issue's checks started at generation coming back, begun a minute
 // after the clock stood.
 func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckReadAnswer) {
 	r.t.Helper()
@@ -193,13 +193,8 @@ func TestAStaleNextChangeHoldsNoClose(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A change that carries only a production reason and opens no pull request ends: the production
-// check its end opens answers that reason (changeResolved). A check's fail after the end starts the
-// change after it, and the production reason does not join that change: a check's or a production
-// check's reason that a change carried was answered by that change, whatever generation the issue
-// has reached since (record.CarriedNow). Read as carried only by a change of the issue's own
-// generation, the old production failure was a reason again once a later change raised the
-// generation: the judge of that change carried it and told the architect that it joined.
+// A production reason is answered by a fresh production assessment before its no-PR change
+// ends. A later check failure starts another change without carrying that answered reason again.
 func TestAProductionReasonAnEndedChangeCarriedJoinsNoLaterChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -208,6 +203,9 @@ func TestAProductionReasonAnEndedChangeCarriedJoinsNoLaterChange(t *testing.T) {
 	rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
 	rig.started(waitRoot, changeGeneration, 1)
 
+	rig.now = rig.now.Add(time.Minute)
+	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
+	rig.report(waitRoot, 1, "pass", "production serves the recovered page", nil)
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 {
@@ -853,6 +851,131 @@ func TestTheWithdrawalOfTheLastDefectAsksForARead(t *testing.T) {
 	}
 }
 
+// Withdrawing an active change's last reason requests its fresh read without a result event.
+// The ask reuses an older waiting row unchanged, or queues one if the executor already finished it.
+// Neither the creation read, a later old-generation answer nor a failed current read ends it.
+func TestAnActiveChangeWithdrawalRequestsItsOwnRead(t *testing.T) {
+	t.Parallel()
+	for _, waiting := range []bool{true, false} {
+		t.Run(fmt.Sprintf("older waiting row %t", waiting), func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			queued := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(queued) != 1 {
+				t.Fatalf("the merge queued %+v, want one close_read", queued)
+			}
+			defect := rig.seedDefect(waitRoot, "The retry never stops.")
+			answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+			rig.read(waitRoot, answer)
+			rig.started(waitRoot, changeGeneration, 1)
+			rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(rows) != 1 || rows[0].id != queued[0].id || string(rows[0].payload) != string(queued[0].payload) {
+				t.Fatalf("change creation replaced or relabelled its older queued read: got %+v, want %+v", rows, queued)
+			}
+			if waiting {
+				rig.dueAt(queued[0].id, rig.now.Add(time.Hour))
+			} else {
+				rig.ranOut(waitRoot, "close_read")
+			}
+
+			rig.withdraw(waitRoot, defect, "The retry was the fixture's.")
+
+			rig.started(waitRoot, changeGeneration, 1)
+			rows = issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(rows) != 1 || !rows[0].nextAt.Equal(rig.now) {
+				t.Fatalf("active withdrawal fresh-read request: got %+v, want one close_read due now at %s", rows, rig.now)
+			}
+			var payload record.CloseRead
+			if err := json.Unmarshal(rows[0].payload, &payload); err != nil {
+				t.Fatalf("decode the withdrawal's read request: %v", err)
+			}
+			if waiting {
+				if rows[0].id != queued[0].id || string(rows[0].payload) != string(queued[0].payload) || payload.Generation != waitGeneration {
+					t.Fatalf("withdrawal replaced or relabelled the older queued read: got %+v, want %+v", rows, queued)
+				}
+			} else if payload.Generation != changeGeneration {
+				t.Fatalf("the new read request names generation %d, want %d", payload.Generation, changeGeneration)
+			}
+			if stored := rig.stored(waitRoot); len(stored.Withdrawn) != 1 || stored.Withdrawn[0].ID != defect || stored.Ended != nil {
+				t.Fatalf("the active withdrawal's stored wait = %+v, want its withdrawal and no end", stored)
+			}
+			rig.read(waitRoot, answer)
+			rig.started(waitRoot, changeGeneration, 1)
+			rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now,
+				Failure: "Dispatch could not be read"})
+			rig.started(waitRoot, changeGeneration, 1)
+
+			rig.readAt(waitRoot, changeGeneration, answer)
+
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 || got.NextChanges != 1 {
+				t.Fatalf("the fresh read did not end the withdrawn change at its own generation: %+v", got)
+			}
+			if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+				t.Fatalf("the fresh read's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
+			}
+			if check := rig.check(waitRoot); !check.Open() || check.Generation != changeGeneration || check.MergeSHA != waitRootMerge {
+				t.Fatalf("the normal production check after the end = %+v, want the change's retained merge assessment", check)
+			}
+		})
+	}
+}
+
+// A parked change keeps its generation and tasks even when its last reported reason is withdrawn
+// with a counted current read already stored. The withdrawal is recorded without a new read,
+// status write or task. An already-queued read landing later must not restart it either.
+func TestAParkedChangeWithdrawalStartsNoWork(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox", "done"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			defect := rig.seedDefect(waitRoot, "The retry never stops.")
+			answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+			rig.read(waitRoot, answer)
+			rig.started(waitRoot, changeGeneration, 1)
+			rig.readAt(waitRoot, changeGeneration, answer)
+			rig.started(waitRoot, changeGeneration, 1)
+			rig.standIn(waitRoot, phase.Done, status)
+			rig.ranOut(waitRoot, "close_read")
+			before := rig.issue(waitRoot)
+			mark := lastOutboxID(t, rig.pool)
+			parked := func() {
+				t.Helper()
+				got := rig.issue(waitRoot)
+				if got.Phase != phase.Done || got.Status != status || got.Generation != before.Generation ||
+					got.NextChange != before.NextChange || got.NextChanges != before.NextChanges {
+					t.Fatalf("parked change restarted: got %+v, want phase done, status %s and change %d at generation %d",
+						got, status, before.NextChange, before.Generation)
+				}
+				if ended := rig.stored(waitRoot).Ended; ended != nil {
+					t.Fatalf("parked change was ended: %+v", ended)
+				}
+				queued, err := queuedSince(t.Context(), rig.pool, mark)
+				if err != nil {
+					t.Fatalf("read the parked change's queued effects: %v", err)
+				}
+				for _, row := range queued {
+					if row.issue == waitRoot && row.payload.OutboxKind() != record.OutboxKindCloseWaitPublish {
+						t.Fatalf("parked change queued new work: %#v", row.payload)
+					}
+				}
+			}
+
+			rig.withdraw(waitRoot, defect, "The retry was the fixture's.")
+
+			parked()
+			if stored := rig.stored(waitRoot); len(stored.Defects) != 0 || len(stored.Withdrawn) != 1 || stored.Withdrawn[0].ID != defect {
+				t.Fatalf("parked withdrawal was not recorded in its wait: %+v", stored)
+			}
+			rig.readAt(waitRoot, changeGeneration, answer)
+			parked()
+		})
+	}
+}
+
 // A merge fact with no merged_at, as an older listener sends it, leaves a snapshot that holds
 // none. Such a merge holds the next change for the merger's completion as any merge does: the
 // bound counts from the entry into verifying, the moment the daemon took the merge (mergedEntry),
@@ -1275,10 +1398,11 @@ func TestAChangeHeldForItsChildrenEndsWithNoPullRequest(t *testing.T) {
 }
 
 // A next change starts on a reported defect, whose owner withdraws it, and the change ends with no
-// pull request. One new production check of the change's generation opens at the retained merge,
-// whatever the earlier check's outcome: none, open (which the start closed not_run), recorded,
-// not_run or defect. The new check replaces the earlier one's row, and only its pass closes the
-// issue.
+// pull request at the next read of its own generation: the read that started it is of the
+// generation before, so the withdrawal alone leaves the change open. One new production check of
+// the change's generation opens at the retained merge, whatever the earlier check's outcome: none,
+// open (which the start closed not_run), recorded, not_run or defect. The new check replaces the
+// earlier one's row, and only its pass closes the issue.
 func TestAReopenedChangeUsesItsOwnProductionAssessment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1309,6 +1433,8 @@ func TestAReopenedChangeUsesItsOwnProductionAssessment(t *testing.T) {
 			}
 
 			rig.withdraw(waitRoot, defect, "same as the merged fix")
+			rig.started(waitRoot, changeGeneration, 1)
+			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 
 			rig.stands(waitRoot, phase.Verifying, "testing")
 			fresh := rig.check(waitRoot)
@@ -1341,6 +1467,7 @@ func TestAnOldProductionReportCannotFinishTheNewAssessment(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	fresh := rig.check(waitRoot)
 	if fresh.Generation != changeGeneration || fresh.Looks != 1 || !fresh.LookOpen || fresh.OpenedAt.Equal(earlier.OpenedAt) {
 		t.Fatalf("the change's check = %+v, want generation %d's own look 1 open", fresh, changeGeneration)
@@ -1554,5 +1681,411 @@ func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	})
 	if mirrored == nil {
 		t.Fatalf("the gate request's catch-up fact at the tree's run %d mirrored nothing, want it taken", treeRun)
+	}
+}
+
+// Recovery needs the retained merge's newest bound assessment, opened after this failure,
+// and a generation-matching results read made after that assessment actually passed.
+func TestAProductionRecoveryRequiresItsMergeAndANewerAssessment(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	issue := record.Issue{Key: waitRoot, Generation: changeGeneration, NextChange: changeGeneration,
+		NextChangeFollows: waitRootNumber, Merge: record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge}}
+	defect := record.Defect{ID: 1, Kind: record.DefectKindProduction, Generation: waitGeneration,
+		CarriedBy: changeGeneration, Head: waitRootMerge, ReportedAt: now}
+	if err := putStoredWait(&issue, record.StoredWait{NextChange: &record.WaitChange{
+		Generation: changeGeneration, Since: now, Reasons: []record.WaitReason{waitReason(defect)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	closed := now.Add(2 * time.Minute)
+	passed := record.ProductionCheck{Issue: waitRoot, Generation: changeGeneration, Repo: waitRepo,
+		Number: waitRootNumber, MergeSHA: waitRootMerge, OpenedAt: now.Add(time.Minute), ClosedAt: &closed, Outcome: record.CheckRecorded}
+	for _, tc := range []struct {
+		name   string
+		change func(*record.ProductionCheck, *record.Defect)
+		want   bool
+	}{
+		{name: "fresh pass", want: true},
+		{name: "pending", change: func(c *record.ProductionCheck, _ *record.Defect) { c.ClosedAt, c.Outcome = nil, "" }},
+		{name: "failed", change: func(c *record.ProductionCheck, _ *record.Defect) { c.Outcome = record.CheckDefect }},
+		{name: "not run", change: func(c *record.ProductionCheck, _ *record.Defect) { c.Outcome = record.CheckNotRun }},
+		{name: "other merge", change: func(c *record.ProductionCheck, _ *record.Defect) { c.MergeSHA = waitLaterMerge }},
+		{name: "other pull request", change: func(c *record.ProductionCheck, _ *record.Defect) { c.Number++ }},
+		{name: "other repository", change: func(c *record.ProductionCheck, _ *record.Defect) { c.Repo = "acme/other" }},
+		{name: "earlier generation", change: func(c *record.ProductionCheck, _ *record.Defect) { c.Generation = waitGeneration }},
+		{name: "unknown generation", change: func(c *record.ProductionCheck, _ *record.Defect) { c.Generation = 0 }},
+		{name: "before failure", change: func(c *record.ProductionCheck, _ *record.Defect) { c.OpenedAt = now.Add(-time.Minute) }},
+		{name: "at failure", change: func(c *record.ProductionCheck, _ *record.Defect) { c.OpenedAt = now }},
+		{name: "legacy unknown failure merge", change: func(_ *record.ProductionCheck, d *record.Defect) { d.Head = "" }},
+		{name: "failure of another merge", change: func(_ *record.ProductionCheck, d *record.Defect) { d.Head = waitLaterMerge }},
+		{name: "another failure", change: func(_ *record.ProductionCheck, d *record.Defect) { d.ID++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			check, failure := passed, defect
+			if tc.change != nil {
+				tc.change(&check, &failure)
+			}
+			if got := productionRecovered(issue, failure, []record.ProductionCheck{check}, closed.Add(time.Minute)); got != tc.want {
+				t.Fatalf("productionRecovered = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	pending := passed
+	pending.OpenedAt, pending.ClosedAt, pending.Outcome = closed.Add(time.Minute), nil, ""
+	if productionRecovered(issue, defect, []record.ProductionCheck{passed, pending}, closed.Add(time.Minute)) {
+		t.Fatal("a superseded assessment's pass answered a newer pending assessment")
+	}
+	if productionRecovered(issue, defect, []record.ProductionCheck{passed}, closed.Add(-time.Microsecond)) {
+		t.Fatal("a results read made before the production pass proved recovery")
+	}
+}
+
+// A change whose one carried reported defect was withdrawn ends only on a counted read of its own
+// generation. The withdrawal leaves the change no open reason (closeWaitFrom reads open defects
+// alone), so the read decides by itself: the read that started the change is of the generation
+// before it, a read of no known generation shows no more, and with no read nothing ends.
+func TestAChangeWithItsReasonWithdrawnEndsOnlyOnAReadOfItsGeneration(t *testing.T) {
+	t.Parallel()
+	entered := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+	issue := record.Issue{Key: waitRoot, Generation: changeGeneration, NextChange: changeGeneration}
+	answer, err := json.Marshal(answerOf(waitRoot, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOf := func(generation uint64) *record.CheckRead {
+		at := entered.Add(3 * time.Minute)
+		return &record.CheckRead{Issue: waitRoot, Generation: generation, ReadAt: at, Answer: answer, RecordedAt: at}
+	}
+	for _, tc := range []struct {
+		name string
+		read *record.CheckRead
+		want bool
+	}{
+		{name: "no read"},
+		{name: "a read of the generation before the change", read: readOf(waitGeneration)},
+		{name: "a read of an unknown generation", read: readOf(0)},
+		{name: "a read of the change's generation", read: readOf(changeGeneration), want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			facts := record.CloseFacts{Entered: entered, Read: tc.read, Generation: issue.Generation, OpenChange: true}
+			view := closeView{facts: facts, wait: record.CloseWaitOf(facts)}
+			if got := changeResolved(issue, view); got != tc.want {
+				t.Fatalf("changeResolved with its one reason withdrawn and %s = %t, want %t", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+// A reassessment keeps its own wake and final bound while the change's phase work remains open.
+// Final pending is not recovery; a later result may request a supported fresh look.
+func TestAProductionReassessmentKeepsItsWakeAndWholeCheckBoundDuringTheChange(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	rig.report(waitRoot, 1, "fail", "the outside fault still stands", nil)
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	rig.now = rig.now.Add(time.Minute)
+	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
+	check := rig.check(waitRoot)
+	wake := rig.now.Add(time.Hour)
+	rig.report(waitRoot, 1, "pending", "the outside observation is still pending", &wake)
+	rig.now = wake
+	rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: check.OpenedAt, WakeAt: wake, Reason: "the named observation"})
+	if got := rig.check(waitRoot); !got.LookOpen || got.Looks != 2 {
+		t.Fatalf("the active change suppressed its assessment's wake: %+v", got)
+	}
+	rig.lastLook(waitRoot)
+	if got := rig.issue(waitRoot); got.NextChange != changeGeneration || got.Generation != changeGeneration || got.Phase != phase.Planning {
+		t.Fatalf("the whole-check bound cancelled active work: %+v", got)
+	}
+	rig.report(waitRoot, 3, "pending", "the bound cannot prove recovery", nil)
+	if got := rig.check(waitRoot); got.Open() || got.Outcome != record.CheckNotRun {
+		t.Fatalf("the final pending assessment = %+v, want closed not_run", got)
+	}
+	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 2, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
+	rig.report(waitRoot, 4, "pass", "the outside fault has cleared", nil)
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+}
+
+// All delivery and boot readers require a current carried production failure, not just a check
+// row or a wait belonging to a different change. Unknown identity cannot grant look delivery.
+func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
+	issue := record.Issue{Key: waitRoot, Phase: phase.Planning, Generation: changeGeneration,
+		NextChange: changeGeneration, NextChangeFollows: waitRootNumber,
+		Merge: record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge}}
+	check := record.ProductionCheck{Issue: waitRoot, Generation: changeGeneration, Repo: waitRepo,
+		Number: waitRootNumber, MergeSHA: waitRootMerge, OpenedAt: now, Looks: 1, LookOpen: true,
+		LookID: "current-look", LookIDLook: 1, LookIDOpenedAt: now}
+	failure := record.WaitReason{ID: 1, Kind: record.DefectKindProduction, Head: waitRootMerge,
+		Text: "production still fails", Since: now.Add(-time.Minute)}
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		reasons    []record.WaitReason
+		want       bool
+	}{
+		{name: "current carried failure", generation: changeGeneration, reasons: []record.WaitReason{failure}, want: true},
+		{name: "a check row alone", generation: changeGeneration},
+		{name: "a stored wait of another change", generation: waitGeneration, reasons: []record.WaitReason{failure}},
+		{name: "a request alone", generation: changeGeneration, reasons: []record.WaitReason{
+			{ID: 1, Kind: record.DefectKindRequest, Head: waitRootMerge},
+		}},
+		{name: "a failure of another merge", generation: changeGeneration, reasons: []record.WaitReason{
+			{ID: 1, Kind: record.DefectKindProduction, Head: waitLaterMerge},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			current := issue
+			if err := putStoredWait(&current, record.StoredWait{NextChange: &record.WaitChange{
+				Generation: tc.generation, Reasons: tc.reasons,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := check.Reassesses(current); got != tc.want {
+				t.Fatalf("reassessment eligibility = %t, want %t", got, tc.want)
+			}
+			look := supervise.CheckLook{Look: 1, OpenedAt: now}
+			if got := record.LookHolds(&current, &check, look, check.LookID); got != tc.want {
+				t.Fatalf("shared look fence = %t, want %t", got, tc.want)
+			}
+			wantGeneration := uint64(changeGeneration - 1)
+			if tc.want {
+				wantGeneration = changeGeneration
+			}
+			if got := bootGeneration(current, check); got != wantGeneration {
+				t.Fatalf("boot generation = %d, want %d", got, wantGeneration)
+			}
+		})
+	}
+}
+
+// A corrective merge replaces only the assessment of the merge this generation followed.
+// Its real failed/not_run outcome remains evidence, but cannot block or start work after M2.
+// Other checks of this generation still each need their own pass.
+func TestACorrectiveMergeReplacesItsRetainedMergeAssessment(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []record.CheckOutcome{record.CheckDefect, "", record.CheckNotRun} {
+		name := string(outcome)
+		if name == "" {
+			name = "open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			rig.report(waitRoot, 1, "fail", "the outside fault still stands", nil)
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
+			assessment := rig.check(waitRoot)
+			if !assessment.Reassesses(rig.issue(waitRoot)) || assessment.RelookSeq != 1 {
+				t.Fatalf("no retained-merge assessment was opened: %+v", assessment)
+			}
+			rig.report(waitRoot, 1, "fail", "the retained merge still fails", nil)
+			if outcome != record.CheckDefect {
+				rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 2, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
+				if outcome == record.CheckNotRun {
+					rig.report(waitRoot, 2, "pending", "still unobserved", nil)
+				}
+			}
+			// The PR did not exist when the assessment began. A no-PR-only trigger guard
+			// would not retire this assessment when the corrective work subsequently merges.
+			rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
+				Base: "main", HeadSHA: headTwo})
+			for _, trigger := range []TriggerKind{TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed, TriggerReviewApproved, TriggerSignOff} {
+				move(t, rig.pool, rig.engine, waitRoot, trigger, record.TaskPlace{}, record.PhaseRow{})
+			}
+			rig.stands(waitRoot, phase.Merging, "retro")
+			merger := roleRowOf(t, rig.pool, rig.engine, waitRoot, claim.RoleMerger)
+			mustTake(t, "the corrective merger's completion", rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleMerger,
+				Claim: merger.Claim, Generation: changeGeneration, Entry: merger.Entry, Summary: "merged the correction", Commit: headTwo}))
+			rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 44, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: rig.now})
+			ended := rig.issue(waitRoot)
+			if ended.Phase != phase.Verifying || ended.NextChange != 0 || ended.Generation != changeGeneration || ended.Merge.SHA != waitLaterMerge {
+				t.Fatalf("corrective merge did not end its change: %+v", ended)
+			}
+			retained := readNamedCheck(t, rig, assessment)
+			wantOutcome := outcome
+			if wantOutcome == "" {
+				wantOutcome = record.CheckNotRun
+			}
+			if retained.Open() || retained.Outcome != wantOutcome {
+				t.Fatalf("corrective merge did not retire its assessment without fabricating a pass: %+v", retained)
+			}
+			answer := answerOf(waitRoot, nil, passing("c-after", waitLaterMerge))
+			rig.readAt(waitRoot, changeGeneration, answer)
+			current := rig.check(waitRoot)
+			if current.MergeSHA != waitLaterMerge || !current.Open() || current.OpenedAt.Equal(assessment.OpenedAt) {
+				t.Fatalf("corrective merge got no production check of its own: %+v", current)
+			}
+			// A missing result leaves the ordinary not_run trigger eligible, so replacement
+			// alone must fence the retained assessment from the result and the passing read.
+			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitLaterMerge)))
+			rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 3, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
+			rig.readAt(waitRoot, changeGeneration, answer)
+			if got := readNamedCheck(t, rig, assessment); got.Open() || got.Looks != retained.Looks {
+				t.Fatalf("a replaced assessment reopened after its corrective merge: %+v", got)
+			}
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.report(waitRoot, 1, "pass", "M2 carries the correction", nil)
+			rig.readAt(waitRoot, changeGeneration, answer)
+			if got := rig.issue(waitRoot); got.Phase != phase.Done || got.Generation != changeGeneration ||
+				got.NextChange != 0 || got.NextChanges != 1 {
+				t.Fatalf("the retained-merge assessment held the corrected close or started another change: %+v", got)
+			}
+			if reasons := rig.defectRows(waitRoot); len(reasons) != 1 || !reasons[0].merged || reasons[0].carriedBy != changeGeneration {
+				t.Fatalf("the corrective merge did not answer its carried failure exactly once: %+v", reasons)
+			}
+		})
+	}
+}
+
+// Only work production looks actually run can request a retained-merge assessment.
+// Ordinary not_run looks deliberately keep their broader Verification-result trigger.
+func TestAReassessmentResultMustNameAProductionLookBlock(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		when string
+		ci   string
+		want bool
+	}{
+		{name: "after merge", when: dispatch.CheckAfterMerge, want: true},
+		{name: "default branch", when: dispatch.CheckDefaultBranch, want: true},
+		{name: "before merge", when: dispatch.CheckBeforeMerge},
+		{name: "after merge CI", when: dispatch.CheckAfterMerge, ci: "build"},
+		{name: "default branch CI", when: dispatch.CheckDefaultBranch, ci: "build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			rig.report(waitRoot, 1, "fail", "production still fails", nil)
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			trigger := noResult("c-trigger", waitRootMerge)
+			trigger.When, trigger.CICheck = tc.when, tc.ci
+			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), trigger))
+			rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-trigger", Verdict: "pass", Commit: waitRootMerge})
+			if got := rig.check(waitRoot).Generation == changeGeneration; got != tc.want {
+				t.Fatalf("production-look result started an assessment = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	t.Run("ordinary not_run still accepts a before-merge result", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, claim.RoleTester)
+		mergedRoot(t, rig)
+		block := noResult("c-before", waitRootMerge)
+		block.When = dispatch.CheckBeforeMerge
+		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+		rig.lastLook(waitRoot)
+		last := rig.check(waitRoot).Looks
+		rig.report(waitRoot, last, "pending", "no observation yet", nil)
+		rig.read(waitRoot, answerOf(waitRoot, nil, block))
+		rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-before", Verdict: "pass", Commit: waitRootMerge})
+		if got := rig.check(waitRoot); !got.Open() || !got.LookOpen || got.Looks != last+1 {
+			t.Fatalf("ordinary not_run result stopped reopening its look: %+v", got)
+		}
+	})
+}
+
+// A pending phase overrides a retired look; an unread pending look overrides a served look.
+// This identity comes from the persisted delivery, survives fact replay, and is copied by value.
+func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
+	t.Parallel()
+	at := waitMergedAt
+	served := supervise.CheckLook{OpenedAt: at, Look: 1}
+	next := supervise.CheckLook{OpenedAt: at.Add(time.Minute), Look: 2}
+	for _, tc := range []struct {
+		name    string
+		pending *supervise.Delivery
+		want    supervise.CheckLook
+	}{
+		{name: "pending phase", pending: &supervise.Delivery{Phase: phase.Testing, Entry: 7}},
+		{name: "unread pending look", pending: &supervise.Delivery{CheckLook: next}, want: next},
+		{name: "served look with no pending work", want: served},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, ServingCheckLook: served, Pending: tc.pending}
+			fact := intake.ClaimFailedOf(c, supervise.Limits{})
+			if !fact.OpenedAt.Equal(tc.want.OpenedAt) || (fact.PendingLook != nil) != (tc.pending != nil) ||
+				fact.PendingLook != nil && *fact.PendingLook != tc.want {
+				t.Fatalf("failure identity = %+v, want pending work %+v", fact, tc.want)
+			}
+			encoded, err := json.Marshal(fact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var replay intake.ClaimFailed
+			if err := json.Unmarshal(encoded, &replay); err != nil || !reflect.DeepEqual(replay, fact) {
+				t.Fatalf("failure replay lost its work identity: %+v, error %v", replay, err)
+			}
+			if c.Pending != nil {
+				c.Pending.CheckLook = served
+				if !reflect.DeepEqual(replay, fact) {
+					t.Fatal("changing a delivery changed an already-recorded failure identity")
+				}
+			}
+		})
+	}
+}
+
+// A delayed failure of look 1 cannot charge look 2 of the same opening or hold a later phase.
+// With no pending task, a remembered served look also cannot own a live testing step's failure.
+func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
+	t.Parallel()
+	for _, phaseWork := range []bool{false, true} {
+		name := "a superseded look"
+		if phaseWork {
+			name = "a served phase with no pending delivery"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			rig.report(waitRoot, 1, "fail", "production still fails", nil)
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 1, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
+			first := rig.check(waitRoot)
+			oldLook := supervise.CheckLook{Look: 1, OpenedAt: first.OpenedAt}
+			c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, ServingCheckLook: oldLook,
+				Pending: &supervise.Delivery{CheckLook: oldLook}}
+			if phaseWork {
+				rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
+					Base: "main", HeadSHA: headTwo})
+				move(t, rig.pool, rig.engine, waitRoot, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+				move(t, rig.pool, rig.engine, waitRoot, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+				rig.stands(waitRoot, phase.Testing, "testing")
+				c.Pending = nil
+			} else {
+				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, Cause: "look bound"})
+				wake := *rig.check(waitRoot).WakeAt
+				rig.now = wake
+				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, WakeAt: wake})
+			}
+			before := rig.check(waitRoot)
+			rig.fact(intake.ClaimFailedOf(c, supervise.Limits{}))
+			if after := rig.check(waitRoot); !reflect.DeepEqual(before, after) {
+				t.Fatalf("failure of other work changed the current assessment: before %+v, after %+v", before, after)
+			}
+			want := phase.Planning
+			if phaseWork {
+				want = phase.Held
+			}
+			if got := rig.issue(waitRoot); got.Phase != want || got.NextChange != changeGeneration {
+				t.Fatalf("failure was attributed to the wrong phase: %+v, want %s", got, want)
+			}
+		})
 	}
 }

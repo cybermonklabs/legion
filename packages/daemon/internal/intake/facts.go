@@ -1436,14 +1436,14 @@ type MergeQueueReadDone struct {
 func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
 // CloseChecksRead is the outbox's read of Dispatch's states for the close of Issue
-// (record.CloseRead), carried back as a fact: never decoded from an event. Generation is the
-// generation the read was queued for, and ReadAt the moment its row began its first Dispatch call,
-// so a read in flight across an entry into verifying is not taken as a read after it. Answer is
-// what Dispatch answered, in the layout the close's stored read keeps (record.CheckReadAnswer): the
-// results, the results at the newest merge's final head where the close needs them, the issue's
-// children, and the Verification document's approval. It is nil where the read failed, and Failure
-// then says why. The workflow stores it as the issue's newest read (record.CheckRead) and judges
-// the close on it.
+// (record.CloseRead), carried back as a fact: never decoded from an event. Generation is captured
+// from the issue before the first Dispatch call, not from the queued row or after the read.
+// ReadAt is when that call began, so a read in flight across an entry into verifying or a change
+// of generation keeps its earlier identity. Answer is what Dispatch answered, in the layout the
+// close's stored read keeps (record.CheckReadAnswer): the results, the results at the newest
+// merge's final head where the close needs them, the issue's children, and the Verification
+// document's approval. It is nil where the read failed, and Failure then says why. The workflow
+// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
 	Issue      string
 	Generation uint64
@@ -2053,9 +2053,13 @@ type ClaimFailed struct {
 	// fills them in where the fact is built (applyTerminal).
 	Budgets supervise.Budgets
 	Limits  supervise.Limits
-	// OpenedAt names a pending check look if there is one, otherwise the check the claim serves.
-	// A fact with no opening keeps the release-before reading.
+	// OpenedAt names the pending task's check, or the served check only with no pending task.
+	// A phase task carries no opening, even when ServingCheck remembers a retired look.
 	OpenedAt time.Time `json:",omitzero"`
+	// PendingLook snapshots the durable pending task's identity, including zero for a non-look.
+	// Nil means there was no pending task, or this is a fact recorded by an older daemon.
+	// Keeping the look number prevents a delayed failure from charging a newer look.
+	PendingLook *supervise.CheckLook `json:",omitempty"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2072,14 +2076,16 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 // check, even if ServingCheck still points to a look the claim served before.
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	var openedAt time.Time
-	if pending := c.Pending; pending != nil && !pending.CheckLook.OpenedAt.IsZero() {
-		openedAt = pending.CheckLook.OpenedAt
+	var pendingLook *supervise.CheckLook
+	if pending := c.Pending; pending != nil {
+		look := pending.CheckLook
+		pendingLook, openedAt = &look, look.OpenedAt
 	} else {
 		openedAt = c.ServingCheck().OpenedAt
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,

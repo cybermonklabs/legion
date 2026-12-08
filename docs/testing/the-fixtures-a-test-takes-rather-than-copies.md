@@ -129,3 +129,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
+
+- A scratch Dispatch server can use the archived checkout's prebuilt server through `scratchDispatchOptions.binary`.
+  `LEGION_E2E_DISPATCH_BIN` supplies the same input where no explicit binary option is set.
+  Otherwise the fixture builds the server as before.
+  A build Job must compile the server from the same source snapshot as the test binary and retain both hashes before the proof uses it.

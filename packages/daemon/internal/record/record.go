@@ -2855,6 +2855,49 @@ func (c ProductionCheck) CountsFor(generation uint64, merge Merge) bool {
 	return c.Generation != 0 && c.Generation == generation && c.OfMerge(merge)
 }
 
+// Reassesses says whether this check assesses a carried production failure of the current change.
+// A check row alone grants no delivery rights: the stored change must name a failure at its merge.
+func (c ProductionCheck) Reassesses(issue Issue) bool {
+	return len(c.ReassessmentReasons(issue)) > 0
+}
+
+// ReassessmentReasons reads the carried failures from the change's existing durable wait.
+// The workflow writes that wait with each carry and withdrawal, in the same transaction.
+// Unknown generations, merges and failure identities cannot authorize an assessment.
+func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
+	if !OnNextChange(issue) || c.Issue != issue.Key || issue.Merge.Number != issue.NextChangeFollows ||
+		c.Number != issue.Merge.Number || !strings.EqualFold(c.Repo, issue.Merge.Repo) ||
+		!c.CountsFor(issue.Generation, issue.Merge) || !sameCommit(c.MergeSHA, issue.Merge.SHA) {
+		return nil
+	}
+	// Decode only the carry: other stored-wait sections can contain many unrelated checks.
+	var wait struct {
+		NextChange *WaitChange `json:"nextChange"`
+	}
+	if json.Unmarshal(issue.CloseWait, &wait) != nil || wait.NextChange == nil ||
+		wait.NextChange.Generation != issue.NextChange {
+		return nil
+	}
+	reasons := wait.NextChange.Reasons[:0]
+	for _, reason := range wait.NextChange.Reasons {
+		if reason.ID > 0 && reason.Kind == DefectKindProduction && sameCommit(reason.Head, c.MergeSHA) {
+			reasons = append(reasons, reason)
+		}
+	}
+	return reasons
+}
+
+// ReplacedAssessment identifies a result-triggered assessment of the merge a next change
+// followed, after that generation has merged a different pull request. NextChangeFollows
+// survives the change's end. No ordinary merge check of that generation is of the followed
+// pull request: its merge predates the generation. RelookSeq proves the result trigger.
+// Keep the row and its actual outcome, but no longer schedule or count it for the new merge.
+func (c ProductionCheck) ReplacedAssessment(issue Issue) bool {
+	return c.Issue == issue.Key && c.Generation != 0 && c.Generation == issue.Generation && c.RelookSeq > 0 &&
+		issue.NextChangeFollows != 0 && c.Number == issue.NextChangeFollows &&
+		issue.Merge.Number != 0 && issue.Merge.Number != issue.NextChangeFollows
+}
+
 // ID is the check instance's identity as an event id spells it: OpenedAt as microseconds since
 // the Unix epoch. OpenedAt rather than a counter because the record has no other field a later
 // merge of the same issue does not reuse (the looks start at one again, the pull request may be
@@ -5468,12 +5511,12 @@ func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue
 // and check: lookFails finds no reason. It holds while the issue and check exist, the check is
 // open, it is the check look names (NamedBy), look is its current look (Looks) and is open
-// (LookOpen), the issue's work does not run again (RunsAgain: the issue is out of the workflow, or
-// waits in verifying for the checks of its goal), and lookID is non-empty and equal to
+// (LookOpen), the issue's work does not run again unless this is its retained-merge reassessment
+// (Reassesses), and lookID is non-empty and equal to
 // check.CurrentLookID(). A delivery carrying no look id — one an older daemon queued — never
 // holds. It is the one definition of that question: the daemon answers supervise's Deps.LookHolds
-// with it (daemon's workflowRuntime.lookHolds, through ReadLookHolds). It formats no reason, so a
-// look that does not hold costs no allocation here.
+// with it (daemon's workflowRuntime.lookHolds, through ReadLookHolds). It formats no reason.
+// Only a bound next change reads its stored failure binding.
 func LookHolds(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) bool {
 	return lookFails(issue, check, look, lookID) == lookHoldsNoFailure
 }
@@ -5516,7 +5559,7 @@ func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, l
 		return lookNoIssue
 	case check == nil:
 		return lookNoCheck
-	case RunsAgain(*issue):
+	case RunsAgain(*issue) && !check.Reassesses(*issue):
 		return lookIssueRunsAgain
 	case !check.Open():
 		return lookCheckClosed

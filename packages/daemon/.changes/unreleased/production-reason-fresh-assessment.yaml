@@ -1,0 +1,19 @@
+kind: Fixed
+body: >-
+  A next change carrying a production failure no longer ends merely because verification results
+  were read again or no pull request is open. Recording a production-look Verification result can request a
+  delivered production reassessment at the retained merge while that change is still active.
+  Pending and failed assessments preserve unfinished work and child work. Only a fresh pass of
+  that merge's current assessment, followed by a fresh results read, can end its no-pull-request
+  change at the same generation. Existing named-report and current-look timeout rules still apply.
+  A testing-phase failure is not charged to an assessment the same claim served earlier, and
+  assessment wakes do not retry held phase work. A corrective pull request's merge replaces the
+  retained assessment without inventing a pass or bypassing ordinary checks of that generation.
+  Every reason, including a withdrawn report, requires a counted results read of the active
+  change's generation. A read queued earlier can provide it if it starts after the change begins.
+  A read started before the change keeps its earlier generation and cannot end the change.
+  Active withdrawals request that read immediately. Parked changes get no new read or work and
+  cannot restart on a queued read.
+time: 2026-12-08T02:05:54Z
+custom:
+  Issue: production-reason-fresh-assessment

@@ -1271,7 +1271,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.CloseRead:
-		return r.closeRead(ctx, row, value)
+		return r.closeRead(ctx, row)
 	case record.CloseWaitPublish:
 		return r.closeWaitPublish(ctx, row, value)
 	case record.MergeRead:
@@ -3590,6 +3590,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case payload.CheckLook > 0:
 		if check, err = r.checkLookHolds(ctx, row, payload, issue); err != nil || check == nil {
 			return err
+		}
+		if record.OnNextChange(issue) {
+			_, agent, _ := token.Cut()
+			if _, working := issue.StepOfClaimAgent(agent); working {
+				// A reassessment owns no phase work. In particular its wake cannot retry a
+				// failed testing claim and redeliver that claim's held phase task.
+				return fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
+			}
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -6460,13 +6468,11 @@ func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.Super
 	return wait.Errorf("%s%s of %s on %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, start.Branch, pod, runtime.ErrAwaitsPodUpdate)
 }
 
-// checkLookHolds reads the check and look named by the start row. The issue must be out of the
-// workflow or in verifying. An unrecorded, different or closed check cannot start. Neither can a
-// wrong or ended look, nor a row with a missing or mismatched look ID (record.WhyLookDoesNotHold).
-// A rejected row finishes without acting. The log gives the look number and reason, never the ID
-// or task. A root reopened during linger or a child set back to todo is running again. The row must
-// not resume the checking role or relaunch its sandbox during that run. The look's own bound ends
-// it if it is still open (checkLook).
+// checkLookHolds reads the check, opening, look and look ID named by the start row.
+// A current retained-merge reassessment may run beside its next change, but not on a claim
+// that owns phase work. Old looks of an ordinary rerun cannot resume that run's claims.
+// Their rows finish at this fence, and their own bounds end them rather than keeping an
+// obsolete look alive indefinitely. Rejected rows log the reason, never the ID or task.
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
 	check, err := r.productionCheck(ctx, row.Issue, payload.CheckOpenedAt)
 	if err != nil {

@@ -7,10 +7,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -174,4 +182,507 @@ func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID str
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, func() bool {
 		return string(r.d.state().Issues[r.key].Phase) == string(phase.Done)
 	})
+}
+
+// A production failure has its own evidence. Results and phase work cannot stand in for a
+// delivered reassessment, including while the next change waits for a child's unfinished work.
+func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
+	t.Parallel()
+	for _, children := range []bool{false, true} {
+		name := "planner working"
+		if children {
+			name = "awaiting an open child"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, checks, tester, oldOpening, oldID := productionRecoveryRig(t)
+			var faultPresent atomic.Bool
+			faultPresent.Store(true)
+			production := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if faultPresent.Load() {
+					http.Error(w, "the outside fault still stands", http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(production.Close)
+			observe := func() string {
+				t.Helper()
+				response, err := production.Client().Get(production.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = response.Body.Close()
+				switch response.StatusCode {
+				case http.StatusOK:
+					return "pass"
+				case http.StatusServiceUnavailable:
+					return "fail"
+				default:
+					t.Fatalf("outside observation = %s", response.Status)
+					return ""
+				}
+			}
+			checks.reportLook(tester, oldOpening, 1, oldID, observe(), nil)
+			tester.endTurn()
+			r.waitPhase(phase.Planning)
+			planner := r.worker(claim.RolePlanner)
+			checks.taskOf(planner)
+			generation := checks.issueRow(r.key).Generation
+			if generation != 2 || checks.issueRow(r.key).NextChange != generation {
+				t.Fatalf("production failure did not start next change 2: %+v", checks.issueRow(r.key))
+			}
+			if children {
+				checks.childFiled(doneByChecksIssueSpec{title: "The child keeps working", number: r.number + 1, head: doneByChecksGearsHead})
+				r.waitPhase(phase.AwaitingChildren)
+			}
+			parent := checks.issueRow(r.key)
+			taskState := func(key string, gen uint64) string {
+				t.Helper()
+				var tasks strings.Builder
+				tasks.WriteByte('[')
+				if plan := r.storedPlan(key, gen); plan != nil {
+					for _, task := range plan.Tasks {
+						fmt.Fprintf(&tasks, "%s %q %v;", task.Task, task.State, task.Place)
+					}
+				}
+				tasks.WriteByte(']')
+				return tasks.String()
+			}
+			work := taskState(r.key, generation)
+			if work == "[]" || strings.Contains(work, `"done"`) {
+				t.Fatalf("next change has no unfinished task: %s", work)
+			}
+			childWork := ""
+			child := ""
+			var childGeneration uint64
+			if children {
+				child = checks.issues[len(checks.issues)-1].key
+				childGeneration = checks.issueRow(child).Generation
+				childWork = taskState(child, childGeneration)
+			}
+			preserved := func(assertion string) {
+				t.Helper()
+				now := checks.issueRow(r.key)
+				if now.Generation != generation || now.NextChange != generation || now.NextChanges != 1 ||
+					now.Phase != parent.Phase || !reflect.DeepEqual(now.Merge, parent.Merge) ||
+					!reflect.DeepEqual(now.ChildrenWait, parent.ChildrenWait) || taskState(r.key, generation) != work {
+					t.Fatalf("%s: unchanged production failure cancelled work: phase %s, generation %d, change %d, tasks %s; want %s, %d, %d, %s",
+						assertion, now.Phase, now.Generation, now.NextChange, taskState(r.key, generation), parent.Phase, generation, generation, work)
+				}
+				if children && (checks.issueRow(child).Phase != phase.Planning ||
+					checks.issueRow(child).Generation != childGeneration || taskState(child, childGeneration) != childWork) {
+					t.Fatalf("%s: child work was cancelled", assertion)
+				}
+				t.Logf("assertion %s: change %d and unfinished parent/child work preserved", assertion, generation)
+			}
+			wait := checks.storedWait(r.key)
+			if wait.NextChange == nil || len(wait.NextChange.Reasons) != 1 ||
+				wait.NextChange.Reasons[0].Kind != record.DefectKindProduction {
+				t.Fatalf("the change names no carried production failure: %+v", wait.NextChange)
+			}
+			failure := wait.NextChange.Reasons[0]
+			receiveLook := func(assertion string, look int, take bool) (time.Time, string) {
+				t.Helper()
+				prompt, told := tester.receiveWithin(stepRecordsWait, checks.relaunched)
+				if !told {
+					t.Fatalf("%s: reassessment task was not delivered", assertion)
+				}
+				opening, openingErr := checkOpenedAt(prompt.Message)
+				id, idErr := lookIDOf(prompt.Message)
+				current := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+				if openingErr != nil || idErr != nil || !strings.Contains(prompt.Message, fmt.Sprintf("Look %d,", look)) ||
+					!strings.Contains(prompt.Message, fmt.Sprintf("- Failure %d, reported at ", failure.ID)) ||
+					!strings.Contains(prompt.Message, failure.Text) || !current.OpenedAt.Equal(opening) ||
+					current.Looks != look || !current.LookOpen || !current.Open() || current.Generation != generation ||
+					current.MergeSHA != parent.Merge.SHA || !current.Reassesses(checks.issueRow(r.key)) {
+					t.Fatalf("%s: task does not identify its current assessment and carried failure: %s; check %+v; errors %v, %v",
+						assertion, prompt.Message, current, openingErr, idErr)
+				}
+				if take {
+					tester.answer()
+					tester.startTurn(prompt)
+				}
+				t.Logf("assertion %s: look %d delivered for failure %d at generation %d and retained merge %s",
+					assertion, look, failure.ID, generation, parent.Merge.SHA)
+				return opening, id
+			}
+			// Replays keep the Dispatch event's sequence but use a fresh envelope, exercising the
+			// workflow's per-check fence rather than only intake's envelope deduplication.
+			dispatchEvent := func(event doneByChecksEvent, label string) time.Time {
+				t.Helper()
+				payload, err := json.Marshal(map[string]any{
+					"id": event.ID, "issue_key": r.key, "seq": event.Seq, "type": event.Type, "notify": true,
+					"created_at": time.Now().UTC().Format(time.RFC3339Nano),
+					"actor":      map[string]string{"kind": "session", "id": tester.session}, "payload": event.Payload,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := checks.publish("notifications.dispatch.issue."+r.key+"."+event.Type, "dispatch", label, string(payload))
+				return checks.awaitProcessed("dispatch", id)
+			}
+			readOnly := func(label string) {
+				t.Helper()
+				at := dispatchEvent(doneByChecksEvent{ID: 1, Seq: 1, Type: "deploy.recorded", Payload: json.RawMessage(`{}`)}, label)
+				checks.awaitCloseRead(r.key, label, at, eachPasses(doneByChecksCheck))
+			}
+			replayResult := func(result, label string) {
+				t.Helper()
+				event, found, err := checks.eventOf(r.key, func(event doneByChecksEvent) bool {
+					var payload struct {
+						ResultID string `json:"result_id"`
+					}
+					return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
+				})
+				if err != nil || !found {
+					t.Fatalf("find result event %s: found %t, error %v", result, found, err)
+				}
+				at := dispatchEvent(event, label)
+				checks.awaitCloseRead(r.key, label, at, eachPasses(doneByChecksCheck))
+			}
+			freshRead := func(what string) string {
+				t.Helper()
+				result := checks.record("pass", doneByChecksMergeCommit)
+				at := checks.awaitResultFact(result)
+				checks.awaitCloseRead(r.key, what, at, eachPasses(doneByChecksCheck))
+				return result
+			}
+			removeAssessment := func(opened time.Time) {
+				t.Helper()
+				if _, err := r.st.Pool().Exec(t.Context(), "delete from production_checks where issue = $1 and opened_at = $2", r.key, opened); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An adversarial legacy pass belongs to this generation but predates the failure.
+			// Plant only this input; the daemon still consumes the real result and read.
+			old := readCheckOpenedAt(t, r.st.Pool(), r.records, record.ProductionCheck{Issue: r.key, OpenedAt: oldOpening})
+			stale := old
+			stale.Generation, stale.OpenedGeneration = generation, generation
+			stale.OpenedAt = old.OpenedAt.Add(-time.Microsecond)
+			stale.Outcome = record.CheckRecorded
+			putProductionCheck(t, r.st.Pool(), r.records, stale)
+			freshRead("an unrelated result with an old pass")
+			preserved("unchanged-failure preservation (old-pass refusal)")
+			removeAssessment(stale.OpenedAt)
+
+			openingResult := freshRead("an unrelated result requests a real assessment")
+			preserved("unchanged-failure preservation")
+			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.RelookSeq == 0 {
+				t.Fatal("the opening result was not consumed by its reassessment")
+			}
+			opened, firstID := receiveLook("initial reassessment delivery", 1, true)
+			if opened.Equal(oldOpening) {
+				t.Fatal("reassessment reused the failed assessment's opening")
+			}
+			if status, body := r.complete(tester, api.HandoffCompleteRequest{Summary: "another assessment's pass", Verdict: "pass",
+				CheckOpenedAt: &opened, LookID: oldID}); status != http.StatusConflict || !strings.Contains(body, `"CHECK_LOOK_NOT_OPEN"`) {
+				t.Fatalf("different-assessment refusal: got %d %s, want 409 CHECK_LOOK_NOT_OPEN", status, body)
+			}
+			checks.reportRefused(tester, oldOpening, 1, "pass")
+			preserved("different-assessment refusal")
+
+			// A newer pass of another merge cannot answer this failure at M.
+			wrong := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+			wrong.OpenedAt = time.Now().UTC().Truncate(time.Microsecond)
+			wrong.MergeSHA = doneByChecksSecondMerge
+			closed := wrong.OpenedAt
+			wrong.ClosedAt, wrong.LookOpen, wrong.Outcome = &closed, false, record.CheckRecorded
+			putProductionCheck(t, r.st.Pool(), r.records, wrong)
+			freshRead("a pass of another merge")
+			preserved("wrong-merge refusal")
+			removeAssessment(wrong.OpenedAt)
+
+			wake := time.Now().Add(time.Hour)
+			checks.reportLook(tester, opened, 1, firstID, "pending", &wake)
+			tester.endTurn()
+			pendingResult := freshRead("pending")
+			preserved("pending preservation")
+			// Bring forward only the durable timer, as the existing look-ID proof does.
+			wakeNow := func() {
+				t.Helper()
+				if _, err := r.st.Pool().Exec(t.Context(), "update outbox set next_at = now() where issue = $1 and kind = 'check_wake'", r.key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wakeNow()
+			again, secondID := receiveLook("pending wake delivery", 2, true)
+			if !again.Equal(opened) || secondID == firstID {
+				t.Fatal("pending wake changed assessment identity")
+			}
+			if status, body := r.complete(tester, api.HandoffCompleteRequest{Summary: "superseded look's pass", Verdict: "pass",
+				CheckOpenedAt: &opened, LookID: firstID}); status != http.StatusConflict || !strings.Contains(body, `"CHECK_LOOK_NOT_OPEN"`) {
+				t.Fatalf("superseded-look refusal: got %d %s, want 409 CHECK_LOOK_NOT_OPEN", status, body)
+			}
+			preserved("superseded-look refusal")
+
+			// The fake runtime loses the actual checking process. Its one-death budget makes the
+			// real supervisor emit ClaimFailedOf with this look's opening.
+			r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
+			tester.closeConn()
+			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the checking claim to fail", func() bool {
+				return r.d.claim(tester.token).State == string(supervise.StateFailed)
+			})
+			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "claim-failure look attribution", func() bool {
+				check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+				return !check.LookOpen && check.FailedLooks == 1
+			})
+			failed := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+			if failed.Generation != generation || !failed.OpenedAt.Equal(opened) || failed.Looks != 2 ||
+				!failed.Open() || failed.WakeAt == nil {
+				t.Fatalf("claim-failure look attribution: %+v, want current-generation look 2 ended with its supported retry", failed)
+			}
+			preserved("claim-failure unchanged step")
+			wakeNow()
+			retryOpening, retryID := receiveLook("claim-failure supported retry", 3, true)
+			if !retryOpening.Equal(opened) {
+				t.Fatal("the claim retry changed the assessment's opening")
+			}
+			if _, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'
+				and (payload->>'look')::int = 3`, r.key); err != nil {
+				t.Fatal(err)
+			}
+			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the current look's timeout", func() bool {
+				return !readProductionCheck(t, r.st.Pool(), r.records, r.key).LookOpen
+			})
+			// A timed-out current look still reports until a later look replaces it.
+			checks.reportLook(tester, retryOpening, 3, retryID, "pending", &wake)
+			tester.endTurn()
+			readOnly("claim-failure retry report preservation")
+			preserved("claim-failure retry report preservation")
+
+			// Make the existing whole-check bound due, with no look open. Its own outbox row
+			// must deliver the final look, not apply an ordinary rerun's not_run shortcut.
+			if _, err := r.st.Pool().Exec(t.Context(), `update production_checks set bound_at = now()
+				where issue = $1 and opened_at = $2`, r.key, opened); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now()
+				where issue = $1 and kind = 'check_bound' and (payload->>'openedAt')::timestamptz = $2`, r.key, opened); err != nil {
+				t.Fatal(err)
+			}
+			finalOpening, finalID := receiveLook("final-bound look delivery", 4, true)
+			if !finalOpening.Equal(opened) || !readProductionCheck(t, r.st.Pool(), r.records, r.key).Last {
+				t.Fatal("final-bound look delivery: the bound did not deliver this assessment's last look")
+			}
+			checks.reportLook(tester, finalOpening, 4, finalID, "pending", nil)
+			tester.endTurn()
+			readOnly("final pending preservation")
+			final := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+			if final.Open() || final.Outcome != record.CheckNotRun || final.Looks != 4 {
+				t.Fatalf("final pending outcome: %+v, want not_run at look 4", final)
+			}
+			preserved("final pending preservation")
+			replayResult(openingResult, "opening result redelivered after the bound")
+			replayResult(pendingResult, "a result consumed during the look redelivered after the bound")
+			for i := range 2 {
+				readOnly(fmt.Sprintf("a repeated read after the bound %d", i))
+			}
+			if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); current.Open() || current.Looks != 4 {
+				t.Fatalf("duplicate-result/read loop protection: %+v, want no look after final pending", current)
+			}
+			preserved("duplicate-result/read loop protection")
+
+			laterResult := freshRead("a later result requests reassessment after not_run")
+			laterOpening, laterID := receiveLook("later result-triggered reassessment delivery", 5, true)
+			if !laterOpening.Equal(opened) {
+				t.Fatal("later result-triggered reassessment lost its failure binding")
+			}
+			reported := checks.reportLook(tester, laterOpening, 5, laterID, observe(), nil)
+			tester.endTurn()
+			checks.awaitCloseRead(r.key, "failed reassessment", reported, eachPasses(doneByChecksCheck))
+			preserved("failed-assessment preservation")
+			replayResult(laterResult, "the later result redelivered after its look ended")
+			readOnly("a repeated read after the later look")
+			if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); current.Open() || current.Looks != 5 {
+				t.Fatalf("later-result redelivery protection: %+v, want no second look of the same result", current)
+			}
+
+			freshRead("a supported assessment after the failed one")
+			repeatedOpening, repeatedID := receiveLook("supported reassessment after a failure", 6, true)
+			checks.reportLook(tester, repeatedOpening, 6, repeatedID, "pending", nil)
+			tester.endTurn()
+			readOnly("a repeated final pending assessment")
+			if current := readProductionCheck(t, r.st.Pool(), r.records, r.key); current.Open() ||
+				current.Outcome != record.CheckNotRun || !current.OpenedAt.Equal(opened) {
+				t.Fatalf("repeated final pending outcome: %+v, want the same assessment not_run", current)
+			}
+			preserved("repeated final pending preservation")
+			freshRead("a later result requests fresh recovery after not_run")
+			recoveredOpening, recoveryID := receiveLook("fresh-session held reassessment", 7, false)
+			if !recoveredOpening.Equal(opened) {
+				t.Fatal("the result-triggered look lost its assessment identity")
+			}
+			if pending := r.d.claim(tester.token).Pending; pending == nil || pending.Phase != "" ||
+				!strings.Contains(pending.Task, "Look 7,") || !strings.Contains(pending.Task, failure.Text) {
+				t.Fatalf("fresh-session held reassessment: the claim holds no current look task: %+v", pending)
+			}
+			session := tester.session
+			if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(tester.token)+"/retry",
+				api.RetryRequest{FreshSession: true}, true); status != http.StatusOK && status != http.StatusAccepted {
+				t.Fatalf("reassessment fresh-session request: %d %s, want 200 or 202", status, body)
+			}
+			recoveredOpening, recoveryID = receiveLook("reassessment fresh-session task delivery", 7, true)
+			if tester.session == session {
+				t.Fatal("reassessment fresh-session task delivery: the old session was resumed")
+			}
+			preserved("fresh-session unchanged step")
+			r.restartWith(func() {
+				if _, err := r.st.Pool().Exec(t.Context(), `update production_checks set opened_generation = null
+					where issue = $1 and opened_at = $2`, r.key, opened); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); !check.Open() || check.Looks != 7 ||
+				check.CurrentLookID() != recoveryID || !check.OpenedAt.Equal(opened) ||
+				check.Generation != generation || check.OpenedGeneration != generation {
+				t.Fatalf("daemon recovery changed the current assessment: %+v", check)
+			}
+			preserved("daemon recovery")
+			faultPresent.Store(false)
+			reported = checks.reportLook(tester, recoveredOpening, 7, recoveryID, observe(), nil)
+			tester.endTurn()
+			checks.awaitCloseRead(r.key, "fresh production recovery", reported, eachPasses(doneByChecksCheck))
+			checks.awaitIssue(r.key, "fresh recovery ends the no-PR change", inPhase(phase.Verifying))
+			ended := checks.issueRow(r.key)
+			if ended.Generation != generation || ended.NextChange != 0 || ended.NextChanges != 1 ||
+				!strings.Contains(taskState(r.key, generation), `"done"`) {
+				t.Fatalf("fresh-recovery end: generation %d, change %d of %d, tasks %s", ended.Generation, ended.NextChange, ended.NextChanges, taskState(r.key, generation))
+			}
+			ends := logLines[struct {
+				Issue      string `json:"issue"`
+				Generation uint64 `json:"generation"`
+			}](r.stepRecordsRig, "workflow: a next change that opened no pull request ended")
+			if len(ends) != 1 || ends[0].Issue != r.key || ends[0].Generation != generation ||
+				ended.Merge.SHA != parent.Merge.SHA || ended.Merge.Number != parent.Merge.Number {
+				t.Fatalf("fresh-recovery end: ends %+v, retained merge %+v, want one no-PR end of generation %d at %+v",
+					ends, ended.Merge, generation, parent.Merge)
+			}
+			planner.endTurn()
+			freshRead("another result after the end")
+			if now := checks.issueRow(r.key); now.Generation != generation || now.NextChange != 0 || now.NextChanges != 1 {
+				t.Fatalf("ended work started another change: %+v", now)
+			}
+			if children && (checks.issueRow(child).Phase != phase.Planning ||
+				checks.issueRow(child).Generation != childGeneration || taskState(child, childGeneration) != childWork) {
+				t.Fatal("fresh recovery cancelled child work")
+			}
+			if held := r.d.claim(planner.token); held.Pending != nil {
+				t.Fatalf("ended task has further planner work: %+v", held.Pending)
+			}
+			t.Logf("assertion fresh-recovery end: verifying at generation %d, no pull request, no extra change or child cancellation", generation)
+		})
+	}
+}
+
+// productionRecoveryRig walks the existing owner-plan rig through a real merge and delivers its
+// production task. The extra unobserved check keeps verifying visible after a no-PR recovery.
+func productionRecoveryRig(t *testing.T) (*ownerStepsRig, *doneByChecksRig, *stepClaimant, time.Time, string) {
+	t.Helper()
+	natsURL := workflowNATS(t)
+	github := newDoneByChecksGitHub(t)
+	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL),
+		startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github.url}), 1,
+		config.Project{ProductionCheck: claim.RoleTester}, func(r *ownerStepsRig) {
+			r.github.url = github.url
+			r.cfg.LaunchFailureLimit = 1
+		})
+	checks := &doneByChecksRig{stepRecordsRig: r.stepRecordsRig, standIn: github}
+	r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
+		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
+	}, http.StatusOK, nil)
+	r.document("verification.md", doneByChecksVerification+
+		"\n:::check{#c-observation surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA separate observation is recorded.\n:::\n")
+	github.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
+	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
+	r.givePlan("implementer", "tester")
+	r.openGate(phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Testing)
+	r.runStep("tester", answerPass, phase.Merging)
+	r.retro()
+	merged, status, body := checks.mergeAndComplete(r.number, doneByChecksMergeCommit)
+	if status != http.StatusOK {
+		t.Fatalf("merger completion = %d %s, want 200", status, body)
+	}
+	checks.awaitCloseRead(r.key, "merge M", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	tester := r.worker(claim.RoleTester)
+	opened, id := checks.lookOf(tester, 1, stepRecordsWait)
+	return r, checks, tester, opened, id
+}
+
+// A look and a testing step can use the same tester claim, but only one task owns its failure.
+// After a delivered assessment pends, failing the later phase must hold that phase, not charge
+// the retired look. A due assessment wake must not retry the held phase worker.
+func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
+	t.Parallel()
+	r, checks, tester, opening, id := productionRecoveryRig(t)
+	checks.reportLook(tester, opening, 1, id, "fail", nil)
+	tester.endTurn()
+	r.waitPhase(phase.Planning)
+	// The next change uses the default line: its planner hands off to implementing.
+	r.runStep("planner", answerPass, phase.Implementing)
+	result := checks.record("pass", doneByChecksMergeCommit)
+	at := checks.awaitResultFact(result)
+	checks.awaitCloseRead(r.key, "the retained merge's assessment", at, eachPasses(doneByChecksCheck))
+	opening, id = checks.lookOf(tester, 1, stepRecordsWait)
+	wake := time.Now().Add(time.Hour)
+	checks.reportLook(tester, opening, 1, id, "pending", &wake)
+	tester.endTurn()
+	before := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+	// Open the corrective PR only after the assessment began.
+	r.number++
+	checks.standIn.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
+	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
+	implementer := r.worker(claim.RoleImplementer)
+	checks.taskOf(implementer)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	checks.taskOf(tester)
+	takenWork := r.d.claim(tester.token).Pending
+	if takenWork == nil || takenWork.Phase != phase.Testing {
+		t.Fatalf("the tester did not take its testing-phase task: %+v", takenWork)
+	}
+	r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
+	tester.closeConn()
+	tester.waitState(supervise.StateFailed)
+	checks.awaitProcessed(terminalSource, fmt.Sprintf("supervise:%s:%d:failed", tester.token, r.d.claim(tester.token).Generation))
+	held := checks.issueRow(r.key)
+	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Testing || held.NextChange != held.Generation {
+		t.Fatalf("same-role phase failure held the wrong work: %+v", held)
+	}
+	if after := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(after, before) {
+		t.Fatalf("same-role phase failure was charged to the retired assessment: before %+v, after %+v", before, after)
+	}
+	// A death takes the confirmed task back under a fresh delivery ID before failing the claim
+	// (supervise.takeBackInterrupted). Keep that durable held task as the wake's no-retry baseline.
+	phaseWork := r.d.claim(tester.token).Pending
+	if phaseWork == nil || phaseWork.Phase != takenWork.Phase || phaseWork.Task != takenWork.Task ||
+		!phaseWork.QueuedAt.Equal(takenWork.QueuedAt) || phaseWork.ConfirmedAt != nil || !phaseWork.Interrupted {
+		t.Fatalf("the failed tester lost its interrupted testing-phase task: took %+v, held %+v", takenWork, phaseWork)
+	}
+	launches := len(r.launchesOfRole(claim.RoleTester))
+	if _, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now()
+		where issue = $1 and kind = 'check_wake'`, r.key); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the assessment wake to open its next look", func() bool {
+		return readProductionCheck(t, r.st.Pool(), r.records, r.key).Looks == 2
+	})
+	// Observe the start's attempted delivery or a new process, not a delay in which it might
+	// simply not have run yet. A faulty retry is then an immediate state assertion failure.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the reassessment start to be attempted", func() bool {
+		var attempted bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from outbox
+			where issue = $1 and kind = 'supervise' and (payload->>'checkLook')::int = 2 and attempts > 0)`, r.key).Scan(&attempted); err != nil {
+			t.Fatal(err)
+		}
+		return attempted || len(r.launchesOfRole(claim.RoleTester)) > launches
+	})
+	if c := r.d.claim(tester.token); c.State != string(supervise.StateFailed) || c.Pending == nil ||
+		c.Pending.Phase != phase.Testing || c.Pending.ID != phaseWork.ID || !reflect.DeepEqual(c.Pending, phaseWork) {
+		t.Fatalf("an assessment wake retried the held phase worker: claim %+v, pending %+v, want %+v", c, c.Pending, phaseWork)
+	}
+	if now := checks.issueRow(r.key); now.Phase != phase.Held || now.Generation != held.Generation || now.NextChange != held.NextChange {
+		t.Fatalf("an assessment wake changed held phase work: %+v", now)
+	}
 }

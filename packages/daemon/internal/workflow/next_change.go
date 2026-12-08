@@ -375,14 +375,17 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows, nil
 }
 
-// changeResolved says whether each reason the issue's open change carries is resolved (D7, B08):
-// a check's reason by that check passing in a fresh read of the generation (waitsInRead: a check
-// with no result or an unknown answer has not passed, so it resolves nothing), a reported defect
-// or a request by a withdrawal that ended it, and a production reason by the check this end opens.
-// The other terms of the close are not asked: the open change, the superseded check and the check
-// not yet opened hold nothing here.
+// changeResolved says whether each reason the issue's open change carries is resolved (D7, B08),
+// which only a counted read of the issue's own generation decides (record.CloseWait.Unread: a
+// counted read exists, answered, began after the newest entry into verifying and holds the newest
+// merge for each check). A read begun before the change started is of the generation the change
+// replaced, so even a change whose every reason was withdrawn still waits for a read of its own.
+// A check's reason is resolved by that check passing in that read (waitsInRead: a check with no
+// result or an unknown answer has not passed, so it resolves nothing), a reported defect or a
+// request by a withdrawal that ended it, and a production reason by a fresh production assessment
+// at the retained merge. A results read is not a production assessment.
 func changeResolved(issue record.Issue, view closeView) bool {
-	if view.wait.Unread {
+	if view.wait.Unread || view.facts.Read.Generation != issue.Generation {
 		return false
 	}
 	for _, defect := range view.facts.Defects {
@@ -391,6 +394,9 @@ func changeResolved(issue record.Issue, view closeView) bool {
 		}
 		switch defect.Kind {
 		case record.DefectKindProduction:
+			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
+				return false
+			}
 		case record.DefectKindCheck:
 			if waitsInRead(view, defect.Check) {
 				return false
@@ -400,6 +406,27 @@ func changeResolved(issue record.Issue, view closeView) bool {
 		}
 	}
 	return true
+}
+
+// productionRecovered reads only the newest assessment bound to this carried failure.
+// Its opening must follow the failure, and a results read must follow its report.
+// Missing legacy identity is not evidence of recovery; a normal corrective merge remains valid.
+func productionRecovered(issue record.Issue, defect record.Defect, checks []record.ProductionCheck, readAt time.Time) bool {
+	for i := range slices.Backward(checks) {
+		check := checks[i]
+		reasons := check.ReassessmentReasons(issue)
+		if len(reasons) == 0 {
+			continue
+		}
+		if !slices.ContainsFunc(reasons, func(reason record.WaitReason) bool { return reason.ID == defect.ID }) ||
+			check.ClosedAt != nil && readAt.Before(*check.ClosedAt) {
+			return false
+		}
+		return defect.Head != "" && check.OfMerge(record.Merge{SHA: defect.Head}) &&
+			defect.Generation < issue.Generation && check.OpenedAt.After(defect.ReportedAt) &&
+			!check.Open() && check.Outcome == record.CheckRecorded
+	}
+	return false
 }
 
 // endChange ends the issue's open next change with no pull request, once each reason it carries
@@ -565,13 +592,19 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 
 // judgeOpenChange is the judge of an issue whose next change is open (Issue.NextChange), which
 // stands in a phase of that change and not in verifying: a read of its checks, a withdrawal and a
-// result's event reach it. A check now failed is recorded as a reason (recordCheckReasons) and
-// joins the change where the change has not passed its last step, so the change's work takes it;
-// one that comes later waits for the change after it. Where the change opened no pull request of
-// its own and each reason it carries is resolved, the change ends (endChange). Otherwise the
+// result's event reach it. A parked issue works no change (worksOpenChange), so even a queued read
+// that lands at done cannot restart it. A check now failed is recorded as a reason
+// (recordCheckReasons) and joins the change where the change has not passed its last step, so
+// the change's work takes it. A later reason waits for the change after it. Where the change
+// opened no pull request and each carried reason is resolved, the change ends (endChange). Otherwise the
 // stored wait is written again, with the withdrawals a version has still to say (waitOf carries
 // them, and this one's are appended), and close-wait.md's row is queued where it changed.
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
+	if !worksOpenChange(issue) {
+		e.logOnCommit(ctx, "workflow: an issue at done works no change, so its open change is not judged", "issue", issue.Key,
+			"phase", issue.Phase, "status", issue.Status, "generation", issue.Generation, "change", issue.NextChange)
+		return nil
+	}
 	view, err := e.closeWait(ctx, tx, issue)
 	if err != nil {
 		return err

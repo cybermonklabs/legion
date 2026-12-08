@@ -1723,16 +1723,39 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// (failedBetweenLooks). Unlike an ordinary pending report, nobody remains to report the look or
 	// wait for the next wake, so the architect is told now, in either case, with the cause, how the
 	// last process ended, and when the next look retries the claim and how
-	// (checkRoleFailedReason). An issue in the workflow (one reopened inside its
-	// linger with a look still open at the reopen) takes the live-phase path below instead, where
-	// the failure holds the phase and is told; its stale look ends at the look's own bound
-	// (check_look), which endLookPending keeps for the run.
-	if !record.RunsAgain(*issue) {
+	// (checkRoleFailedReason). A bound reassessment belongs to the current next change, not an
+	// earlier run. Ordinary reruns instead take the live-phase path below, leaving their old look
+	// to its bound. A named but superseded check never attributes failure to another live step.
+	running := record.RunsAgain(*issue)
+	if !running || record.OnNextChange(*issue) {
 		check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		checking := check != nil && check.Open() && fact.Role == check.Role
+		checking := check != nil && check.Open() && fact.Role == check.Role &&
+			(!running || !fact.OpenedAt.IsZero() && check.Reassesses(*issue))
+		if checking && fact.PendingLook != nil {
+			checking = fact.PendingLook.Look == check.Looks && check.NamedBy(fact.PendingLook.OpenedAt)
+		}
+		if checking && running && fact.PendingLook == nil {
+			// ServingCheck deliberately outlives phase tasks. With no pending identity, a
+			// failure of the claim currently working a phase belongs to that phase instead.
+			s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			works, err := record.WorksAt(ctx, e.store, tx, s.issue, record.StandsAt(s.issue), fact.Role)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if works {
+				works, err = e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim)
+				if err != nil {
+					return intake.Result{}, err
+				}
+				checking = !works
+			}
+		}
 		if checking {
 			// Only the failure of the claim of the worker on the check role's step ends its look.
 			if checking, err = e.claimWorks(ctx, tx, *issue, fact.Role, fact.Claim); err != nil {
@@ -1754,6 +1777,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check),
 			})
 		}
+	}
+	// A failure explicitly naming another look must not hold a phase the claim took later.
+	// Ordinary reruns retain their existing phase-failure path for earlier runs' looks.
+	if record.OnNextChange(*issue) && fact.PendingLook != nil && fact.PendingLook.Look > 0 {
+		return intake.Result{}, nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err

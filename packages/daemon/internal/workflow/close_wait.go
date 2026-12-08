@@ -63,6 +63,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return closeView{}, err
 	}
+	checks = slices.DeleteFunc(checks, func(c record.ProductionCheck) bool { return c.ReplacedAssessment(issue) })
 	defects, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return closeView{}, err
@@ -317,6 +318,19 @@ func unreadCause(issue record.Issue, view closeView) string {
 	return cause
 }
 
+// worksOpenChange says whether issue works its open next change. A person's park leaves
+// NextChange named but puts the issue at done, where neither a withdrawal nor a queued read may
+// restart it. A held issue still works its change: only done stops its judge.
+func worksOpenChange(issue record.Issue) bool {
+	return record.OnNextChange(issue) && issue.Phase != phase.Done
+}
+
+// checksJudged says whether a read can judge the close in verifying or an active next change.
+// A withdrawal asks for that read without waiting for another event. A parked change asks for none.
+func checksJudged(issue record.Issue) bool {
+	return issue.Phase == phase.Verifying || worksOpenChange(issue)
+}
+
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
 // row waits for an issue at a time, and the read it makes when it runs answers every event before
 // it. A row that runs already may have read Dispatch before this event, and the read it carries
@@ -555,12 +569,10 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.openCheck(ctx, tx, issue, issue.Merge, lingers)
 }
 
-// resultChanged is a change of what Dispatch computes for an issue's checks
-// (intake.DispatchResultChanged): a result recorded or retracted, a pull request's move, or a
-// deploy. It reads the issue once and takes one path. An issue in verifying has its checks read
-// again, since none of these decides a check, and a result recorded after the production check
-// closed as not run opens one more look (lookAfterNotRun). A done issue that this release closed
-// on its checks tells the controller of a fail (tellClosedCheckFailed).
+// resultChanged asks for a fresh read after a result, pull-request move or deploy.
+// A recorded result may also reopen a not_run look in verifying, or request a bound assessment
+// of a carried production failure while its next change remains open. A read alone is no trigger.
+// A done issue that this release closed on its checks tells the controller of a fail.
 func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchResultChanged) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil || issue == nil {
@@ -578,65 +590,109 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// An open next change ends when each of its reasons is resolved, a check's by its pass, so a
 	// result's event reads the checks for it as for an issue in verifying (judgeOpenChange).
 	if record.OnNextChange(*issue) {
+		if err := e.lookAfterNotRun(ctx, tx, *issue, fact); err != nil {
+			return intake.Result{}, err
+		}
 		return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
 	}
 	return intake.Result{}, nil
 }
 
-// lookAfterNotRun opens one more look when a result is recorded for a Verification check
-// without a pass in the newest read. A result at a merge commit of the current generation
-// selects only that merge's check. A result at any other commit selects every check of the
-// current generation that closed not_run. This includes results recorded at a later build
-// commit or a pull request's final head.
-// No timer or deploy opens such a look. The check opens in place, with Last set and the look
-// counted on. Earlier rows and reports remain fenced by OpenedAt and look number. RelookSeq
-// records the event per check so a redelivery cannot reopen it again.
+// lookAfterNotRun handles recorded results, never reads or timers. In verifying it reopens a
+// not_run check without a pass, retaining ordinary merge selection. During a next change only a
+// production-look block can request assessment of a carried failure at the retained merge.
+// The stored wait supplies the carry. The newest bound assessment is reused, including after
+// failure, and each consumed event is fenced by RelookSeq. Its opening and look IDs still fence
+// reports. A corrective merge ends this retained-merge lifetime, including closed failed rows.
 func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchResultChanged) error {
-	if fact.Verdict == "" || fact.Check == "" {
+	if fact.Verdict == "" || fact.Check == "" || issue.Generation == 0 {
 		return nil
 	}
+	reassess := record.OnNextChange(issue)
 	var candidates []record.ProductionCheck
-	if fact.Commit != "" {
-		check, err := e.productionCheckOfMerge(ctx, tx, issue, record.Merge{SHA: fact.Commit})
+	if reassess {
+		if e.checkRole() == "" {
+			return nil
+		}
+		check, err := e.productionCheckOfMerge(ctx, tx, issue, issue.Merge)
 		if err != nil {
 			return err
 		}
+		candidate := record.ProductionCheck{Issue: issue.Key, Generation: issue.Generation,
+			Repo: issue.Merge.Repo, Number: issue.Merge.Number, MergeSHA: issue.Merge.SHA}
 		if check != nil {
+			candidate = *check
 			candidates = []record.ProductionCheck{*check}
 		}
-	}
-	if len(candidates) == 0 {
-		var err error
-		candidates, err = e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
-		if err != nil || len(candidates) == 0 || issue.Generation == 0 {
-			return err
+		if !candidate.Reassesses(issue) {
+			return nil
+		}
+	} else {
+		if fact.Commit != "" {
+			check, err := e.productionCheckOfMerge(ctx, tx, issue, record.Merge{SHA: fact.Commit})
+			if err != nil {
+				return err
+			}
+			if check != nil {
+				candidates = []record.ProductionCheck{*check}
+			}
+		}
+		if len(candidates) == 0 {
+			var err error
+			candidates, err = e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+		}
+		// The ordinary no-candidate path reads and decodes no Verification document.
+		if !slices.ContainsFunc(candidates, func(c record.ProductionCheck) bool {
+			return !c.ReplacedAssessment(issue) && !c.Open() && c.Outcome == record.CheckNotRun && fact.Seq > c.RelookSeq
+		}) {
+			return nil
 		}
 	}
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
-	if err != nil || read == nil || len(read.Answer) == 0 {
+	if err != nil || read == nil || read.Failure != "" || len(read.Answer) == 0 {
 		return err
 	}
 	var answer record.CheckReadAnswer
-	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+	if json.Unmarshal(read.Answer, &answer) != nil {
 		return nil
 	}
-	withoutPass := false
-	for _, block := range answer.Results.Checks {
-		if block.BlockID == fact.Check && block.PassStands.Answer != dispatch.PassStandsYes {
-			withoutPass = true
-		}
-	}
-	if !withoutPass {
+	if !slices.ContainsFunc(answer.Results.Checks, func(block dispatch.CheckBlock) bool {
+		return block.BlockID == fact.Check && (reassess && productionLookBlock(block) ||
+			!reassess && block.PassStands.Answer != dispatch.PassStandsYes)
+	}) {
 		return nil
+	}
+	if reassess && len(candidates) == 0 {
+		return e.openCheckWithSeq(ctx, tx, issue, issue.Merge, false, fact.Seq)
 	}
 	for _, check := range candidates {
-		if check.Open() || check.Outcome != record.CheckNotRun || fact.Seq <= check.RelookSeq {
+		if check.ReplacedAssessment(issue) || fact.Seq <= check.RelookSeq {
+			continue
+		}
+		if check.Open() || (check.Outcome != record.CheckNotRun && !(reassess && check.Outcome == record.CheckDefect)) {
+			if reassess {
+				// A result consumed during a look is not a new trigger when redelivered
+				// after that look closes.
+				check.RelookSeq = fact.Seq
+				if err := e.store.PutProductionCheck(ctx, tx, check); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		check.ClosedAt, check.Outcome, check.RelookSeq = nil, "", fact.Seq
-		e.logOnCommit(ctx, "workflow: a result after the production check closed as not run opens one more look", "issue", issue.Key,
+		closed := "the check closed as not run"
+		message := "workflow: a result after the production check closed as not run opens one more look"
+		if reassess {
+			closed = "the production assessment closed"
+			message = "workflow: a recorded result opens another production assessment look"
+		}
+		e.logOnCommit(ctx, message, "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
-		if err := e.startLook(ctx, tx, issue, &check, wakeResult, fmt.Sprintf("%s, recorded after the check closed as not run", fact.Check), true); err != nil {
+		if err := e.startLook(ctx, tx, issue, &check, wakeResult, fact.Check+", recorded after "+closed, true); err != nil {
 			return err
 		}
 	}
@@ -678,7 +734,7 @@ func (e *Engine) lookAfterNotRunRead(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	for _, check := range checks {
-		if check.Outcome != record.CheckNotRun || check.ClosedAt == nil || !read.ReadAt.After(*check.ClosedAt) || check.LastWakeKind == wakeRead {
+		if check.ReplacedAssessment(issue) || check.Outcome != record.CheckNotRun || check.ClosedAt == nil || !read.ReadAt.After(*check.ClosedAt) || check.LastWakeKind == wakeRead {
 			continue
 		}
 		check.ClosedAt, check.Outcome = nil, ""
@@ -700,7 +756,7 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 		return nil, err
 	}
 	for i := range slices.Backward(checks) {
-		if checks[i].OfMerge(merge) {
+		if !checks[i].ReplacedAssessment(issue) && checks[i].OfMerge(merge) {
 			return &checks[i], nil
 		}
 	}

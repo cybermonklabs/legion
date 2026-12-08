@@ -2552,8 +2552,10 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
 // its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
-// carries them back as a fact the judge of the close reads. Generation is the generation the read
-// was queued for. One row stands for an issue at a time.
+// carries them back as a fact the judge of the close reads. Generation is the generation the row
+// was first queued for. A waiting row can outlive that generation: the executor captures the
+// issue's generation before its first Dispatch call and keeps it throughout that read.
+// One waiting row stands for an issue at a time.
 type CloseRead struct {
 	Generation uint64 `json:"generation"`
 }

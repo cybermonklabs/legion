@@ -142,11 +142,11 @@ func InWorkflow(issue Issue) bool {
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and
-// a look is deferred only while its issue runs again with its check open: a root reopened inside
-// its linger, or a done child set back to todo (workflow's ReenterChild). A next change's start
-// closes the open check as not run (workflow's StartNextChange), so no look waits for a next
-// change. The production check's readers (workflow's check.go, the outbox's checkLookHolds) and a
-// claim's failure (workflow's claimFailed) read it.
+// ordinary looks are deferred while a root reopened inside its linger or a done child set back
+// to todo runs again. A next change closes the earlier run's open check as not run, but may open
+// its own retained-merge reassessment (ProductionCheck.Reassesses) beside its phase work.
+// Readers that admit those looks use that distinction without weakening this predicate.
+// Look cleanup still leaves the running issue's claims and pod alone.
 func RunsAgain(issue Issue) bool {
 	return InWorkflow(issue) && issue.Phase != phase.Verifying
 }
@@ -168,12 +168,12 @@ func OnNextChange(issue Issue) bool {
 //
 // A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
 // always holds, whatever generation the issue stands at since. The change that carried such a
-// reason answered it: by its merge, by its end with no pull request on the check's pass or on the
-// production check its end opens (workflow's changeResolved), or, where a re-admission ended it,
-// by the re-run, whose merge the checks read again. A check that fails again is a reason of its
-// own, by its new deciding result (workflow's recordCheckReasons), and the production check of the
-// newest merge answers a production reason. So a carried reason of these kinds is never a reason
-// again.
+// reason answered it: by its corrective merge, by its end with no pull request after a check's
+// pass or a fresh retained-merge production assessment (workflow's changeResolved), or, where a
+// re-admission ended it, by the re-run, whose merge the checks read again. A check that fails
+// again is a reason of its own, by its new deciding result (workflow's recordCheckReasons).
+// A corrective merge gets its own production check and replaces only the retained assessment.
+// Such carried reasons never become reasons again.
 //
 // A reported defect and a request (DefectKindDefect, DefectKindRequest) hold the close until a
 // merged change carries them or a withdrawal ends them, and no read answers them. So a carry of
