@@ -108,6 +108,8 @@ first, or its step never started) leaves nothing to read: name the files a calle
 (each job's start and end among it) as DIR/jobs.json. DIR/artifacts.json keeps known artifact ids
 and any download/unpack refusal, so missing evidence stays UNKNOWN offline, even beside other
 reports of a required file. The inventory is published atomically on the store's filesystem.
+A live read publishes that inventory before its job list, so an interrupted first snapshot cannot
+hide known pending artifacts offline.
 Successful cached files remain usable after remote expiry or omission, including legacy stores
 with no inventory or no known id. A known changed artifact id replaces its cached files; an
 unsuccessful replacement cannot reuse the old files. A refusal or absent cached files remains
@@ -624,7 +626,6 @@ def main() -> int:
             return run_unknown(f"the run's jobs or artifacts could not be read: gh could not start: {error}")
         except (ValueError, KeyError, TypeError) as error:
             return run_unknown(f"the run's jobs or artifacts could not be read: {type(error).__name__}: {error}")
-        (store / "jobs.json").write_text(json.dumps(jobs))
         previous = inventory
         inventory = {}
         directories = {p.name for p in store.iterdir()
@@ -639,9 +640,10 @@ def main() -> int:
                 "id": artifact["id"] if artifact else old["id"] if old else None,
                 "refusal": None if cached else MISSING if artifact is None else
                 EXPIRED if artifact["expired"] else PENDING}
-        # Publish the inventory before attempting a download, including legs a stopped read
-        # never reaches. A pending replacement must not make old files evidence of success.
+        # Publish the inventory before the job list and downloads: an empty job list must not hide
+        # known pending legs offline. A pending replacement must not make old files evidence of success.
         save_inventory()
+        (store / "jobs.json").write_text(json.dumps(jobs))
 
     def unpack(name: str, where: Path):
         record = inventory.get(name)

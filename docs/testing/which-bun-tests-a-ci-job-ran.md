@@ -57,6 +57,8 @@
   `--store DIR` keeps what it downloads, and `--store DIR --offline` reads only what `DIR` holds.
   The store also keeps `artifacts.json`, a map of known artifact names to their ids and any download or unpack refusal.
   The reader publishes that inventory atomically on the store's filesystem.
+  A live read publishes the inventory before the initial job list.
+  If the first snapshot stops between these writes, an offline read has no usable job list and exits 1; after the job-list write, known pending artifacts remain `unknown`.
   Offline reads report a refused or missing known artifact as `unknown` and exit 1, even if another artifact holds every required file.
   A pending artifact from a stopped read is `unknown` with `has not been unpacked`; a known artifact whose cached directory is absent is `unknown` with `is missing from the store`.
   Both live and offline reads refuse malformed or unreadable `artifacts.json` with a run-level `unknown` line and exit 1, rather than ignoring it.

@@ -1796,4 +1796,38 @@ read_bazel "$work/s-archive-pattern-bound"
 check "pattern sidecar bound refusal: remains UNKNOWN offline" \
   "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
 
+echo "case: a first live read stopped right after it writes the job list leaves its known leg UNKNOWN offline"
+# The reader's own CLI under an observer that ends the process with no cleanup (os._exit, as a kill
+# would) the moment its write of the store's jobs.json returns, before any download: the store
+# holds only what the read had published by then.
+cat > "$work/stop-after-jobs.py" <<'EOF'
+import os, pathlib, runpy, sys
+
+jobs_path = pathlib.Path(sys.argv[sys.argv.index("--store") + 1]) / "jobs.json"
+write_text = pathlib.Path.write_text
+
+
+def stop_after_jobs(path, *args, **kwargs):
+    written = write_text(path, *args, **kwargs)
+    if path == jobs_path:
+        os._exit(75)
+    return written
+
+
+pathlib.Path.write_text = stop_after_jobs
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+answer "actions/runs/13" '{"id": 13, "run_attempt": 1}'
+answer "actions/runs/13/attempts/1/jobs?per_page=30" '{"jobs": []}'
+answer "actions/runs/13/artifacts?per_page=100" '{"artifacts": [{"id": 31, "name": "bazel-bep-pkg-unit-1", "expired": false, "size_in_bytes": 4096}]}'
+set +e
+PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B "$work/stop-after-jobs.py" "$reader" 13 \
+  --repo acme/repo --store "$work/s-stopped-first-read" --root "$ws"
+stopped_status=$?
+set -e
+read_bazel "$work/s-stopped-first-read"
+check "first read stopped after its job list: offline keeps its known leg UNKNOWN, not an empty exit 0" \
+  "$(is "$stopped_status:$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-pkg-unit-1 has not been unpacked, so the bun_test targets its leg ran are unknown"}$')" 75:1:1:true)"
+
 summary "bun_test_record.py, bun_test_run.py and bun_test_reports.py"
