@@ -98,6 +98,9 @@ So a read at a cut runs the filters, the joins, the order and the pages of the r
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
 It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+The `project_rank_orders` shadow takes its keys only from visible `projects` rows, reads each present setting through `dispatch_project_rank_order`, and reads its events through `dispatch_project_settings_at`.
+The setting lookup keeps its table's project rule, so the project's own-owner policy cannot widen it; a missing row stays distinct from a row that holds null.
+`PUBLIC` cannot execute the setting lookup; the request role has the grant its direct shadow call needs.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
@@ -141,7 +144,7 @@ Reads at a cut stay correct until then, and slower.
   A GIN index has no order by time, so the read takes every state event that names the target and drops those after the cut by `created_at`.
 
 - `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut (the `asks` shadow), and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
-  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'`, a test every event passes: the owner lookups of migration `20261203222830` that read it (`dispatch_ask_state_at`, `dispatch_ask_state_after`, `dispatch_ask_handed_back_at`, `dispatch_ask_opened_by_session_at`, `dispatch_ask_events_at` and `dispatch_ask_unchanged_after`) each make that comparison, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
+  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'`, a test every event passes: the owner lookups of migration `20261203222830` that read it (`dispatch_ask_state_at`, `dispatch_ask_state_after`, `dispatch_ask_handed_back_at`, `dispatch_ask_opened_by_session_at` and `dispatch_ask_events_at`) each make that comparison, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
@@ -181,7 +184,7 @@ The fill's spec vector pass (`textversions`' `specvectors.go`) narrows each issu
 `search_text_versions_spec` holds the marks, one row for each issue version the pass examined, keyed by the issue's key and the version's `event_seq` (`id`, `event_seq`), with no foreign key.
 A mark is `'version'` for a narrowed row, with the bytes of the `av.search` it was compared with (`spec_vector_bytes`), and `'row'` for a row the pass keeps whole: one whose vector does not recompose, whose spec vector holds no lexeme or is too large to compare, or that names no spec version or one with no markdown.
 The pass writes a narrowed row and its mark in one statement, and the restore writes the row whole again and deletes its mark in one statement, so a read in any snapshot sees an issue row whole and unmarked, whole and marked `'row'`, or narrowed and marked `'version'`.
-The migration also adds `server_processes.keyword_spec_vectors` (`../../../cmd/dispatch/README.md`, "Database migrations" and "Two builds at once").
+The migration also creates `server_process_keyword_spec_vectors`, one row per process keyed by its instance, instead of adding a column to `server_processes`, so it takes no lock on that table (`../../../cmd/dispatch/README.md`, "Database migrations" and "Two builds at once").
 It adds `search_text_versions_fill.token` too, new for each cursor row written (the column's default, `gen_random_uuid()`), and each mark carries the token of the cursor row the pass wrote it under (`fill_token`).
 A mark counts only while the cursor row holds its token, so the marks a fill of an earlier build leaves where it empties the keyword table for a reset log count as none: the relation reads each row under them as unmarked, the pass deletes them at the start of each hold, and the restore deletes them and writes no row.
 No migration writes a mark.

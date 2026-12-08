@@ -84,6 +84,14 @@ Migration `20261201081635_graph_supertags_check_ci_repo` requires `2026120107593
 
 Migration `20261201193844_graph_supertags_version_15` requires `20261201081635_graph_supertags_check_ci_repo` first, and its release follows `legion-envoy-v35.69.0`, as those two migrations' releases do. It moves all eight block types to version 15 over what `20261201081635` left, by the same bounded writes with a `version` tuple each, and moves the `creatable_since` of the `plan_role` type node and of the `check/ci_repo` attribute node from 15 to 16, with a `creatable_since` tuple each, leaving their `since` as it was, since this release writes neither. It leaves the `decision` and `reading` type nodes, `decision`'s attribute nodes and `ask/shaped` at the `creatable_since` 15 that `20261201081635` gave them, so version 15, the release that writes them, creates them.
 
+Migration `20261203111020_graph_supertags_ask_waits_on_person` adds `waits_on_person: true` to the `ask` supertag and appends the tuple for that value.
+It uses the supertag attributes left by `20261201193844_graph_supertags_version_15` and keeps block schema version 15.
+The pre-deploy sizing census runs before that migration, so its `ask_copy` count uses the embedded manifest's waiting types when the store marks none.
+The server applies the migration before it installs the store's block schema.
+The previous build ignores the new JSON field and still treats only `ask` as waiting on a person.
+To roll back this release, roll back the image and leave the node and tuple in the store.
+A migration that makes another type wait on a person must also replace `search_document_text`, which strips fenced `:::ask{…}` blocks from search text by name.
+
 It holds the keyword table of each past version of the searchable text, in three tables with no foreign key (`20261120021308_search_text_versions`, `20261202072449_search_text_versions_spec`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows, and its `token` is new for each cursor row written (`gen_random_uuid()`, the column's default), the one a fill of an earlier build writes again after a reset of the log included.
@@ -190,6 +198,10 @@ It refuses a context with no viewer (`store.ErrNoViewer`), unless the context ca
 It hands out no connection, copy or separate pool (`store.ErrRequestPoolRefuses`).
 It keeps a floor of connections open while idle (`store.requestPoolMinConns`), inside its size, so a hedged search's second read finds one open.
 Every table is in one class of `store.RowSecurityClasses`, which `TestEveryTableIsClassedForRowSecurity` holds to the catalog.
+The two process registration tables, `server_process_keyword_spec_vectors` and `server_process_excerpts_owed_by_document` (`20261206134926`), are machinery with no project content (class N).
+Registration, deregistration and prune write them on the system store.
+`processes.Live` reads them on its caller's store, including the request store for file writes and dashboard build reads; a document version's excerpt gate (`docs.fleetOwesExcerptsByRow`) reads the excerpt registration in that version's own transaction.
+They retain the request role's table grants and have no row-security policy, like `server_processes`.
 A table with content of a project has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner, the release before this one and the read login read every row.
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.
 Each id-keyed rule function looks up its parent row by key first and evaluates its visibility rule only on the row the key matches (`20261203163628_row_security_keyed_lookups`): a scalar subquery in the target list wrapped in `coalesce(..., false)` where the key is unique, or an `offset 0` barrier where the key is non-unique (`document_blocks.node_id` in `dispatch_ref_visible`), so a sequential scan of the parent table does not evaluate the rule on unmatched rows.

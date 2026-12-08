@@ -38,6 +38,18 @@ func WithKeepClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepClock = c })
 }
 
+// WithPullClock replaces the clock each session consumer pull of a SessionConsumers over this
+// client marks the server heard on and times its stall by (SessionPull.take), the process's
+// (clock.Real), with c. A pull that hears nothing from the server for twice its heartbeat on c
+// ends with ErrSessionPullStalled, so a test of a program that connects through this package hands
+// it a clocktest.Fake that nothing moves where the server stays live: no pull then calls itself
+// stalled because a loaded machine delayed the server's heartbeats past the stall on the
+// machine's clock. It is exported for those tests, as WithKeepClock is: no deployment sets it, and
+// no caller outside a test may.
+func WithPullClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.pullClock = c })
+}
+
 // withKeeperStepGuard sets the hang guard of each step of the keeper's passes in place of the
 // start's hang guard (startHangGuard, unless WithStartHangGuard set another). It is a seam for this
 // package's tests whose own work runs inside a step: a test that holds the keeper's update until

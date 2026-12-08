@@ -23,8 +23,8 @@ import (
 // reads from pg_locks every lock each migration's connection holds on a table or view that
 // existed before this change's migrations ran, it logs every lock above ACCESS SHARE, and it logs
 // how long each transactional migration holds its locks. No migration of this change takes
-// ACCESS EXCLUSIVE on a relation of the held list, the 28 tables that long reads hold and that
-// the pre-deploy census refuses that lock on, but an admitted pair. Each table of this branch's
+// ACCESS EXCLUSIVE on a relation of the held list, the 28 tables that long reads hold, but an
+// admitted pair. The held list is this test's own rule. Each table of this branch's
 // row security has a migration of its own, so each of those migrations takes one lock of SHARE or
 // stronger and holds no table while it waits for another (plan v140, rd-merge condition 10). Each
 // admission is one exact pair, a migration and the one held table it locks (admittedHeldLocks),
@@ -276,8 +276,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261206023413_row_security_merge_window_queues":         {"merge_window_queues": {"AccessExclusiveLock"}},
 		"20261206113005_row_security_issue_role_session_holders":  {"issue_role_session_holders": {"AccessExclusiveLock"}},
 		"20261206113006_row_security_pull_request_deploys":        {"pull_request_deploys": {"AccessExclusiveLock"}},
-		"20261206113007_row_security_search_text_versions_spec":   {"search_text_versions_spec": {"AccessExclusiveLock"}},
-		"20261206140000_refs_store_forms_owed":                    {},
+		// 20261202072449 differs from older_migrations.txt, so it is pending too and creates
+		// search_text_versions_spec during this change. The table is absent from existingRelations,
+		// but exists in relationsBefore at its row-security migration, so the inventory counts its lock.
+		"20261206113007_row_security_search_text_versions_spec": {},
+		"20261206140000_refs_store_forms_owed":                  {},
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
@@ -330,8 +333,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read existing relations: %v", err)
 	}
 
-	// heldRelations is the held list: the 28 tables that long reads hold, on which the
-	// pre-deploy census refuses an ACCESS EXCLUSIVE lock.
+	// heldRelations is the held list, this test's own rule: the 28 tables that long reads hold, on
+	// which this test refuses an ACCESS EXCLUSIVE lock.
 	heldRelations := map[string]bool{
 		"graph_nodes":             true,
 		"artifacts":               true,

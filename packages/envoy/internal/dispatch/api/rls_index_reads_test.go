@@ -113,6 +113,8 @@ type indexExplain struct {
 	// keeps whichever of them the plan takes (requireReadKeyedBy), in place of the index its row
 	// names.
 	keyedBy map[string][]string
+	// options overrides FORMAT JSON where a check also needs output expressions and actual loops.
+	options string
 }
 
 // indexUse is what indexDisposition holds of one index: its group in plan D6's table and every
@@ -480,16 +482,14 @@ const (
 	groupDDocumentsRead = `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`
 )
 
-// The reads at groupACut that the search at a cut and the reads of an ask's events at a cut make
-// through owner lookups of their own: an ask's events (asof.AskEventsAtCut), and the tests of a
-// window's ask, comment and message that read the item's present row by its id under row security
-// (asof.AskUnchangedAfter, asof.CommentUnchangedAfter, asof.MessageUnchangedAfter).
+// The reads at groupACut through their own owner lookups: the state events of each visible ask
+// (asof.AskEventsAtCut), and the comment arm's creation and unchanged tests over a visible
+// comment's present row (asof.CommentCreatedAndUnchanged).
 var (
 	groupDCutLiteral       = asof.CutAt(groupACut).Literal()
 	groupDAskEventsRead    = `select e.id, e.type from ` + asof.AskEventsAtCut("$1::text[]", groupDCutLiteral)
-	groupDAskUnchanged     = `select ` + asof.AskUnchangedAfter("k", groupDCutLiteral) + ` from public.asks k where k.id = $1::uuid`
-	groupDCommentUnchanged = `select ` + asof.CommentUnchangedAfter("c", groupDCutLiteral) + ` from public.comments c where c.id = $1::uuid`
-	groupDMessageUnchanged = `select ` + asof.MessageUnchangedAfter("m", groupDCutLiteral) + ` from public.messages m where m.id = $1::uuid`
+	groupDCommentUnchanged = `select s.created, s.unchanged from public.comments c
+		cross join lateral (` + asof.CommentCreatedAndUnchanged("c", groupDCutLiteral) + `) s where c.id = $1::uuid`
 )
 
 // The EXPLAINs of groups D and E shared by more than one index: refs.Edges into the document
@@ -732,8 +732,6 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDAtCut(asof.AskAnchorBlocksNotGivenStatement, []string{groupCAsk}, groupACut), "dispatch_ask_state_at", groupCAsk, groupACut)},
 		{at: "asof/shadows_asks.go AskEventsAtCut, through dispatch_ask_events_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDAskEventsRead, []string{groupCAsk}), "dispatch_ask_events_at", groupCAsk, groupACut)},
-		{at: "asof/shadows_asks.go AskUnchangedAfter, through dispatch_ask_unchanged_after", form: indexFormOwnerLookup,
-			explain: withLookup(groupDAtCut(groupDAskUnchanged, groupCAsk), "dispatch_ask_unchanged_after", groupCAsk, groupACut)},
 	}},
 	"events_comment_state": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_posts.go commentsShadow, through dispatch_comment_state_at", form: indexFormOwnerLookup,
@@ -746,14 +744,14 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDAtCut(asof.CommentAnchorBlocksNotGivenStatement, []string{groupCComment}, groupACut), "dispatch_comment_state_at", groupCComment, groupACut)},
 		{at: "asof/shadows_posts.go var CommentBodiesNotGivenStatement, through dispatch_comment_rewrite_after", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(asof.CommentBodiesNotGivenStatement, []string{groupCComment}, groupACut), "dispatch_comment_rewrite_after", groupCComment, groupASince)},
-		{at: "asof/shadows_posts.go CommentUnchangedAfter, through dispatch_comment_unchanged_after", form: indexFormOwnerLookup,
+		{at: "asof/shadows_posts.go CommentCreatedAndUnchanged, through dispatch_comment_unchanged_after", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDCommentUnchanged, groupCComment), "dispatch_comment_unchanged_after", groupCComment, groupACut)},
+		{at: "asof/shadows_posts.go CommentCreatedAndUnchanged, through dispatch_comment_created_at", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDCommentUnchanged, groupCComment), "dispatch_comment_created_at", groupCComment, groupACut)},
 	}},
 	"events_message_state": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_posts.go messagesShadow, through dispatch_message_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDMessagesRead, groupCIssue), "dispatch_message_state_at", groupCMessage, groupACut)},
-		{at: "asof/shadows_posts.go MessageUnchangedAfter, through dispatch_message_unchanged_after", form: indexFormOwnerLookup,
-			explain: withLookup(groupDAtCut(groupDMessageUnchanged, groupCMessage), "dispatch_message_unchanged_after", groupCMessage, groupACut)},
 	}},
 	"events_ask_follower": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_follows_at", form: indexFormOwnerLookup,
@@ -1451,7 +1449,7 @@ func requirePersonWordsControlsFail(t *testing.T, database *store.Store) {
 	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
 		t.Fatalf("disable sequential scans: %v", err)
 	}
-	plan, planJSON := explainedPlan(t, tx, strings.Replace(body, windowStart, "e.created_at + interval '0 seconds' >= $2", 1), explain.candidateArguments)
+	plan, planJSON := explainedPlan(t, tx, strings.Replace(body, windowStart, "e.created_at + interval '0 seconds' >= $2", 1), explain.candidateArguments, "")
 	if plan.find(func(node indexPlanNode) bool { _, ok := personWordsKeyedBy[node.IndexName]; return ok }) == nil {
 		t.Fatalf("the read of a person's words with its keys as Filters reads no index of %v, so it shows no key as a Filter:\n%s", slices.Sorted(maps.Keys(personWordsKeyedBy)), planJSON)
 	}
@@ -1492,9 +1490,9 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 // post kind whole, over groupISearchAtACutFixture. Its window tests (searchAsOfMeaningBody)
 // compared a version's id and a graph node's with `c.id::text`, `k.id::text` and `m.id::text`, the
 // three conditions of group I the search found there, until F1 had each test compare the window's
-// own item and item_text (searchAsOfWindows). The comment arm applies the author rule in the
-// graph lookup's condition (refs.VisibleKindKeyed), keeping its primary-key read cheap on a small
-// graph too. requireSearchAtACutWindowTestsKeyed holds each test to a key on every table it reads.
+// own item and item_text (searchAsOfWindows). Hidden nodes are now read in hashed sets once per
+// statement, and ask/message item maps scan their posts once. requireSearchAtACutWindowTestsKeyed
+// checks those shared reads separately from every window's keyed lookups.
 var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
 	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel)}
@@ -1508,12 +1506,14 @@ func groupISearchAtACutStatement(ranksFirst bool) string {
 // groupISearchAtACutFixture is REFX with groupCRows issues, documents, asks, comments and
 // messages (groupCFixture's first rows), each post moved to the issue of its own number, a version
 // of each document, a version at the cut of each issue, ask, comment and message in the keyword
-// table, a graph node of each, and twenty windows of each meaning arm's kind embedded before the
-// cut with groupAModel: every table a window test reads (searchAsOfWindows) holds many rows, so a
-// test keyed on one item is a rare match, as production's are, and a read no key serves is a read
-// of every row. A post of each issue, as production's posts spread over its issues, rather than
-// every post on REFX-1, the issue whose key sorts first: there the planner read a post's issue by a
-// merge join over issues_pkey with no Index Cond, which stops at the first key.
+// table, a graph node of each, an issue.created event of each issue, which the message arm's
+// test that a window's issue exists at the cut reads (asof.IssueAtCut), and twenty windows of
+// each meaning arm's kind embedded before the cut with groupAModel: every table a window test
+// reads (searchAsOfWindows) holds many rows, so a test keyed on one item is a rare match, as
+// production's are, and a read no key serves is a read of every row. A post of each issue, as
+// production's posts spread over its issues, rather than every post on REFX-1, the issue whose
+// key sorts first: there the planner read a post's issue by a merge join over issues_pkey with no
+// Index Cond, which stops at the first key.
 var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 	`update asks set issue_key = '`+groupCProject+`-' || right(id::text, 12)::int`,
 	`update comments set issue_key = '`+groupCProject+`-' || right(id::text, 12)::int`,
@@ -1558,7 +1558,10 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 			embedded_hash = excluded.embedded_hash, model = excluded.model, embedding = excluded.embedding,
 			embedded_at = excluded.embedded_at, covers = excluded.covers, project_key = excluded.project_key`,
 		groupCProject, groupAModel, embed.Dimension, refs.DocumentWindowKind),
-	`analyze projects, issues, artifacts, artifact_versions, asks, comments, messages, search_text_versions, graph_nodes, embeddings`)
+	fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select i.key, 1, 'issue.created', '{"kind":"user","id":"alice"}', jsonb_build_object('key', i.key, 'title', i.title, 'status', i.status), false
+		from issues i where i.project_key = '%s'`, groupCProject),
+	`analyze projects, issues, artifacts, artifact_versions, asks, comments, messages, search_text_versions, graph_nodes, embeddings, events`)
 
 // plainIndexConditions is plan D6's second list, group I: every statement of the request
 // packages' SQL whose condition applies like, ilike, ~, @>, ?, ?|, ?&, ->>, a cast to text or a
@@ -1904,22 +1907,83 @@ var searchAtACutKindFirst = []string{"graph_nodes", "search_text_versions"}
 // requireSearchAtACutWindowTestsKeyed holds each window test of search's meaning statement at a
 // cut (searchAsOfWindows) to a key on every table it reads, under dispatch_app with groupCViewer,
 // over groupISearchAtACutFixture, for a search that ranks each post kind first and for one that
-// reads them whole (plan D6, form F1). A window test is a SubPlan of a Subquery Scan whose own
-// subquery reads embeddings through no Subquery Scan of its own, the walk's inner level: five a
-// statement, the issue, document, comment, ask and message arms'. Inside each, no table but
-// projects is read by a sequential scan, every index scan carries an Index Cond, and each read of a
-// table of searchAtACutKindFirst keys the item's id beside its kind. A test runs once for each
-// window its walk hands up, so a read no key serves is a read of the whole table for each window.
+// reads them whole (plan D6, form F1). A window test is a non-hashed SubPlan of a Subquery Scan
+// whose own subquery reads embeddings through no Subquery Scan of its own: five a statement.
+// Every per-window table read but projects must be keyed on the item, not its kind alone.
+// Shared hidden-node sets must be hashed, use graph_nodes_hidden and run at most once.
+// Each materialized ask/message item map may scan its post table once, never once per window;
+// its version lookups must still be keyed. ANALYZE measures those once-only reads under dispatch_app.
 func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 	t.Helper()
 	catalog := newPlanIndexCatalog(database)
 	for _, ranksFirst := range []bool{true, false} {
 		explain := *groupISearchAtACut
 		explain.statement = groupISearchAtACutStatement(ranksFirst)
+		explain.options = "analyze, verbose, format json"
 		explained := explainUnderRequestRole(t, database, "", &explain)
 		plan := explaintest.OnePlan(t, []byte(explained.planJSON))
 		nodes := explaintest.Nodes(t, plan)
 		children := explaintest.Children(nodes)
+		// A hashed SubPlan is uncorrelated. VERBOSE shows its reference in the expression
+		// that consumes it; matching the closing parenthesis keeps SubPlan 1 distinct from 10.
+		hiddenSets := map[int]bool{}
+		for at, node := range nodes {
+			if !strings.HasPrefix(node.SubplanName, "SubPlan ") {
+				continue
+			}
+			reference := "hashed " + node.SubplanName + ")"
+			for _, parent := range nodes {
+				if strings.Contains(parent.Filter, reference) || slices.ContainsFunc(parent.Output, func(output string) bool {
+					return strings.Contains(output, reference)
+				}) {
+					hiddenSets[at] = true
+					break
+				}
+			}
+		}
+		inHiddenSet := func(at int) bool {
+			for ancestor := at; ancestor >= 0; ancestor = nodes[ancestor].Parent {
+				if hiddenSets[ancestor] {
+					return true
+				}
+			}
+			return false
+		}
+		inItemMap := func(at int) bool {
+			for ancestor := at; ancestor >= 0; ancestor = nodes[ancestor].Parent {
+				if nodes[ancestor].SubplanName == "CTE item_tests" {
+					return true
+				}
+			}
+			return false
+		}
+		// ownID is the text with which the Index Cond of the scan at position at compares the id
+		// column of the relation the scan reads, `(<alias>.id = `: VERBOSE qualifies each column
+		// with the alias of its relation, where a plan explained without VERBOSE writes `(id = `.
+		// A Bitmap Index Scan names no alias; the columns it compares are its Bitmap Heap Scan's.
+		ownID := func(at int) string {
+			alias := nodes[at].Alias
+			for above := nodes[at].Parent; alias == "" && above >= 0; above = nodes[above].Parent {
+				if nodes[above].Type == "Bitmap Heap Scan" {
+					alias = nodes[above].Alias
+				}
+			}
+			return "(" + alias + ".id = "
+		}
+		hiddenReads := 0
+		for at, scan := range nodes {
+			if scan.Relation != "graph_nodes" || !inHiddenSet(at) {
+				continue
+			}
+			hiddenReads++
+			if scan.Index != hiddenNodesIndex || !strings.Contains(scan.IndexCond, "kind = ") || scan.Loops > 1 {
+				t.Errorf("ranks first %t: a shared hidden-node set reads %s with Index Cond %q in %.0f loops, want %s keyed by kind once",
+					ranksFirst, scan, scan.IndexCond, scan.Loops, hiddenNodesIndex)
+			}
+		}
+		if hiddenReads == 0 {
+			t.Errorf("ranks first %t: the plan under dispatch_app reads no shared hidden-node set", ranksFirst)
+		}
 		// walks reports whether the subquery at root is a walk's inner level: it reads embeddings,
 		// and no Subquery Scan stands in it, as one does in the subquery of a level above the walk.
 		walks := func(root int) bool {
@@ -1942,7 +2006,7 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 			var checks []int
 			for _, child := range children[at] {
 				switch {
-				case strings.HasPrefix(nodes[child].SubplanName, "SubPlan"):
+				case strings.HasPrefix(nodes[child].SubplanName, "SubPlan") && !hiddenSets[child]:
 					checks = append(checks, child)
 				case walks(child):
 					walked = true
@@ -1963,11 +2027,17 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 					if indexed && table == "" {
 						table, _ = catalog.of(t, scan.Index)
 					}
+					if inHiddenSet(inside) && table == "graph_nodes" {
+						continue // Its index, key and actual loops were checked above.
+					}
+					if inItemMap(inside) && (table == "asks" || table == "messages") && scan.Loops <= 1 {
+						continue // These are whole-post maps, not per-window table scans.
+					}
 					read := fmt.Sprintf("%s (Index Cond: %s) in %s", scan, scan.IndexCond, nodes[check].SubplanName)
 					switch {
 					case scan.Type == "Seq Scan" && table != "projects":
 					case indexed && scan.IndexCond == "":
-					case indexed && slices.Contains(searchAtACutKindFirst, table) && !strings.Contains(scan.IndexCond, "(id = "):
+					case indexed && slices.Contains(searchAtACutKindFirst, table) && !strings.Contains(scan.IndexCond, ownID(inside)):
 					default:
 						keyed = append(keyed, read)
 						continue
@@ -2354,15 +2424,18 @@ func explainUnderRequestRole(t *testing.T, database *store.Store, table string, 
 		sent := recorded.Holding(t, explain.holding)
 		statement, arguments = sent.SQL, sent.Args
 	}
-	read.plan, read.planJSON = explainedPlan(t, tx, statement, arguments)
+	read.plan, read.planJSON = explainedPlan(t, tx, statement, arguments, explain.options)
 	return read
 }
 
 // explainedPlan is the plan of statement bound to arguments on tx, and the EXPLAIN's text.
-func explainedPlan(t *testing.T, tx pgx.Tx, statement string, arguments []any) (indexPlanNode, string) {
+func explainedPlan(t *testing.T, tx pgx.Tx, statement string, arguments []any, options string) (indexPlanNode, string) {
 	t.Helper()
+	if options == "" {
+		options = "format json"
+	}
 	var planJSON []byte
-	if err := tx.QueryRow(context.Background(), "explain (format json) "+statement, arguments...).Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(context.Background(), "explain ("+options+") "+statement, arguments...).Scan(&planJSON); err != nil {
 		t.Fatalf("explain %s: %v", statement, err)
 	}
 	return decodedIndexPlan(t, planJSON)

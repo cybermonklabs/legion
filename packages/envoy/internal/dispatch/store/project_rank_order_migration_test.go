@@ -22,7 +22,8 @@ const (
 // rankOrderFiles and rankOrderCarryFiles are the files of each of the two, as the embedded set
 // names them, the forward migration first. rankOrderPolicyFiles are those of
 // 20261207104633_row_security_project_rank_orders, which enables row security on
-// project_rank_orders and makes its policy, so it runs only once that table exists.
+// project_rank_orders and makes its policy, so it runs only once that table exists. The lookup
+// and the final role migration that grants its direct call must wait for that table too.
 var (
 	rankOrderFiles = []string{
 		"migrations/20261201141645_project_rank_order.up.sql",
@@ -35,6 +36,14 @@ var (
 	rankOrderPolicyFiles = []string{
 		"migrations/20261207104633_row_security_project_rank_orders.up.sql",
 		"migrations/20261207104633_row_security_project_rank_orders.census.sql",
+	}
+	rankOrderLookupFiles = []string{
+		"migrations/20261207104630_owner_lookup_project_rank_order.up.sql",
+		"migrations/20261207104630_owner_lookup_project_rank_order.census.sql",
+	}
+	rankOrderRoleFiles = []string{
+		"migrations/20261207104634_dispatch_app_role.up.sql",
+		"migrations/20261207104634_dispatch_app_role.census.sql",
 	}
 )
 
@@ -61,15 +70,18 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // holds it, having never run that version though it ran versions after it, or the first text
 // (first true, rankOrderFirstText), as a database that ran the column holds it. Neither of those
 // databases has project_rank_orders, so the set leaves out the table's row security migration
-// (rankOrderPolicyFiles) too, which Migrate then applies after the table's create. A test writes
-// the rows that release wrote, then calls Migrate, as the next release's boot does. The store is a
-// clone of the template at the version before rankOrderVersion (openMigratedTestStore), to which
-// it applies that set. It fails t when the embedded set holds no file of the three migrations to
-// leave out or replace, since a set made from it would not be the one that release ran.
+// (rankOrderPolicyFiles), its owner lookup (rankOrderLookupFiles) and the final role migration
+// that grants the lookup (rankOrderRoleFiles) too. The pre-Migrate setup below uses the owner
+// store alone, so it needs none of those request grants. Migrate then applies them after the
+// table's create. A test writes the rows that release wrote, then calls Migrate, as the next
+// release's boot does. The store is a clone of the template at the version before
+// rankOrderVersion (openMigratedTestStore), to which it applies that set. It fails t when the
+// embedded set holds no file of any migration to leave out or replace, since a set made from it
+// would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
 	set := migrationsThrough(t, latestVersion)
-	leftOut := slices.Concat(rankOrderCarryFiles, rankOrderPolicyFiles)
+	leftOut := slices.Concat(rankOrderCarryFiles, rankOrderPolicyFiles, rankOrderLookupFiles, rankOrderRoleFiles)
 	all := slices.Concat(rankOrderFiles, leftOut)
 	for _, name := range all {
 		if set[name] == nil {

@@ -1325,7 +1325,8 @@ func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 	kept := createThreadComment(t, handler, mine,
 		map[string]any{"body": "A remark this search wants back."}, "alice")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+kept.ID, angledVector(0.5, 2))
-	crowdOneCommentsWindows(t, database, embedder, crowd.ID, project, searchWindowCandidates+1, angledVector(0.9, 1))
+	crowdOneItemsWindows(t, database, embedder, "comment", refs.ItemComment.WindowOwnerKey(crowd.ID), project,
+		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
@@ -1354,23 +1355,22 @@ func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 	}
 }
 
-// crowdOneCommentsWindows writes that many windows of one real comment, every one of them
-// embedded at vector, where crowdCommentWindows writes windows of no comment at all. The
-// difference is the whole of what the test above needs: a filter on the status, the author or
-// the date reads the comment's own row and its issue, so a crowd meant to be cut by one of them
-// has to be a crowd the arm's joins reach. The suffix is "#c<n>" rather than "#b<n>" so that
-// these rows never collide with the window the block index writes for that comment's first block.
-func crowdOneCommentsWindows(
-	t *testing.T, database *store.Store, embedder embed.Embedder, commentID, project string, rows int, vector []float32,
+// crowdOneItemsWindows writes rows windows of the item of kind whose windows' owner key is owner
+// (cutItem.owner: a post's `<kind>/<id>`, a document's id), all embedded at vector, of the window
+// kind its arm reads (searchMeaningArmKinds). Unlike crowdCommentWindows, its windows join a real
+// item, so status, author, date and visibility tests can reject them. The "#c<n>" suffix avoids the
+// "#b<n>" windows the block index writes for that item.
+func crowdOneItemsWindows(
+	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-		select 'comment_block', 'comment/' || $5 || '#c' || n, 'another window of one comment',
+		select $6, $5 || '#c' || n, 'another window of one item',
 		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, commentID); err != nil {
-		t.Fatalf("write %d windows of comment %s: %v", rows, commentID, err)
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind]); err != nil {
+		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)
 	}
 }
 
