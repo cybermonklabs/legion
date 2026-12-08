@@ -19,6 +19,8 @@ go_library(
 go_test(
     name = "stream_test",
     srcs = [
+        "conn_take_deadline_test.go",
+        "conn_take_test.go",
         "conn_test.go",
         "helpers_test.go",
         "integration_test.go",

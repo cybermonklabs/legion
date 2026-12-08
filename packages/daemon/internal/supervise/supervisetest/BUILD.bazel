@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "supervisetest",
-    srcs = ["holds.go"],
+    srcs = [
+        "holds.go",
+        "taskvalues.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/supervise/supervisetest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
