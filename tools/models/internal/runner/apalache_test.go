@@ -191,7 +191,8 @@ func TestAnExitedApalacheServerIsNamedAndReplaced(t *testing.T) {
 	named := fmt.Sprintf("localhost:%d (pid 1000)", started[0].port)
 	reported := false
 	for line := range strings.SplitSeq(log.String(), "\n") {
-		if strings.Contains(line, named) && strings.Contains(line, "exited") && strings.Contains(line, "starting another") {
+		if strings.Contains(line, named) && strings.Contains(line, "exited") && strings.Contains(line, "starting another") &&
+			strings.Contains(line, "signal: killed") && strings.Contains(line, "fake server output") {
 			reported = true
 			break
 		}

@@ -60,8 +60,8 @@ const (
 var monitorHTTP = &http.Client{Timeout: 2 * time.Second}
 
 // startHubOn runs the hub's image on config with its monitoring port open, on config itself
-// rather than on a configuration a probe could read and then again on config (calloutRig.startOn
-// says why). It returns the client URL and the monitoring endpoint.
+// rather than on a configuration a probe could read and then again on config
+// (testnats.StartImageReady says why). It returns the client URL and the monitoring endpoint.
 func startHubOn(t *testing.T, config string) (uri, monitor string) {
 	t.Helper()
 	ctr, uri := testnats.StartImageReady(t, testnats.HubImage, config, []string{"-js", "-m", "8222"})

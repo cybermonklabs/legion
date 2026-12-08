@@ -1286,9 +1286,9 @@ func AwaitSeed(seed string) StartOption {
 	return func(settings *startSettings) { settings.seed = seed }
 }
 
-// ServerVersion is the version of the nats-server this test binary links, v2.15.1 as
-// packages/envoy/go.mod requires, or the release packages/envoy/scripts/forced-order.sh builds
-// the binary against (-server). A test whose rows differ by release reads it to label its run.
+// ServerVersion is the version of the nats-server this test binary links, as the build's Go
+// modules select it, or the release packages/envoy/scripts/forced-order.sh builds the binary
+// against (-server). A test whose rows differ by release reads it to label its run.
 func ServerVersion() string { return natsserver.VERSION }
 
 // awaitAuth waits for the server at uri to answer a connection with no credential the way its
