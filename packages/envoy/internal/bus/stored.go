@@ -329,6 +329,8 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // is the exception: nats.go's close wakes the sync subscription itself, and NextMsgWithContext
 // returns nats.ErrConnectionClosed before nats.go runs the close callback the watch hears, so
 // this returns that error when the watch has not seen the close yet.
+// On a reconnect in place, a reply already in the inbox when the loss is seen is returned instead
+// (readyReply).
 //
 // Every request SessionConsumers sends goes through it, and so does each stored-message read
 // (storedMessage), so it is the one place their errors are named when NATS is reconnecting. A
@@ -365,7 +367,8 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 // it took while the connection was still in the life it subscribed in (connLife). Once nats.go
 // reports the connection lost, a reconnect's handshake can hold nats.go's connection lock, which
 // the unsubscribe waits for. So a reply taken then, also one that was waiting in the inbox, ends
-// the inbox off the caller's goroutine.
+// the inbox off the caller's goroutine. On a reconnect in place, a reply already in the inbox when
+// the loss is seen is returned instead (readyReply).
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subject string, data []byte) (*nats.Msg, error) {
 	conn := watch.conn
 	life := lifeOf(conn).current()
@@ -390,16 +393,31 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if lostWithConnection(waitCtx) {
+		if !lostWithConnection(waitCtx) {
+			return nil, waitErr
+		}
+		reply = readyReply(replies)
+		if reply == nil {
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
 		}
-		return nil, waitErr
 	}
 	replied = true
 	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}
 	return reply, nil
+}
+
+// readyReply returns a reply already queued in replies' inbox without waiting, or nil when none
+// is waiting. nats.go's NextMsgWithContext checks ctx.Err() before reading the inbox, so a
+// connection loss that cancels its wait context first would otherwise discard an arrived reply;
+// NextMsg(0) reads the subscription's queue directly without taking nats.go's connection lock or
+// waiting for a reconnect's handshake.
+func readyReply(replies *nats.Subscription) *nats.Msg {
+	if reply, err := replies.NextMsg(0); err == nil {
+		return reply
+	}
+	return nil
 }
 
 // RequestCore sends a core NATS request on subject carrying header and no body, and returns its
@@ -430,7 +448,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 // reconnected in place (connWatch.lostRequest) - returns ErrRequestLostWithConnection at that
 // event, as requestConfirmed's does, rather than waiting out ctx: nats.go leaves a channel
 // subscription's channel open when its connection closes, and wakes no subscription when its
-// connection drops, so the reply would never come.
+// connection drops, so the reply would never come. A reply already queued on the reply channel
+// when the connection is lost is still returned rather than failing with
+// ErrRequestLostWithConnection.
 //
 // Its reply subscription ends as requestConfirmedOn's does (endReplies): on the caller's goroutine
 // only for a reply taken while the connection was still in the life it subscribed in, and off it
@@ -466,22 +486,27 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 	if begins := c.replyWaitBegins.Load(); begins != nil {
 		(*begins)()
 	}
+	var answer *nats.Msg
 	select {
-	case answer := <-replies:
-		replied = true
-		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-			return nil, nats.ErrNoResponders
-		}
-		return answer, nil
+	case answer = <-replies:
 	case <-waitCtx.Done():
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if lostWithConnection(waitCtx) {
+		if !lostWithConnection(waitCtx) {
+			return nil, waitCtx.Err()
+		}
+		select {
+		case answer = <-replies:
+		default:
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
 		}
-		return nil, waitCtx.Err()
 	}
+	replied = true
+	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+		return nil, nats.ErrNoResponders
+	}
+	return answer, nil
 }
 
 // CheckFilterSubject refuses a subject a stored-message read cannot filter on: one NATS does not
