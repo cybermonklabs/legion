@@ -661,52 +661,6 @@ func TestForcedOrderHoldsAPublishBeforeItIsMatched(t *testing.T) {
 	}
 }
 
-// A stream acknowledges a publish before it signals its consumers of the message (ConsumerSignal),
-// and a consumer counts the message among its pending ones at that signal. S is a durable pull
-// consumer with no pull request waiting, so it delivers nothing and its count moves only at a
-// signal. Held there, the publish is acknowledged and S still counts the message before it alone;
-// released, S counts both.
-func TestForcedOrderHoldsAStoredMessageBeforeItsStreamSignalsItsConsumers(t *testing.T) {
-	srv, hooks, _, js := heldStream(t)
-	if _, err := js.AddConsumer("HOLD", &natsgo.ConsumerConfig{Durable: "S", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: "hold.signal"}); err != nil {
-		t.Fatalf("create the consumer: %v", err)
-	}
-	pending := func(want uint64) {
-		t.Helper()
-		testwait.Until(t, fmt.Sprintf("S to count %d messages pending", want), func() (string, bool) {
-			info, err := js.ConsumerInfo("HOLD", "S")
-			if err != nil {
-				return err.Error(), false
-			}
-			return fmt.Sprintf("%d pending", info.NumPending), info.NumPending == want
-		})
-	}
-	if _, err := js.Publish("hold.signal", []byte("first")); err != nil {
-		t.Fatalf("publish the unheld message: %v", err)
-	}
-	pending(1)
-
-	hold := hooks.Hold(testnats.ConsumerSignal, testnats.OnServer(srv), testnats.Stream("HOLD"), testnats.Subject("hold.signal"))
-	ack, err := js.Publish("hold.signal", []byte("second"))
-	if err != nil {
-		t.Fatalf("publish the held message: %v", err)
-	}
-	reached := hold.Reached(t)
-	t.Logf("held %s", reached)
-	if reached.Seq != ack.Sequence {
-		t.Fatalf("the hold parked the signal of stream sequence %d, want the held publish's %d", reached.Seq, ack.Sequence)
-	}
-	info, err := js.ConsumerInfo("HOLD", "S")
-	if err != nil {
-		t.Fatalf("read S while its signal is held: %v", err)
-	}
-	if info.NumPending != 1 {
-		t.Fatalf("S counts %d messages pending while the signal of stream sequence %d is held, want 1, the message before it alone", info.NumPending, ack.Sequence)
-	}
-	hold.Release()
-	pending(2)
-}
-
 // Every member of an R3 cluster applies a consumer's assignment from the meta layer before it
 // creates the consumer. Held on all three, the create gets no answer; released, it is answered.
 func TestForcedOrderHoldsAConsumerAssignmentBeforeItsServersApplyIt(t *testing.T) {

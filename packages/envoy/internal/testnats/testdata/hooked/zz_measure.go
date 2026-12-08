@@ -13,7 +13,7 @@ import (
 
 // MeasureEvent is one instrumented point inside the server.
 type MeasureEvent struct {
-	// Point names the instrumented point, one of the names hooks.go declares.
+	// Point names the instrumented point, which may have a constant in hooks.go.
 	Point string
 	// Gen is the consumer file store's generation, one per ConsumerStore call; 0 if none.
 	Gen uint64
@@ -29,8 +29,10 @@ type MeasureEvent struct {
 	Path string
 	// State is the encoded consumer state involved (the bytes being written), if any.
 	State []byte
-	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores,
-	// and at consumer.signal, the one the stream stored the message at.
+	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores;
+	// at stream.signal, the stream sequence of the stored message whose signal the stream is about to
+	// hand its consumers; at ack.process, the stream sequence parsed from the acknowledgement's
+	// reply subject (streamSeqFromReply).
 	Seq uint64
 	// Err is the error result, if any.
 	Err error
@@ -41,11 +43,12 @@ type MeasureEvent struct {
 	ServerID string
 	// Account is the account's name, at a server point.
 	Account string
-	// Subject is the request's subject at api.worker, the message's at client.publish,
-	// stream.apply and consumer.signal.
+	// Subject is the request's subject at api.worker and the message's subject at client.publish,
+	// stream.apply and stream.signal. At ack.process, it is the reply subject the consumer
+	// delivered the message with, which names the consumer and the sequences.
 	Subject string
-	// Stream is the stream's name at stream.apply, meta.apply, msgget.timeSelected, the
-	// duplicate-window points (dedupe.reset, dedupe.purged) and consumer.signal.
+	// Stream is the stream's name at stream.apply, stream.signal, ack.process, meta.apply,
+	// msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT).
@@ -116,7 +119,9 @@ func measurePublish(c *client, acc *Account, point string) {
 		Subject: string(c.pa.subject), Client: c.opts.Name, Kind: c.kindString()})
 }
 
-// measureApply reports one committed stream entry its server is about to store.
+// measureApply reports one committed stream entry its server is about to store (stream.apply)
+// or one stored message whose signal its stream is about to hand its consumers (stream.signal,
+// in signalConsumersLoop, with recovering false).
 func measureApply(s *Server, mset *stream, subject string, seq uint64, recovering bool, point string) {
 	if MeasureHook.Load() == nil {
 		return
@@ -125,16 +130,14 @@ func measureApply(s *Server, mset *stream, subject string, seq uint64, recoverin
 		Stream: mset.name(), Subject: subject, Seq: seq, Recovering: recovering})
 }
 
-// measureSignal reports a message its stream stored at seq on subject and is about to signal its
-// consumers of (signalConsumersLoop), with no lock held: the stream queued the publish's
-// acknowledgement before it queued this signal, and no consumer has counted the message among its
-// pending ones or been woken for it yet (processStreamSignal).
-func measureSignal(s *Server, mset *stream, subject string, seq uint64, point string) {
+// measureAck reports an acknowledgement the consumer took from its ack queue and is about to
+// apply (ack.process, in processInboundAcks).
+func measureAck(s *Server, mset *stream, o *consumer, subject, point string) {
 	if MeasureHook.Load() == nil {
 		return
 	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: mset.accName(),
-		Stream: mset.name(), Subject: subject, Seq: seq})
+		Stream: mset.name(), Subject: subject, Seq: o.streamSeqFromReply(subject)})
 }
 
 // measureMeta reports one consumer assignment the meta layer is about to apply on this server

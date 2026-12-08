@@ -186,7 +186,7 @@ jobs:
       # (internal/testnats/hooks.go's missing), where the row would skip and leave the third step
       # with a package whose every forced-order test skipped. internal/dispatch/legion's two rows,
       # which hold a stored message before its stream signals the intake's durable of it
-      # (consumer.signal) to show that the rig's quiet and judgedOrWaiting wait for it, run in the
+      # (stream.signal) to show that the rig's quiet and judgedOrWaiting wait for it, run in the
       # first step alone, on the nats-server the package's unit legs link. No step sets an
       # environment variable: check-ci-filters.sh reduces no go command of a job one of whose steps
       # sets a GO* name.
