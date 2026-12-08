@@ -567,14 +567,23 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
+        // A task item's first paragraph opens with its checkbox. The task list extension moves the
+        // paragraph's start past the `]` and the space, tab or line ending after it, unless that
+        // character is the whole of the text it opens (as before `**b**`): then the start stays at
+        // the `[`, whose line opens no directive. Where a space or a tab follows the `]`, the
+        // paragraph's first line is the checkbox's, which the document service reads from the
+        // checkbox (pmdoc `paragraphDirectiveReason`), where it opens no directive. Where a line
+        // ending follows it, the first line is the item's next one, which the service reads from
+        // its start, as any later line.
+        const readFromCheckbox =
+          opensWithCheckbox &&
+          start.offset >= 2 &&
+          /^\][ \t]$/.test(markdown.slice(start.offset - 2, start.offset));
         for (const [index, line] of markdown
           .slice(start.offset, end.offset)
           .split("\n")
           .entries()) {
-          // A task item's first line opens with its checkbox, which the task list extension moves
-          // the paragraph's start past. The document service reads the line from the checkbox
-          // (pmdoc `paragraphDirectiveReason`), where it opens no directive.
-          if (index === 0 && opensWithCheckbox) continue;
+          if (index === 0 && readFromCheckbox) continue;
           const reason = unsupportedDirectiveReason(line.trimStart(), directives);
           if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
         }
