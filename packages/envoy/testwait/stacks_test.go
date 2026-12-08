@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,8 +145,17 @@ func TestReadTraceParsesSystemHeader(t *testing.T) {
 	}
 }
 
-// A dump of a test and many identical goroutines stays under stackBound after the waiting stack and
-// says what it cut, rather than producing a package-sized alarm dump.
+// endOfStacks is the last line of the dump TestDumpStacksStopsAtTheBound reads: the stacks and the
+// goroutines it printed, the bytes it printed after the waiting stack, and the stacks and the
+// goroutines it cut.
+var endOfStacks = regexp.MustCompile(`testwait: TestWait: end of the goroutine stacks: (\d+) stacks of (\d+) goroutines printed, (\d+) bytes after the waiting one's; (\d+) stacks of (\d+) goroutines not printed, past the \d+ KiB bound`)
+
+// A dump of a test and many goroutines, each of a stack of its own, prints stacks after the waiting
+// one up to stackBound, rather than producing a package-sized alarm dump, and its last line says
+// what it printed and what it cut: it cut some stacks and goroutines, its printed and cut stacks
+// and goroutines each add up to the dump's, every stack here being a single goroutine's, and the
+// bytes it says it printed after the waiting stack are those the row counts there, at most
+// stackBound.
 func TestDumpStacksStopsAtTheBound(t *testing.T) {
 	traces := []string{"goroutine 5 [running]:\nexample.wait()\n\ttest.go:1\ntesting.tRunner()\n\ttesting.go:1\ncreated by testing.(*T).Run in goroutine 1\n\ttesting.go:1"}
 	traces = append(traces, "goroutine 1 [chan receive]:\ntesting.runTests()\n\ttesting.go:1")
@@ -155,6 +165,27 @@ func TestDumpStacksStopsAtTheBound(t *testing.T) {
 	got := dumpStacks("TestWait", "as the wait gave up", traces)
 	if !strings.Contains(got, "end of the goroutine stacks") || len(got) > stackBound+4096 {
 		t.Errorf("the bounded dump is %d bytes and has end line %t", len(got), strings.Contains(got, "end of the goroutine stacks"))
+	}
+	end := endOfStacks.FindStringSubmatch(got)
+	waiting := strings.Index(got, traces[0]+"\n\n")
+	if end == nil || waiting < 0 {
+		t.Fatalf("the dump holds no waiting stack followed by a blank line (at %d), or no last line %q; it ends:\n%s", waiting, endOfStacks, got[max(0, len(got)-300):])
+	}
+	var counts [5]int
+	for i := range counts {
+		counts[i], _ = strconv.Atoi(end[i+1])
+	}
+	printed, printedGoroutines, size, cut, cutGoroutines := counts[0], counts[1], counts[2], counts[3], counts[4]
+	if cut <= 0 || cutGoroutines <= 0 {
+		t.Errorf("the last line says %d stacks of %d goroutines were cut, want more than 0 of each, as %d goroutines of stacks of their own pass the %d-byte bound: %s", cut, cutGoroutines, len(traces), stackBound, end[0])
+	}
+	if printed+cut != len(traces) || printedGoroutines+cutGoroutines != len(traces) {
+		t.Errorf("the last line counts %d printed and %d cut stacks, and %d printed and %d cut goroutines, want each pair to add up to the dump's %d: %s",
+			printed, cut, printedGoroutines, cutGoroutines, len(traces), end[0])
+	}
+	counted := strings.Index(got, end[0]) - (waiting + len(traces[0]) + len("\n\n"))
+	if counted != size || counted > stackBound {
+		t.Errorf("the row counts %d bytes printed after the waiting stack and the last line says %d, want the same figure, at most %d: %s", counted, size, stackBound, end[0])
 	}
 }
 
