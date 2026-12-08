@@ -3,7 +3,10 @@ import { deliveryMode, deliveryOutcome } from "../conversation/delivery";
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
-/** Dispatch lists attempts in ascending order. Only the latest one to this session can mark the message. */
+/** Whether a Stop withdrew the message from this session: its latest attempt to the session holds
+ *  a withdrawal and no stored reply. Dispatch lists attempts in ascending order, and only the
+ *  latest one to this session can mark the message. A reply means the Send reached the session,
+ *  so it wins over a withdrawal an older writer left beside it, as `attemptOutcome` reads it. */
 export function withdrawnFromSession(
   deliveries: readonly MessageDelivery[] | null | undefined,
   sessionId: string
@@ -11,7 +14,9 @@ export function withdrawnFromSession(
   if (deliveries == null) return false;
   for (let index = deliveries.length - 1; index >= 0; index -= 1) {
     const attempt = deliveries[index];
-    if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
+    if (attempt?.session_id === sessionId) {
+      return attempt.withdrawn_at != null && attempt.reply_id == null;
+    }
   }
   return false;
 }
