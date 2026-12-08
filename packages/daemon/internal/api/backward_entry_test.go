@@ -37,7 +37,7 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("the tester's move = %d %s, want 200", answer.Code, answer.Body)
 			}
-			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", PhaseEntry: tc.entry}}
+			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", By: tester.token, PhaseEntry: tc.entry}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
 			}
