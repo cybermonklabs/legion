@@ -6,7 +6,7 @@
 // left behind: the rows of the database they share, the lines of each process's own log and the
 // samples of each one's /metrics. A health answer proves nothing here.
 //
-// Each test has a fleet of its own (fleet): one database (storetest.URL), one memory secrets file,
+// Each test has a fleet of its own (fleet): one database (storetest.URL), memory secret files,
 // one listed caller and one sign-in provider, every process of it started from the one binary the
 // package's build makes (buildBroker), and each process's clients pinned to its own bound address
 // while every URL they build, sign and send names the one public URL, as the load balancer in
@@ -17,7 +17,8 @@
 //
 // The rows add no setting of the broker's for a test to control. A process behind the committed
 // policy is made the way production makes one: another process starts with a newer store or a
-// higher profile generation and commits it, and nothing tells the first.
+// higher profile generation and commits it. A deliberately divergent configured view cannot
+// adopt that head through its notification.
 package main
 
 import (
@@ -135,6 +136,13 @@ func newFleet(t *testing.T, binary string, secrets []fleetSecret, env ...string)
 // process reads the file again at each list, describe and read it makes.
 func (f *fleet) write(t *testing.T, secrets ...fleetSecret) {
 	t.Helper()
+	f.writeTo(t, f.secretsFile, secrets...)
+}
+
+// writeTo gives one replica a distinct store view without changing its policy configuration.
+// The memory-file path locates values and is not part of the configuration digest.
+func (f *fleet) writeTo(t *testing.T, path string, secrets ...fleetSecret) {
+	t.Helper()
 	type entry struct {
 		Name  string            `json:"name"`
 		Tags  map[string]string `json:"tags"`
@@ -150,7 +158,7 @@ func (f *fleet) write(t *testing.T, secrets ...fleetSecret) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeWhole(t, f.secretsFile, string(data))
+	writeWhole(t, path, string(data))
 }
 
 // launch starts one process of the fleet with env beside the fleet's settings and answers before
@@ -652,17 +660,9 @@ func mustRevision(t *testing.T, identity policy.HeadIdentity) int64 {
 	return revision
 }
 
-// TestTheBrokerFleetFencesStaleStorePolicy: five replicas start at one revision, each of which is
-// to drive one policy-sensitive operation, and each of those operations is set up while the store
-// still lists ada as a requester of STORE_AUTO, an agent-tier secret, and of STORE_PAGE, a
-// human-tier one: two requests of STORE_PAGE pending on ada's approval, and two grants of
-// STORE_AUTO. Then the store narrows both secrets to bob alone, and a sixth process starts, whose
-// first load commits that narrower store as the next revision and tells nobody. Each of the five
-// replicas is now behind the head, and its one operation either reloads once and answers the
-// narrower policy's own way, or refuses POLICY_STALE; none approves, denies, grants, reuses or
-// releases under the store it booted on. Each replica logs its adoption of the narrower revision
-// (`broker: policy revision`), naming the revision and content the committing process's line
-// names, after exactly one whole-namespace load of its own.
+// TestTheBrokerFleetFencesStaleStorePolicy drives each fenced operation after a narrower store
+// commits. Either the head hint or the operation may win the catch-up race; neither may authorize
+// the old policy. Each replica must adopt the committing process's complete identity.
 func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{
@@ -687,6 +687,7 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 	browser := f.browser(t, approving)
 	browser.SignIn(t, approveRecord, ciphertest.Person(ada))
 
+	loaderQuietWindow(t, f, replicas)
 	booted := f.head(t).revision
 	loads := make([]int, len(replicas))
 	for i, replica := range replicas {
@@ -704,14 +705,9 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 		t.Fatalf("the committing process left the head at revision %d; want one past %d", narrowed, booted)
 	}
 	committed := adopted(t, committer, narrowed)
-	for i, replica := range replicas {
-		if served := gauge(t, replica, "broker_policy_revision"); served != float64(booted) {
-			t.Fatalf("replica %d serves revision %v once the narrower store committed; want it still at %d, behind", i, served, booted)
-		}
-	}
 
-	// Each operation on a replica behind the head: its one catch-up load, then the narrower
-	// store's answer, or POLICY_STALE; never the wider store's.
+	// Head following and operation catch-up share the same guarded load. The operation's
+	// answer must obey the narrower store regardless of which valid path runs first.
 	decidedUnder := func(what, requestID string) {
 		t.Helper()
 		state, revision := f.request(t, requestID)
@@ -766,7 +762,7 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 			t.Errorf("replica %d adopted %+v; want the revision and content the committing process logged, %+v", i, line, committed)
 		}
 		if got := listings(t, replica) - loads[i]; got != 1 {
-			t.Errorf("replica %d made %d whole-namespace loads for its one operation; want the one catch-up load", i, got)
+			t.Errorf("replica %d made %d whole-namespace loads; want one catch-up, whether triggered by the hint or the operation", i, got)
 		}
 	}
 }
@@ -792,6 +788,7 @@ func TestTheBrokerFleetRecordsEachPolicyChangeOnce(t *testing.T) {
 		adopted(t, replica, booted)
 	}
 	session := f.login(t, rereading, ada).session(t, rereading, "changes-session")
+	loaderQuietWindow(t, f, replicas)
 	revisions := f.count(t, `select count(*) from policy_revisions`)
 	loads := []int{listings(t, rereading), listings(t, notified)}
 
@@ -865,14 +862,17 @@ func TestTheBrokerFleetRecordsEachPolicyChangeOnce(t *testing.T) {
 // revision (broker_policy_age_seconds), read from the head at the scrape. Two processes at one
 // revision report it, and both report the age the head's validated_at gives at the scrape; an
 // observation moved five minutes back in the database moves both by five minutes. Once a third
-// process commits a newer store, the two still report the revision they adopted, and NaN for its
-// age, since no observation of that revision exists any more, while the third reports its own
-// revision and the fresh observation its load made.
+// process commits a newer store, the first two keep a deliberately old configured file, so
+// automatic verification cannot adopt the new head. They still report their adopted revision
+// and NaN for its age; the third reports its own revision and its load's fresh observation.
 func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}}
 	f := newFleet(t, buildBroker(t), secrets)
-	replicas := f.startN(t, 2)
+	oldFile := filepath.Join(t.TempDir(), "old-memory-secrets.json")
+	f.writeTo(t, oldFile, secrets...)
+	replicas := f.startN(t, 2, "BROKER_MEMORY_SECRETS_FILE="+oldFile)
+	loaderQuietWindow(t, f, replicas)
 	booted := f.head(t).revision
 	for _, replica := range replicas {
 		adopted(t, replica, booted)
@@ -952,6 +952,7 @@ func TestTheBrokerFleetUsesSharedFullValidation(t *testing.T) {
 	if answer := follower.release(t, session, grant); answer.Status != http.StatusOK || answer.Values["STORE_AUTO"] != "store-auto-value" {
 		t.Fatalf("the follower's release under a fresh observation = %d %s; want 200 releasing STORE_AUTO", answer.Status, answer.Body)
 	}
+	loaderQuietWindow(t, f, []*fleetProcess{reader, follower})
 	loads, lines := listings(t, follower), len(adoptions(t, follower))
 
 	if _, err := f.conn.Exec(context.Background(), `update policy_head set validated_at = validated_at - interval '11 minutes'`); err != nil {
