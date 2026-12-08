@@ -50,6 +50,9 @@ body: |-
   admin connection and leaves removal to that cluster's teardown.
   Required environment surfaces, constructor defaults, timing bounds, migrations, race rounds
   and case matrices remain unchanged, including every per-person compiled hold probe.
+  The kept-answer release and revoke fixtures run serially because they enforce wall-clock
+  route deadlines. Their one-second kept-answer read timeouts, reserves and assertions
+  remain unchanged.
 time: 2026-12-08T07:50:01Z
 custom:
   Issue: pr8126
