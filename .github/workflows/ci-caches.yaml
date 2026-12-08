@@ -3,22 +3,16 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
-# A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: bazel`, the Bazel caches and the Bazel input fills alone. No `paths:`. A push counts as
-# `all`: the Bazel jobs run on either choice, and every other job on `all` alone.
-# why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
+# Scratch-only package-resolution prerequisite. Ordinary fill and deletion jobs below are
+# deliberately disabled; this copy must not replace the production cache-fill workflow.
+# why: .github/ci-notes/ci-caches.md#isolated-browser-package-resolution
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       only:
         description: >-
-          all runs every job. bazel runs the Bazel fills alone: bazel-units, bazel-repository (the
-          repository and repository contents caches), go-modules (the Go module cache), bun-cache
-          (Bun's install cache), and bazel-superseded and input-fills-superseded, as the fill of a
-          branch before a measured run of ci.yaml there asks: that run must restore the go-*
-          entries from main, as a merge group does, so the fill saves none of them on the branch.
+          On this scratch ref, bazel runs only the isolated browser-package resolution.
+          All ordinary fill and deletion jobs are disabled, including for all.
         type: choice
         options: [all, bazel]
         default: all
@@ -29,8 +23,8 @@ concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
-# Read-only, but for the three *-superseded jobs, which take `actions: write` to delete entries.
-# why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
+# No role, sign-in, cache operation or write permission is available to the diagnostic.
+# why: .github/ci-notes/ci-caches.md#isolated-browser-package-resolution
 permissions:
   contents: read
 
@@ -42,12 +36,108 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
+  # Reuse a registered workflow and its existing dispatch input, not a new workflow that
+  # GitHub cannot dispatch until it exists on the default branch.
+  # why: .github/ci-notes/ci-caches.md#isolated-browser-package-resolution
+  browser-package-resolution:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref_type == 'branch' &&
+      github.ref != 'refs/heads/main' &&
+      github.ref_name != github.event.repository.default_branch &&
+      inputs.only == 'bazel'
+    runs-on: ubuntu-24.04
+    # Preparation only; none of this time is a controlled candidate-build measurement.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            tools
+          persist-credentials: false
+
+      - name: Initialize the diagnostic output root
+        id: paths
+        env:
+          DIAGNOSTIC_ROOT: ${{ runner.temp }}/browser-package-resolution
+        run: |
+          mkdir -p "$DIAGNOSTIC_ROOT/metadata"
+          printf 'DIAGNOSTIC_ROOT=%s\n' "$DIAGNOSTIC_ROOT" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Build the Go resolver without restoring or saving a cache
+        env:
+          GOWORK: 'off'
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+          GOCACHE: ${{ runner.temp }}/browser-package-go-build
+          GOMODCACHE: ${{ runner.temp }}/browser-package-go-mod
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          go version > "$DIAGNOSTIC_ROOT/metadata/go-version.txt"
+          go -C tools build -o "$RUNNER_TEMP/browser-package-resolve" ./bazelci/cmd/browser-package-resolve
+
+      - name: Resolve the original transaction inside its independent pinned amd64 base
+        id: resolve
+        env:
+          REVISION: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          BASE_IMAGE=$("$RUNNER_TEMP/browser-package-resolve" base -root "$GITHUB_WORKSPACE")
+          docker pull --platform linux/amd64 "$BASE_IMAGE"
+          docker image inspect "$BASE_IMAGE" > "$DIAGNOSTIC_ROOT/metadata/base-image-inspect.json"
+          docker run --rm --platform linux/amd64 \
+            --env DEBIAN_FRONTEND=noninteractive --env LC_ALL=C \
+            --mount "type=bind,src=$RUNNER_TEMP/browser-package-resolve,dst=/resolver,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/source,readonly" \
+            --mount "type=bind,src=$DIAGNOSTIC_ROOT,dst=/out" \
+            --entrypoint /resolver "$BASE_IMAGE" resolve \
+            -root /source -out /out -base "$BASE_IMAGE" -revision "$REVISION" -run-url "$RUN_URL"
+
+      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
+      - name: Check the exact paths that both diagnostic uploads take
+        id: identity-out
+        if: ${{ always() && steps.paths.outcome == 'success' }}
+        env:
+          UPLOADS: |
+            metadata ${{ env.DIAGNOSTIC_ROOT }}/metadata
+            archives ${{ env.DIAGNOSTIC_ROOT }}/archives
+        run: .github/scripts/identity-out.sh
+      - name: Keep the small lock, signed metadata and resolution logs separately
+        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-package-resolution-metadata-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.identity-out.outputs.metadata }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+      - name: Keep every original archive of the successful transaction
+        if: ${{ always() && steps.resolve.outcome == 'success' && steps.identity-out.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-package-resolution-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.identity-out.outputs.archives }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   # go-notices: the build of .github/scripts/go-release-notices.sh, one leg per runner, which
   # setup-bazel restores, under that restore's key and paths, into each shard entry whose groups'
   # restores name go-notices on every run, and into another job in place of a go-modules entry.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
-    if: (inputs.only || 'all') == 'all'
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -135,7 +225,7 @@ jobs:
   # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
-    if: (inputs.only || 'all') == 'all'
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +291,7 @@ jobs:
   # every build that writes what it restores.
   # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
-    if: (inputs.only || 'all') == 'all'
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -301,7 +391,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
     needs: [notices, envoy, envoy-test]
-    if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -317,7 +407,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: write
+      contents: read
     steps:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.
@@ -344,6 +434,7 @@ jobs:
   # make.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
+    if: ${{ false }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -363,6 +454,7 @@ jobs:
   # what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
+    if: ${{ false }}
     needs: bazel-units
     strategy:
       fail-fast: false
@@ -416,13 +508,13 @@ jobs:
   # (cache-superseded.sh).
   bazel-superseded:
     needs: [bazel-units, bazel-repository]
-    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
+    if: ${{ false }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: write
+      contents: read
     steps:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.
@@ -447,6 +539,7 @@ jobs:
   # holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   go-modules:
+    if: ${{ false }}
     runs-on: ubuntu-24.04-arm
     # Not measured: a cold fill downloads each module once and builds gcp_test's four tools.
     timeout-minutes: 30
@@ -518,6 +611,7 @@ jobs:
   # packages), filled from nothing on a key no entry holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-bun-install-cache
   bun-cache:
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -583,7 +677,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   input-fills-superseded:
     needs: [go-modules, bun-cache]
-    if: ${{ !cancelled() }}
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -596,7 +690,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: write
+      contents: read
     steps:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.

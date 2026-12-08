@@ -127,7 +127,7 @@ fixture() {
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
-    "$root/tools/quality/internal/tools"
+    "$root/tools/quality/internal/tools" "$root/tools/bazelci/cmd/browser-package-resolve"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
@@ -190,6 +190,18 @@ jobs:
     steps:
       - run: bash .github/scripts/browser-image.sh probe
 YAML
+  cat > "$root/.github/workflows/ci-caches.yaml" <<'YAML'
+name: CI caches
+on: [workflow_dispatch]
+jobs:
+  browser-package-resolution:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          BASE_IMAGE=$("$RUNNER_TEMP/browser-package-resolve" base -root "$GITHUB_WORKSPACE")
+          docker pull --platform linux/amd64 "$BASE_IMAGE"
+          docker run --rm --platform linux/amd64 --entrypoint /resolver "$BASE_IMAGE" resolve
+YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
@@ -210,6 +222,7 @@ YAML
     packages/daemon/internal/ompsessions/searchpath_test.go \
     packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
+    tools/bazelci/cmd/browser-package-resolve/main.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
 package testimage
@@ -1393,6 +1406,25 @@ check "every line the proxy read in the clear is a CONNECT to ghcr.io:443" \
 check "no plain HEAD or GET reached the proxy" \
   "$(is "$(contains "$proxied" '^\(HEAD\|GET\) ')" false)"
 check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')" false)"
+
+echo "case: the package resolver's base constant must be in the image inventory"
+root=$(fixture resolver-base-unlisted)
+sed -i "s|$NATS|$UNKNOWN|" "$root/tools/bazelci/cmd/browser-package-resolve/main.go"
+run_check tree "$root"
+check "an unlisted resolver base fails" "$(is "$status" 1)"
+check "names the resolver source" "$(contains "$out" 'tools/bazelci/cmd/browser-package-resolve/main.go')"
+check "refuses the unlisted digest rather than an unreadable command" "$(contains "$out" 'names a digest no row')"
+
+echo "case: the resolver's image seam does not admit another command variable"
+root=$(fixture resolver-base-opaque)
+cat >> "$root/.github/workflows/ci-caches.yaml" <<'YAML'
+      - run: |
+          UNKNOWN_IMAGE=$(unknown-command)
+          docker pull "$UNKNOWN_IMAGE"
+YAML
+run_check tree "$root"
+check "an unmodelled command result fails" "$(is "$status" 1)"
+check "retains the unknown-command refusal" "$(contains "$out" 'this docker command fetches an image this check cannot read')"
 
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)

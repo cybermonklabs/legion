@@ -450,6 +450,7 @@ exports_files(
 # the step targets of //.github/ci/jobs, whose steps read the same files, tools/bazelci/pins's
 # test, which holds the browser image's PGDG_KEY_SHA256 to the pgdg-key row, and the quality
 # report's test of its pin files (tools/quality/internal/tools), which holds each to a file here.
+# The browser package resolver's refusal tests use their own recipe and pin fixtures instead.
 # keep
 exports_files(
     [
@@ -1170,6 +1171,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
+        "//tools/bazelci/cmd/browser-package-resolve:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",

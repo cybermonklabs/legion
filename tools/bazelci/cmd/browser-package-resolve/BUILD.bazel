@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "browser-package-resolve_lib",
+    srcs = [
+        "lock.go",
+        "main.go",
+        "resolve.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/browser-package-resolve",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/bazelci/pins"],
+)
+
+go_binary(
+    name = "browser-package-resolve",
+    embed = [":browser-package-resolve_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "browser-package-resolve_test",
+    srcs = ["main_test.go"],
+    embed = [":browser-package-resolve_lib"],
+)
+
+# The existing CI image reach model reads the resolver's frozen independent base.
+# keep
+exports_files(
+    ["main.go"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)

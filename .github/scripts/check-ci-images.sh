@@ -460,6 +460,8 @@ REACH = (
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
+    # The resolution command freezes its independent base and refuses a different Dockerfile FROM.
+    "tools/bazelci/cmd/browser-package-resolve/main.go",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
     # job's report runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
@@ -469,6 +471,11 @@ REACH = (
 # Each key is (file, variable name). Its value gives the image's
 # source and why this check does not need to read the image here.
 IMAGE_FROM = {
+    (".github/workflows/ci-caches.yaml", "BASE_IMAGE"): (
+        "the browser-package-resolve base -root command prints only the independent Playwright "
+        "base that readInputs holds equal to playwrightImage; main.go is in REACH, so this "
+        "check reads that frozen digest reference instead of executing the command"
+    ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "

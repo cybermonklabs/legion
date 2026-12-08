@@ -234,6 +234,7 @@ filegroup(
         "//scripts:e2e/tar-pin.sh",
         "//scripts/e2e/lib:kind-sandbox.sh",
         "//scripts/e2e/lib:nats-image.sh",
+        "//tools/bazelci/cmd/browser-package-resolve:main.go",
         "//tools/quality/internal/tools:shellcheck.go",
         "//tools/quality/internal/tools:sqruff.go",
     ],

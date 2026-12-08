@@ -1,14 +1,9 @@
 # Notes for the cache fills
 
-The derivations and the history behind `.github/workflows/ci-caches.yaml`, the workflow that fills
-the Actions caches ci.yaml's jobs and the release, results and nightly workflows restore. A
-`# why:` line of that file that names this file names the section here that holds the derivation
-or the record its text rests on; its other `# why:` lines name sections of
-`.github/ci-notes/ci.md`.
-A derivation or a history of ci-caches.yaml comes here, and the workflow keeps a line or two beside
-the value or the step it is about, with a `# why:` line that names the section. Its longer comment
-blocks moved here when it neared the 64,000 bytes .github/scripts/check-workflow-files.sh holds each
-workflow file to.
+This scratch copy of `.github/workflows/ci-caches.yaml` runs only the isolated browser package diagnostic described below.
+All ordinary fill and deletion jobs are disabled here.
+The production fill descriptions elsewhere on this page are reference material for those disabled jobs, not instructions for this scratch workflow.
+A `# why:` line names the section that explains its value or step; other citations name `.github/ci-notes/ci.md`.
 
 ## Why a workflow of its own fills the caches, on a push to main
 
@@ -34,21 +29,137 @@ writes it on main, in the workflows that run there and call it.
 
 ## When the workflow runs, and why it has no paths
 
-A push to main is what writes the default branch's cache scope; workflow_dispatch fills a family by
-hand, after a Go bump or an eviction. No `paths:`: the three Go families filled on every push hold
-the build of many packages of the envoy module (go-notices of every Go release command, the daemon's
-and envoy-infra's too) and of the modules they import, so nearly any change to Go code is theirs,
-and a push that changes none of it compiles nothing on the restored entry;
-the Bazel repository cache is filled on every push too, and the input fills' keys hold the hash of
-the files that choose what they hold, not a file list, so what the push touched decides nothing
-for them.
+In the production workflow, a push to main filled the default branch's cache scope and workflow_dispatch filled a family by hand.
+Its lack of `paths:` avoided a second dependency list for Go, Bazel and input-cache fills.
+The production `only: bazel` dispatch selected bazel-units, bazel-repository, go-modules, bun-cache, bazel-superseded and input-fills-superseded.
+It saved no go-* build entries on the branch; readers used main's entries, as merge groups did.
+A push counted as `all`, and the other Go jobs selected that value alone.
 
-A dispatch with `only: bazel` runs the Bazel fills alone: the bazel-units, bazel-repository, go-modules, bun-cache, bazel-superseded and input-fills-superseded jobs ([The Bazel caches](#the-bazel-caches) and [The Bazel input fills](#the-bazel-input-fills)).
-The command that fills a branch so: `gh workflow run ci-caches.yaml -R cybermonklabs/legion --ref <branch> -f only=bazel`.
-It fills a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
-Such a run must restore the go-* entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
-A push counts as `all`.
-Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets; the Bazel jobs run on either choice.
+None of those triggers or job selections is active in this scratch copy.
+Here `only: bazel` selects only the manual browser-package diagnostic, and `only: all` selects nothing.
+
+## Isolated browser package resolution
+
+The scratch copy of ci-caches.yaml prepares package pins only.
+It is not the production cache-fill workflow and must not replace that workflow on main.
+Its existing manual input, `only: bazel`, selects one job on a non-main, non-default branch.
+Every ordinary fill and deletion job remains declared with a literal-false job condition.
+There is no push trigger in this copy.
+The diagnostic adds no automatic runs per day; its single standard ubuntu-24.04 job has a 20-minute preparation limit.
+No actual diagnostic resolution or preparation-time measurement is recorded here.
+
+The diagnostic grants only contents:read, checks out with persist-credentials:false, and disables setup-go's cache and token.
+It does not call setup-bazel, assume a role, request an id-token, pass a secret, restore or save a cache, delete an entry, or emit a superseded-cache output.
+The disabled deletion jobs also have only contents:read.
+The two workflow_run filters in this tree select `CI` and `Release Envoy Listener`, respectively, not `CI caches`.
+Thus completing the diagnostic selects neither the cache writer nor the image-candidate workflow.
+
+The Go command under tools/bazelci/cmd/browser-package-resolve has two modes:
+
+- `base -root <checkout>` reads the browser Dockerfile and the CI pins without network access.
+  It prints the independent Playwright base's exact digest reference.
+  It refuses a different base, request list, recommends policy, or PGDG key pin.
+
+- `resolve -root <checkout> -out <output> -base <image> -revision <sha> -run-url <url>` runs as root in that linux/amd64 image, never on the runner's package state.
+  The workflow compiles a static amd64 binary and mounts it, the read-only checkout, and the output directory into Docker.
+  Preparation may reach live package and key hosts; this is not the registry-only proof.
+  No runner credentials or Docker socket are mounted.
+
+The existing check-ci-images reach includes the resolver's main.go and reads its frozen independent base reference.
+The checker records this workflow's BASE_IMAGE as the output of `browser-package-resolve base -root`.
+Its normal unknown-image and unknown-command refusals remain in force; the declaration adds no wildcard or ignore.
+
+The resolver records the base's dpkg-query output and complete dpkg status before changing apt sources.
+It copies public apt sources, preferences, configuration and trust roots, excluding apt authentication files.
+It downloads the PGDG armored key once and verifies its SHA256 against the existing pgdg-key row and Dockerfile default before installing the key and adding the signed-by source.
+It removes stale apt lists, requires every source update to succeed, and leaves apt's signature and package-integrity checks enabled.
+The update's stdout is retained in apt-update.log; apt-update.log.stderr.log retains apt's signature-verification diagnostics.
+There is no retry loop, unsigned-source option or alternate image.
+
+Against those verified indexes, apt simulates the original twelve-package install, prints its archive URIs with SHA256, and performs the same install with download-only and no-install-recommends.
+The original .deb files remain intact; no maintainer script runs during this prerequisite.
+For each selected archive, the resolver checks its control name, version and architecture, its URI size and digest, and the corresponding apt-cache record's SHA256, size and pool filename.
+It requires an authenticated amd64 Packages target at that source.
+The simulated transaction, URI list, control identities and actual archives must agree one-for-one.
+It rejects missing, duplicate, malformed, unlisted, symlinked, corrupt or partially downloaded archive entries.
+It records every selected upgrade, the previous version, any removal, and every direct request already satisfied by the base.
+The base's dpkg status must remain byte-identical after download-only resolution.
+After validation and after apt exits, the resolver removes only its lock file and empty partial directory.
+A nonempty partial directory or any cleanup error fails resolution.
+Successful archive output contains only the verified original .deb files, made mode 0644 under a mode-0755 directory for the runner; no archive bytes or ownership are changed.
+
+Successful output has this layout:
+
+```text
+metadata/
+  packages.lock.json
+  inputs.json
+  result.json
+  keys/pgdg.asc
+  base/dpkg-query.tsv
+  base/dpkg-status
+  base/etc-apt/...
+  base/ubuntu-archive-keyring.gpg
+  source/...
+  effective-sources.list.d/...
+  releases/...InRelease
+  index-targets.deb822
+  apt-update.log
+  apt-policy.txt
+  transaction.txt
+  archive-uris.txt
+  archive-controls.tsv
+  archive-control-*.tsv
+  package-records.deb822
+  apt-download.log
+  ...stderr.log
+archives/
+  <apt-selected original filenames>.deb
+```
+
+The runner also records its Go version and the pulled base's Docker image inspection under metadata.
+The lock is emitted only after every archive and transaction check passes.
+The result record reports success or failure, revision, run URL and resolver preparation time.
+Both the result and lock use `completed_at` for their completion timestamp.
+The resolver has a 15-minute internal context budget inside the job's 20-minute bound.
+A command stopped by that budget reports the 15m0s limit and preserves the command error and stdout/stderr log paths.
+Resolver preparation excludes checkout, Go compilation and Docker pull; job timing covers the wider preparation path.
+Neither duration is a controlled candidate-build time.
+
+Lock schema version 1 contains:
+
+- `inputs`: exact base digest reference, linux/amd64 platform, amd64 architecture, ordered direct request, `install_recommends: false`, source-file digests, and the key's name, version, URL, verified SHA256 and retained file path.
+- `base_dpkg_query`, `base_dpkg_status` and `resolver`: file paths, SHA256 and sizes for the base state and resolver executable.
+- `revision`, `run_url`, `started_at`, `completed_at` and `preparation_seconds`: resolution provenance, not image provenance.
+- `indexes`: remote URI, MetaKey, Identifier, architecture, and the SHA256 and size of the actual local index file apt accepted.
+  A local index may be apt's recompressed .lz4 form; its digest is explicitly not a claim that these are the remote compressed bytes.
+  The signed Release documents, index-target stanzas and apt verification logs are retained alongside it.
+- `metadata`: SHA256, size and relative path of every retained metadata file except the lock itself and the final result record.
+- `resolved_request` and `removals`: exact versions and architectures, including which direct requests need no archive because the base already satisfies them.
+- `packages.browser.amd64`: the complete selected archive transaction.
+  Each entry reuses `name`, `version`, `urls` and `sha256`, and adds `architecture`, `size`, `file`, `index_filename`, `index_uris`, `action` and, for an upgrade or reinstall, `previous_version`.
+  Paths beginning with metadata/ or archives/ are relative to the assembled output root.
+  Index URIs identify authenticated candidate indexes at the archive's source, not an independently reconstructed signature proof.
+
+URLs are the ones apt actually selected from the base's unchanged Ubuntu sources and the added PGDG source.
+No snapshot date, fallback URL or package digest is guessed.
+The artifacts retain the actual bytes even if an upstream pool later removes a selected version.
+A production integration must preserve those bytes or verified durable download locations before the diagnostic artifacts expire.
+No usable package lock exists until the CI resolver has run successfully.
+
+The path-initialization step sets one DIAGNOSTIC_ROOT through GITHUB_ENV, with runner.temp used only in step env.
+Immediately before uploads, identity-out's step env declares the single metadata/archive path list derived from that root.
+Both uploads use identity-out's output paths and require its success.
+When this job holds no cache identity values, identity-out validates and relays the paths without scanning file contents.
+If a job holds identity values, the existing helper refuses matching file contents before upload.
+This diagnostic's use of the helper is not a credential-isolation proof.
+The artifact names are `browser-package-resolution-metadata-<run_id>-<attempt>` and `browser-package-resolution-archives-<run_id>-<attempt>`, each retained for three days.
+The metadata artifact remains small enough to inspect without downloading package archives and is kept on failure too.
+The archive artifact is uploaded only for a successful resolution.
+To reconstruct the output root, unpack the first artifact into metadata/ and the second into archives/.
+
+The prerequisite changes no browser Dockerfile assertion, native candidate deadline, reusable build/job deadline, runtime probe, publisher or attestation path.
+No real package resolution, native/reusable candidate execution or registry-only cold proof is established by these offline and fixture checks.
 
 ## One fill at a time per ref, and no cancellation
 
@@ -502,7 +613,7 @@ Its `go-notices` input says which jobs restore it, and when.
 
 A configuration of `.github/ci/configurations.json` asks for the entry by declaring `"restores": ["go-notices"]`, as `x86-64-go-release-notices` does for its four `go_release_notices_*` targets; the plan carries the field into each shard entry that holds a group of such a configuration, and ci.yaml's shard job passes `go-notices: always` to each such entry (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 Each such entry restores it on every run, whatever the go-modules lookup found, with no end condition, as the architect decided for the lint job, where the one target the four were split from ran before (dispatch://INFRA-7803/comment/56c4d4ad-45e0-428c-83cd-9e75bacb1681), and as the target's move and its split keep (dispatch://INFRA-7803/artifact/cold-execution-path-md, cut 1).
-Each part compiles its release commands from that build cache.
+The split targets request release builds against that entry; this describes their declared inputs, not a passing cold run or measured compile reuse.
 In run 47819957340 the one target restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its `long` limit of 900 s, where main's own notices step, with that cache at its own paths, takes 90 to 113 s.
 The script now builds with `-trimpath`, so the compiles of an entry saved since match each part's, wherever the part reads its modules and its source from.
 
@@ -524,8 +635,9 @@ Main's `notices` job before this tree keyed on actions/setup-go's `go-version` o
 Nothing holds those two lines equal (go asks only that go.work's be no lower than a module's), so the version is read off the Go that then uses the build cache and not off a file: where the two lines part, the key names no entry of main's earlier job, and the job reads its caches cold rather than another release's build cache.
 The `notices` job saves one entry from each architecture's leg, under that runner's `<arch>`, so a job finds the entry of its own architecture.
 Main holds no x86-64 entry until the first push to main after this tree fills one: until then each x86-64 shard entry that asks for it on every run finds none and compiles its parts cold, and an x86-64 job's fallback lookup misses, as before.
-With every cache off, run 47931159252's rows give the parts' test bodies 208.0 s (`legion-linux`), 186.8 (`legion-darwin`), 287.9 (`envoy-infra-linux`) and 299.2 (`envoy-infra-darwin`), each with its own module download and go-licenses build (.github/ci/cold-seconds.tsv says how), against their `long` 900 s; their 981.9 s together are within the one target's 1,095.4 s, the bound on their sum.
-A part's bound of 480 seconds, run alone, holds its setup and teardown too, which are its job's and not its target's: in that run the checkout took 25.6 s, the Go SDK step 46.0 s and Bazel's analysis 43.3 s, so the longest part comes to about 414 s with them (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+Run 47931159252 executed all 28 operations together, not as four isolated parts.
+Its derived per-part estimates do not prove a 480-second complete-path bound or savings from the split.
+The isolated four-part run, 47955980712, failed both its per-part and total complete-path bounds.
 
 Right after a restore that took an entry, one step renames `~/.cache/go-build` to `GOCACHE` (`/tmp/legion-bazel/gocache`), and `~/go/pkg/mod` to `GOMODCACHE` (`/tmp/legion-bazel/gomodcache`) where the go-modules lookup took nothing: the paths the job's host go and `.bazelrc`'s ci configuration read.
 Where the lookup took an entry, as the restore of `always` does once main holds one, `GOMODCACHE` holds the modules already, and the entry's `~/go/pkg/mod` stays where the restore put it: under `-trimpath` the build cache's keys name each module and version, not the directory go reads it from, so they match wherever the modules are.
