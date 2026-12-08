@@ -95,7 +95,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
-31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it before `commonmark`, with only `mathInputPlugin` (71) between them, and a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it before `commonmark`, with only `mathInputPlugin` (72) between them, and a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
@@ -226,7 +226,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
 
-71. Native math.
+71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
+
+72. Native math.
     `src/lib.ts` registers the math schemas from `./math` (`mathSchemas`) after the code-block schemas, and `src/lib-headless.ts` reads them through `createProofSchema` (`./proof-schema.ts`, 62), which registers them at the same place.
     The schema always reads math nodes; the parse list's math step (59), `remarkMath` from `./math`, parses new math only where the manifest allows creation: `src/lib.ts` gives `milkdownRemarkPlugins` and `setMarkdown`'s parse, and `src/lib-headless.ts` its parse and `applySerializerRemarkPlugins`, the `math` policy `mathCreatable` answers.
     The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`.
