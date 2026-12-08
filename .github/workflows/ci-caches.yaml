@@ -619,11 +619,75 @@ jobs:
           KEY: ${{ steps.go-browser-binaries.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-browser-binaries-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+  # lint's two Bazel caches, which .github/actions/setup-bazel restores there: the repository
+  # cache of lint's runner's OS and architecture, and lint's disk cache, filled by a build, with no
+  # test, of what lint runs with Bazel, Gazelle (//:gazelle), on lint's runner.
+  # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
+  bazel:
+    if: inputs.only != 'dispatch-builds'
+    runs-on: ubuntu-24.04-arm
+    # Gazelle's build from an empty cache took 195 s; 30 is room for that and a fresh runner's
+    # fetches. A fill this limit cancels saves nothing, so lint keeps main's last good entries.
+    timeout-minutes: 30
+    outputs:
+      # The keys this job saved, under the names refill-superseded reads.
+      bazel-repository-arm64: ${{ steps.saved.outputs.bazel-repository-arm64 }}
+      bazel-disk-lint-arm64: ${{ steps.saved.outputs.bazel-disk-lint-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The newest entries of both caches, as lint restores them, so this build reads what the
+      # last fill kept and adds what this head changed.
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: lint
+
+      # Bazel touches a disk cache file on each read and writes each new one, and the repository
+      # cache's file of each entry it reads, so after the build every file older than the stamp
+      # is one this head's build of Gazelle no longer reads: deleting them keeps each entry to the
+      # working set, not every build since the first fill. The stamp comes after the restores,
+      # whose files carry the times they were saved with.
+      - name: Build Gazelle as lint runs it, with no test, and keep what the build used
+        run: |
+          stamp="$RUNNER_TEMP/bazel-fill-stamp"
+          # A first fill restores nothing, and a build that writes nothing there makes no directory.
+          mkdir -p /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache
+          touch "$stamp"
+          bazel build --config=ci //:gazelle
+          find /tmp/legion-bazel/disk-cache -type f ! -newer "$stamp" -delete
+          find /tmp/legion-bazel/repository-cache -mindepth 3 -maxdepth 3 -type d | while IFS= read -r entry; do
+            [ "$entry/file" -nt "$stamp" ] || rm -rf -- "$entry"
+          done
+          du -sh /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # setup-bazel's paths and keys: the restores there take the newest entry whose key starts
+      # with the key without this commit.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/repository-cache
+          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/disk-cache
+          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]-${{ github.sha }}
+
+      - name: Name the keys this job saved by its architecture
+        id: saved
+        env:
+          REPOSITORY: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          DISK: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]-${{ github.sha }}
+        run: |
+          echo "bazel-repository-${RUNNER_ARCH,,}=$REPOSITORY" >>"$GITHUB_OUTPUT"
+          echo "bazel-disk-lint-${RUNNER_ARCH,,}=$DISK" >>"$GITHUB_OUTPUT"
+
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
-  # saved its new one.
+  # saved its new one: the Go families, and lint's two Bazel caches, each family as its fill names
+  # its key.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries]
+    needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries, bazel]
     if: ${{ !cancelled() && inputs.only != 'dispatch-builds' }}
     strategy:
       fail-fast: false
@@ -640,6 +704,8 @@ jobs:
           - { job: envoy-race, family: go-envoy-race, arch: arm64 }
           - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
           - { job: browser-binaries, family: go-browser-binaries, arch: x64 }
+          - { job: bazel, family: bazel-repository, arch: arm64 }
+          - { job: bazel, family: bazel-disk-lint, arch: arm64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

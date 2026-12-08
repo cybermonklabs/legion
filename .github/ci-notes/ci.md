@@ -1076,9 +1076,11 @@ ci.yaml's tool-fallback and tool-fallback-arm jobs, the live proof of the second
 source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
-drives, the ten actions it installs through, and the two files a row's version is
-pinned in that the job itself reads (.bun-version for the bun rows and the
-worker image's Dockerfile for mise, jj and uv).
+drives, the ten actions it installs through, setup-bazel, in which the step that
+prints every row beside its call sites finds the bazelisk and bazel rows', and the
+two files a row's version is pinned in that the job itself reads (.bun-version for
+the bun rows and the worker image's Dockerfile for mise, jj and uv). .bazelversion,
+which check-ci-tools.sh holds the bazel row to, is no file either job reads.
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
 `const DockerPluginVersion` the gate holds the pulumi-docker row's version to,
 and packages/envoy/loadtest/cluster/render-nats.sh, whose `HELM=` line the gate
@@ -1832,6 +1834,11 @@ The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are th
 mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
 parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
 branch.
+
+The lint job's Gazelle check reads no merge group's change: it runs on a pull request alone, over
+the first parent of the merge commit the run checked out and that commit, the pull request's own
+change, which the job's base-commits step fetches
+(.github/ci-notes/ci-job-lint.md#the-gazelle-check-of-a-pull-requests-go-packages).
 
 ## The commit main pointed at before the push the bypass check read
 

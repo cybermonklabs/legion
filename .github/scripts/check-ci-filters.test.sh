@@ -5982,6 +5982,90 @@ run_check "$root"
 check "exits 0 ($status)" "$(is "$status" 0)"
 check "names no unsaved family" "$(is "$(contains "$out" 'restores cache family go-docs')" false)"
 
+# action_cache_workflow <root>: cache_workflow's shape with a composite action of the repository,
+# tool-cache, that ci.yaml's lint job uses and that restores two families, as
+# .github/actions/setup-bazel restores lint's Bazel caches: tool-shared under a key of its own, and
+# tool-job under a key that names the calling job through an input. ci-caches.yaml's tool job fills
+# both, under those keys with the job's id written out. No workflow's own step restores either.
+action_cache_workflow() {
+  cache_workflow "$1"
+  mkdir -p "$1/.github/actions/tool-cache"
+  cat > "$1/.github/actions/tool-cache/action.yml" <<'YAML'
+name: Tool cache
+description: Restores the two tool families ci-caches.yaml fills.
+inputs:
+  job:
+    description: The job whose entry the second restore asks for.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/tool-cache/shared
+        key: tool-shared-${{ runner.os }}-${{ github.sha }}
+        restore-keys: tool-shared-${{ runner.os }}-
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/tool-cache/job
+        key: tool-job-${{ runner.os }}-[${{ inputs.job }}]-${{ github.sha }}
+        restore-keys: tool-job-${{ runner.os }}-[${{ inputs.job }}]-
+YAML
+  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+  tool:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/tool-cache
+        with:
+          job: lint
+      - run: echo build
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/tool-cache/shared
+          key: tool-shared-${{ runner.os }}-${{ github.sha }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/tool-cache/job
+          key: tool-job-${{ runner.os }}-[lint]-${{ github.sha }}
+YAML
+  replace "$1/.github/workflows/ci.yaml" "      - name: Lint everything" \
+    $'      - uses: ./.github/actions/tool-cache\n        with:\n          job: lint\n      - name: Lint everything'
+}
+
+echo "case: a family only a composite action of a ci.yaml job restores, filled by ci-caches.yaml"
+root=$(fixture cache-action-restore)
+action_cache_workflow "$root"
+run_check "$root"
+check "exits 0 ($status)" "$(is "$status" 0)"
+check "names no fill nobody reads" "$(is "$(contains "$out" 'saves cache family tool-')" false)"
+
+echo "case: a fill of a family a composite action restores, saved from another path"
+root=$(fixture cache-action-path-drift)
+action_cache_workflow "$root"
+replace "$root/.github/workflows/ci-caches.yaml" $'          path: /tmp/tool-cache/job\n' $'          path: /tmp/tool-cache/other\n'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names both paths and the action" \
+  "$(contains "$out" 'job tool saves family tool-job from /tmp/tool-cache/other, but action .github/actions/tool-cache/action.yml restores it into /tmp/tool-cache/job')"
+
+echo "case: a fill of a family a composite action restores under a key with no input, saved under another"
+root=$(fixture cache-action-key-drift)
+action_cache_workflow "$root"
+replace "$root/.github/workflows/ci-caches.yaml" 'key: tool-shared-${{ runner.os }}-${{ github.sha }}' 'key: tool-shared-${{ runner.os }}-v2-${{ github.sha }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names both keys and the action" \
+  "$(contains "$out" 'job tool saves family tool-shared under key .*-v2-.*, but action .github/actions/tool-cache/action.yml restores it under')"
+
+echo "case: a fill of a family only a composite action no job of ci.yaml uses restores"
+root=$(fixture cache-action-unused)
+action_cache_workflow "$root"
+replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/tool-cache\n        with:\n          job: lint\n' ''
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the family nothing of ci.yaml's run restores" \
+  "$(contains "$out" 'job tool saves cache family tool-shared, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
+
 # release_restore <root> <key>: a workflow ci.yaml does not call - a release build, as
 # release.yaml and release-envoy-infra.yaml are here - restoring the go-app entry ci-caches.yaml
 # fills, under <key>. Its restore misses as silently as one of ci.yaml's when its key drifts, so

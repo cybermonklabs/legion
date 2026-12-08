@@ -1,0 +1,8 @@
+# A Go change commits the build files Gazelle writes
+
+A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes.
+Gazelle writes each Go package's `BUILD.bazel` from that package's Go files and their imports, and Bazel reads the package's sources and dependencies from that file alone, so a `BUILD.bazel` that lags its Go files names other sources than the change holds.
+The `lint` job refuses a pull request whose changed Go packages lack that output: on a pull request it runs Gazelle over the merge commit and fails when the `BUILD.bazel` of a package that holds a Go file the pull request adds, moves, deletes or edits is not the one Gazelle writes, or is missing.
+It prints the difference and the command that fixes it.
+It reads no other package's `BUILD.bazel`, so a package the pull request leaves alone fails nothing, however stale it is.
+`.github/ci-notes/ci-job-lint.md` says how the check reads the change, under "The Gazelle check of a pull request's Go packages".

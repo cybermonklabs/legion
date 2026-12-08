@@ -339,6 +339,33 @@ def restores_of(documents: dict) -> dict:
     return restores
 
 
+def action_restores(documents: dict) -> dict:
+    """Every restore of the composite actions of this repository that a job of the given workflows
+    uses, as family -> [(where it is, its with:)]: setup-bazel's bazel-repository and bazel-disk
+    for the lint job, which sets Bazel up, and architecture-check's and spec-check's for the job
+    that runs them. They count as read by that run, so the fill that saves them is no fill nobody
+    reads; their paths are paired with the save's, and their key is paired too whenever it holds no
+    `inputs.` (such as bazel-repository's key; a key holding `inputs.`, like bazel-disk's job id,
+    differs in text from the fill's literal job id while evaluating to the same key). An action
+    another action uses is not followed."""
+    used = {str((step or {}).get("uses", "")).removeprefix("./").rstrip("/")
+            for document in documents.values()
+            for job in (document.get("jobs") or {}).values()
+            for step in ((job or {}).get("steps") or [])}
+    restores = defaultdict(list)
+    for path, action in local_actions().items():
+        if path.rsplit("/", 1)[0] not in used:
+            continue
+        for step in ((action.get("runs") or {}).get("steps") or []):
+            if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore":
+                continue
+            given = step.get("with") or {}
+            family = cache_family(str(given.get("key", "")))
+            if family:
+                restores[family].append((f"action {path}", given))
+    return restores
+
+
 def saves_of(caches: dict, where: str, problems: list) -> list:
     """Every save of the fill workflow `where`, as (its job, its family, its key as its restores
     write it, its with:). A save under COMPUTED_KEY of a restore step of its own job takes that step's key text,
@@ -423,11 +450,14 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     browser re-record (go-envoy) and the fill workflows' own restores read the entries they fill,
     and a restore there that drifts from the save misses as silently as one of ci.yaml's. Only
     the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
-    another workflow restores is still a fill ci.yaml does not read."""
+    another workflow restores is still a fill ci.yaml does not read. A family a composite action
+    restores for a job of ci.yaml's run counts as read there, with its paths paired and its key
+    paired too where it holds no `inputs.` (action_restores)."""
     fills = {path: load_repository_yaml(REPO / path) or {} for path in CACHE_WORKFLOWS if (REPO / path).is_file()}
     if not fills:
         return
     restores = restores_of(documents)
+    read_by_actions = action_restores(documents)
     elsewhere = restores_of({path: document for path, document in directory_workflows().items()
                              if path not in documents})
     per_file = {where: saves_of(caches, where, problems) for where, caches in fills.items()}
@@ -468,7 +498,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                               f"restore as an exact match, so the fills under the commit reach nobody"))
     for where, job_id, family, key, given in saves:
         paths = path_lines(given.get("path", ""))
-        if family not in restores:
+        if family not in restores and family not in read_by_actions:
             problems.append(error(where, f"job {job_id} saves cache family {family}, which no "
                                          f"actions/cache/restore of {WORKFLOW} or of a workflow it calls "
                                          f"reads; this workflow exists to fill what {WORKFLOW} restores, so a "
@@ -491,6 +521,22 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                              f"`{key}`, but {restore_where} restores it under "
                                              f"`{restored_key}`: a save's key must be the restore's, or the "
                                              f"restore's followed by `{COMMIT_SUFFIX}`; {why}"))
+            if paths != restored_paths:
+                problems.append(error(where, f"job {job_id} saves family {family} from "
+                                             f"{', '.join(paths) or '(no path)'}, but {restore_where} restores "
+                                             f"it into {', '.join(restored_paths) or '(no path)'}: the "
+                                             f"entry then holds other directories than the job reads, and the job rebuilds what "
+                                             f"the fill already built"))
+        for restore_where, restored in read_by_actions.get(family, []):
+            restored_key = str(restored.get("key", "")).rstrip()
+            restored_paths = path_lines(restored.get("path", ""))
+            if "inputs." not in restored_key and key not in (restored_key, restored_key + COMMIT_SUFFIX):
+                problems.append(error(where, f"job {job_id} saves family {family} under key "
+                                             f"`{key}`, but {restore_where} restores it under "
+                                             f"`{restored_key}`: a save's key must be the restore's, or the "
+                                             f"restore's followed by `{COMMIT_SUFFIX}`; a restore whose key "
+                                             f"is not the save's misses every time, and nothing fails - the "
+                                             f"job rebuilds from nothing instead"))
             if paths != restored_paths:
                 problems.append(error(where, f"job {job_id} saves family {family} from "
                                              f"{', '.join(paths) or '(no path)'}, but {restore_where} restores "
