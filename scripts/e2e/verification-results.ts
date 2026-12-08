@@ -520,7 +520,8 @@ async function resultsCommand(key: string, at?: string): Promise<string> {
 }
 
 /** The head line the command prints for each check: `- <block id> (<when>). Compared with …`,
- *  which is where the command names the bases. */
+ *  which names each branch or named commit it compares with, and counts the open pull requests
+ *  whose heads each get a line of their own under it. */
 function commandHeadLines(printed: string): string[] {
   return printed.split("\n").filter((line) => line.startsWith("- "));
 }
@@ -1316,12 +1317,14 @@ A default-branch result is compared with the default branch alone.
   );
   if (atOwnHead !== "at_basis") return `the result at A2 stands ${atOwnHead} before any read`;
 
-  // The command, with no commit named. Its head line is where it names the bases.
+  // The command, with no commit named. Its head line names the branches and counts the open
+  // pull requests; the line under it of each open head names that head's commit.
   const printed = await resultsCommand(basesIssue);
   for (const line of commandHeadLines(printed)) note(`dispatch results: ${line}`);
   const wantedLines = [
-    `the head of pull request #21 at ${commits.comparedHeadA}`,
-    `the head of pull request #22 at ${commits.comparedHeadA2}`,
+    "Compared with the heads of 2 open pull requests",
+    `  - #21 at ${commits.comparedHeadA} (`,
+    `  - #22 at ${commits.comparedHeadA2} (`,
     `branch release/old, merged at ${commits.comparedMergeCommit}`,
     `branch main, merged at ${commits.comparedLandingMerge}`,
   ];
