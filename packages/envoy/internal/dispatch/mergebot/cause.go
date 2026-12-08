@@ -21,9 +21,18 @@ import (
 // the step could run). The artifact's zip holds the one file FailedTargetsName, so the caller
 // downloads it with delivery.ReadArtifactFile, which reads the one file of a zip. A job that passed
 // writes none.
+//
+// The file covers the targets of the job's configuration groups, which the step FailedTargetsStep
+// runs, and nothing else the job runs (.github/ci-notes/ci.md, "Which pull request a failed target
+// names"). So the caller passes a failed job's file only where the job's one failed step, in the
+// run's jobs list, is FailedTargetsStep; for any other failed job it passes nil, an unexplained
+// failure, whatever artifact the job uploaded.
 const (
 	FailedTargetsArtifactPrefix = "bazel-failed-"
 	FailedTargetsName           = "failed-targets.json"
+	// FailedTargetsStep is the name of the step of ci.yaml's shard, browser and lint jobs that runs
+	// the entry's configuration groups, the one step a failed-target file covers.
+	FailedTargetsStep = "Run this entry's configuration groups"
 	// FailedTargetsVersion is the version of the file's format this reader reads. A change to
 	// what a field means takes a new version, and a file of another version names no cause.
 	FailedTargetsVersion = 1
@@ -140,11 +149,12 @@ type Cause struct {
 
 // FindCause reads the failed-target file of each failed job of a run of the group's commit, and
 // finds which members' changes reach each failed target. artifacts holds one entry for each failed
-// job of the run: the bytes of its artifact FailedTargetsArtifactPrefix + "<job id>", or nil for a
-// failed job that has none (a job that runs no configuration group, or one that failed before its
-// step wrote the file). The cause is unknown, and the group splits, when artifacts is empty (with
-// no build graph no test has inputs to read), when an entry is nil or no file this reader reads,
-// and when the files name no failed target, since the run then failed outside them.
+// job of the run: the bytes of its artifact FailedTargetsArtifactPrefix + "<job id>" where the job's
+// one failed step is FailedTargetsStep, or nil for any other failed job (a job that runs no
+// configuration group, one that failed in another step, or one that wrote no file). The cause is
+// unknown, and the group splits, when artifacts is empty (with no build graph no test has inputs to
+// read), when an entry is nil or no file this reader reads, and when the files name no failed
+// target, since the run then failed outside them.
 //
 // A member's change reaches a failed target when GitHub cut its file list short; when a path it
 // touches is a global file (the file's global_names and global_suffixes) or lies under one of its
