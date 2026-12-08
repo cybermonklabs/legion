@@ -15,6 +15,20 @@
 //     one-word edit produces a one-word delta instead of a full-document replace.
 //   - FindQuote, FindMark, MarkRange, Unmark, and Splice locate and edit ranges
 //     within a tree by quoted text or existing marks.
+//   - RenderExchange and ParseExchange write and read the exchange form a caller asks for
+//     explicitly (ExchangeFormat): each block in an envelope of its own carrying its id, its
+//     typed attributes in the JSON form Node.JSON writes them in, and its base revision.
+//     Canonical Markdown carries a typed block's id and its Markdown attributes, and no other
+//     block's id; the exchange carries every block's, and a paragraph's or a heading's text as
+//     the canonical inline projection that Markdown writes.
+//
+// Core node and mark attributes have typed fields. Each field distinguishes a
+// missing value from an explicit null so a document can be sent back as read.
+// Unrecognized values from Yjs are retained for re-encoding. A typed block's
+// values follow the installed manifest instead of the fixed core schema.
+// Go callers read and write ask and check values through AskView and CheckView,
+// generated from schema/blocks.json. Regenerate them with
+// go generate ./internal/dispatch/pmdoc/ from packages/envoy.
 //
 // The three record marks a suggestion, comment or ask anchors to
 // (proofSuggestion, proofComment, dispatchAsk) do not exclude their own type,
@@ -100,3 +114,5 @@
 //
 //	bash gen/engine-answers.sh   # needs go and bun
 package pmdoc
+
+//go:generate sh -c "cd ../../.. && go run ./internal/dispatch/pmdoc/genviews"

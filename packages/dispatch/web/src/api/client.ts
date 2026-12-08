@@ -614,6 +614,12 @@ export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
 }
 
+export function isAgentHistoryNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 409 && error.code === "AGENT_HISTORY_NO_ANSWER"
+  );
+}
+
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
 // Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
@@ -1875,6 +1881,15 @@ export class DispatchApiClient {
     );
   }
 
+  getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
+    return this.read(
+      "/api/v1/agents/{session_id}/stream/history",
+      { session_id: sessionID },
+      { before },
+      { signal }
+    );
+  }
+
   /** A person's message to many sessions. */
   createBroadcast(input: Body<"/api/v1/broadcasts", "post">, bounds: WriteBounds) {
     return this.post("/api/v1/broadcasts", {}, input, bounds);
@@ -2099,7 +2114,11 @@ export class DispatchApiClient {
   }
 
   /** One version's bytes. A large file on a slow line can take longer than any read deadline, so
-   *  this GET carries none. */
+   *  this GET carries none. A document version answers as JSON, its text; a stored file's
+   *  version answers its bytes under `Content-Disposition: attachment` whatever their type
+   *  (`serveFileVersion`), and so does each version a document keeps from the file it was before
+   *  a Markdown upload made it one. The header, never the body, tells the two apart, since a file
+   *  saved as JSON can spell a document version that holds "": an attachment stays its bytes. */
   async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
@@ -2107,8 +2126,9 @@ export class DispatchApiClient {
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
+    const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
-    if (mime.includes("application/json")) {
+    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
       return (await response.json()) as ArtifactVersionText;
     }
 

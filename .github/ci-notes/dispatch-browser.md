@@ -300,10 +300,10 @@ reporter that put the selection's last file on no leg ran 1,616 of the 1,617 row
 count and the merged report both read 1,616.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
-Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
-tag browser-c903a323): Playwright's own browser host, which bakes Chromium, WebKit and
-Firefox and every host package they need under /ms-playwright - where its
-PLAYWRIGHT_BROWSERS_PATH points - with PostgreSQL 18 and pgvector, the SeaweedFS `weed`
+Firefox (the row built from .github/docker/browser.Dockerfile in .github/ci-images.yaml)
+starts from Playwright's own browser host, which bakes Chromium, WebKit and Firefox and
+every host package they need under /ms-playwright - where its PLAYWRIGHT_BROWSERS_PATH
+points. The Dockerfile adds PostgreSQL 18, pgvector, pg_textsearch 1.3.1, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
 of .github/ci-tools.yaml, in the second-source step of ./.github/actions/setup-bun, which
 runs before any browser step here - flock, a C/C++ toolchain for the dependency whose
@@ -483,15 +483,14 @@ or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 
 one first download of the binaries reached its two-minute limit (run 47495844252, job
 145600978524) and its second attempt took 24 s.
 
-The rows behind those seconds were the suite of the head those runs measured. Listed
-again at this change's head, the suite holds 1,427 rows in 194 files, which is two
-listings rather than one: the three `-alone` projects are out of the default selection
-since dispatch://INFRA-1280, so a command that names no project lists 1,373 rows in 191
-files and one that names those three lists the other 54, in 3 files. The ten projects
-this job's shard command (.github/scripts/dispatch-browser-shard-suite.sh) names hold 1,353 rows in 190 files; the four of those the
-pull-request lane names hold 1,252, of which that lane's `@pr` grep selects 282. The two
-`visual` projects hold 20, which the visual job runs one row at a time, and the 54
-wall-clock rows are the alone job's.
+The rows behind those seconds were the suite of the head those runs measured.
+The earlier census counted 1,427 rows in 194 files. A default listing counted 1,373 rows in
+191 files; a listing that named the three `-alone` projects counted 54 rows in three files.
+The ten projects the shard command named (.github/scripts/dispatch-browser-shard-suite.sh)
+counted 1,353 rows in 190 files. Four of those projects were in the pull-request lane, which
+counted 1,252 rows before filtering by `@pr` and 282 after. The two visual projects held 20
+rows, which the visual job ran one at a time.
+The clock projects now list 53 rows across five files, with the Dismissed timing only in Chromium.
 
 ## Where the leg count is written, and how it was chosen
 
@@ -761,7 +760,8 @@ The browser step's body, its command, flags and sampler included, is .github/scr
 `.github/scripts/dispatch-browser-shard-suite.sh#--workers 4` is how many stacks this leg starts, one per Playwright worker, each
 a harness, a bucket and a Postgres of its own, that last one an initdb and a pg_ctl out
 of DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18
-with pgvector. They are set on the command line, not in this step's `env:`, for the
+with pgvector and pg_textsearch, whose postgresql.conf.sample preloads pg_textsearch in each
+cluster that initdb makes. They are set on the command line, not in this step's `env:`, for the
 reason the job's head gives.
 
 The memory and CPU sampler both this job and the alone job run is
@@ -1190,15 +1190,16 @@ configuration's own default of the same number (`workers: 1`,
 e2e/playwright.config.ts). These projects' rows are read from the wall clock, and
 three other stacks on the machine would be in the reading. That stack is a harness and
 a Postgres of its own, that last one an initdb and a pg_ctl out of
-DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with
-pgvector; the binaries directory is set on the command line, not in this step's
-`env:`, for the reason the job's head gives.
+DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with pgvector and
+pg_textsearch, preloaded as in the shard job; the binaries directory is set on the command line,
+not in this step's `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-chromium-alone runs both wall-clock specs (`packages/dispatch/e2e/configurations.ts#clockSpecNames`:
-heavy-bodies and nested-directive, the list `clockSpecPattern` is built from, which is
-that project's `testMatch`), firefox-alone and webkit-alone run heavy-bodies alone.
+`chromium-alone` runs all five wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`, `heavy-bodies`,
+`inbox-dismissed-timing` and `nested-directive` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
+`firefox-alone` and `webkit-alone` run `heavy-bodies` only.
+The Dismissed focus and row-count spec stays in the regular Chromium project.
 And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
 answers `undefined` on `count === 1`. A store serving nothing would be charged
 to the very reading these rows exist for, which is why the `weed` the image carries is

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -27,6 +28,15 @@ import (
 // make it whole again. Freeze stalls a connection the client keeps: it holds what the server sends
 // rather than dropping it, so after Move the connection carries on, both ways, as a link that
 // recovered does.
+//
+// The relay forwards to the server only whole operations. It reads the client's stream as the
+// relay of a server this package runs reads it (protocolStream), and keeps the bytes of an
+// operation it has not read to its end until the rest comes. So a stall that stops the relay's
+// reader part-way through an operation, such as a large PUB, leaves the server between two
+// operations, where a Reload of a server this package runs holds each of its clients (relay.hold):
+// the Reload, and with it every other client of the server, never waits on the stalled connection.
+// The part of an operation a stall leaves in the relay goes out with its rest once Move has the
+// relay read it, and is dropped if the client's side ends first.
 type StallRelay struct {
 	listener net.Listener
 	target   string
@@ -119,8 +129,9 @@ func (r *StallRelay) stall(dropServer bool) {
 // AwaitParked waits until the reader of every stalled connection has stopped at its stall, and fails
 // the test, naming the connection whose reader had not, at the end of a wait on a server's own fact
 // (receive, testDeadline, read once for every connection). A reader waiting inside a read as the
-// stall began reads what its client sends next, at most stallReadBuffer bytes, and stops after it; a
-// client that sends nothing keeps it there.
+// stall began reads what its client sends next, at most stallReadBuffer bytes, forwards the
+// operations those bytes end and keeps the rest (toServer), and stops after it; a client that
+// sends nothing keeps it there.
 func (r *StallRelay) AwaitParked(t testing.TB) {
 	t.Helper()
 	end := boundOf(t)
@@ -134,10 +145,11 @@ func (r *StallRelay) AwaitParked(t testing.TB) {
 	}
 }
 
-// ReadByRelay is what the relay read from stalled connections' clients after their stall began, and
-// what their sockets' kernel receive queues hold now, which the relay has acknowledged and not read
-// (peeked, so Move still forwards it). A client's byte in neither is in its own kernel's send queue,
-// or still in its process.
+// ReadByRelay is what the relay read from stalled connections' clients after their stall began,
+// forwarded or kept as the part of an operation whose end has not come (toServer), and what their
+// sockets' kernel receive queues hold now, which the relay has acknowledged and not read (peeked,
+// so the relay still reads it after Move). A client's byte in neither is in its own kernel's send
+// queue, or still in its process.
 func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 	t.Helper()
 	var read bytes.Buffer
@@ -168,7 +180,8 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 	return read.Bytes()
 }
 
-// Move reads the stalled connections' clients again.
+// Move reads the stalled connections' clients again: the part of an operation a stall left in the
+// relay goes out once the relay has read the rest of it.
 func (r *StallRelay) Move() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -237,9 +250,16 @@ const stallReadBuffer = 512
 
 // toServer forwards what the client sends, stopping at the gate before each read while stalled, until
 // the client's side ends; then it ends the relay's writes to the server, which closes its side once
-// it has handled them.
+// it has handled them. It forwards whole operations only (wholeOperations), and keeps what it read
+// of an operation whose end has not come until a later read brings that end. A stall can come after
+// any read, and had the relay forwarded the start of an operation, the relay of a server this
+// package runs would wait part-way through it, holding a Reload of that server and every client the
+// Reload holds (relay.hold), until Move or until the server closed the stalled connection as stale.
 func (r *StallRelay) toServer(c *stallConn) {
-	buffer := make([]byte, stallReadBuffer)
+	// read is the client's stream as far as the relay has read it, and kept what the relay read of
+	// it and has not forwarded: the part of an operation whose end has not come.
+	var read protocolStream
+	var kept []byte
 	for {
 		r.mu.Lock()
 		gate, parkOnce, parked := c.gate, c.parkOnce, c.parked
@@ -248,22 +268,63 @@ func (r *StallRelay) toServer(c *stallConn) {
 			parkOnce.Do(func() { close(parked) })
 			<-gate
 		}
-		n, err := c.client.Read(buffer)
+		kept = slices.Grow(kept, stallReadBuffer)
+		start := len(kept)
+		n, err := c.client.Read(kept[start : start+stallReadBuffer])
 		if n > 0 {
+			kept = kept[:start+n]
 			r.mu.Lock()
 			if c.stalled {
-				c.readSince.Write(buffer[:n])
+				c.readSince.Write(kept[start:])
 			}
 			r.mu.Unlock()
-			if _, err := c.server.Write(buffer[:n]); err != nil {
-				break
+			if whole := wholeOperations(&read, kept, start); whole > 0 {
+				if _, err := c.server.Write(kept[:whole]); err != nil {
+					break
+				}
+				kept = kept[:copy(kept, kept[whole:])]
 			}
 		}
 		if err != nil {
 			break
 		}
 	}
+	// What kept holds now is dropped: part of an operation the client's side ended inside, since
+	// each operation is forwarded once it is whole, or, when a write to the server failed, what that
+	// write carried, which the server never reads. nats-server acts on an operation only once it has
+	// read it to its end, and drops the part of one a stream ends inside, so the server handles the
+	// same operations either way, and the relay in front of it reads the stream's end between two
+	// operations.
 	_ = c.server.(*net.TCPConn).CloseWrite()
+}
+
+// wholeOperations reads kept[from:], the bytes the relay has just read of a client, into stream,
+// the client's stream as far as the relay had read it, and returns how many bytes of kept run to
+// the end of the last operation that ends in them: those the relay forwards. The rest is the part of
+// an operation whose end has not come, as kept[:from] is, when it is not empty. A stream the relay
+// cannot read as NATS protocol (broken) is forwarded as it comes, all of kept at each read: no end
+// of an operation can be found in it, so kept bytes would never go out, and the relay of a server
+// this package runs refuses a hold on such a stream at once (relay.hold) rather than wait on it, so
+// what is forwarded of it holds no Reload.
+func wholeOperations(stream *protocolStream, kept []byte, from int) int {
+	whole := 0
+	for at := from; at < len(kept) && stream.broken == nil; {
+		step := len(kept) - at
+		if stream.payload > 0 {
+			step = min(stream.payload, step)
+		} else if end := bytes.IndexByte(kept[at:], '\n'); end >= 0 {
+			step = end + 1
+		}
+		stream.wrote(kept[at : at+step])
+		at += step
+		if stream.atBoundary() {
+			whole = at
+		}
+	}
+	if stream.broken != nil {
+		return len(kept)
+	}
+	return whole
 }
 
 // toClient forwards what the server sends until the server closes its side. After Stall it reads and

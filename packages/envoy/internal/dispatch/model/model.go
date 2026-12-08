@@ -3033,6 +3033,11 @@ type IssueEventPayload struct {
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
+	// WriteID is present only on the issue event of a marked status write (POST
+	// /api/v2/issues/{key}/status-writes): the UUID its caller sent, which names the one write
+	// that made the event. No other event of that write carries it, and no event of any other
+	// write does.
+	WriteID string `json:"write_id,omitempty"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -3263,6 +3268,15 @@ type MyReplySession struct {
 	Name string `json:"name"`
 }
 
+// ApprovalGateLine names a step of an issue's approval gate and the document for it.
+// A primary-document-only gate has no step name. A missing document has null artifact_id
+// and approval.
+type ApprovalGateLine struct {
+	Step       string            `json:"step,omitempty"`
+	ArtifactID *string           `json:"artifact_id"`
+	Approval   *ArtifactApproval `json:"approval"`
+}
+
 // MyReplyRow is one thread the caller is reading in the Inbox: a Reply row - an ask's thread, a
 // comment thread by its root, or an issue message thread by its root, which somebody else has
 // written in - or an Agent row, one of the caller's one-off messages to an agent session with a
@@ -3275,6 +3289,8 @@ type MyReplyRow struct {
 	Ref      string           `json:"ref"`
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
 	Document *OpenAskDocument `json:"document,omitempty"`
+	// ApprovalGate is present only for issue threads in the Inbox and Dismissed states.
+	ApprovalGate []ApprovalGateLine `json:"approval_gate,omitempty"`
 	// Priority is the owning issue's coarse priority, absent on a row with no issue or none set.
 	Priority *int `json:"priority,omitempty"`
 	// ResolvedPriority and PriorityFrom are the owning issue's (Issue's), null on a row with no
@@ -3389,7 +3405,39 @@ type SessionAnswerAsk struct {
 	Question string `json:"question"`
 }
 
-// SessionAnswer is one thing a person wrote that Dispatch delivered to a session, on
+// SessionAnswerCommandOutcome is the recorded outcome of a person's direct command.
+type SessionAnswerCommandOutcome string
+
+const (
+	SessionAnswerCommandRan      SessionAnswerCommandOutcome = "ran"
+	SessionAnswerCommandRefused  SessionAnswerCommandOutcome = "refused"
+	SessionAnswerCommandNotSent  SessionAnswerCommandOutcome = "not_sent"
+	SessionAnswerCommandNotKnown SessionAnswerCommandOutcome = "not_known"
+)
+
+// Terminal reports which outcomes a session can record. Not known is an answer read,
+// never a fact a session writes.
+func (o SessionAnswerCommandOutcome) Terminal() bool {
+	return o == SessionAnswerCommandRan || o == SessionAnswerCommandRefused || o == SessionAnswerCommandNotSent
+}
+
+// IsCommandLine reports whether the first character marks a slash or bang command.
+func IsCommandLine(body string) bool {
+	return len(body) != 0 && (body[0] == '/' || body[0] == '!')
+}
+
+// JavaScriptWhitespaceSQL is the content of a SQL U&'...' character class matching JavaScript's \s.
+const JavaScriptWhitespaceSQL = `\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF`
+
+// CommandHeadSQL reads a first-character / or ! line in body, a SQL expression, retaining
+// a named slash command's exact token. Whitespace follows JavaScript's \s.
+// The cheap prefix check keeps the regex off ordinary messages.
+func CommandHeadSQL(body string) string {
+	return `case when left(` + body + `, 1) in ('/', '!')
+		then substring(` + body + ` from U&'^(/[^` + JavaScriptWhitespaceSQL + `]*|!)') end`
+}
+
+// SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
 // GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
 // ask's current answer, a comment at its current body, a message, or a person's decline of an ask,
 // each (Kind, ID) once. Author is always a user. Text is the person's own words in full ("" for an
@@ -3420,6 +3468,8 @@ type SessionAnswer struct {
 	Owner         *OpenAskOwner     `json:"owner"`
 	Ref           *string           `json:"ref"`
 	Href          string            `json:"href"`
+	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
+	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
 }
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,

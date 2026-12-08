@@ -2364,12 +2364,17 @@ export class DispatchClient {
    *  stays about that size plus one item. `signal` aborts the request beside the client's own
    *  deadline, so a caller with a shorter deadline of its own does not leave it running. At a
    *  cut the answer can omit `items` and `total` together and names both in `read.absent`.
+   *  `commandOutcomes` also includes failed accepted commands with a recorded outcome or recognized
+   *  stopped receipt. Without it, a failed accepted command is left out unless its message reached
+   *  the session another way.
+   *  This read stays on v1: older Dispatch ignores `command_outcomes` there but rejects it on v2.
    *  A server older than the route answers 404. */
   async sessionAnswers(
     sessionID: string,
     options: {
       readonly since?: string;
       readonly maxChars?: number;
+      readonly commandOutcomes?: boolean;
       readonly signal?: AbortSignal;
     } = {},
     read: AsOfRead = {}
@@ -2382,6 +2387,9 @@ export class DispatchClient {
       {
         ...(options.since === undefined ? {} : { since: options.since }),
         ...(options.maxChars === undefined ? {} : { max_chars: options.maxChars }),
+        ...(options.commandOutcomes === undefined
+          ? {}
+          : { command_outcomes: options.commandOutcomes }),
       },
       read,
       options.signal
@@ -2593,6 +2601,39 @@ export class DispatchClient {
       "POST",
       ["api", "v1", "projects", project, "architecture-sources", owner, name, "sync"],
       WRITE_ROWS.syncArchitectureSource
+    );
+  }
+
+  /** `PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}`: name `repo`
+   *  (`owner/name`) an architecture source of the project, read from `branch`, or move it to that
+   *  branch. 409 SOURCE_ACCESS when the GitHub App cannot read `repo` or `branch` is not one of
+   *  its branches, and nothing is written. The write imports nothing: the server's five-minute
+   *  schedule, or `syncArchitectureSource`, does, and a source saved again keeps its components
+   *  until then. */
+  async putArchitectureSource(
+    project: string,
+    repo: string,
+    branch: string,
+    actor: Actor
+  ): Promise<ArchitectureSource> {
+    const [owner, name] = ownerAndName(repo);
+    return this.#json(
+      "PUT",
+      ["api", "v1", "projects", project, "architecture-sources", owner, name],
+      { branch, actor }
+    );
+  }
+
+  /** `DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}`: remove `repo` from the
+   *  project's architecture sources, with the components it projected; every other source's
+   *  components stay. 404 SOURCE_NOT_FOUND when it is none. The route requires the actor, so the
+   *  body carries it alone. */
+  async deleteArchitectureSource(project: string, repo: string, actor: Actor): Promise<void> {
+    const [owner, name] = ownerAndName(repo);
+    await this.#json(
+      "DELETE",
+      ["api", "v1", "projects", project, "architecture-sources", owner, name],
+      { actor }
     );
   }
 
@@ -3124,6 +3165,10 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
+  /** The live document's text (`#liveText`), or with `version` that version as Dispatch's JSON of
+   *  a document version, whose "" is a document's text. A version Dispatch serves as a stored
+   *  file's bytes, as it serves each version a document keeps from the file it was before a
+   *  Markdown upload made it one, is refused unread (`#response`): `fileVersion` reads it. */
   async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;
   async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionText>;
   async docRead(
@@ -4866,9 +4911,22 @@ export class DispatchClient {
    * gone — `409 IDEMPOTENCY_KEY_COMMITTED`, or a replayed 2xx reading `IDEMPOTENCY_ANSWER_NOT_KEPT`
    * (`answerNotKept`) — is a `DispatchWriteLandedError`, neither a refusal nor a payload. A call
    * that writes nothing made nothing, so `#writingNothing` reads that replayed 2xx as no landing
-   * and asks again.
+   * and asks again. A 2xx whose `Content-Disposition` names an attachment (`isAttachment`) is a
+   * stored file's bytes, as Dispatch serves a file's version and each version a document keeps
+   * from the file it was, whatever their type: it is refused with a plain `Error` before its body
+   * is read, since a file saved as JSON can spell any answer, a document version holding "" among
+   * them. It is no gateway's page, so nothing asks it again; `fileVersion` reads such bytes, and
+   * `#routeAnswer` gives them back as they came.
    */
   async #response<T>(method: string, url: string, response: Response): Promise<T> {
+    if (response.ok && isAttachment(response)) {
+      await response.body?.cancel();
+      throw new Error(
+        `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)} answered ` +
+          `${response.status} with a stored file's bytes (Content-Disposition: attachment), ` +
+          "not Dispatch's JSON, so none of it is read as the answer."
+      );
+    }
     const text = await response.text();
     return this.#payloadOf<T>(method, url, { response, text, json: parsedJson(response, text) });
   }

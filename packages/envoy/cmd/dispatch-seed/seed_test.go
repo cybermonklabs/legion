@@ -47,7 +47,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, scale, io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -176,6 +176,11 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
+	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
+	}) {
+		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
+	}
 	// These checks change rows of the second database, and each puts back what it changes.
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
@@ -577,8 +582,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 // holding a mention at that document's latest version. As
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
 // from a database migrated to the head, since a test process has no checkout of that release to
-// migrate from: the one table and the one column of server_processes, which no trigger, view or
-// function names.
+// migrate from: the two tables, which no trigger, view or function names.
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
 // reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
@@ -589,7 +593,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop table reference_excerpt_owed;
-		alter table server_processes drop column excerpts_owed_by_document`); err != nil {
+		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -624,6 +628,27 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
 	plan := newPlan(newSizes(testScale))
+	var issueBlocks, projectBlocks int
+	for index, ask := range plan.asks {
+		if ask.BlockDoc < 0 {
+			continue
+		}
+		wantIssue := plan.documents[ask.BlockDoc].Issue
+		wantDocument := -1
+		if wantIssue < 0 {
+			wantDocument = ask.BlockDoc
+			projectBlocks++
+		} else {
+			issueBlocks++
+		}
+		if ask.Issue != wantIssue || ask.Document != wantDocument {
+			t.Errorf("ask %d on block document %d has owner (%d,%d), want (%d,%d)",
+				index, ask.BlockDoc, ask.Issue, ask.Document, wantIssue, wantDocument)
+		}
+	}
+	if issueBlocks == 0 || projectBlocks == 0 {
+		t.Errorf("block asks: issue-owned=%d project-owned=%d, want both", issueBlocks, projectBlocks)
+	}
 	for index, comment := range plan.comments {
 		parent := comment.ReplyTo
 		if comment.RepliesTo >= 0 {
@@ -1048,12 +1073,12 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 }
 
 // assertKeywordFillReadsTheLog holds the keyword fill the seed ran over its log (settleKeywordFill,
-// the server's own textversions.FillToHorizon) to reading every event: its cursor stands at the
-// newest event, which the fill reaches only past every event before it, since it stops at the
-// first event whose payload its rules cannot read and the seed fails with its error. Every version
-// it wrote is of an item the database holds, and no issue has two, since the seed writes each
-// issue's title once: a version of an item no row holds, or a second of an issue, would be one the
-// filler events started of nothing that happened to the item.
+// the batches of the server's own fill, textversions.FillToHorizonUnpaced) to reading every event:
+// its cursor stands at the newest event, which the fill reaches only past every event before it,
+// since it stops at the first event whose payload its rules cannot read and the seed fails with its
+// error. Every version it wrote is of an item the database holds, and no issue has two, since the
+// seed writes each issue's title once: a version of an item no row holds, or a second of an issue,
+// would be one the filler events started of nothing that happened to the item.
 //
 // Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
 // `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
@@ -1133,11 +1158,14 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 }
 
 // assertEveryAskHasItsOpeningEvent holds every seeded ask to the identity event a read of it
-// resolves. api.attachOpenedEventIDs runs events.OpenedEventIDs over every ask it is about to
-// answer with and fails the whole request when one has no event, so an ask without one answers
-// 500 on GET /api/v1/issues/{key}/asks, GET /api/v1/artifacts/{id}/asks, GET /api/v1/asks/{id},
-// the Inbox and the issue read's open_asks. The check calls that same function rather than
-// restating its query, so a change to which types establish an ask's identity is followed here.
+// resolves. Every read of an ask fails the whole request when the ask has none: GET
+// /api/v1/asks/{id} resolves it in the ask's own row statement (events.AskOpenedEventIDSQL,
+// through api's loadAsk), and GET /api/v1/issues/{key}/asks, GET /api/v1/artifacts/{id}/asks, the
+// Inbox and the issue read's open_asks resolve it for all their asks in one statement of their
+// batch (events.QueueOpenedEventIDs, through api's queueAskDetails), so an ask without one answers
+// 500 on each of them. The check calls events.OpenedEventIDs, which runs the statement those
+// batches queue and reads the event types events.AskOpenedEventIDSQL reads, rather than restating
+// a query, so a change to which types establish an ask's identity is followed here.
 func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1225,7 +1253,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 			t.Errorf("the seed holds no %s session for the answers read", subject.name)
 			continue
 		}
-		items, err := sessionanswers.List(ctx, database.Pool, subject.subject.Session, subjects.Since)
+		items, err := sessionanswers.List(ctx, database.Pool, subject.subject.Session, subjects.Since, false)
 		if err != nil {
 			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
 		}
