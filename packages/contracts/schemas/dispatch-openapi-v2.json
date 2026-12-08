@@ -12692,6 +12692,115 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/issues/{key}/map": {
+      "get": {
+        "description": "Read the map of one issue tree in one request: drawn cards in lanes, their arrows, and the outside issues the cards wait on. The cards are the issue's children and grandchildren, at most 200; more answer too_many.cards and empty lanes, arrows and outside lists. The read walks at most 10,000 descendants to find their links; more answer 422 MAP_TOO_LARGE with found, the count read before stopping, and limit, the bound. A missing issue is 404 ISSUE_NOT_FOUND.",
+        "operationId": "getApiV2IssuesByKeyMap",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueMapResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/IssueMapTooLarge"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_NOT_FOUND": 404,
+          "MAP_TOO_LARGE": 422,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/issues/{key}/messages": {
       "get": {
         "description": "List an issue's message threads, oldest first: the root messages of the issue, a targeted one listed like any other. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
@@ -35778,6 +35887,286 @@
         ],
         "type": "object"
       },
+      "IssueMapArrow": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "links": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "links"
+        ],
+        "type": "object"
+      },
+      "IssueMapCard": {
+        "additionalProperties": false,
+        "properties": {
+          "active_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "claim": {
+            "$ref": "#/components/schemas/IssueClaim"
+          },
+          "column": {
+            "type": "integer"
+          },
+          "group": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtree_done": {
+            "type": "integer"
+          },
+          "subtree_total": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "priority",
+          "resolved_priority",
+          "priority_from",
+          "subtree_done",
+          "subtree_total",
+          "active_at",
+          "column"
+        ],
+        "type": "object"
+      },
+      "IssueMapHead": {
+        "additionalProperties": false,
+        "properties": {
+          "active_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "claim": {
+            "$ref": "#/components/schemas/IssueClaim"
+          },
+          "key": {
+            "type": "string"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtree_done": {
+            "type": "integer"
+          },
+          "subtree_total": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "priority",
+          "resolved_priority",
+          "priority_from",
+          "subtree_done",
+          "subtree_total",
+          "active_at"
+        ],
+        "type": "object"
+      },
+      "IssueMapLane": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapCard"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "head": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueMapHead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "head",
+          "cards"
+        ],
+        "type": "object"
+      },
+      "IssueMapOutside": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "waited_on_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "waited_on_by"
+        ],
+        "type": "object"
+      },
+      "IssueMapResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "arrows": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapArrow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "lanes": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapLane"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "outside": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapOutside"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "too_many": {
+            "$ref": "#/components/schemas/IssueMapTooMany"
+          }
+        },
+        "required": [
+          "lanes",
+          "arrows",
+          "outside"
+        ],
+        "type": "object"
+      },
+      "IssueMapTooLarge": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "found": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "found",
+          "limit"
+        ],
+        "type": "object"
+      },
+      "IssueMapTooMany": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cards"
+        ],
+        "type": "object"
+      },
       "IssueMarkV2Input": {
         "properties": {
           "actor": {
@@ -46584,6 +46973,7 @@
       "LEGION_STATUS_SCOPE_REQUIRED": 403,
       "LOGIN_CHANGED": 409,
       "MACHINE_LOGIN_NOT_FOUND": 404,
+      "MAP_TOO_LARGE": 422,
       "MEMBER_KIND_UNCHECKABLE": 503,
       "MENTION_INPUT": 400,
       "MESSAGE_ID_INPUT": 400,

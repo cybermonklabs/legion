@@ -8476,6 +8476,87 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v1/issues/{key}/map": {
+      "get": {
+        "description": "Read the map of one issue tree in one request: drawn cards in lanes, their arrows, and the outside issues the cards wait on. The cards are the issue's children and grandchildren, at most 200; more answer too_many.cards and empty lanes, arrows and outside lists. The read walks at most 10,000 descendants to find their links; more answer 422 MAP_TOO_LARGE with found, the count read before stopping, and limit, the bound. A missing issue is 404 ISSUE_NOT_FOUND.",
+        "operationId": "getApiV1IssuesByKeyMap",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueMapResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/IssueMapTooLarge"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v1/issues/{key}/messages": {
       "get": {
         "description": "List an issue's message threads: every root message, oldest first, each with its deliveries and its replies. ?order=activity answers one page of the issue's threads in place of the list, {threads, before, remaining}: the thread with the newest last activity first, and of two with the same last activity the one with the larger id first. A message thread is a root message and every message under it at any depth, and its row is the list's row with last_activity_at. A row's last_activity_at is the newest time an entry of the thread was written, cut to whole microseconds and written in UTC with six fractional digits; a deleted entry counts and an edit does not. ?limit= is how many threads a page holds at most, an integer from 1 to 100, and 20 without it. before is the position of the page's last thread, \u003clast_activity_at\u003e,\u003cid\u003e, and null when no thread follows; ?before= with that value answers the threads that follow the position, in the same order, and a thread written in during a walk moves above it. remaining is the exact number of threads that follow the page under the same filters, counted in the same read, and is 0 only when before is null. ?author= keeps the threads that hold an entry that actor wrote: a person's login, matched with no regard to case, or a session id, matched exactly; remaining counts under it. ?person=in keeps each thread with an entry a person wrote, and each thread whose root has no target; ?person=none keeps each thread whose root targets an agent, as role:\u003cname\u003e or session:\u003cid\u003e, and that holds no entry a person wrote. Neither value holds a thread whose root the Legion daemon of the issue's project wrote, the session legion-daemon:\u003cPROJECT\u003e (legion-daemon:ACME on an ACME issue), whoever wrote its other entries, so each other thread is on the pages of exactly one of the two. Without ?order= the route answers its list. Each refusal is 400 INVALID_QUERY, names the parameter and the values it takes, and answers no thread: ?limit=, ?before=, ?author= or ?person= without ?order=activity, an order other than activity, a limit that is not an integer from 1 to 100, a before that is not a position this API wrote, an empty author, a person value the route does not take, and any of order, limit, before, author and person given twice. At a cut the route lists the message threads that existed then, each message with the text that it had at the cut. A message deleted after the cut reads as deleted, with its deleted_at, and the answer leaves out its body and names it in Dispatch-As-Of-Absent. At a cut, from as_of or from a token, order is 400 AS_OF_NOT_SERVED whatever its value, because a page of threads is answered at the present only. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/message/body, /*/message/reply_block/text, /*/message/reply_block/removed, /*/message/reply_block/text_tree, /*/message/deliveries/*/state, /*/message/deliveries/*/reply_id, /*/message/deliveries/*/envelope_id, /*/message/deliveries/*/created_at, /*/message/deliveries/*/requested_by, /*/message/deliveries/*/delivery, /*/message/deliveries/*/session_id, /*/replies/*/body, /*/replies/*/reply_block/text, /*/replies/*/reply_block/removed, /*/replies/*/reply_block/text_tree, /*/replies/*/deliveries/*/state, /*/replies/*/deliveries/*/reply_id, /*/replies/*/deliveries/*/envelope_id, /*/replies/*/deliveries/*/created_at, /*/replies/*/deliveries/*/requested_by, /*/replies/*/deliveries/*/delivery, /*/replies/*/deliveries/*/session_id. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
@@ -28697,6 +28778,278 @@
           "candidates",
           "code",
           "error"
+        ],
+        "type": "object"
+      },
+      "IssueMapArrow": {
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "links": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "links"
+        ],
+        "type": "object"
+      },
+      "IssueMapCard": {
+        "properties": {
+          "active_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "claim": {
+            "$ref": "#/components/schemas/IssueClaim"
+          },
+          "column": {
+            "type": "integer"
+          },
+          "group": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtree_done": {
+            "type": "integer"
+          },
+          "subtree_total": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "priority",
+          "resolved_priority",
+          "priority_from",
+          "subtree_done",
+          "subtree_total",
+          "active_at",
+          "column"
+        ],
+        "type": "object"
+      },
+      "IssueMapHead": {
+        "properties": {
+          "active_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "claim": {
+            "$ref": "#/components/schemas/IssueClaim"
+          },
+          "key": {
+            "type": "string"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtree_done": {
+            "type": "integer"
+          },
+          "subtree_total": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "priority",
+          "resolved_priority",
+          "priority_from",
+          "subtree_done",
+          "subtree_total",
+          "active_at"
+        ],
+        "type": "object"
+      },
+      "IssueMapLane": {
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapCard"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "head": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueMapHead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "head",
+          "cards"
+        ],
+        "type": "object"
+      },
+      "IssueMapOutside": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "waited_on_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "waited_on_by"
+        ],
+        "type": "object"
+      },
+      "IssueMapResponse": {
+        "properties": {
+          "arrows": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapArrow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "lanes": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapLane"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "outside": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMapOutside"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "too_many": {
+            "$ref": "#/components/schemas/IssueMapTooMany"
+          }
+        },
+        "required": [
+          "lanes",
+          "arrows",
+          "outside"
+        ],
+        "type": "object"
+      },
+      "IssueMapTooLarge": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "found": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "found",
+          "limit"
+        ],
+        "type": "object"
+      },
+      "IssueMapTooMany": {
+        "properties": {
+          "cards": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cards"
         ],
         "type": "object"
       },

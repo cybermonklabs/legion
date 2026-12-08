@@ -201,8 +201,9 @@ export type ArchitectureTreeAttachment = "direct" | "inherited" | "contained";
 export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>[number];
 
 /** What an `issue.created`, `issue.updated` or `issue.closed` write changed, read in its own
- *  transaction. Each field is absent from every other `issue.*` type and from an event written
- *  before the fields existed, which a reader takes as "anything may have changed". */
+ *  transaction. `issue.claimed` and `issue.released` carry `ancestors` too, and each other field
+ *  is absent from every other `issue.*` type. Each is absent from an event written before the
+ *  fields existed, which a reader takes as "anything may have changed". */
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
@@ -271,7 +272,9 @@ export const IssueEventPayloadSchema = z.object({
  * `issue.claimed` and `issue.released`: who is working the issue now, whose claim this one
  * replaced or cleared, and why. `previous_claim` is present on a takeover (the holder's
  * session was no longer live), a release, and a close; the previous claimant's own agent
- * topic receives the event so it learns it no longer holds the work.
+ * topic receives the event so it learns it no longer holds the work. `ancestors` is the issue's
+ * parent chain, as on `issue.created`, `issue.updated` and `issue.closed`, absent from an event
+ * written before it existed.
  */
 export const issueClaimEventPayloadFields = {
   key: z.string(),
@@ -281,6 +284,7 @@ export const issueClaimEventPayloadFields = {
   claim: IssueClaimSchema.nullable(),
   previous_claim: IssueClaimSchema.optional(),
   reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
+  ancestors: issueEventChangesFields.ancestors,
 };
 
 export const IssueClaimEventPayloadSchema = z.strictObject(issueClaimEventPayloadFields).readonly();
