@@ -77,31 +77,6 @@ jobs:
               done ;;
           esac
 
-      - name: Set up Go for the repair helper
-        id: setup-go
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: tools/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      - name: Re-run the head's newest pr-title.yaml run where it failed or was cancelled before this edit
-        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        working-directory: tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
-        run: |
-          go run ./ci/cmd/pr-title-repair edit repair --repo "$GITHUB_REPOSITORY" --pull-request "$PR_NUMBER" --head "$PR_HEAD" --edited-at "$PR_UPDATED_AT" --apply
-
   private-names:
     needs: pr-title
     if: ${{ !cancelled() && startsWith(github.head_ref, 'scratch/infra-7843/edits/') && github.base_ref == 'scratch/infra-7843/edits/main' && !(github.event.changes.title || github.event.changes.body) && github.event.changes.base }}
