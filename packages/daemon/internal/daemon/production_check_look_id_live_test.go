@@ -2116,7 +2116,7 @@ func (f *lookIDFixture) storedLookID(n int, opened time.Time) string {
 	var look int
 	var at *time.Time
 	if err := f.st.Pool().QueryRow(context.Background(),
-		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1`, f.key).Scan(&id, &look, &at); err != nil {
+		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1 and opened_at = $2`, f.key, opened).Scan(&id, &look, &at); err != nil {
 		f.t.Fatalf("read the look id the store holds for %s: %v", f.key, err)
 	}
 	if look != n || at == nil || !at.Equal(opened) {
@@ -3130,10 +3130,10 @@ const lookIDMigration = 20261127171352
 // the id (keepsID), they hold the id the way back kept (parts 4 and 9, which read it,
 // wayBackKept). Else they are null. A check holds no look id in two cases only: the
 // release before opened it on a row of production_checks that it inserted, or it was open at the
-// first deploy of this release, whose migration leaves the look-id columns null on every row. The
-// table has one row for each issue, and the release before names no look-id column, so it leaves
-// the look id in place on a row that this release wrote (parts 4 and 7). With the columns null,
-// the boot finds an open look of the check with no look id of its own
+// first deploy of this release, whose migration leaves the look-id columns null on every row.
+// The seed selects the check's row by its opening, leaving retained earlier checks alone. The
+// release before names no look-id column, so it leaves the id in place on that row (parts 4 and 7).
+// With the columns null, the boot finds an open look of the check with no look id of its own
 // (record.ProductionCheck.CurrentLookID is ""). Last, the tester's pending task holds seed's text,
 // a task of seed's look of the check, in a delivery that holds no look id
 // — a claim that holds none, whose look ended and took its task with it (part 5), is given one —
@@ -3144,21 +3144,22 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.t.Helper()
 	ctx := context.Background()
 	token := string(f.token(claim.RoleTester))
+	opened := f.check().OpenedAt
 	if !f.r.base {
 		f.wayBack()
 		switch {
 		case seed.stored != "":
 			f.exec("leave the check with the look id the release before leaves",
-				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1",
-				f.key, seed.stored, seed.storedLook, seed.storedOpened)
+				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1 and opened_at = $5",
+				f.key, seed.stored, seed.storedLook, seed.storedOpened, opened)
 		case !seed.keepsID:
 			f.exec("leave the check with no look id, as on a row the release before inserted or at the first deploy of this release",
-				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1", f.key)
+				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1 and opened_at = $2", f.key, opened)
 		}
 	}
 	tag, err := f.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, check_look, check_opened_at)
-		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key where i.key = $4
-		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look)
+		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key where i.key = $4 and c.opened_at = $6
+		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look, opened)
 	if err != nil || tag.RowsAffected() != 1 {
 		f.t.Fatalf("leave the text of look %d the release before wrote pending on the tester's claim: %d rows, %v", seed.look, tag.RowsAffected(), err)
 	}

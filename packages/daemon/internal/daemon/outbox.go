@@ -2892,13 +2892,14 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 // claim stands, suspended and failed included. It stops nothing and starts nothing. The
 // machine's look fence alone decides:
 // the claim's pending task goes only when it is that look's and its look no longer holds
-// (record.LookHolds), a task a turn has taken is left to that turn's end, and every other task
-// stays where it is. A Reported row also counts the look served by the claim and starts its prompt
-// budgets again, whatever the claim holds.
+// (record.LookHolds). A confirmed task with no held prompt or restored doubt is left to settle at
+// its turn's end, and every other task stays where it is. A Reported row also counts the look served
+// by the claim and starts its prompt budgets again, whatever the claim holds.
 //
-// A claim this daemon does not supervise holds no task to retire, and the row finishes. A task
-// on its way to the agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once
-// the send has settled. The lines name the look by its number alone, never the look id or the
+// A claim this daemon does not supervise holds no task to retire, and the row finishes.
+// A send in flight, a held prompt or a restored confirmation still in doubt keeps the row
+// (supervise.ErrTaskSending, a wait). It retries after the send, hold or doubt resolves.
+// The lines name the look by its number alone, never the look id or the
 // task (R3 of dispatch://INFRA-3518).
 func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)

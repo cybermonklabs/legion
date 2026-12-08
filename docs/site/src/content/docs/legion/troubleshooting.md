@@ -1865,8 +1865,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   turn's end: it waits for its own result. The result comes live after `agent_end` for a turn
   still running at the restart and for any turn after a refused write, whose connection stays; for
   a turn that ended while the daemon was down, the shim replays it after its hello. With the result
-  the task is retired once and nothing more is logged. Nothing to do; the next line says when no
-  result came.
+  the task is retired once and nothing more is logged.
+  A retirement row for an ended production-check look waits if its task's confirmation is still in doubt.
+  The log is `outbox row waits` with `kind=supervise`.
+  The daemon retries the retirement when a result or a take-back resolves the doubt.
+  No action is needed.
+  The next entry describes what happens if no result arrives.
 - **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
   goes out again`** at Info, with `delivery=` (the delivery in doubt), `sentAs=` (the id the task
   holds once the take-back returns: the new id, or the id it kept where the take-back's write

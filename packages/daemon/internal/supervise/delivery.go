@@ -2059,15 +2059,18 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 
 // RetireLookTask retires the pending task of look when the look fence rejects it, and answers
 // whether it retired one. It runs in every state of a claim (suspended, failed, idle included).
-// It answers ErrTaskSending while a send of that task is in flight or a prompt of it is held
-// (holdsPrompt), whether a turn confirmed the task tentatively or not, before it applies any
-// effect of a report: Oh My Pi may still run that prompt, and the hold's end decides the task
-// first. The result retires it as served at its turn's end (settle), and the release takes the
+// It answers ErrTaskSending while a send of that task is in flight, a prompt of it is held
+// (holdsPrompt), or its restored confirmation remains in doubt (restoredDoubtStands), whether a turn
+// confirmed the task tentatively or not, before it applies any effect of a report. Oh My Pi may
+// still run a held prompt, and the hold's end decides the task first. The result retires it as
+// served at its turn's end (settle), and the release takes the
 // confirmation back and retires it (releaseHold, dropTask), not sent, not served and with no
 // failed send counted; the outbox runs the row again, which then finds no task of look and applies
-// the report's effects. A confirmed task with no hold is left to settle at its turn's end, and an
-// unconfirmed one with neither is retired here: it disarms TimerTurn, clears answeredBusy, answers
-// the restart's question and gives a claim left holding nothing its relaunch record.
+// the report's effects. A let-go may take a doubtful restored confirmation back, so its turn's end
+// alone cannot promise cleanup. Other confirmed tasks with no hold settle at their turn's end.
+// An unconfirmed task with no send in flight and no held prompt is retired here: it disarms
+// TimerTurn, clears answeredBusy, answers the restart's question and gives a claim left holding
+// nothing its relaunch record.
 //
 // When reported is true, it also writes look as ServingCheckLook when newer than the one the
 // claim holds, retires look's unconfirmed task as served, and clears Budgets.PromptFailures and
@@ -2080,13 +2083,14 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 	m.section = "RetireLookTask"
 
 	retire := false
-	if d := m.claim.Pending; d != nil && d.CheckLook.same(look) && (d.ConfirmedAt.IsZero() || m.holdsPrompt()) {
+	doubt := m.restoredDoubtStands()
+	if d := m.claim.Pending; d != nil && d.CheckLook.same(look) && (d.ConfirmedAt.IsZero() || m.holdsPrompt() || doubt) {
 		holds, err := m.lookHolds(ctx, *d)
 		if err != nil {
 			return false, err
 		}
 		if !holds {
-			if m.send != nil || m.holdsPrompt() {
+			if m.send != nil || m.holdsPrompt() || doubt {
 				return false, ErrTaskSending
 			}
 			retire = true
