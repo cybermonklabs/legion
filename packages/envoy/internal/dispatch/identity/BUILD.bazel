@@ -37,7 +37,10 @@ go_test(
         "membership_test.go",
         "person_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # The credential-writer census scans non-test Go files in internal/dispatch and cmd/dispatch.
+        "//packages/envoy:go_tree",  # keep
+    ],
     embed = [":identity"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
