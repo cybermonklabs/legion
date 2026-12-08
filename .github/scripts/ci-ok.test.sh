@@ -414,6 +414,32 @@ else
   check "ci_ok_copy found gate in ci-ok.sh" false
 fi
 
+echo "case: a pull request whose plan held back the browser lane and the embedder's preview passes with both browser jobs skipped"
+# On an ordinary pull_request the planner holds back every held-back suite's pattern sets, the full
+# browser lane's (dispatch-browser) and the embedder's preview set (dispatch-browser-pr) among them
+# (bazel-shards' TestPlanHoldsTheEmbedderOnAPullRequest), so no browser configuration has a set:
+# changes plans no browser entry and no browser report, writes browser_planned and
+# browser_report_planned 'false', and browser and browser-report skip, which is no fault (run
+# 47999237127 of #7783). Negative control: the copy of ci-ok.sh that reads every gate as true, which
+# counts the held-back browser work as planned work that did not run.
+preview_needs=$(jq -c '.changes.outputs.browser_planned = "false" | .changes.outputs.browser_report_planned = "false"
+  | .browser.result = "skipped" | .["browser-report"].result = "skipped"' <<<"$real_needs")
+run_real "$preview_needs" pull_request
+preview_passed=$(is "$status" 0)
+check "passes" "$preview_passed"
+check "  printing browser and browser-report as unplanned" \
+  "$([ "$(contains "$out" '^browser: skipped (changes did not plan it)$')" = true ] &&
+    [ "$(contains "$out" '^browser-report: skipped (changes did not plan it)$')" = true ] && echo true || echo false)"
+check "  and the pass line names changes, shard, lint and priority-conflicts alone" \
+  "$(contains "$out" '^changes, shard, lint and priority-conflicts succeeded$')"
+if [ -n "$every_gate_true" ]; then
+  ci_ok=$every_gate_true run_real "$preview_needs" pull_request
+  check "negative control: a verdict that reads every gate as true fails the held-back browser jobs' skips" \
+    "$([ "$preview_passed" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found gate in ci-ok.sh" false
+fi
+
 echo "case: a dispatch changes refused fails with its reason, and starts no work"
 # The request step refused the dispatch: changes succeeded with a refusal and no gate, so every job
 # its gate starts skipped. Negative control: a copy of ci-ok.sh that reads no refusal, which passes
