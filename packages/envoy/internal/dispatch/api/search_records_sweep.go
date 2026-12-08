@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // searchRecordRetention is how long a search's record is kept: 90 days after the search

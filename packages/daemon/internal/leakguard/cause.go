@@ -3,8 +3,8 @@ package leakguard
 import (
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 // RefusalPrefix begins every cause sentence of a start refused because the pod's shared public

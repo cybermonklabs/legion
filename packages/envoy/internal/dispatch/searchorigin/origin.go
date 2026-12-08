@@ -20,8 +20,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // AnswererSource is the source of a search the answerer runs for an answer run (ForAnswerRun):

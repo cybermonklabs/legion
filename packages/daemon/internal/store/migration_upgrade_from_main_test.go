@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 // thisBranchsMigrations are the versions this branch adds (dispatch://INFRA-714), which main has

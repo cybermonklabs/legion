@@ -112,7 +112,7 @@
 # on; its own database is never written. LEGION_OMP_PATH is required and names the Oh My Pi binary
 # the sessions run, which must reach a model. --base-commit is required and names the commit the
 # control's daemon module is taken from: `git archive` takes `packages/daemon` and `packages/envoy`
-# of it, the second because `packages/daemon/go.mod` replaces `github.com/sjawhar/envoy` with
+# of it, the second because `packages/daemon/go.mod` replaces `github.com/cybermonklabs/legion/packages/envoy` with
 # `../envoy` and the composer runs `go run` in that module. --runs is how many runs each arm makes
 # (default 1; three or more is what a reading needs). --tasks is how many tasks the staged plan
 # holds, 1 or 2 (default 2, the staging a bare run makes). --mid-approval is the watcher's shape,
@@ -323,7 +323,7 @@ base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null
 [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/daemon)" ] ||
   fail "the base arm's daemon module is missing: $base_sha holds no packages/daemon"
 [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/envoy)" ] ||
-  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon/go.mod replaces github.com/sjawhar/envoy with"
+  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon/go.mod replaces github.com/cybermonklabs/legion/packages/envoy with"
 case "$runs" in
   '' | *[!0-9]* | 0*) fail "--runs takes a count from 1 up, not '$runs'" ;;
 esac

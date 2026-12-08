@@ -25,7 +25,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/migrationid"
+	"github.com/cybermonklabs/legion/packages/envoy/migrationid"
 )
 
 //go:embed *.up.sql

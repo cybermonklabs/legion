@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // DefaultBodyBudget is the body budget a listener holds when ENVOY_WEBHOOK_BODY_BUDGET is unset:

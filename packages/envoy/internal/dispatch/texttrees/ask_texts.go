@@ -3,7 +3,7 @@ package texttrees
 import (
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // AskTextField names the field one of an ask's stored texts stands in. A caller that needs only

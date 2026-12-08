@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "ciphertest",
     srcs = ["brokertest.go"],
-    importpath = "github.com/sjawhar/envoy/ciphertest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/ciphertest",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
