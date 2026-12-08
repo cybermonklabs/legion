@@ -179,7 +179,7 @@ func bootServingPrefix(t *testing.T, binary string) (string, approvalFixture, *p
 	}
 	got.CleanStop = boot.AwaitExit(t) == nil
 	got.PendingWarnings = len(recordsWith(boot.Log(), "broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied", nil))
-	db := connectToBroker(t, dsn)
+	db := connectToBroker(t, storetest.AdminURL(t, dsn))
 	if err := db.QueryRow(testwait.Context(t), `select count(*) filter(where version=$1), count(*) filter(where version=$2), to_regclass('maintenance_probe_index') is not null
 		from broker_schema_migrations`, int64(runnerSourceVersion), int64(runnerIndexVersion)).Scan(&got.SourceRecords, &got.IndexRecords, &got.IndexExists); err != nil {
 		t.Fatalf("read what the serving boot migrated: %v", err)
@@ -199,7 +199,7 @@ func prepareMaintenance(t *testing.T, binary string) (string, approvalFixture, *
 
 func startExplicitRunner(t *testing.T, binary, dsn, app string) *cmdtest.Process {
 	t.Helper()
-	return cmdtest.Start(t, app, migrationCommand(t, binary, runnerDSN(t, dsn, app), migrateCommand))
+	return cmdtest.Start(t, app, migrationCommand(t, binary, runnerDSN(t, storetest.MigrationURL(t, dsn), app), migrateCommand))
 }
 
 // startHeldRunner starts runner app from target (maintenanceTargetFrom) in its migration-disposal
@@ -210,7 +210,7 @@ func startHeldRunner(t *testing.T, target, dsn, app string) (*cmdtest.Process, i
 	if err := migrationDisposalChildRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	cmd := migrationCommand(t, target, runnerDSN(t, dsn, app))
+	cmd := migrationCommand(t, target, runnerDSN(t, storetest.MigrationURL(t, dsn), app))
 	cmd.Env = append(cmd.Env, migrationDisposalRoleEnv+"=1")
 	held, err := cmd.StdinPipe()
 	if err != nil {
@@ -351,7 +351,7 @@ func runTwoMigrationCommands(t *testing.T, binary, target string, e *auditEviden
 	t.Helper()
 	dsn, _, db := prepareMaintenance(t, binary)
 	ctx := testwait.Context(t)
-	writer, err := pgx.Connect(ctx, dsn)
+	writer, err := pgx.Connect(ctx, storetest.AdminURL(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +616,7 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 	const app = "maintenance-long-runner"
 	dsn, f, db := prepareMaintenance(t, binary)
 	ctx := testwait.Context(t)
-	monitor := connectToBroker(t, dsn)
+	monitor := connectToBroker(t, storetest.AdminURL(t, dsn))
 	own := []int32{int32(db.PgConn().PID()), int32(monitor.PgConn().PID())}
 	awaitOnlyOwnBackends(t, db, own)
 	r := raceResult{oldIdentity: oldIdentity, deadlocksBefore: databaseDeadlocks(t, db)}
@@ -904,7 +904,7 @@ func runInterruptedBuildRepair(t *testing.T, binary string) interruptedBuild {
 	t.Helper()
 	dsn, _, db := prepareMaintenance(t, binary)
 	ctx := testwait.Context(t)
-	writer, err := pgx.Connect(ctx, dsn)
+	writer, err := pgx.Connect(ctx, storetest.AdminURL(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}

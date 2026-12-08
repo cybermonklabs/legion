@@ -47,7 +47,7 @@ type deployedLock struct {
 // Every row names the actual HTTP/boot/helper flow, not just a call of the new
 // lock helper. The literal statements are checked against the archived source.
 var deployedLocks = []deployedLock{
-	{"migrate", "broker boot", "internal/cipher/store/store.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"migrate", "explicit broker migrate", "internal/cipher/store/store.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
 	{"serving", "first serving beat after an outage", "internal/cipher/enroll/serving.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
 	{"launcher-key", "POST /v1/launcher-credentials/token", "internal/cipher/oauthstore/store.go", "select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))", "hashtextextended('launcher-key ' || $1, 0)"},
 	{"pending-names", "POST /v1/requests requiring a person", "internal/cipher/requests/machine_state.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
@@ -263,7 +263,7 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 	t.Helper()
 	ctx := testwait.Context(t)
 	dsn := storetest.URL(t)
-	db := connectToBroker(t, dsn)
+	db := connectToBroker(t, storetest.AdminURL(t, dsn))
 	f := newApprovalFixture(t)
 	f.binary = build.Broker
 	var extra []string
@@ -287,7 +287,20 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 		return f.start(t, dsn, "http://127.0.0.1:0", append(f.signInEnv(), extra...)...)
 	}
 	if site.name == "migrate" {
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.Migrate(), []any{int64(8330001)}, func() { start() })
+		migrationURL := storetest.MigrationURL(t, dsn)
+		if build.Name == builds.Base.Name {
+			// The baseline migrate command opens this login directly, without a role selector.
+			parsed, err := url.Parse(migrationURL)
+			if err != nil {
+				t.Fatal("test migration URL does not parse")
+			}
+			migrationURL = testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "role=cipher_migrate")
+		}
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Migrate(), []any{int64(8330001)}, func() {
+			if out, err := migrationCommand(t, build.Broker, migrationURL, migrateCommand).CombinedOutput(); err != nil {
+				t.Fatalf("%s explicit migrate: %v\n%s", build.Name, err, out)
+			}
+		})
 		return
 	}
 	if site.name == "serving" {
@@ -389,7 +402,7 @@ func excludeStoretestBootstrap(t *testing.T, builds releasePair, build releaseBu
 		t.Fatal(err)
 	}
 	identifier := pgx.Identifier{role}.Sanitize()
-	if _, err := admin.Exec(ctx, "create role "+identifier+" login createdb password 'registry-probe-password'"); err != nil {
+	if _, err := admin.Exec(ctx, "create role "+identifier+" login createdb createrole password 'registry-probe-password'"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -421,12 +434,17 @@ func excludeStoretestBootstrap(t *testing.T, builds releasePair, build releaseBu
 			t.Error(err)
 		}
 	})
+	// This login administers fixture databases and creates their separate M/S logins.
+	// It must be able to grant both fixed roles without changing those roles' own memberships.
+	if _, err := admin.Exec(ctx, "grant cipher_migrate, cipher_serving to "+identifier+" with admin true"); err != nil {
+		t.Fatal(err)
+	}
 	var templates int
 	if err := admin.QueryRow(ctx, "select count(*) from pg_database where datdba=(select oid from pg_roles where rolname=$1)", role).Scan(&templates); err != nil || templates != 0 {
 		t.Fatalf("fresh bootstrap role already owns %d databases, %v", templates, err)
 	}
 	server.User = url.UserPassword(role, "registry-probe-password")
-	probeDSN := testdb.DatabaseURL(*server, "postgres")
+	probeDSN := testdb.DatabaseURL(*server, "postgres", "user="+url.QueryEscape(role), "password=registry-probe-password")
 	withOtherReleaseLock(t, builds, build, site, adminDSN, advisory.StoretestTemplate(), []any{"envoy broker storetest template"}, func() {
 		cmd := exec.CommandContext(ctx, build.Bootstrap, "-test.v", "-test.run=^TestStoretestBootstrap$", "-test.timeout=3m")
 		cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+probeDSN)
@@ -449,14 +467,14 @@ func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {
 	requireLockServer(t)
 	builds := releaseBuilds(t)
 	builds.Head.Broker = in.broker
-	dsn := storetest.DatabaseURL(t)
-	cmd := migrationCommand(t, builds.Head.Broker, dsn, migrateCommand)
+	fixture := storetest.Empty(t)
+	cmd := migrationCommand(t, builds.Head.Broker, fixture.MigrationURL, migrateCommand)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("head migrate: %v\n%s", err, out)
 	}
 	f := newApprovalFixture(t)
 	f.binary = builds.Base.Broker
-	process := f.start(t, dsn, "http://127.0.0.1:0", f.signInEnv()...)
+	process := f.start(t, fixture.ServingURL, "http://127.0.0.1:0", f.signInEnv()...)
 	base := "http://" + process.Addr
 	pods := podBroker{t: t, base: base, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 	if status, body := mustRequest(t, process.Addr, "/healthz"); status != http.StatusOK {

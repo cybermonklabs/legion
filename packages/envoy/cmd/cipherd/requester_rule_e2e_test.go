@@ -274,7 +274,8 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	// audit.at in this test's own database is set to an instant two days back, and every row the
 	// broker writes takes it, exactly as internal/cipher/api's own TestGrantLog does.
 	reviewedAt := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
-	if _, err := db.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, reviewedAt.Format(time.RFC3339))); err != nil {
+	admin := connectToBroker(t, storetest.AdminURL(t, databaseURL))
+	if _, err := admin.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, reviewedAt.Format(time.RFC3339))); err != nil {
 		t.Fatalf("date this run's audit rows in a closed period: %v", err)
 	}
 

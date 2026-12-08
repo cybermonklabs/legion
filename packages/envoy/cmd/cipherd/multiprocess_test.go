@@ -69,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -227,7 +228,7 @@ type brokerFleet struct {
 
 // startBrokerPair starts two brokers from binary on a database of this test's own — a whole
 // database rather than a schema, because the Postgres channel the reread fan-out listens on and
-// the advisory lock the migration takes are both database-wide (storetest.DatabaseURL) — and
+// the advisory lock the migration takes are both database-wide — and
 // returns once both have logged the address they bound. Neither process drains: nothing a row
 // sharing this pair leaves in flight when it ends, so a drain would only make every row's
 // cleanup wait out a budget it has no use for.
@@ -241,12 +242,21 @@ func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 // gets, on one database of this test's own, and returns once every one has logged the address
 // it bound.
 //
-// No start waits for its own listening line: every process is launched before any has migrated,
-// which is the state the migration row is about and which a staggered start would hide.
+// Migration runs explicitly under its own login before any serving child starts.
 func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env ...string) *brokerFleet {
 	t.Helper()
+	fixture := storetest.Empty(t)
+	if out, err := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("migrate the fleet's database: %v\n%s", err, out)
+	}
+	return startBrokerFleetOn(t, binary, fixture.ServingURL, drains, env...)
+}
+
+// startBrokerFleetOn launches serving children on an already-migrated fixture.
+func startBrokerFleetOn(t *testing.T, binary, databaseURL string, drains []time.Duration, env ...string) *brokerFleet {
+	t.Helper()
 	fleet := &brokerFleet{
-		DatabaseURL:       storetest.DatabaseURL(t),
+		DatabaseURL:       databaseURL,
 		MemorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json"),
 		binary:            binary,
 		// One issuer and one listed caller for every process, as every pod of a Deployment
@@ -526,7 +536,11 @@ type soloBroker struct {
 // balancer in front of two pods, and there is no second pod here to stand in front of.
 func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBroker {
 	t.Helper()
-	solo := &soloBroker{DatabaseURL: storetest.DatabaseURL(t)}
+	fixture := storetest.Empty(t)
+	if out, err := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("migrate the solo broker's database: %v\n%s", err, out)
+	}
+	solo := &soloBroker{DatabaseURL: fixture.ServingURL}
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeMemorySecrets(t, memorySecretsFile, multiprocessPerson)
 	caller := newListedCaller(t)
@@ -800,15 +814,9 @@ func TestTwoBrokers(t *testing.T) {
 		}
 	})
 
-	// Two processes migrating one database at the same moment. It takes a database of its own,
-	// unmigrated: store.Migrate serializes on a database-wide advisory lock, so a pair sharing
-	// the pair above's already-migrated database would race over nothing.
-	//
-	// The loser's wait on pg_advisory_xact_lock is unbounded by design — store.go takes it with
-	// no timeout, and main.go migrates before it binds — so this row does not try to bound that
-	// wait or to say which process wins. It waits for both to come up (startBrokerPair's own
-	// AwaitListening, which fails if either never logs "broker listening"), asks both for their
-	// health, and then reads what the two of them left in the schema table.
+	// Two explicit migration processes start on one prepared, unmigrated database.
+	// Both must finish before restricted serving processes start on that same database.
+	// Neither the winner nor the duration of the loser's wait is prescribed.
 	//
 	// What it reads there is the COMPLETE set: as many rows as the binary embeds migrations.
 	// Asserting that each version appears once would assert nothing at all — version is that
@@ -816,7 +824,15 @@ func TestTwoBrokers(t *testing.T) {
 	// the outcome a race between two migrators could actually leave and the one a broker would
 	// then serve requests against.
 	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
-		fresh := startBrokerPair(t, binary)
+		fixture := storetest.Empty(t)
+		runners := make([]*cmdtest.Process, 2)
+		for i := range runners {
+			runners[i] = cmdtest.Start(t, fmt.Sprintf("concurrent migrate %d", i), migrationCommand(t, binary, fixture.MigrationURL, migrateCommand))
+		}
+		for _, runner := range runners {
+			requireRunnerExit(t, runner, 0)
+		}
+		fresh := startBrokerFleetOn(t, binary, fixture.ServingURL, make([]time.Duration, 2))
 		for i, process := range fresh.Processes {
 			if process.Addr == "" {
 				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
@@ -828,7 +844,7 @@ func TestTwoBrokers(t *testing.T) {
 		embedded := countMigrations(t)
 		versions := countRows(t, freshConn, `select count(*) from broker_schema_migrations`)
 		if versions != embedded {
-			t.Fatalf("two brokers booted together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations the binary embeds",
+			t.Fatalf("two explicit migrations ran together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations the binary embeds",
 				versions, embedded)
 		}
 	})

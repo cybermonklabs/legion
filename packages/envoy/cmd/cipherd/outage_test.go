@@ -150,7 +150,8 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		}
 		return expires, now
 	}
-	recordLeaseWrites(t, db)
+	admin := connectToBroker(t, storetest.AdminURL(t, databaseURL))
+	recordLeaseWrites(t, admin)
 	assertNotServingAfter := func(when string) {
 		t.Helper()
 		rows, err := db.Query(ctx, `select distinct (extract(epoch from not_serving_after) * 1000000)::bigint from broker_serving`)
@@ -231,7 +232,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	t.Log("--- the lapsed pod: enrolled, its lease set in the past, then ended by the sweeper of a broker serving")
 	lapsed := broker.enroll(launcher, "lapsed-pod", podAccount, "")
-	if _, err := db.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 second' where id = $1`, lapsed.enrollmentID); err != nil {
+	if _, err := admin.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 second' where id = $1`, lapsed.enrollmentID); err != nil {
 		t.Fatalf("set the lapsed pod's lease in the past: %v", err)
 	}
 	first.AwaitRecord(t, "broker sweeper: ended an enrollment whose lease lapsed", map[string]any{"enrollment_id": lapsed.enrollmentID})
@@ -433,6 +434,8 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 		`create table outage_test_lease_writes (enrollment_id uuid not null, lease_expires_at timestamptz not null,
 			xact xid8 not null default pg_current_xact_id(), written_at timestamptz not null default clock_timestamp())`,
 		`create table outage_test_beats (xact xid8 primary key, process text not null, last_serving_at timestamptz not null)`,
+		// Serving triggers append these observations; the test's serving connection reads them.
+		`grant select, insert on outage_test_lease_writes, outage_test_beats to cipher_serving`,
 		`create function outage_test_lease_write() returns trigger language plpgsql as $$
 			begin insert into outage_test_lease_writes (enrollment_id, lease_expires_at) values (new.id, new.lease_expires_at); return null; end $$`,
 		`create trigger outage_test_lease_write after update of lease_expires_at on enrollments

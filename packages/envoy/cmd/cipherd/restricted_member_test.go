@@ -73,7 +73,7 @@ const (
 //     the same release and the same enrollment go through (the control).
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	t.Parallel()
-	databaseURL := storetest.DatabaseURL(t)
+	databaseURL := storetest.URL(t)
 	cluster := oidctest.New(t)
 	uiToken := accountToken(t, cluster, cluster.PublishKey(t, "cluster-key"), apiAccount)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{

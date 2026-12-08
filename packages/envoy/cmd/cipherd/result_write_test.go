@@ -419,12 +419,13 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 		t.Fatalf("%d of %d access token rows do not end with the result grant at %s in both the row and its request", mismatches, tokens, expiresAt)
 	}
 
-	grantUpdate, err := conn.Exec(ctx, `update result_grants set expires_at = now() - interval '1 second'
+	admin := connectToBroker(t, storetest.AdminURL(t, e.databaseURL))
+	grantUpdate, err := admin.Exec(ctx, `update result_grants set expires_at = now() - interval '1 second'
 		where placeholder_sha256 = $1`, hash)
 	if err != nil || grantUpdate.RowsAffected() != 1 {
 		t.Fatalf("expire the result grant = %v, %v; want one row updated", grantUpdate, err)
 	}
-	if rows := endAccessTokens(t, conn, "request #>> '{session,extra,session}' = $1", session, time.Now()); rows < 1 {
+	if rows := endAccessTokens(t, admin, "request #>> '{session,extra,session}' = $1", session, time.Now()); rows < 1 {
 		t.Fatalf("ending the session's access tokens updated %d rows, want at least one", rows)
 	}
 	connect := rawConnect(t, b, g.placeholder)

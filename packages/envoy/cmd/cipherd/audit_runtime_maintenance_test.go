@@ -446,7 +446,8 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	if err := db.QueryRow(ctx, "select id::text from requests where enrollment_id=$1 limit 1", pod.enrollmentID).Scan(&requestID); err != nil {
 		t.Fatal(err)
 	}
-	holder, err := db.Begin(ctx)
+	admin := connectToBroker(t, storetest.AdminURL(t, dsn))
+	holder, err := admin.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +455,7 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	if _, err := holder.Exec(ctx, "lock table audit in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	observer := connectToBroker(t, dsn)
+	observer := connectToBroker(t, storetest.AdminURL(t, dsn))
 	client := ciphertest.NewClient(t, base, process.Addr)
 	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(reviewer, approvalPodAudience))
 	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}

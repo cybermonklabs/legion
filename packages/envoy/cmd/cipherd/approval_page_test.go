@@ -594,7 +594,8 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// end, longer than the replays below take to arrive, still answers the POST "Not signed in",
 		// through the second read, and answers the GET as signed in, which requireSignInRedirect
 		// fails.
-		tag, err := db.Exec(t.Context(), `update browser_sessions set expires_at = $2 where secret_hash = $1`, hash[:], time.Now())
+		admin := connectToBroker(t, storetest.AdminURL(t, databaseURL))
+		tag, err := admin.Exec(t.Context(), `update browser_sessions set expires_at = $2 where secret_hash = $1`, hash[:], time.Now())
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("expire the browser session = %v, %v; want its one row updated", tag, err)
 		}

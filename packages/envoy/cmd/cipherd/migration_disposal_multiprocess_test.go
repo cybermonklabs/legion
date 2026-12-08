@@ -71,14 +71,14 @@ func observeMigrationDisposal(t *testing.T, module string) migrationDisposalObse
 	}
 	target := migrationDisposalTarget(t, module)
 	dsn := storetest.URL(t)
-	db := connectToBroker(t, dsn)
-	observer := connectToBroker(t, dsn)
+	db := connectToBroker(t, storetest.AdminURL(t, dsn))
+	observer := connectToBroker(t, storetest.AdminURL(t, dsn))
 	server, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("test database URL does not parse")
 	}
 	relay := pgrelay.Start(t, server.Host)
-	through, err := relay.URL(runnerDSN(t, dsn, "migration-disposal-target"))
+	through, err := relay.URL(runnerDSN(t, storetest.MigrationURL(t, dsn), "migration-disposal-target"))
 	if err != nil {
 		t.Fatal(err)
 	}

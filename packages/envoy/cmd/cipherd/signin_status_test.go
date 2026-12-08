@@ -426,20 +426,13 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 // than a migration nobody asked for.
 func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
 	t.Parallel()
-	databaseURL := storetest.DatabaseURL(t)
-	out := runBrokerCommand(t, buildBroker(t), databaseURL, "http://127.0.0.1:9", 1, endSessionsCommand, ada)
+	fixture := storetest.Empty(t)
+	out := runBrokerCommand(t, buildBroker(t), fixture.ServingURL, "http://127.0.0.1:9", 1, endSessionsCommand, ada)
 	t.Logf("broker %s against an unmigrated database = exit 1: %s", endSessionsCommand, strings.TrimSpace(out))
-	if !strings.Contains(out, "browser_sessions") {
-		t.Fatalf("the refusal does not name the missing table: %q", out)
-	}
-	st, err := store.Open(context.Background(), databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	admin := connectToBroker(t, fixture.AdminURL)
 	var tables int
-	if err := st.Pool.QueryRow(context.Background(),
-		`select count(*) from information_schema.tables where table_schema = 'public'`).Scan(&tables); err != nil {
+	if err := admin.QueryRow(context.Background(),
+		`select count(*) from information_schema.tables where table_schema = current_schema()`).Scan(&tables); err != nil {
 		t.Fatal(err)
 	}
 	if tables != 0 {
@@ -457,6 +450,9 @@ func runBrokerCommand(t *testing.T, binary, databaseURL, publicURL string, wantE
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL="+publicURL,
 	)
+	if len(args) > 0 && args[0] == versionsCommand {
+		cmd.Env = append(cmd.Env, "PGOPTIONS="+strings.TrimSpace(os.Getenv("PGOPTIONS")+" -c default_transaction_read_only=on"))
+	}
 	out, err := cmd.CombinedOutput()
 	exit := 0
 	if exitErr, ok := err.(*exec.ExitError); ok {

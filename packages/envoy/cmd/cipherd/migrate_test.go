@@ -28,14 +28,14 @@ func TestTheBinaryMigrateNeedsOnlyDatabaseSettingsAndReportsFailures(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	binary := buildBroker(t)
-	dsn := storetest.DatabaseURL(t)
-	st, err := store.Open(ctx, dsn)
+	fixture := storetest.Empty(t)
+	st, err := store.Open(ctx, fixture.ServingURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	for range 2 {
-		out, err := migrationCommand(t, binary, dsn, migrateCommand).CombinedOutput()
+		out, err := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand).CombinedOutput()
 		if exit := exitCodeOf(t, err); exit != 0 || !strings.Contains(string(out), "migrate: all migrations applied") {
 			t.Fatalf("migrate = exit %d:\n%s", exit, out)
 		}
@@ -47,10 +47,11 @@ func TestTheBinaryMigrateNeedsOnlyDatabaseSettingsAndReportsFailures(t *testing.
 	if err != nil || !check.OK() || len(check.Pending) != 0 {
 		t.Fatalf("migrate left versions = %+v, %v", check, err)
 	}
-	if _, err := st.Pool.Exec(ctx, "update broker_schema_migrations set name='0001_other.up.sql' where version=1"); err != nil {
+	admin := connectToBroker(t, fixture.AdminURL)
+	if _, err := admin.Exec(ctx, "update broker_schema_migrations set name='0001_other.up.sql' where version=1"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := migrationCommand(t, binary, dsn, migrateCommand).CombinedOutput()
+	out, err := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand).CombinedOutput()
 	if exit := exitCodeOf(t, err); exit != 1 || !strings.Contains(string(out), "migrations refused") {
 		t.Fatalf("migrate identity failure = exit %d:\n%s", exit, out)
 	}
@@ -70,13 +71,10 @@ func TestTheBinaryMigrateCancelsOnInterruptAndTerminate(t *testing.T) {
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			ctx := testwait.Context(t)
-			dsn := storetest.DatabaseURL(t)
-			st, err := store.Open(ctx, dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			held, err := st.Pool.Begin(ctx)
+			fixture := storetest.Empty(t)
+			admin := connectToBroker(t, fixture.AdminURL)
+			observer := connectToBroker(t, fixture.AdminURL)
+			held, err := admin.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +82,7 @@ func TestTheBinaryMigrateCancelsOnInterruptAndTerminate(t *testing.T) {
 			if _, err := held.Exec(ctx, "select pg_advisory_xact_lock(8330001)"); err != nil {
 				t.Fatal(err)
 			}
-			cmd := migrationCommand(t, binary, dsn, migrateCommand)
+			cmd := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand)
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
 			if err := cmd.Start(); err != nil {
@@ -95,7 +93,7 @@ func TestTheBinaryMigrateCancelsOnInterruptAndTerminate(t *testing.T) {
 			go func() { done <- cmd.Wait() }()
 			testwait.Until(t, "migrate waiting on the held boot key", func() (bool, bool) {
 				var waiting bool
-				if err := st.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database() and $1=any(pg_blocking_pids(pid)))`, int32(held.Conn().PgConn().PID())).Scan(&waiting); err != nil {
+				if err := observer.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database() and $1=any(pg_blocking_pids(pid)))`, int32(held.Conn().PgConn().PID())).Scan(&waiting); err != nil {
 					t.Fatal(err)
 				}
 				return waiting, waiting
@@ -107,7 +105,7 @@ func TestTheBinaryMigrateCancelsOnInterruptAndTerminate(t *testing.T) {
 				t.Fatalf("signal-cancelled migrate = exit %d:\n%s", exit, output.String())
 			}
 			var exists bool
-			if err := st.Pool.QueryRow(ctx, "select to_regclass('broker_schema_migrations') is not null").Scan(&exists); err != nil || exists {
+			if err := observer.QueryRow(ctx, "select to_regclass('broker_schema_migrations') is not null").Scan(&exists); err != nil || exists {
 				t.Fatalf("cancelled migration created a version table=%t, %v", exists, err)
 			}
 		})

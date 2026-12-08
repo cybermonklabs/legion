@@ -106,9 +106,42 @@ func buildStoretestBootstrap(t *testing.T, build releaseBuild) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	probe := "package storetestprobe\nimport (\"testing\"; \"os\"; \"github.com/sjawhar/envoy/internal/cipher/store/storetest\")\nfunc TestStoretestBootstrap(t *testing.T) { if os.Getenv(\"BROKER_TEST_DATABASE_URL\")==\"\" {t.Fatal(\"BROKER_TEST_DATABASE_URL required\")}; _ = storetest.URL(t) }\n"
+	if build.Name == "head" {
+		probe = `package storetestprobe
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+)
+
+func TestStoretestBootstrap(t *testing.T) {
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
+		t.Fatal("BROKER_TEST_DATABASE_URL required")
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, storetest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CheckServingAuthority(ctx); err != nil {
+		t.Fatalf("bootstrap returned unsafe serving authority: %v", err)
+	}
+	var restricted bool
+	if err := st.Pool.QueryRow(ctx, "select current_user=session_user and pg_has_role(current_user,'cipher_serving','MEMBER') and not pg_has_role(current_user,'cipher_migrate','MEMBER')").Scan(&restricted); err != nil || !restricted {
+		t.Fatalf("bootstrap returned no distinct restricted serving LOGIN: restricted=%t, %v", restricted, err)
+	}
+}
+`
+	}
 	for path, data := range map[string]string{
 		"go.mod":            mod,
-		"bootstrap_test.go": "package storetestprobe\nimport (\"testing\"; \"os\"; \"github.com/sjawhar/envoy/internal/cipher/store/storetest\")\nfunc TestStoretestBootstrap(t *testing.T) { if os.Getenv(\"BROKER_TEST_DATABASE_URL\")==\"\" {t.Fatal(\"BROKER_TEST_DATABASE_URL required\")}; _ = storetest.URL(t) }\n",
+		"bootstrap_test.go": probe,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, path), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
