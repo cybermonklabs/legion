@@ -16,6 +16,10 @@
 
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import remarkStringify from "remark-stringify";
+import { unified } from "unified";
+import { annotationCodeSpanHandlers } from "../src/annotation-code-spans";
 import {
   type DocumentJSON,
   type DocumentMarkJSON,
@@ -31,11 +35,15 @@ import { serverBlockSchema } from "./block-schema-fixture";
  */
 function outline(node: ProseMirrorNode): string {
   const marks = node.marks
-    .map((mark) =>
-      mark.type.name === "link"
-        ? `link(${JSON.stringify(mark.attrs.href)} ${JSON.stringify(mark.attrs.title)})`
-        : mark.type.name
-    )
+    .map((mark) => {
+      if (mark.type.name === "link") {
+        return `link(${JSON.stringify(mark.attrs.href)} ${JSON.stringify(mark.attrs.title)})`;
+      }
+      if (mark.type.name === "proofComment" || mark.type.name === "dispatchAsk") {
+        return `${mark.type.name}(${JSON.stringify(mark.attrs)})`;
+      }
+      return mark.type.name;
+    })
     .join("+");
   const under = marks === "" ? "" : `<${marks}>`;
   if (node.type.name === "text") return `${JSON.stringify(node.text)}${under}`;
@@ -80,6 +88,21 @@ for (let unit = 0x80; unit <= 0xffff; unit++) {
   if (unit < 0xd800 || unit > 0xdfff) everyUnit += String.fromCharCode(unit);
 }
 
+const comment: DocumentMarkJSON = { type: "proofComment", attrs: { id: "c1", by: "user:a" } };
+const ask: DocumentMarkJSON = { type: "dispatchAsk", attrs: { id: "c1", by: "user:a" } };
+const annotations = [
+  {
+    mark: comment,
+    node: { type: "proofMark", proof: "comment" },
+    opening: '<span data-proof="comment" data-id="c1" data-by="user:a">',
+  },
+  {
+    mark: ask,
+    node: { type: "dispatchMark", dispatch: "ask" },
+    opening: '<span data-dispatch="ask" data-id="c1" data-by="user:a">',
+  },
+] as const;
+
 const rows: readonly Row[] = [
   {
     name: "a code span in emphasis, before a brace after the emphasis, is written on one line",
@@ -98,6 +121,18 @@ const rows: readonly Row[] = [
     content: [code("b\n:c", { type: "strike_through" }), text(" {x}")],
     markdown: "a ~~`b :c`~~ {x}\n",
     read: [code("b :c", { type: "strike_through" }), text(" {x}")],
+  },
+  {
+    name: "a code span in a proofComment, before a brace after the comment, is written on one line",
+    content: [code("b\n:c", comment), text(" {x}")],
+    markdown: 'a <span data-proof="comment" data-id="c1" data-by="user:a">`b :c`</span> {x}\n',
+    read: [code("b :c", comment), text(" {x}")],
+  },
+  {
+    name: "a code span in a dispatchAsk, before a brace after the ask, is written on one line",
+    content: [code("b\n:c", ask), text(" {x}")],
+    markdown: 'a <span data-dispatch="ask" data-id="c1" data-by="user:a">`b :c`</span> {x}\n',
+    read: [code("b :c", ask), text(" {x}")],
   },
   {
     name: "a code span in a link, before a brace after the link, is written on one line",
@@ -168,6 +203,13 @@ const rows: readonly Row[] = [
     markdown: `a ${everyUnit} \`b :c\` {x}\n`,
     read: [text(`${everyUnit} `), code("b :c"), text(" {x}")],
   },
+  ...annotations.map(
+    ({ mark, opening }): Row => ({
+      name: `a code span in a ${mark.type}, with no brace on its line, keeps its line ending`,
+      content: [code("b\n:c", mark), text(" x")],
+      markdown: `a ${opening}\`b\n:c\`</span> x\n`,
+    })
+  ),
 ];
 
 const proof = await createHeadlessProof({ blockSchema: serverBlockSchema });
@@ -180,5 +222,68 @@ for (const row of rows) {
     expect(written).toBe(row.markdown);
     const wanted = documentFromJSON(proof.schema, page(text("a "), ...(row.read ?? row.content)));
     expect(outline(proof.parseMarkdown(written))).toBe(outline(wanted));
+  });
+}
+
+for (const { mark } of annotations) {
+  test(`a code span in a ${mark.type} holding a backtick run and padding reads back whole`, () => {
+    const document = documentFromJSON(
+      proof.schema,
+      page(text("a "), code(" b``c\n:c ", mark), text(" x"))
+    );
+    const written = proof.serializeMarkdown(document);
+    const read = proof.parseMarkdown(written);
+    expect(outline(read)).toBe(outline(document));
+    expect(proof.serializeMarkdown(read)).toBe(written);
+  });
+}
+
+for (const { mark, node } of annotations) {
+  test(`a ${mark.type} keeps nested styling and its input tree when code-span markers collide`, () => {
+    const tree = {
+      type: "root",
+      children: [
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "a " },
+            {
+              ...node,
+              attrs: mark.attrs,
+              children: [
+                {
+                  type: "emphasis",
+                  children: [
+                    { type: "text", value: "left \uFDD0\uFDD1 " },
+                    { type: "inlineCode", value: " b``c\n:c " },
+                    { type: "text", value: " right" },
+                  ],
+                },
+              ],
+            },
+            { type: "text", value: " {x}" },
+          ],
+        },
+      ],
+    };
+    const before = JSON.stringify(tree);
+    const writer = unified().use(remarkStringify, {
+      handlers: annotationCodeSpanHandlers,
+    } as RemarkStringifyOptions);
+    const written = writer.stringify(tree as never);
+    expect(writer.stringify(tree as never)).toBe(written);
+    const styling = [mark, { type: "emphasis" }];
+    const wanted = documentFromJSON(
+      proof.schema,
+      page(
+        text("a "),
+        { type: "text", text: "left \uFDD0\uFDD1 ", marks: styling },
+        code(" b``c :c ", ...styling),
+        { type: "text", text: " right", marks: styling },
+        text(" {x}")
+      )
+    );
+    expect(outline(proof.parseMarkdown(written))).toBe(outline(wanted));
+    expect(JSON.stringify(tree)).toBe(before);
   });
 }

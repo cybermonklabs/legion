@@ -19,10 +19,10 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
-import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import { markdownSource } from "./typed-block-drawing.js";
+import { typedDirectiveNestingReason } from "./typed-directive-nesting.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
 // this editor draws: its types are re-exported here, so an importer of this module and the server
@@ -541,16 +541,10 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
 /** The document service's reason for refusing a paragraph line that opens with `:`
  *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
  *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
- *  parse here as text the server then refuses on settlement. `directives` is how many container
- *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
- *  does not open (./directive-container) and is read as text, which the server refuses. */
-function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
+ *  parse here as text the server then refuses on settlement. */
+function unsupportedDirectiveReason(line: string): string | undefined {
   if (line.startsWith(":::")) {
-    if (line === ":::") return undefined;
-    if (/^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) {
-      if (directives < maxDirectiveNesting) return undefined;
-      return `a typed block opens inside ${maxDirectiveNesting} typed blocks; a document nests at most ${maxDirectiveNesting} typed blocks`;
-    }
+    if (line === ":::" || /^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) return undefined;
     return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
   }
   if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
@@ -569,7 +563,9 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
           .slice(start.offset, end.offset)
           .split("\n")
           .entries()) {
-          const reason = unsupportedDirectiveReason(line.trimStart(), directives);
+          const reason =
+            typedDirectiveNestingReason(line, directives) ??
+            unsupportedDirectiveReason(line.trimStart());
           if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
         }
       }
