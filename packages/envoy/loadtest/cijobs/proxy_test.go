@@ -58,8 +58,9 @@ func TestTheBrokerRouteSendsEveryCallThroughTheProxy(t *testing.T) {
 		t.Fatal("sent a request to another origin")
 	}
 	s := r.state()
-	r.options.Flush = true
-	r.batch()
+	if err := uploadBatch(t, r, true); err != nil {
+		t.Fatal(err)
+	}
 	s = r.state()
 	for _, part := range s.Parts {
 		raw, err := os.ReadFile(filepath.Join(r.dir, part.Name))
@@ -87,7 +88,6 @@ func TestAProxyGrantEndKeepsTheReadPendingAndChargesItsAttempt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newEngineRig(t)
 			r.options.PartBytes = 0
-			r.options.UploadIssue = "ISSUE-1"
 			response := capturedAnswer(t, name)
 			requests := 0
 			proxy := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
@@ -115,6 +115,9 @@ func TestAProxyGrantEndKeepsTheReadPendingAndChargesItsAttempt(t *testing.T) {
 			defer base.CloseIdleConnections()
 			r.engine.Transport = tr
 			b := r.batch()
+			if err := uploadBatch(t, r, false); err != nil {
+				t.Fatal(err)
+			}
 			s := r.state()
 			want := 1
 			if response.Status == 503 {

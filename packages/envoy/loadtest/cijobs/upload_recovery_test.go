@@ -43,12 +43,15 @@ func TestAnUploadedPartWithoutItsCheckpointIsReplayedOnRestore(t *testing.T) {
 	r := newEngineRig(t)
 	r.options.MaxCalls = 1
 	r.options.PartBytes = 0
-	r.options.UploadIssue = "ISSUE-1"
 	r.batch()
+	if err := uploadBatch(t, r, false); err != nil {
+		t.Fatal(err)
+	}
 	r.uploads.fail = StateName(r.options.Installation)
-	b, err := r.engine.Collect(t.Context(), r.options)
-	if err == nil || b.Exit != 1 {
-		t.Fatalf("checkpoint failure not returned %+v %v", b, err)
+	r.batch()
+	err := uploadBatch(t, r, false)
+	if err == nil {
+		t.Fatalf("checkpoint failure not returned: %v", err)
 	}
 	r.uploads.fail = ""
 	recovered := newEngineRig(t)
@@ -56,9 +59,11 @@ func TestAnUploadedPartWithoutItsCheckpointIsReplayedOnRestore(t *testing.T) {
 	recovered.engine.PodID = "pod-placeholder-new"
 	recovered.uploads = r.uploads
 	recovered.engine.Uploader = r.uploads
-	recovered.options.UploadIssue = "ISSUE-1"
 	recovered.options.MaxCalls = 1
-	b = recovered.batch()
+	if err := uploadBatch(t, recovered, false); err != nil {
+		t.Fatal(err)
+	}
+	b := recovered.batch()
 	s := recovered.state()
 	if b.Calls != 0 || s.Seq != 2 || len(s.Parts) != 2 || !s.Parts[1].Uploaded {
 		t.Fatalf("uploaded orphan answer lost: batch %+v state %+v", b, s)

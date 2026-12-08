@@ -28,6 +28,9 @@ func (x *exclusions) Set(value string) error {
 }
 func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	name := args[0]
+	if name == "upload" {
+		return uploadCommand(args[1:], stdout, stderr)
+	}
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	if name == "next-at" {
@@ -56,9 +59,9 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	owners := f.String("primary-owners", "", "comma-separated owners reached by GITHUB_READ; defaults to population owners")
 	profile := f.String("alternate-profile", "", "operator-supplied broker read profile for other owners")
 	alternateReason := f.String("alternate-reason", "", "reason for the alternate App's broker grant")
-	var project, endText, issue, reason string
+	var project, endText, reason string
 	var partBytes int64 = cijobs.DefaultPartBytes
-	var flush, resume bool
+	var resume bool
 	batchSeconds, maxCalls := cijobs.DefaultBatchSeconds, 0
 	var excluded exclusions
 	if name == "population" {
@@ -70,9 +73,7 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		f.StringVar(&endText, "window-end", "", "exclusive RFC3339 UTC midnight ending the seven-day window")
 	}
 	if name == "collect" {
-		f.StringVar(&issue, "upload-issue", "", "Dispatch issue for part and checkpoint uploads; empty disables uploads")
 		f.Int64Var(&partBytes, "part-bytes", cijobs.DefaultPartBytes, "close compressed parts at this size; 0 closes at each batch end; maximum 26214400")
-		f.BoolVar(&flush, "flush", false, "close and upload the open part and checkpoint without reading GitHub")
 		f.BoolVar(&resume, "resume-after-limit", false, "explicitly authorize a saved secondary-limit stop to resume")
 		f.IntVar(&batchSeconds, "batch-seconds", cijobs.DefaultBatchSeconds, "admission cutoff seconds, from 1 through 170; reserves a complete read inside the 170-second maximum")
 		f.IntVar(&maxCalls, "max-calls", 0, "optional batch request cap; 0 uses only the pacer's limits")
@@ -87,7 +88,7 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "unsupported -route %q; use broker\n", *route)
 		return 2
 	}
-	if *dir == "" || *installation == "" || f.NArg() != 0 || *route != "broker" || name == "population" && project == "" || len(excluded) > 0 && reason == "" || name != "population" && !flush && endText == "" || batchSeconds < 1 || batchSeconds > 170 || partBytes < 0 || partBytes > cijobs.MaxPartBytes || maxCalls < 0 {
+	if *dir == "" || *installation == "" || f.NArg() != 0 || *route != "broker" || name == "population" && project == "" || len(excluded) > 0 && reason == "" || name != "population" && endText == "" || batchSeconds < 1 || batchSeconds > 170 || partBytes < 0 || partBytes > cijobs.MaxPartBytes || maxCalls < 0 {
 		fmt.Fprintln(stderr, "set the required -dir, -installation, -project (population), -window-end (census/collect), and -exclude-reason with exclusions; use -h for ranges")
 		return 2
 	}
@@ -111,13 +112,11 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	engine := cijobs.Engine{}
-	// Consume and unset the bearer before the log readers or Dispatch can start a child.
-	if !flush || os.Getenv("GITHUB_READ") != "" {
-		engine.Transport, err = cijobs.NewHTTPTransport()
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
+	// Consume and unset the bearer before log readers can start a child.
+	engine.Transport, err = cijobs.NewHTTPTransport()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
 	}
 	ctx := context.Background()
 	var logs []byte
@@ -150,9 +149,6 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	engine.Transport = cijobs.Router{Owners: primaryOwners, Primary: engine.Transport, Broker: cijobs.BrokerTransport{Profile: *profile, Reason: *alternateReason, Dir: *dir}}
-	if issue != "" {
-		engine.Uploader = cijobs.DispatchUploader{Issue: issue, Dir: *dir}
-	}
 	switch name {
 	case "population":
 		population, err = engine.Population(ctx, *dir, *installation, logs, "5341240", excluded)
@@ -191,7 +187,7 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		}
 	case "collect":
 		engine.Log = func(b cijobs.Batch) { _ = json.NewEncoder(stderr).Encode(b) }
-		b, e := engine.Collect(ctx, cijobs.Options{Dir: *dir, Installation: *installation, WindowEnd: end, UploadIssue: issue, PartBytes: partBytes, Flush: flush, ResumeAfterLimit: resume, BatchSeconds: batchSeconds, MaxCalls: maxCalls})
+		b, e := engine.Collect(ctx, cijobs.Options{Dir: *dir, Installation: *installation, WindowEnd: end, PartBytes: partBytes, ResumeAfterLimit: resume, BatchSeconds: batchSeconds, MaxCalls: maxCalls})
 		if e != nil {
 			fmt.Fprintln(stderr, e)
 		}
@@ -209,5 +205,37 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
+	return 0
+}
+
+func uploadCommand(args []string, stdout, stderr io.Writer) int {
+	f := flag.NewFlagSet("upload", flag.ContinueOnError)
+	f.SetOutput(stderr)
+	dir := f.String("dir", "", "private collection directory on the issue volume")
+	installation := f.String("installation", "", "installation id")
+	issue := f.String("issue", "", "Dispatch issue for parts and checkpoint")
+	flush := f.Bool("flush", false, "close the open part before uploading the whole local frontier")
+	restore := f.Bool("restore", false, "restore missing uploaded parts and replay uploaded orphan parts")
+	if err := f.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if *dir == "" || *installation == "" || *issue == "" || f.NArg() != 0 {
+		fmt.Fprintln(stderr, "upload requires -dir, -installation and -issue")
+		return 2
+	}
+	absolute, err := filepath.Abs(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	engine := cijobs.Engine{Uploader: cijobs.DispatchUploader{Issue: *issue, Dir: absolute}}
+	if err = engine.Upload(context.Background(), cijobs.UploadOptions{Dir: absolute, Installation: *installation, Flush: *flush, Restore: *restore}); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "upload complete")
 	return 0
 }

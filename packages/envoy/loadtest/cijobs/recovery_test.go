@@ -15,7 +15,6 @@ func TestRecoveryWaitsForAnUnambiguousNewRateWindow(t *testing.T) {
 	r := newEngineRig(t)
 	r.options.MaxCalls = 2500
 	r.options.PartBytes = 0
-	r.options.UploadIssue = "ISSUE-1"
 	environments := make([]any, 100)
 	for i := range environments {
 		environments[i] = map[string]string{"name": fmt.Sprint("environment-", i)}
@@ -25,6 +24,9 @@ func TestRecoveryWaitsForAnUnambiguousNewRateWindow(t *testing.T) {
 	first := r.batch()
 	if first.Calls != 2500 {
 		t.Fatalf("first batch %+v", first)
+	}
+	if err := uploadBatch(t, r, false); err != nil {
+		t.Fatal(err)
 	}
 	base := r.engine.Transport
 	lost := 0
@@ -61,8 +63,10 @@ func TestRecoveryWaitsForAnUnambiguousNewRateWindow(t *testing.T) {
 	recovered.uploads = r.uploads
 	recovered.engine.Uploader = r.uploads
 	recovered.reply = reply
-	recovered.options.UploadIssue = "ISSUE-1"
 	recovered.options.MaxCalls = 500
+	if err := uploadBatch(t, recovered, false); err != nil {
+		t.Fatal(err)
+	}
 	b := recovered.batch()
 	if b.Calls != 0 || len(recovered.calls) != 0 || b.NextAt.Before(recovered.now.Add(time.Hour)) {
 		t.Fatalf("recovery admitted old-window calls %+v", b)

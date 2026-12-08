@@ -1,7 +1,7 @@
 # CI job collection
 
 This package collects the records needed to measure CI jobs and preserves every response as a raw answer envelope.
-The `ci-jobs` command exposes `population`, `census`, `collect`, `next-at`, `sweep-readings` and `scrub`.
+The `ci-jobs` command exposes `population`, `census`, `collect`, `upload`, `next-at`, `sweep-readings` and `scrub`.
 Each subcommand has `-h` help.
 Action counting, inventory verification, one-day comparison and payload sizing are separate consumers of these records.
 A successful collection exit means that every scheduled read has a result or a recorded cause, not that the inventory is complete.
@@ -114,14 +114,14 @@ Both input commands retain their existing closed single-answer parts unchanged.
 agent-secrets GITHUB_READ --target "$owner" \
   --reason "$issue: $owner ci-jobs collect, paced read-only collection" -- \
   "$TMPDIR/ci-jobs" collect -dir "$dir" -installation "$installation" \
-  -window-end "$window_end" -upload-issue "$issue" \
+  -window-end "$window_end" \
   -part-bytes 20971520 -batch-seconds 110
 ```
 
 The first batch fixes the seven complete UTC days before `-window-end` and a discovery start 65 days before the window's start.
 A later invocation with another window end exits 2.
 The installation's state is `ci-collection-state-<installation>.json`.
-An empty `-upload-issue` disables uploads for tests and local dry runs.
+This command only saves local parts and progress; it never calls Dispatch.
 `-max-calls <n>` is an optional additional batch bound for a smoke run; zero leaves admission to the pacer.
 `-batch-seconds` is an admission cutoff, not a deadline that cancels an admitted read.
 The default is 110 seconds, and the existing range of 1 through 170 seconds remains accepted.
@@ -168,10 +168,10 @@ The final line includes installation, start/end, calls, exit, `next_at`, reposit
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | All scheduled work is settled, or `-flush` completed |
+| 0 | All scheduled work is settled |
 | 10 | More work remains; wait until `next_at` and invoke a new batch |
 | 20 | Six lasting secondary-limit answers stopped the installation; explicit authorization is required |
-| 1 | A state, part or upload failed; no unsaved progress is durable |
+| 1 | A state or part write failed; no unsaved progress is durable |
 | 2 | Invalid flags or a different fixed window |
 
 ## Parts, uploads and recovery
@@ -184,16 +184,28 @@ The same shape supports resume evidence, the later summary, verification and one
 A raw collection part is `ci-raw-<installation>-<nnnnn>.tar.gz` and never exceeds 25 MiB.
 Its gzip members form one tar stream, allowing batches to append without recompressing earlier answers.
 The local `.open` file is not an uploaded artifact.
-The part closes at the configured compressed threshold, on completion, on a secondary-limit stop, or with `-flush`.
+The part closes at the configured compressed threshold, on completion, on a secondary-limit stop, or with `ci-jobs upload -flush`.
 `-part-bytes 0` closes it at each batch's end.
 The state records names, compressed sizes, SHA-256 values, sequence ranges and upload status.
-Parts upload before their progress checkpoint.
+At every close, the collector atomically saves a separate `.checkpoint` snapshot with exactly the closed parts, their hashes and the answer cursor at that close.
+The local cursor may later advance into another open part without changing that snapshot.
+Run `ci-jobs upload -dir "$dir" -installation "$installation" -issue "$issue"` outside the GitHub grant, after the batch exits.
+Only this subcommand calls Dispatch; it needs no `GITHUB_READ` and makes no GitHub request.
+It verifies each closed part's size and SHA-256 before uploading unuploaded parts in order, then uploads the newest snapshot whose parts are all uploaded.
+Parts and the checkpoint snapshot are saved durably before any network upload.
+Upload flags in local state change only after Dispatch confirms the corresponding upload.
 The uploaded cursor is the uploaded answer frontier, not a newer local cursor with its part list filtered.
-A failed part or checkpoint upload stops the batch and preserves local progress and the prior uploaded checkpoint.
+A failed part or checkpoint upload exits 1 and stops the loop, preserving local progress and the prior uploaded checkpoint.
+Retry the upload command before resuming collection.
+A state from an older binary can have closed unuploaded parts but no close snapshot.
+The upload command sends those parts first and waits for the next close or `-flush` before publishing a checkpoint; it never invents their earlier cursor.
 Population and census retain their separate input parts and manifests in the private collection directory for the inventory's evidence upload.
 
 `DispatchUploader` uploads file artifacts and uses `doc-read`'s document token when replacing the state.
-Restoring from Dispatch downloads the latest state's named version and any missing uploaded parts, then verifies their size and hash.
+On a new pod, run `ci-jobs upload` before the first collection batch: missing local state automatically restores from Dispatch.
+Use `-restore` to restore missing uploaded parts and replay orphan parts in an existing local state.
+Restore refuses to overwrite an open part or unuploaded parts; upload them with `-flush` first.
+Restoring downloads the latest state's named version and any missing uploaded parts, then verifies their size and hash.
 It also checks for a part whose upload succeeded before its checkpoint and replays those saved answers through the request cursor without calling GitHub again.
 An upload retry compares an existing part's hash instead of replacing its bytes.
 A clean same-pod restart keeps its exact local progress and charges, including its open part.
@@ -202,7 +214,7 @@ Uncommitted bytes beyond the saved open-part length are not counted.
 Request accounting lives separately in `ci-request-charges-<installation>.json`.
 All three reading subcommands share it.
 The progress file's `pace` describes its answered frontier for replay; the separate admission ledger can be newer after an interrupted request.
-It records admitted calls, the reset, pod identity, an unclean marker and `recovery_not_before`.
+It records admitted calls, the reset, pod identity (`POD_UID`, or the hostname outside a pod), an unclean marker and `recovery_not_before`.
 The command saves admission before sending each request and marks the batch clean only after final accounting and progress are saved.
 On a new pod or after an unclean batch, no request is admitted before the later of the saved reset and recovery time plus one hour.
 That wait is saved locally and cannot be shortened by restarting recovery.
@@ -219,24 +231,34 @@ Its saved error kind is `canceled`, so replay preserves that distinction.
 The transport's own 60-second timeout remains a transport failure when the parent context is still active.
 A headerless secondary limit backs off for 60, 120, 240, 480 and 960 seconds across batches; the sixth records exit 20.
 
-Flush without reading GitHub:
+Before an update round, flush each installation without a GitHub grant:
 
 ```sh
-ci-jobs collect -dir "$dir" -installation "$installation" \
-  -upload-issue "$issue" -flush
+ci-jobs upload -dir "$dir" -installation "$installation" \
+  -issue "$issue" -flush
 ci-jobs next-at -state "$dir/ci-collection-state-$installation.json"
 ```
 
-A background loop runs one installation at a time and gets a fresh grant for each batch:
+A background loop gets a fresh grant for each batch, uploads outside it, then waits for `next_at`.
+For one installation, run only one command at a time: batch, upload, then wait.
+Never overlap upload or restore with a reader for that installation.
+State and snapshots use atomic saves, so each reader sees the complete old file or the complete new file.
 
 ```sh
 while :; do
   agent-secrets GITHUB_READ --target "$owner" \
     --reason "$issue: $owner ci-jobs collect, paced read-only collection" -- \
     "$TMPDIR/ci-jobs" collect -dir "$dir" -installation "$installation" \
-    -window-end "$window_end" -upload-issue "$issue" \
+    -window-end "$window_end" \
     -part-bytes 20971520 -batch-seconds 110 >>"$dir/batches.jsonl"
   code=$?
+  case "$code" in
+    0|10|20)
+      "$TMPDIR/ci-jobs" upload -dir "$dir" -installation "$installation" \
+        -issue "$issue" || break
+      ;;
+    *) break ;;
+  esac
   case "$code" in
     0) break ;;
     10)
