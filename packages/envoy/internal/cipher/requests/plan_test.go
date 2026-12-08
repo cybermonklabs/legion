@@ -273,18 +273,36 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		{"complete_states", baseline["pendingOrExpiredForApproverQuery"], pendingOrExpiredForApproverQuery, []any{login, "anyone", []string{}, true, true}, []any{login, "anyone", []string{}, true, true}},
 	}
 	for _, page := range pendingPlanCases(t, m, login) {
-		name := "pendingForApproverQuery"
-		args := []any{login, "anyone", m.groupApprovers(login, true)}
-		if page.states != (PendingStates{}) {
-			name = "pendingOrExpiredForApproverQuery"
-			args = append(args, page.states.Pending, page.states.Expired)
+		var name string
+		switch page.query {
+		case pendingPageFirstQuery:
+			name = "pendingPageFirstQuery"
+		case pendingPageAfterQuery:
+			name = "pendingPageAfterQuery"
+		case pendingStatesPageFirstQuery:
+			name = "pendingStatesPageFirstQuery"
+		case pendingStatesPageAfterQuery:
+			name = "pendingStatesPageAfterQuery"
+		default:
+			t.Fatalf("no baseline counterpart name for executed page %s", page.name)
 		}
-		// The baseline has no page API: its actual complete statement is the
-		// counterpart, not copied or artificially paged pre-maintenance SQL.
+		query, paged := baseline[name]
+		args := page.args
+		if !paged {
+			// Only a baseline without a page API uses its actual complete statement.
+			// Do not add a page predicate or limit to that historical counterpart.
+			name = "pendingForApproverQuery"
+			args = []any{login, "anyone", m.groupApprovers(login, true)}
+			if page.states != (PendingStates{}) {
+				name = "pendingOrExpiredForApproverQuery"
+				args = append(args, page.states.Pending, page.states.Expired)
+			}
+			query = baseline[name]
+		}
 		cases = append(cases, struct {
 			name, base, head   string
 			baseArgs, headArgs []any
-		}{page.name, baseline[name], page.query, args, page.args})
+		}{page.name, query, page.query, args, page.args})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
