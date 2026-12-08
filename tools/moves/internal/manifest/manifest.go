@@ -74,6 +74,10 @@ type Manifest struct {
 	// which its own map test holds the move's diff to.
 	Reads  []string `json:"reads,omitempty"`
 	Writes []string `json:"writes"`
+	// Patches run after the kind transform, in order. Their paths are relative to Registry;
+	// PatchesBase is the full commit whose kind-transformed tree supplied their preimages.
+	Patches     []string `json:"patches,omitempty"`
+	PatchesBase string   `json:"patches_base,omitempty"`
 	// Registry is the tree of the map's registry directory in the revision Read read the map
 	// from (the target, for a carry; the move's head, for apply and its map test): a file_split
 	// runs its splitter from it. No JSON sets it.
@@ -173,6 +177,9 @@ func Parse(data []byte) (Manifest, error) {
 			}
 		}
 	}
+	if err := validatePatchFields(m, data); err != nil {
+		return Manifest{}, err
+	}
 	return m, nil
 }
 
@@ -210,6 +217,9 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
 	}
 	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+":"+dir); err != nil {
 		return Loaded{}, err
+	}
+	if err := readPatches(ctx, r, m); err != nil {
+		return Loaded{}, &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: err.Error(), Next: "fix " + refuse.Path(file) + " and run the command again"}
 	}
 	return Loaded{Manifest: m, Dir: dir}, nil
 }

@@ -1,6 +1,6 @@
 // Package carry takes an open pull request's branch across the structural moves its target made:
 // it applies every move map in B..U to the branch's merge base B and head H, merges U with T(H)
-// over T(B) in one git merge-tree run, and writes that one tree, or its conflict, into the branch
+// over T(B) with git merge-tree, and writes that tree, or its conflict, into the branch
 // owner's checkout.
 package carry
 
@@ -105,13 +105,33 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	}
 
 	entries := splitSides{base: transform.SplitEntries{}, branch: transform.SplitEntries{}}
+	var patches *transform.PatchCarry
+	baseCtx, headCtx := transform.WithSplitEntries(ctx, entries.base), transform.WithSplitEntries(ctx, entries.branch)
+	for _, move := range moves {
+		if len(move.Patches) > 0 {
+			patches = &transform.PatchCarry{}
+			baseCtx = transform.WithPatchCarry(baseCtx, patches, false)
+			headCtx = transform.WithPatchCarry(headCtx, patches, true)
+			break
+		}
+	}
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
-		if baseSide, err = transform.Compose(transform.WithSplitEntries(ctx, entries.base), r, base+"^{tree}", moves); err != nil {
+		if baseSide, err = transform.Compose(baseCtx, r, base+"^{tree}", moves); err != nil {
 			return result, baseTransformRefusal(ctx, co, base, head, upstream, target, o, err)
 		}
-		if headSide, err = transform.Compose(transform.WithSplitEntries(ctx, entries.branch), r, head+"^{tree}", moves); err != nil {
+		if headSide, err = transform.Compose(headCtx, r, head+"^{tree}", moves); err != nil {
+			var later *transform.PatchLaterMap
+			if errors.As(err, &later) {
+				return result, patchLaterMapRefusal(ctx, co, base, head, upstream, target, o, later)
+			}
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
+		}
+	}
+	patchedBase := baseSide
+	if patches != nil && len(patches.Conflicts) > 0 {
+		if baseSide, err = patches.MergeBase(ctx, r, baseSide); err != nil {
+			return result, err
 		}
 	}
 	if err := stopBridge(); err != nil {
@@ -120,6 +140,11 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
 	if err != nil {
 		return result, err
+	}
+	if patches != nil && len(patches.Conflicts) > 0 {
+		if merged, err = patches.RestoreConflicts(ctx, r, baseSide, patchedBase, merged); err != nil {
+			return result, err
+		}
 	}
 	for _, step := range afterMerge {
 		if merged, err = step(ctx, r, moves, entries, merged, stdout); err != nil {
@@ -180,7 +205,12 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 		refusal.Next = fmt.Sprintf("legion-carry cannot carry this branch across map %s, which %s itself does not take: %s", m.ID, gitx.Short(parent), co.Next(vcs.ByHand, vcs.Merge{Head: head, Upstream: upstream, Target: target}))
 		return &refusal
 	}
-	carry := "legion-carry -C " + vcs.ShellQuoted(co.Root())
+	refusal.Next = twoStepCarry(co.Root(), parent, o)
+	return &refusal
+}
+
+func twoStepCarry(root, parent string, o Options) string {
+	carry := "legion-carry -C " + vcs.ShellQuoted(root)
 	first := carry
 	if o.Base != "" {
 		first += " --base " + vcs.ShellQuoted(o.Base)
@@ -189,8 +219,7 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	if o.Target != "" {
 		second += " " + vcs.ShellQuoted(o.Target)
 	}
-	refusal.Next = first + " " + gitx.Short(parent) + " && " + second
-	return &refusal
+	return first + " " + gitx.Short(parent) + " && " + second
 }
 
 func moveParent(ctx context.Context, r *gitx.Repo, base, upstream, mapID string) (string, error) {

@@ -27,9 +27,17 @@ func Register(k manifest.Kind, t Transformer) {
 	transformers[k] = t
 }
 
-// Apply returns tree transformed by m, or an unsupported-kind refusal where no file has
-// registered m's kind in this build.
+// Apply returns tree after the kind transform and then the map's patches. Outside a carry's
+// head-side context a patch conflict is a refusal, so apply and map tests never accept one.
 func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
+	kindTree, err := applyKind(ctx, r, tree, m)
+	if err != nil || len(m.Patches) == 0 {
+		return kindTree, err
+	}
+	return applyPatches(ctx, r, kindTree, m)
+}
+
+func applyKind(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	t, ok := transformers[m.Kind]
 	if !ok {
 		return "", &refuse.Refusal{
@@ -65,9 +73,15 @@ func FailedMap(err error) (manifest.Manifest, bool) {
 func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loaded) (string, error) {
 	tracked, _ := ctx.Value(splitEntriesKey{}).(SplitEntries)
 	for _, m := range ms {
+		if err := checkLaterPatchMap(ctx, r, tree, "", m.ID); err != nil {
+			return "", err
+		}
 		next, err := Apply(ctx, r, tree, m.Manifest)
 		if err == nil {
 			err = tracked.invalidateChangedPaths(ctx, r, tree, next, m.Manifest)
+			if err == nil {
+				err = checkLaterPatchMap(ctx, r, tree, next, m.ID)
+			}
 		}
 		if err != nil {
 			return "", &composeError{m: m.Manifest, err: err}

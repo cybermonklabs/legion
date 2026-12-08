@@ -6,11 +6,13 @@ A module fold combines the folded modules' build lists and selects one version o
 Each move ships a map, `tools/moves/registry/<id>/manifest.json`, and lands through the merge queue like any other pull request: no queue pause.
 Every open pull request then crosses the move with one local command, `legion-carry`, in its owner's own git checkout or jj workspace.
 
-The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) in one `git merge-tree`.
-The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
+The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) with `git merge-tree`.
+The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths.
+A branch edit that overlaps a hunk of a map's patch stays a conflict for you to resolve ("Patches after a kind transform", below).
 
 This build handles `file_rename`, `file_split`, `go_decl_extract` and `module_merge`.
 A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
+A map of any supported kind may also apply full-index diffs with `patches` and `patches_base`.
 
 ## Build `legion-carry`
 
@@ -242,6 +244,80 @@ The Go commands also ignore `GOFLAGS`, so an outside `-modfile` cannot redirect 
 Include every rewritten Go or non-Go path in `writes`, even an importer outside the folded directories.
 A tree with no remaining source `go.mod` is returned unchanged, so applying the same map to its folded result makes no further change.
 When source modules remain, an existing root `go.mod` is refused rather than overwritten.
+
+### Patches after a kind transform
+
+Any kind may add these fields:
+
+```json
+{
+  "patches": ["diffs/configuration.diff", "diffs/build-rules.diff"],
+  "patches_base": "<full commit ID>"
+}
+```
+
+`patches` lists clean paths relative to the map's registry directory, in application order.
+`patches_base` is the full commit ID of the main-branch tree against whose kind-transformed tree the diffs were made.
+Neither a missing base nor a base with no patch files is accepted.
+Each diff section must have exactly one full `index` line, including full zero IDs for new or deleted files.
+The carry reads the files from the target's immutable registry tree, never from the carried branch's replacement files.
+
+The order is always the kind transform, then each patch.
+Before applying the patches, the carry generates the kind transform of `patches_base` in the object store.
+This makes generated preimage blobs available in a fresh clone even when the branch's merge base is older or newer.
+Git applies each diff with `git apply --cached --3way` through a temporary index, without changing the checkout.
+A patch that does not apply cleanly to its declared base is an invalid map.
+A conflict on the transformed merge base also stops the carry before it writes anything.
+`apply` and the registry map test require a clean result.
+
+To create the diffs, start a move branch at the chosen `patches_base` and commit a map with its kind fields alone.
+Apply that kind once, then record its staged tree:
+
+```bash
+base=$(git rev-parse origin/main)
+# Start the move at "$base" and commit the kind-only manifest.
+legion-carry apply <id>
+kind_tree=$(git write-tree)
+mkdir -p tools/moves/registry/<id>/diffs
+# Edit the configuration or other files the kind cannot express.
+git diff --full-index "$kind_tree" -- <changed-paths> > tools/moves/registry/<id>/diffs/configuration.diff
+```
+
+Add `patches` and `patches_base: "$base"` to the manifest, using the value of `base`, not the literal shell expression.
+Include every patched path in `writes`, then stage and commit the complete move.
+The edited working tree already holds the kind and patch result: do not apply the kind again.
+For a second diff, record the staged result of the first as its comparison tree, so the files apply in their listed order.
+
+A head-side patch conflict is left as exit 2, with Git's real conflict stages, or as a real conflicted jj commit.
+Text conflicts show visible markers.
+A modify/delete conflict keeps the modified working file and leaves the deletion side absent from the index stages, as Git normally does.
+Git applies deletion entries directly even with `--3way`; when that rejects a modified head file, the carry uses Git's native tree merge of the validated preimage, patched tree and head to stage the conflict.
+This recovery applies only to the carried head: a deletion patch that fails on its declared base or the transformed merge base still stops the map.
+Clean patch hunks and independent branch and target edits survive, including edits elsewhere in the conflicted file.
+The conflict ancestor is immediately before the latest patch that conflicts at that path, rather than before all the map's patches or at the already-patched transformed merge base.
+Ordered patch files within one map keep a conflicted file at its final destination when a later patch renames it.
+The carry follows the patch's explicit rename headers even below Git's default rename-detection similarity.
+An ordinary target commit that matches the marker-free head probe does not by itself resolve the native patch conflict.
+At a conflict path that the final merge leaves clean, the carry merges the patch's change against that result with Git, keeping independent target edits and showing the branch-versus-patch conflict.
+Resolve the markers, stage each resolved file with `git add` and commit with `git commit --no-edit`.
+In jj, resolve the conflict in `@`, describe the merge, and run `jj new`.
+Run the dependency, build and vet checks the move requires before committing or pushing.
+The carry pushes nothing.
+
+If any later map changes a conflicted path on either the base or head side, the carry refuses before checkout writes with `patch-conflict-later-map`.
+The refusal names the path, the map that produced the conflict and the later map.
+A rename, removal, split, module fold, extraction, text rewrite or later patch can cause this refusal.
+A map that changes only other paths does not.
+
+The `Next:` line gives two carries, separated by `&&`.
+Run the first carry to the parent of the commit adding the later map.
+It leaves the earlier patch conflict with exit 2, so the shell does not run the second command.
+Resolve and stage that conflict, run the move's checks, and commit the first carry.
+Then run the second printed command to the original target.
+The first command keeps an explicit `--base`; the second lets the newly committed merge establish its own base.
+When one merge introduced both maps and its parent lacks the earlier map, no such intermediate carry exists.
+The `Next:` line instead gives the Git or jj command to merge the target by hand.
+Run that command, resolve all conflicts, run the required checks, and finish the merge.
 
 ## Make a move
 
