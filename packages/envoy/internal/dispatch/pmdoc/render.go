@@ -43,10 +43,10 @@ const RendererVersion = 4
 
 // MathRendererVersion is the first renderer version whose build creates both math nodes: a stored
 // rendering stamped at or above it is read with its formulas as math nodes, and one stamped below
-// it as ParseRendering reads it (ParseStoredRendering). The number is fixed and never moves: a
-// build already deployed keeps serving beside later ones and reads their stamps against the number
-// it was built with. It stands far above RendererVersion so that the renderer changes that create
-// no math, each a raise of one (RendererVersion's rule), stay below it.
+// it with every dollar as text, on every build (ParseStoredRendering). The number is fixed and
+// never moves: a build already deployed keeps serving beside later ones and reads their stamps
+// against the number it was built with. It stands far above RendererVersion so that the renderer
+// changes that create no math, each a raise of one (RendererVersion's rule), stay below it.
 const MathRendererVersion = 100
 
 type renderer struct {
@@ -229,7 +229,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: createsMath() || holdsMath(doc)}
+	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writesMath(holdsMath(doc))}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

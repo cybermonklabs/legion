@@ -45,12 +45,14 @@ import (
 // of any body, so no line of a body is a delimiter, whatever it holds; a reader takes N from the
 // first block's opening line.
 //
-// The document's header says whether the document holds a formula (ExchangeHeader's Math). Every
-// body of inline Markdown of a document that holds one is written and read as the canonical
-// rendering of such a document is, whatever this build creates: a pair of dollars is an inline
-// formula, and a text dollar that would pair with another is escaped, in a body holding no formula
-// too. Every body of any other document is written and read as this build renders and reads a
-// document holding no math.
+// The document's header says whether the document holds a formula (ExchangeHeader's Math), and
+// that alone says how a body of inline Markdown reads, whatever the build reading it creates.
+// Every body of inline Markdown of a document that holds one is written and read as the canonical
+// rendering of such a document is: a pair of dollars is an inline formula, and a text dollar that
+// would pair with another is escaped, in a body holding no formula too. Every body of any other
+// document is written as this build renders a document holding no math (writesMath), and read
+// with every dollar as text: a text dollar a build that creates no math writes bare, and one that
+// creates math writes escaped, reads as the same text on every build.
 //
 // So an exchange carries every block, its id and every attribute as its typed attributes hold it,
 // a null apart from an attribute left out, and code, front matter and display formulas byte for
@@ -99,7 +101,8 @@ var ErrExchangeDocument = fmt.Errorf("%w: it is another document's", ErrExchange
 // reads the base as written. Math is the tree's: RenderExchange sets it where the tree holds a
 // display formula or an inline formula that is not empty (holdsMath), whatever its caller passed,
 // and ParseExchange reads every inline body of an exchange whose header holds it with both math
-// nodes (ExchangeFormat). Where it is false it is left out of the line, and a line without it
+// nodes, and of one whose header does not with every dollar as text, whatever the reading build
+// creates (ExchangeFormat). Where it is false it is left out of the line, and a line without it
 // reads as false. Its fields stand in the byte order of their JSON names, which is the order
 // encoding/json writes them in, so the line is canonical JSON (ExchangeFormat); a field added goes
 // where its name sorts.
@@ -166,7 +169,7 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	}
 	written := asWritten(doc)
 	header.Math = holdsMath(written)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), math: createsMath() || header.Math, revision: revision}
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), math: writesMath(header.Math), revision: revision}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -313,8 +316,9 @@ func (w *exchangeWriter) write(out *strings.Builder, block *Node, colons string,
 // of the document its caller reads it for: an exchange whose header names another is refused
 // (ErrExchangeDocument), and a caller that reads it for no document, as a check that stores
 // nothing does, passes "". Every body's inline Markdown is read as Parse reads a paragraph, beside a
-// stand-in definition of each footnote label the document's definitions carry that it calls, and
-// with both math nodes where the header's Math says the document holds math (ExchangeFormat).
+// stand-in definition of each footnote label the document's definitions carry that it calls, with
+// both math nodes where the header's Math says the document holds math and with every dollar as
+// text where it does not, whatever this build creates (ExchangeFormat).
 //
 // The exchange spends budget, which must not be nil, as markdown making the same tree spends an
 // upload's (elementWeight): every block once (exchangeBlockWeight) and every inline node once, as
@@ -663,10 +667,11 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 // of the exchange and not blank (blankMarkdown), as Parse reads a paragraph, after a stand-in
 // definition (writeStandInDefinition) of each label of keys it calls, so a call of a label the
 // document defines reads as a reference, as it does in the document's rendering. Where readMath
-// says the document holds math, a pair of dollars reads as a formula whatever this build creates,
-// as the read-back of such a document reads its rendering (parseMathRendering). Markdown that
-// reads as anything but one paragraph is refused, since a paragraph's text is all a body of inline
-// Markdown holds, and so is markdown that a stand-in takes any line of.
+// says the document holds math, a pair of dollars reads as a formula, as the read-back of such a
+// document reads its rendering (parseMathRendering), and where it does not, every dollar reads as
+// text, whatever this build creates: the header the exchange carries decides it (ExchangeFormat).
+// Markdown that reads as anything but one paragraph is refused, since a paragraph's text is all a
+// body of inline Markdown holds, and so is markdown that a stand-in takes any line of.
 func readExchangeInline(body string, keys FootnoteLabelKeys, line int, readMath bool, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
@@ -675,10 +680,7 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, readMath 
 		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()
-	reader := blockReader
-	if readMath {
-		reader = blockReader.withMath(true, true)
-	}
+	reader := blockReader.withMath(readMath, true)
 	doc, err := parseMarkdown(reader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
 	if err != nil {
 		return nil, err

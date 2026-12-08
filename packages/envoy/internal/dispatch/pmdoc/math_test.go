@@ -198,6 +198,85 @@ func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.
 	}
 }
 
+// crossBuildDocuments are new documents a build writes from Markdown. formula says that a build
+// that creates math writes a formula from the markdown; a build that does not reads its dollars as
+// text. Markdown that holds no formula on either build spells its text dollars escaped, so both
+// write the same text from it.
+var crossBuildDocuments = []struct {
+	name, markdown string
+	formula        bool
+}{
+	{"text dollars", "Pay \\$b\\$ now.\n", false},
+	{"text dollars after escaped backslashes", "Escaped backslashes: a\\\\\\$\\$y\\$ and a\\\\\\$y\\$.\n", false},
+	{"an inline formula", "Pay $b$ now.\n", true},
+	{"a display formula", "$$\n\\sum_{i=1}^{n} a_i\n$$\n", true},
+	{"a formula in a table cell", "| Item | Cost |\n| --- | --- |\n| tea | $x_1$ |\n", true},
+}
+
+// onMathBuild runs do on a build that creates math where creating says so, and on this build,
+// which creates none, where it does not. CreateStagedForTest is process-wide, so a test that calls
+// onMathBuild is never parallel.
+func onMathBuild(creating bool, do func()) {
+	if creating {
+		defer CreateStagedForTest()()
+	}
+	do()
+}
+
+// writeOnMathBuild is the write of markdown as a new document on the named build (onMathBuild):
+// the tree the write makes and the rendering it stores (ParseWritten). It fails t where the tree
+// holds a formula and the build creates no math, or where it holds none and the build creates math
+// from markdown that holds a formula (formula).
+func writeOnMathBuild(t *testing.T, creating bool, markdown string, formula bool) (tree *Node, rendering string) {
+	t.Helper()
+	onMathBuild(creating, func() {
+		doc, written, err := ParseWritten(markdown, nil)
+		if err != nil {
+			t.Fatalf("write %q: %v", markdown, err)
+		}
+		tree, rendering = doc, written.Markdown
+	})
+	if holds := holdsMath(tree); holds != (formula && creating) {
+		t.Fatalf("the write of %q holds math %t on a build that creates math %t, want %t", markdown, holds, creating, formula && creating)
+	}
+	return tree, rendering
+}
+
+// A stored rendering reads back as the tree its writer wrote, whether or not the build that wrote
+// it and the build that reads it create math. The writer stamps the rendering as its build does in
+// production (RendererVersion's rule): RendererVersion where the build creates no math, and
+// MathRendererVersion where it creates math. The stamp alone decides whether the dollars read as
+// formulas; the reader's build does not. A build that creates no math writes the text `Pay $b$
+// now.` with bare dollars, so a build that creates math must read it as text too. Each document
+// is a new document's write on the writer's build (writeOnMathBuild). A build that creates no
+// math writes no formula, so in its rows the formula's dollars are text.
+func TestMathStoredRenderingReadsBackTheTreeItsWriterWroteWhetherOrNotEitherBuildCreatesMath(t *testing.T) {
+	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
+	for _, writer := range mathBuilds {
+		stamp := RendererVersion
+		if writer.creating {
+			stamp = MathRendererVersion
+		}
+		for _, reader := range mathBuilds {
+			t.Run("written on the "+writer.name+", read on the "+reader.name, func(t *testing.T) {
+				for _, document := range crossBuildDocuments {
+					t.Run(document.name, func(t *testing.T) {
+						tree, rendering := writeOnMathBuild(t, writer.creating, document.markdown, document.formula)
+						var read *Node
+						var err error
+						onMathBuild(reader.creating, func() { read, err = ParseStoredRendering(rendering, &stamp) })
+						if err != nil || !read.Equal(tree) {
+							got, _ := read.JSON()
+							want, _ := tree.JSON()
+							t.Fatalf("the rendering %q stamped %d reads back as %s (%v), want the tree written, %s", rendering, stamp, got, err, want)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 func TestMathDefaultGrammarMatchesTheBaseFixtures(t *testing.T) {
 	for _, fx := range loadFixtures(t) {
 		if !strings.HasPrefix(fx.Name, "math-") {

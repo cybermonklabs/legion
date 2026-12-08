@@ -23,16 +23,29 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
 // (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
-// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen). readMath reads a
-// formula between dollars and a dollar fence as math whatever this build creates (readsMath), and
-// keepMathCode reads a fence whose language is math as code (withMath).
+// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen). math is whether it
+// reads a formula between dollars and a dollar fence as math (mathReading), and keepMathCode
+// reads a fence whose language is math as code where it reads math (withMath).
 type markdownReader struct {
 	md           goldmark.Markdown
 	display      bool
 	stored       bool
-	readMath     bool
+	math         mathReading
 	keepMathCode bool
 }
+
+// mathReading is how a markdownReader reads a formula between dollars and a dollar fence. The zero
+// value, mathAsCreated, reads them as math only where this build creates both math nodes
+// (readsMath); only a reader built with no choice holds it. mathOn reads them as math and mathOff
+// as text, whatever this build creates. withMath builds a reader holding one of the two, so a read
+// whose document or data says its dollars are text reads them as text on every build.
+type mathReading uint8
+
+const (
+	mathAsCreated mathReading = iota
+	mathOn
+	mathOff
+)
 
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
@@ -319,9 +332,14 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, within str
 // ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
 // into.
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	readMath := holdsMath(held)
-	// A held document's canonical math uses dollars; its math-language fences are code.
-	doc, err := parseMarkdown(blockReader.withMath(readMath, live != nil && readMath), LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
+	// A write reads math where this build creates it (blockReader), and where held holds math
+	// whatever this build creates: a held document's canonical math uses dollars, and its
+	// math-language fences are code.
+	reader := blockReader
+	if holdsMath(held) {
+		reader = blockReader.withMath(true, live != nil)
+	}
+	doc, err := parseMarkdown(reader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -399,8 +417,8 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // of that source, 0 where it read none (a closed front-matter block is never empty).
 // ParseWithSourceStarts reads its starts there (sourceStarts), RenderingOutline its outline
 // (outlineOf) and VersionSource its listing (sourceBlocks). reader is the goldmark configuration
-// the parse reads with: blockReader, but for VersionSource's storedVersionReader and a read that
-// asks for math (withMath).
+// the parse reads with: blockReader, but for VersionSource's storedVersionReader and a read whose
+// math its document or its data decides (withMath).
 //
 // Every U+0000 in markdown is read as U+FFFD (nulAsReplacement) before any parser sees a byte of
 // it, as CommonMark requires of a reader (§2.3 Insecure characters) and the browser editor's parser
@@ -459,11 +477,15 @@ func parseMarkdown(
 	return doc, nil
 }
 
-// withMath is reader reading math as readMath says and a math-language fence as code as
-// keepMathCode says: a read that opts in for itself (parseForWriteHolding, parseMathRendering)
-// rather than through the process-wide staged setting.
+// withMath is reader reading a formula between dollars and a dollar fence as math where readMath
+// says so and as text where it does not, whatever this build creates, and a math-language fence
+// as code where keepMathCode says so: a read whose grammar its document or its data decides
+// (parseForWriteHolding, parseMathRendering, readExchangeInline) rather than this build.
 func (reader markdownReader) withMath(readMath, keepMathCode bool) markdownReader {
-	reader.readMath = readMath
+	reader.math = mathOff
+	if readMath {
+		reader.math = mathOn
+	}
 	reader.keepMathCode = keepMathCode
 	return reader
 }
@@ -801,7 +823,7 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
-	back, err := parseMathRendering(markdown, holdsMath(doc))
+	back, err := parseMathRendering(markdown, writesMath(holdsMath(doc)))
 	if err != nil {
 		refusal := renderedNesting(block, err)
 		return BlockReadBack{Read: refusal, Shape: refusal}

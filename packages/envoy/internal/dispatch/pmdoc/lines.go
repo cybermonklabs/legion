@@ -97,9 +97,10 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.stored {
 		pc.Set(storedOpeningKey, true)
 	}
-	// A reader that asks for math reads it whatever this build creates (readsMath).
-	if reader.readMath {
-		pc.Set(readMathKey, true)
+	// A reader built with a math choice reads math as it chose, whatever this build creates; one
+	// built with none reads it as this build creates it (readsMath).
+	if reader.math != mathAsCreated {
+		pc.Set(readMathKey, reader.math == mathOn)
 	}
 	pc.Set(keepMathCodeKey, reader.keepMathCode)
 	pc.Set(writeBudgetKey, budget)

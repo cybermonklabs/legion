@@ -373,7 +373,7 @@ func (l *Layout) splice(markdown string, touched []int, read func(index int) (*N
 		nodes[position] = node
 		next.flags[index] = l.flags[index]&(blockMarkerClass|blockOtherListMarker) | holds
 	}
-	next.math = createsMath() || slices.ContainsFunc(next.flags, func(flags blockFlags) bool { return flags&blockHoldsMath != 0 })
+	next.math = writesMath(slices.ContainsFunc(next.flags, func(flags blockFlags) bool { return flags&blockHoldsMath != 0 }))
 	if next.math != l.math {
 		return nil, nil
 	}

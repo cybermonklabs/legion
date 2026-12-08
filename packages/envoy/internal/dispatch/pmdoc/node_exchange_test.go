@@ -1448,6 +1448,38 @@ func TestExchangeHeaderSaysWhetherItsDocumentHoldsMath(t *testing.T) {
 	}
 }
 
+// An exchange reads back as the tree its writer wrote, whether or not the build that wrote it and
+// the build that reads it create math. The header's Math alone decides whether a body's dollars
+// read as formulas; the reader's build does not. A build that creates no math reads `Pay $b$
+// now.` as text and exports that text with bare dollars and no math key. A build that creates
+// math must read that exchange as the same text. Each document is a new document's write on the
+// writer's build (writeOnMathBuild). A build that creates no math writes no formula, so in its
+// rows the formula's dollars are text.
+func TestExchangeReadsBackTheTreeItsWriterWroteWhetherOrNotEitherBuildCreatesMath(t *testing.T) {
+	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
+	for _, writer := range mathBuilds {
+		for _, reader := range mathBuilds {
+			t.Run("written on the "+writer.name+", read on the "+reader.name, func(t *testing.T) {
+				for _, document := range crossBuildDocuments {
+					t.Run(document.name, func(t *testing.T) {
+						tree, _ := writeOnMathBuild(t, writer.creating, document.markdown, document.formula)
+						var exchange string
+						onMathBuild(writer.creating, func() { exchange = renderExchangeForTest(t, tree) })
+						var read Exchange
+						onMathBuild(reader.creating, func() { read = parseExchangeForTest(t, exchange) })
+						if read.Header.Math != holdsMath(tree) {
+							t.Errorf("the header reads back with math %t for a document that holds math %t:\n%s", read.Header.Math, holdsMath(tree), exchange)
+						}
+						if difference := exchangeDifference(asWritten(tree), read.Doc); difference != "" {
+							t.Errorf("the exchange reads back otherwise than the tree written: %s\n%s", difference, exchange)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 // withCore is a setter of a node's core attributes of type T: set changes a copy of them, which
 // the node then holds.
 func withCore[T CoreAttrs](set func(*T)) func(*Node) {

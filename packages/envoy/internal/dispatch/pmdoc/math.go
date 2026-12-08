@@ -73,6 +73,10 @@ func createsMath() bool {
 			!m.uncreatable[Element{Kind: NodeElement, Name: "math_block"}])
 }
 
+// readsMath reports whether the parse run in pc reads a formula between dollars and a dollar fence
+// as math: as its reader chose (markdownReader's math, parseInlineWithDefinitions,
+// ParseInlineHolding), or, where it chose nothing, as this build creates both math nodes
+// (createsMath), which it records for the rest of the parse.
 func readsMath(pc parser.Context) bool {
 	if allowed, ok := pc.Get(readMathKey).(bool); ok {
 		return allowed
@@ -80,6 +84,16 @@ func readsMath(pc parser.Context) bool {
 	allowed := createsMath()
 	pc.Set(readMathKey, allowed)
 	return allowed
+}
+
+// writesMath is the one rule for whether a document's Markdown is written in the math grammar,
+// each formula between dollars or in a dollar fence and each text dollar that would read as one
+// escaped, where holds says whether the document holds math (holdsMath): where it holds math or
+// this build creates both math nodes. The rendering (renderBlocks) and an exchange's inline bodies
+// (RenderExchange) are written by it, and a read-back of the rendering (readBackWritten,
+// ReadBackBlock) reads by it, so each reads the grammar its writer wrote.
+func writesMath(holds bool) bool {
+	return holds || createsMath()
 }
 
 func holdsMath(node *Node) bool {
@@ -98,8 +112,8 @@ func holdsMath(node *Node) bool {
 }
 
 // parseMathRendering is ParseRendering of markdown the renderer wrote, reading a formula between
-// dollars as a math_inline and a dollar fence as a math_block where readMath says so or this build
-// creates both nodes (readsMath), and a fence whose language is math as code.
+// dollars as a math_inline and a dollar fence as a math_block where readMath says so and as text
+// where it does not, whatever this build creates, and a fence whose language is math as code.
 func parseMathRendering(markdown string, readMath bool) (*Node, error) {
 	doc, err := parseMarkdown(blockReader.withMath(readMath, true), markdown, fromStart, true, "", readBackBudget(), nil)
 	if err != nil {
@@ -110,24 +124,22 @@ func parseMathRendering(markdown string, readMath bool) (*Node, error) {
 }
 
 // ParseStoredRendering is ParseRendering of a stored rendering whose version's renderer_version is
-// rendererVersion, nil where no renderer stamped it. A rendering stamped at or above
-// MathRendererVersion is read with both math nodes whether or not this build may create them, as
-// the read-back of a tree holding math reads them (parseMathRendering): only a renderer that
+// rendererVersion, nil where no renderer stamped it, read by its stamp alone and never by what this
+// build creates. A rendering stamped at or above MathRendererVersion is read with both math nodes,
+// as the read-back of a tree holding math reads them (parseMathRendering): only a renderer that
 // creates math stands there (RendererVersion's rule), so it wrote each text dollar that would read
 // as a formula escaped, and each formula the rendering spells is one its tree held. Read as
 // ParseRendering reads it on a build that does not create math, each formula would become text,
 // which a creating build then writes escaped. Every other rendering may spell text dollars bare,
-// which the math read would turn into formulas its tree never held, so it is read as
-// ParseRendering reads it: one this renderer or an older one wrote, one a newer renderer that
-// creates no math wrote (a stamp above RendererVersion and below MathRendererVersion), and one no
-// renderer stamped. It reads and makes no creation legal: a write of the tree it answers is held
-// to what this build creates as any write is, and keeps a formula only where the document already
-// holds it (refuseUncreatable, UpdateHolding).
+// which the math read would turn into formulas its tree never held, so it is read with every dollar
+// as text, as a build that creates no math reads it, on a build that creates math too: one this
+// renderer or an older one wrote, one a newer renderer that creates no math wrote (a stamp above
+// RendererVersion and below MathRendererVersion), and one no renderer stamped. It reads and makes
+// no creation legal: a write of the tree it answers is held to what this build creates as any
+// write is, and keeps a formula only where the document already holds it (refuseUncreatable,
+// UpdateHolding).
 func ParseStoredRendering(markdown string, rendererVersion *int) (*Node, error) {
-	if rendererVersion == nil || *rendererVersion < MathRendererVersion {
-		return ParseRendering(markdown)
-	}
-	return parseMathRendering(markdown, true)
+	return parseMathRendering(markdown, rendererVersion != nil && *rendererVersion >= MathRendererVersion)
 }
 
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
