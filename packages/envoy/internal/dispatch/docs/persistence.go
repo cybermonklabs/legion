@@ -157,7 +157,7 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 }
 
 // loadStored is the read every document load (Load, LoadDocument) makes of the room's stored
-// updates: in one repeatable-read read-only transaction on the rooms pool, the stamp of the state
+// updates: in one store.SnapshotOn transaction on the rooms pool, the stamp of the state
 // at their head and the count and bytes of the rows at or below it (readStoredLog), then those
 // rows, which it hands use with the head to fold (foldRead): once the transaction has committed
 // when they total at most foldBufferBytes, while it streams them inside it when they total more. A

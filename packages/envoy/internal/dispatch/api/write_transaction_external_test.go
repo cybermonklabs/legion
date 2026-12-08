@@ -13,6 +13,8 @@ import (
 
 var transactionExternalExceptions = map[guardSite]string{}
 
+// TestNoCallLeavesPostgresInsideAWriteTransaction rejects HTTP, GitHub and model calls
+// inside write transactions.
 func TestNoCallLeavesPostgresInsideAWriteTransaction(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)

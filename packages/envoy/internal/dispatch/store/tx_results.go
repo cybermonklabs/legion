@@ -186,6 +186,8 @@ func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
 	batch.QueuedQueries[index] = &pgx.QueuedQuery{SQL: conflictSQL(sqlstate), Fn: batch.QueuedQueries[index].Fn}
 }
 
+// SendBatch classifies each item separately and records Write and Copy at the active
+// savepoint level.
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if t.closed {
 		return errBatchResults{err: pgx.ErrTxClosed}

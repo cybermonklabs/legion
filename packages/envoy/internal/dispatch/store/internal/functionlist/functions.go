@@ -26,6 +26,8 @@ type effects struct {
 
 // Read applies CREATE, CREATE OR REPLACE and DROP in the same order as boot. It then
 // propagates effects through calls, joining all overloads of each unqualified name.
+// It classifies function bodies, using the migration lexer for definitions and PL/pgSQL bodies
+// and the statement classifier for SQL bodies.
 func Read(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, dir)
 	if err != nil {

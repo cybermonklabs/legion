@@ -111,7 +111,7 @@ func (f compactFold) point() rowVersion {
 // written, byte for byte.
 //
 // It holds no lock while it folds, so no write waits for a fold. It reads on the compaction pool
-// (store.Pool.Compaction), in one repeatable-read transaction, each row's version and xmin and
+// (store.Pool.Compaction), in one store.SnapshotOn transaction, each row's version and xmin and
 // either the rows themselves, for a fold with no connection held, or, past foldBufferBytes, a
 // stream of them it folds before that transaction ends. Its write takes a connection of the same
 // pool and the room's lock (lockRoom), waiting for the lock only when wait is set and otherwise

@@ -8,7 +8,8 @@ import (
 
 var snapshotOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
-// Snapshot opens a repeatable-read transaction that accepts only reads, on the shared pool.
+// Snapshot opens a classed REPEATABLE READ READ ONLY transaction on the shared pool.
+// It accepts only Read statements and refuses settings that can change its transaction mode.
 func (p *Pool) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err

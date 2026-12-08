@@ -34,6 +34,8 @@ var rawWriteExceptions = map[guardSite]string{
 	{"textversions", "filler.restoreTx"}:        "The keyword-versions-restore command writes narrowed rows whole again in batches of its own, outside any request.",
 }
 
+// TestEveryWriteTransactionComesFromTheType checks that request write transactions use
+// the classed store type.
 func TestEveryWriteTransactionComesFromTheType(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)

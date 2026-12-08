@@ -57,6 +57,7 @@ type beforeCommitKey struct{}
 type transactionWroteKey struct{}
 
 // WithBeforeCommit appends step to the steps inherited by transactions opened on ctx.
+// Transactions run these steps in registration order.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	steps, _ := ctx.Value(beforeCommitKey{}).([]BeforeCommit)
 	if step == nil {
@@ -141,6 +142,8 @@ type transactionState struct {
 	snapshot bool
 }
 
+// classedTx implements pgx.Tx and records statement effects.
+// It refuses Conn, Prepare, LargeObjects, query rewriters and transaction-control SQL.
 type classedTx struct {
 	inner   pgx.Tx
 	state   *transactionState
@@ -152,6 +155,9 @@ type classedTx struct {
 
 var _ pgx.Tx = (*classedTx)(nil)
 
+// Begin opens a savepoint of the same classed type.
+// Committing it releases the savepoint and keeps its recorded writes.
+// Rolling it back drops those writes.
 func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if t.closed {
 		return nil, pgx.ErrTxClosed

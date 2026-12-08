@@ -15,6 +15,8 @@ import (
 
 // Attempt records effects and database refusals of one run of a write handler.
 // Its methods may be called by concurrent work that shares the attempt.
+// It records committed writes, commits without an answer and bare writing calls.
+// Accepted bare Write or Copy calls count as durable even when execution fails.
 type Attempt struct {
 	mu             sync.Mutex
 	durable        []string
@@ -187,6 +189,7 @@ func (a *Attempt) beginWrite() int {
 }
 
 // RefusalPlace is the database API surface that received a conflict.
+// Conflicts are recorded at statements, batch items, row reads and commit.
 type RefusalPlace string
 
 const (

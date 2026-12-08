@@ -13,6 +13,7 @@ import (
 //go:generate go run ./cmd/sqlfunctions
 
 // Class is the effect the transaction records for a statement or batch.
+// Its classes are Read, Lock, Write, Copy, Batch and Bookkeeping.
 type Class = sqlclass.Class
 
 const (
@@ -89,6 +90,9 @@ func (c *classCache) inspect(sql string) statementClass {
 }
 
 // ClassOf reads the SQL text alone. It does not send a statement or parse a function body at run time.
+// Data-changing CTEs, known writing functions and unclassified statements are Write.
+// Row, table and advisory locks are Lock.
+// Writes confined to request_keys, request_key_steps and doc_conditional_edit_queue are Bookkeeping.
 func ClassOf(sql string) Class { return statementClasses.inspect(sql).Class }
 
 // TransactionControlError is a transaction command sent as SQL instead of through the transaction API.
