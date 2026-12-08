@@ -14,6 +14,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { shellQuote } from "../../scripts/shell-quote";
 import { type BoundName, rowLimit, runBounded } from "./bounded-subprocess";
 import {
   copyLeg,
@@ -157,7 +158,7 @@ async function publicStandInRun(
   await Bun.write(join(legDir, "scenario.json"), JSON.stringify(scenario));
   const bin = textToolPath(scratch);
   const bun = hostTool("bun");
-  if (bun !== null) script(join(bin, "bun"), `#!/bin/sh\nexec '${bun}' "$@"\n`);
+  if (bun !== null) script(join(bin, "bun"), `#!/bin/sh\nexec ${shellQuote(bun)} "$@"\n`);
   const dispatchCommand = `#!/usr/bin/env bash
 echo 'Open https://dispatch.example/device and enter the code ABCD-EFGH'
 mkdir -p "$HOME/.config/legion"
@@ -181,16 +182,17 @@ chmod 755 "$plugin/bin/dispatch"
   script(
     join(bin, "tmux"),
     `#!/usr/bin/env bash
+state=${shellQuote(state)}
 [ "$1" = -S ] && shift 2
 command=$1
 shift
 case $command in
   new-session)
     while [ "$#" -gt 0 ]; do
-      case $1 in -c) printf '%s\\n' "$2" >'${state}/tmux-dir'; shift 2 ;; *) shift ;; esac
+      case $1 in -c) printf '%s\\n' "$2" >"$state/tmux-dir"; shift 2 ;; *) shift ;; esac
     done
     ;;
-  capture-pane) cat '${state}/tmux-dir' 2>/dev/null ;;
+  capture-pane) cat "$state/tmux-dir" 2>/dev/null ;;
 esac
 exit 0
 `
@@ -206,7 +208,7 @@ exit 0
   );
   const browser = script(
     join(bin, "t5-browser"),
-    `#!/bin/sh\ncat '${rowsFile}' >"$OUTSIDE_T5_TSV"\n`
+    `#!/bin/sh\ncat ${shellQuote(rowsFile)} >"$OUTSIDE_T5_TSV"\n`
   );
   if (scenario.withoutLn === true) rmSync(join(bin, "ln"), { force: true });
   let path = bin;
@@ -219,7 +221,13 @@ exit 0
     );
     script(
       join(shims, "mise"),
-      `#!/bin/sh\nprintf '%s\\n' "$2" >>'${asked}'\n[ "$1" = which ] && [ -x '${bin}/'"$2" ] || exit 1\nprintf '%s\\n' '${bin}/'"$2"\n`
+      `#!/bin/sh
+bin=${shellQuote(bin)}
+asked=${shellQuote(asked)}
+printf '%s\\n' "$2" >>"$asked"
+[ "$1" = which ] && [ -x "$bin/$2" ] || exit 1
+printf '%s\\n' "$bin/$2"
+`
     );
     path = `${shims}:${bin}`;
   }
