@@ -35,6 +35,9 @@ Staging writes directly to these names; the lock metadata, download URLs, Bazel 
 The package-lock test holds the recorded base image to the Dockerfile's final `FROM`.
 Both builds pass the prepared directory as the named context `browser_inputs`.
 The Dockerfile verifies the checksums and exact archive set before installing offline with maintainer scripts enabled and `--network=none`.
+Apt must execute its local `file:` acquisitions before dpkg receives the archive paths.
+Do not add `--no-download`: Apt 2.8.3 discards those queued acquisitions and leaves relative cache filenames.
+The empty source configuration, empty lists directory and `--network=none` prevent network fetches.
 It uses the pinned BuildKit image's bundled frontend, without an external syntax image.
 Non-amd64 Bazel hosts receive an empty archive repository instead of fetching the amd64 closure.
 The native target keeps its 300-second limit; the reusable Build step keeps three minutes and its job keeps ten.

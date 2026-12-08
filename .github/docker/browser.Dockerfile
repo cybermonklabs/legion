@@ -93,7 +93,9 @@ RUN --network=none --mount=type=bind,from=browser_inputs,source=.,target=/tmp/br
     cmp /tmp/browser-manifest-files /tmp/browser-archive-files; \
     rm -f /tmp/browser-manifest-files /tmp/browser-archive-files; \
     install -d /tmp/empty-lists/partial; \
-    apt-get install -y --no-install-recommends --no-download \
+    # Apt's file method resolves local archives to absolute paths for dpkg. \
+    # --no-download discards that queued work and leaves relative cache filenames. \
+    apt-get install -y --no-install-recommends \
       -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
       -o Dir::State::Lists=/tmp/empty-lists /tmp/browser-inputs/debs/*.deb; \
     apt-get clean; \
