@@ -5,17 +5,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -95,8 +94,7 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		role := "no-source-lapsed-" + id.New()
 		holder := "ses_no_source_gone_" + id.New()
 		claimRole(t, rig.deps, holder, role)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		if err := rig.deps.sessions.Delete(ctx, holder); err != nil {
 			t.Fatalf("end %s's session: %v", holder, err)
 		}
@@ -132,13 +130,14 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 			t.Fatalf("the kept copy names source session %q, want none", item.SourceSession)
 		}
 		subject := contracts.LegacyAgentSubject(holder)
-		waitFor(t, "the kept copy "+kept.EventID+" on the holder's agent subject "+subject, func() bool {
-			for _, held := range storedEnvelopes(t, client, subject) {
-				if held.item.EventID == kept.EventID {
-					return true
+		testwait.Until(t, "the kept copy "+kept.EventID+" on the holder's agent subject "+subject, func() ([]storedEnvelope, bool) {
+			held := storedEnvelopes(t, client, subject)
+			for _, copy := range held {
+				if copy.item.EventID == kept.EventID {
+					return held, true
 				}
 			}
-			return false
+			return held, false
 		})
 	})
 

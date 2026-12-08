@@ -1,13 +1,12 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A relay restart filters a session's consumer on its stored interest row less every topic that
@@ -23,7 +22,9 @@ import (
 // other session's inbox and hands its messages to this session.
 func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig.relays.clock = newRelayBounds()
+	rig.relays.setOwned(true)
 	const (
 		sessionID = "ses_row_forged_pub"
 		victim    = "ses_row_forged_priv"
@@ -37,7 +38,7 @@ func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", lane))
 	requireFilters(t, rig.sessionConsumerRig, sessionID, lane)
 
-	row, _, err := rig.harness.registry.RefreshAt(context.Background(), sessionID)
+	row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read %s's interest row: %v", sessionID, err)
 	}
@@ -67,5 +68,5 @@ func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.
 	rig.storeEvent(t, victimNewForm)
 	rig.storeEvent(t, otherLane)
 	mine, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), mine)
+	requireFrames(t, standIn.receive(t, 1), mine)
 }

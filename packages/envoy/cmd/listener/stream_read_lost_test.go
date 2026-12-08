@@ -56,7 +56,7 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery}, "test-machine", logging.NewWithWriter("test", io.Discard))
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	agent := []string{contracts.LegacyAgentSubject(restarting)}
 	if _, err := delivery.consumers.Ensure(ctx, restarting, agent, 0); err != nil {
@@ -66,7 +66,7 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 	restarted := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
-		<-restarted
+		testwait.Receive(t, "the lost stream read's restart to stop", restarted)
 	})
 	go func() {
 		defer close(restarted)

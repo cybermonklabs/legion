@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // hubStartupProbe is the exec command of the startup probe of the session listener's pod that
@@ -80,7 +81,7 @@ func runHubStartupProbe(t *testing.T, command []string, scrape string) (int, str
 	if err := os.WriteFile(scrapeFile, []byte(scrape), 0o600); err != nil {
 		t.Fatalf("write the scrape: %v", err)
 	}
-	cmd := exec.Command(command[0], command[1:]...)
+	cmd := exec.CommandContext(testwait.Context(t), command[0], command[1:]...)
 	cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "SCRAPE=" + scrapeFile, "CURL_ARGS=" + argsFile}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -146,8 +147,9 @@ func TestHubListenerStartupProbePassesOnlyOnceV1Serves(t *testing.T) {
 	run(t, "while the interest copy's first read is held", metricsScrape(t, rig.handler), 1)
 
 	releaseInterest()
-	waitFor(t, "GET /v1/interests/ to answer 200 once the interest copy's read completed", func() bool {
-		return rig.get("/v1/interests/").StatusCode == http.StatusOK
+	testwait.Until(t, "GET /v1/interests/ to answer 200 once the interest copy's read completed", func() (int, bool) {
+		status := rig.get("/v1/interests/").StatusCode
+		return status, status == http.StatusOK
 	})
 	rig.assertSample(t, gauge, 0)
 	rig.assertSample(t, stoppedGauge, 0)

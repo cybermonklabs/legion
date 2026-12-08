@@ -37,7 +37,7 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 	}
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, newer)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -46,6 +46,7 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 		t.Fatalf("the listener's client judges %s on the subjects it compiles, not on the deployed stream's", captured)
 	}
 	rig := newSessionConsumerRigOn(t, client, url)
+	holdRouteBounds(rig.deps)
 
 	raw := rig.post(t, "/v1/interests/subscribe", `{"session_id":"`+sessionID+`","self_subscribed":true,
 		"topics":["`+captured+`","`+uncaptured+`"],"delivery":{"consumer":true,"epoch":"e"}}`)
@@ -91,6 +92,7 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 		t.Fatalf("this build compiles a subject capturing %s; the test needs one it does not", topic)
 	}
 	harness := newListenerDeliveryHarnessOn(t, connectToNewerBuildsStream(t, "notifications.x.>"))
+	holdHarnessDeliveryBounds(t, &harness)
 	harness.registerConsumerTarget(t, sessionID, topic, nil)
 	if _, state := harness.sessions.Lookup(sessionID); state != session.Live {
 		t.Fatalf("session %s reads %s before the delivery, want live", sessionID, state)
@@ -99,7 +101,7 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 	probe := exceptionProbe(t, harness.client)
 
 	harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush what the fan-out published: %v", err)
 	}
 
@@ -123,7 +125,7 @@ func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	t.Helper()
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, extra...)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -139,7 +141,7 @@ func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream to create the newer build's stream: %v", err)
 	}

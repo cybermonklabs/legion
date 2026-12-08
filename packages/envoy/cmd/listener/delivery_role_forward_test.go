@@ -6,7 +6,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/session"
@@ -44,6 +43,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
+			holdHarnessDeliveryBounds(t, &harness)
 			const role = "forward-dedupe"
 			if err := harness.sessions.Put(tc.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register the holder: %v", err)
@@ -52,7 +52,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				t.Fatalf("claim the role: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(tc.holder)
-			forwardThrough := startRoleForward(harness.client, clock.Real())
+			forwardThrough := startRoleForward(harness.client, harness.config.clk())
 
 			for index, item := range tc.sends {
 				cfg := harness.config

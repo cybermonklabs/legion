@@ -88,7 +88,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	t.Helper()
 	bindBoundDurable(t, client, consumer, handler)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -96,7 +96,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for interest cache: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -104,7 +104,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for session cache: %v", err)
 	}
-	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer}
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer})
 }
 
 // serveHealthz returns a get() that serves one /healthz request over deps, as the listener mounts

@@ -3,14 +3,12 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -22,13 +20,13 @@ import (
 // bucket keeps a record past the horizon, and the listener logs no such line.
 func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := secondListenerBinary(t)
 
 	t.Run("a bucket made at 5 minutes", func(t *testing.T) {
 		uri := testnats.URL(t)
 		conn := testnats.Connect(t, uri)
 		t.Cleanup(conn.Close)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("jetstream: %v", err)
 		}
@@ -100,7 +98,7 @@ func sessionAgeWarnings(p *listenerProcess) []string {
 // bucketAgeHealth is the listener's healthy /healthz answer, decoded.
 func bucketAgeHealth(t *testing.T, p *listenerProcess) map[string]any {
 	t.Helper()
-	status, body := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/healthz"))
+	status, body := callListener(t, p.port, http.MethodGet, "/healthz", "")
 	var health map[string]any
 	if err := json.Unmarshal([]byte(body), &health); err != nil {
 		t.Fatalf("decode /healthz %d %s: %v", status, body, err)

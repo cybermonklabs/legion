@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -218,7 +219,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	// The prompt reconnect redials within milliseconds of the server's return rather than on
 	// nats.go's next 1 s ReconnectWait; a row that restarts the server waits for what the reconnect
 	// does.
-	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect()}
+	connectOptions := heldClient(t, bus.WithReplicas(1), bus.WithPromptReconnect())
 	if options.stallRelay {
 		// The keeper ($JS.API.STREAM.INFO every 30 s) and followDeployedSubjects (every 60 s) also
 		// read the stream in the background; under the stalled relay hold both off so every request
@@ -231,7 +232,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	}
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	openOptions := []store.OpenOption{store.WithReplicas(1)}
+	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}
 	if options.stallRelay {
 		// The role claims watcher reads its bucket's stream every 2 s too; under the stalled relay
 		// it runs no such read (TestTheListsMakeNoNATSReadWhileNATSStalls).
@@ -241,7 +242,8 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}

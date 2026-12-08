@@ -16,6 +16,8 @@ import (
 func TestASessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	const (
 		id      = "ses_away_past_resume"
 		fresh   = "ses_first_time_follower"

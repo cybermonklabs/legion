@@ -35,6 +35,7 @@ func TestAnEdgeListenerRaisesNoFollowedWake(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	putWakeFollower(t, harness, "ses_stopped_edge", followedTeamTopic, true)
 	cfg := harness.config
+	holdDeliveryBounds(&cfg)
 	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1); !needed {
 		t.Error("shared durable does not need the subject that only the stopped row follows")
 	}
@@ -60,6 +61,7 @@ func TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored(t *testing.T
 	rig := newSessionConsumerRig(t)
 	putWakeFollower(t, rig.harness, "ses_already_woken", followedTeamTopic, true)
 	cfg := rig.harness.config
+	holdDeliveryBounds(&cfg)
 	now := time.Now().Truncate(followedWakeInterval)
 	cfg.now = func() time.Time { return now }
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
@@ -104,6 +106,7 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	const sessionID = "ses_burst_follower"
 	putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
 	cfg := harness.config
+	holdDeliveryBounds(&cfg)
 	const interval = 5 * time.Minute
 	start := time.Now().Truncate(interval)
 	now := start.Add(time.Second)
@@ -155,7 +158,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
+			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, heldClient(t, bus.WithReplicas(1))...)
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
@@ -164,6 +167,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 			const sessionID = "ses_followed_grant"
 			putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
 			cfg := harness.config
+			holdDeliveryBounds(&cfg)
 			handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 			seen := make(chan *natsgo.MsgMetadata, 2)
 			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")

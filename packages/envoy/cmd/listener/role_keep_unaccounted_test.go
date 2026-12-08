@@ -42,7 +42,7 @@ func keepAll(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy 
 func dropAtHourEnd(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
 	rig.t.Helper()
 	held := keepAll(rig, role, items...)
-	rig.moveClock(time.Hour + time.Minute)
+	rig.holdClock(held[len(held)-1].stored.Add(time.Hour + time.Minute))
 	rig.settle(role)
 	rig.sweep()
 	rig.waitPassed(role, held[len(held)-1].sequence)
@@ -60,6 +60,7 @@ func dropForDeliveryMode(rig *hourRig, role string, items ...contracts.Envelope)
 		items[i].Payload = `{"delivery":{"mode":"steer"}}`
 	}
 	held := keepAll(rig, role, items...)
+	rig.holdClock(held[len(held)-1].stored)
 	rig.claim(rig.listeners[1], "ses_unaccounted_mode_holder", role,
 		session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 	rig.waitPassed(role, held[len(held)-1].sequence)
@@ -128,7 +129,7 @@ func TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError(t *testing.T) {
 		unanswered, _, _, _ := keptCopyOfEachKind(role)
 		held := rig.keep(role, unanswered)
 		rig.writeForwardClaim(role, held.sequence)
-		rig.moveClock(time.Hour + time.Minute)
+		rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 		rig.settle(role)
 		rig.sweep()
 		rig.waitPassed(role, held.sequence)

@@ -34,6 +34,7 @@ import (
 func TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStoredRow(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
 	const sessionID = "ses_outrun_filter"
 	// Every pass's plan is outrun by a writer that stores a topic and sets no consumer filter,
 	// as a role claim does, so the last plan's filter holds neither the topic stored under it
@@ -70,6 +71,7 @@ func TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStor
 func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRow(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
 	const sessionID = "ses_entry_write_filter"
 	const followed = "notifications.dispatch.issue.ENTRYFAILKEPT.>"
 	const added = "notifications.dispatch.issue.ENTRYFAILADD.>"
@@ -121,6 +123,7 @@ func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRo
 func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
 	const sessionID = "ses_entry_write_settle_fence"
 	const followed = "notifications.dispatch.issue.SETTLEFENCEKEPT.>"
 	const added = "notifications.dispatch.issue.SETTLEFENCEADD.>"
@@ -173,6 +176,8 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	other := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRouteBounds(other.deps)
 	const sessionID = "ses_entry_write_settle_read"
 	const followed = "notifications.dispatch.issue.SETTLEREADKEPT.>"
 	const added = "notifications.dispatch.issue.SETTLEREADADD.>"
