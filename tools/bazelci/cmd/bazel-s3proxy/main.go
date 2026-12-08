@@ -32,7 +32,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/bazelci/s3record"
+	"github.com/cybermonklabs/legion/tools/bazelci/s3record"
 )
 
 func main() {

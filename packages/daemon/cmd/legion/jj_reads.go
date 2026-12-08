@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"unsafe"
 
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // This file holds the step's reads (jjStep, jj.go): a read of commits with jjCommitTemplate (read,

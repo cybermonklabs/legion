@@ -17,10 +17,10 @@ import (
 
 	"golang.org/x/net/idna"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 // The longest name and the longest label DNS carries.

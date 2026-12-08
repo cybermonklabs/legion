@@ -27,7 +27,7 @@ go_library(
         "store.go",
         "writer.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/gcp",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/policy",

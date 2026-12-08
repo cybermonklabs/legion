@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/classify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // A deployment that gates spec alone runs trees gated on one document, and every gate registered

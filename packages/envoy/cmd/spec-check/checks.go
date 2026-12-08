@@ -4,7 +4,7 @@ import (
 	"flag"
 	"io"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
 )
 
 // programCheck is one entry of the JSON that checks prints, in the field order Results from CI

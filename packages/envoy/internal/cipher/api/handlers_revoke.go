@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 )
 
 // revokeOAuthToken is POST /v1/oauth/revoke: the RFC 7009 request, a form whose token parameter
