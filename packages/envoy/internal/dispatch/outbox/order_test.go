@@ -1291,8 +1291,33 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	t.Logf("the batch ran %d document credit reads for %d documents, one broken", reads, n)
 }
 
+// eventUpdates is how many rows of events the test's database has updated, as its statistics count
+// them. A backend's pending counters are local to that connection, so it has each idle connection
+// flush its own first. A caller reads it once the writes it counts have returned, so every
+// connection that could have written is idle.
+func eventUpdates(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	ctx := context.Background()
+	func() {
+		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
+			defer conn.Release()
+			// Force a flush when this statement's transaction ends.
+			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+				t.Fatalf("flush this session's statistics: %v", err)
+			}
+		}
+	}()
+	var count int64
+	if err := database.Pool.QueryRow(ctx,
+		`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
+		t.Fatalf("read the events table's updates: %v", err)
+	}
+	return count
+}
+
 // An event is written once, when its batch records it: reading the batch writes nothing, so however
-// many destinations it has, a published event costs its row exactly one update.
+// many destinations it has, a published event costs its row exactly one update. Each event goes to
+// both of T-1's issue subjects first, then to its routes.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1300,13 +1325,13 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 		destinations int
 		seed         func(t *testing.T, database *store.Store, broker *events.Broker) model.Event
 	}{
-		{1, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{2, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "one destination"},
+				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "no route"},
 			})
 		}},
-		{3, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{4, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1315,7 +1340,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 				}},
 			})
 		}},
-		{7, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{8, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "asker"}, "Ship it?")
 			for index := range 4 {
 				seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
@@ -1333,7 +1358,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			broker := events.NewBroker()
 			route := "role:reviewer"
 			seedIssue(t, database, "T-1", &route)
-			if tc.destinations == 1 {
+			if tc.destinations == 2 {
 				if _, err := database.Pool.Exec(ctx, `update issues set route = null where key = 'T-1'`); err != nil {
 					t.Fatalf("clear the route: %v", err)
 				}
@@ -1343,36 +1368,18 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			for range published {
 				seeded = append(seeded, tc.seed(t, database, broker))
 			}
-			settled := func() int64 {
-				// A backend's pending counters are local to that connection. The scan has
-				// returned, so every connection that could have written is idle.
-				func() {
-					for _, conn := range database.Pool.AcquireAllIdle(ctx) {
-						defer conn.Release()
-						// Force a flush when this statement's transaction ends.
-						if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
-							t.Fatalf("flush this session's statistics: %v", err)
-						}
-					}
-				}()
-				var count int64
-				if err := database.Pool.QueryRow(ctx,
-					`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
-					t.Fatalf("read the events table's updates: %v", err)
-				}
-				return count
-			}
-			before := settled()
+			before := eventUpdates(t, database)
 			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(ctx, unfenced{})
 			for _, event := range seeded {
 				if publishedAt(t, database, event.ID) == nil {
 					t.Fatalf("event %d was not published", event.ID)
 				}
-				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations {
-					t.Fatalf("event %d reached %v, want %d destinations", event.ID, destinations, tc.destinations)
+				issue := []string{contracts.LegacyDispatchIssueSubject("T-1", event.Type), contracts.DispatchIssueSubject("TT", "T-1", event.Type)}
+				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations || !slices.Equal(destinations[:len(issue)], issue) {
+					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subjects %v first", event.ID, destinations, tc.destinations, issue)
 				}
 			}
-			if written := settled() - before; written != published {
+			if written := eventUpdates(t, database) - before; written != published {
 				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: one write per event",
 					published, tc.destinations, written, published)
 			}
