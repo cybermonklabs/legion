@@ -1,7 +1,5 @@
 package gcp_test
 
-//ci:reads packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json readDispatchDomainVectors reads it with os.ReadFile ../../cmd/dispatch/testdata/signin-domain-vectors.json
-
 import (
 	"encoding/json"
 	"fmt"
@@ -18,8 +16,7 @@ import (
 
 // dispatchDomainVectors are the DISPATCH_SIGNIN_DOMAIN values Dispatch accepts and refuses.
 // The server and the component each read the same file and check their own copy of the rule.
-// .github/scripts/ci_job_reads.py declares this read, so a change to the file alone runs this
-// module's job too.
+// The component's gcp_test target declares the shared file in data.
 type dispatchDomainVectors struct {
 	SignInDomain dispatchDomainVectorSet `json:"signInDomain"`
 }
