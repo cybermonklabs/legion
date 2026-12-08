@@ -305,9 +305,12 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks
 // independently of that order: issue owners first (as message corrections and retries do), then
-// message rows by ID. The latest attempt at the press is read after those locks are held. It waits
-// for the press time only once the answer names a message it could withdraw, and a press-time read
-// that failed or ran out its deadline fails the record.
+// message rows by ID. The latest attempt at the press is read after those locks are held, and is
+// locked as it is read. That row lock is the one a session's reply holds while it decides
+// (answerMessageDelivery), so the first of the two to commit is the Send's answer: an attempt the
+// session already answered with a reply or a command outcome reached it, and is neither withdrawn
+// nor named in the result. It waits for the press time only once the answer names a message it
+// could withdraw, and a press-time read that failed or ran out its deadline fails the record.
 func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
@@ -362,17 +365,24 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if _, err := tx.Exec(ctx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
+	// The newest attempt at the press is chosen from every attempt, answered or not, and only then
+	// is its row locked and read again: the locked row is the newest version, which a reply that
+	// committed while this waited for the lock has written. The choice itself cannot move, since an
+	// attempt is opened only under its message's lock, which this transaction holds.
 	rows, err := tx.Query(ctx, `
-		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
+		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null,
+			d.reply_id is not null or d.command_outcome is not null
 		from unnest($1::uuid[]) with ordinality as wanted(id, position)
 		join messages m on m.id = wanted.id
 		cross join lateral (
-			select attempt, withdrawn_at from message_deliveries
+			select attempt from message_deliveries
 			where message_id = m.id and session_id = $2
 				and created_at <= $3
 			order by attempt desc limit 1
-		) d
+		) newest
+		join message_deliveries d on d.message_id = m.id and d.attempt = newest.attempt
 		order by wanted.position
+		for no key update of d
 	`, valid, sessionID, pressedAt)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
@@ -384,10 +394,16 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		var message model.Message
 		var target string
 		var attempt int32
-		var alreadyWithdrawn bool
-		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
+		var alreadyWithdrawn, answered bool
+		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn, &answered); err != nil {
 			rows.Close()
 			return nil, withdrawalCounts{}, fmt.Errorf("read attempt to stop session: %w", err)
+		}
+		if answered {
+			// The session's reply or command outcome committed first, so the Send reached the
+			// session: the Stop skips the attempt, as it skips a row an older build left with a
+			// reply beside a withdrawal.
+			continue
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {

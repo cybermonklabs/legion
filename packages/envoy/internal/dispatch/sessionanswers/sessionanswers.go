@@ -264,7 +264,10 @@ const directCommandThread = `exists (
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
-// the answer that the ask's newest state event at the cut carries.
+// the answer that the ask's newest state event at the cut carries. A person's direct command that
+// its session accepted reads its attempt's recorded command outcome, else not sent where the
+// attempt holds an older host's stopped receipt or a Stop's withdrawal that no reply preceded,
+// else the outcome the session's reply words show, else not known.
 var itemRows = `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -309,7 +312,7 @@ var itemRows = `
 	       false,
 	       case when accepted.session_id = $1 then
 			coalesce(accepted.command_outcome,
-				case when accepted.stopped then ` + notSent + ` end,
+				case when accepted.stopped or accepted.withdrawn then ` + notSent + ` end,
 				legacy.outcome, ` + notKnown + `)
 		    when taken.delivery in ('steer', 'aside')
 			 and (m.in_reply_to is null or ` + directCommandThread + `)
@@ -325,8 +328,12 @@ var itemRows = `
 	) cmd
 	left join lateral (
 		-- The one accepted attempt wins, even if someone later tried a different mode.
+		-- withdrawn is a Stop that withdrew the attempt before the session stored a reply or a
+		-- command outcome, so the command never ran. A reply or a command outcome stored first
+		-- means the Send reached the session, so either one wins over a withdrawal beside it.
 		select d.session_id, d.state, d.reply_id, d.command_outcome,
-		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
+		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped,
+		       d.withdrawn_at is not null and d.reply_id is null and d.command_outcome is null as withdrawn
 		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
 		limit 1
