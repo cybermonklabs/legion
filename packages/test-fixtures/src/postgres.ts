@@ -39,7 +39,10 @@ export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): bool
  *
  * If creation fails, even while closing the administrative connection after CREATE committed,
  * it attempts to drop that exact owned name before rejecting with the original error. If that
- * cleanup also fails, an AggregateError names the database and retains both errors.
+ * cleanup also fails, it rejects with an AggregateError whose `cause` and first error are the
+ * original error. Its second error names the database, says its drop failed, and has the drop's
+ * error as its `cause`, so Bun's renderer, which prints the member errors and not the aggregate's
+ * own message, still names the database.
  */
 export async function ownDatabase(
   prefix: string,
@@ -77,7 +80,12 @@ export async function ownDatabase(
       await drop();
     } catch (rollbackError) {
       throw new AggregateError(
-        [acquisitionError, rollbackError],
+        [
+          acquisitionError,
+          new Error(`Dropping owned database ${name} failed after its creation failed`, {
+            cause: rollbackError,
+          }),
+        ],
         `Failed to clean up owned database ${name} after its acquisition failed`,
         { cause: acquisitionError }
       );

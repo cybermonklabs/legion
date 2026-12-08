@@ -37,9 +37,9 @@ type ReaderTransport = (
   body: Buffer
 ) => Promise<Exchange>;
 
-/** Run a supplied bundle, not this checkout's reader. Keep refusals as results. Each reader starts
- *  through `owner`, so none starts once its stop has begun, and a reader that stop ended is no
- *  result. */
+/** Run a supplied bundle, not this checkout's reader. Keep refusals as results. Each reader's
+ *  directory and process are made through `owner`, so neither is made once its stop has begun, and
+ *  a reader that stop ended is no result. */
 export async function runBundle(
   bundle: string,
   commands: Readonly<Record<string, readonly string[]>>,
@@ -108,17 +108,18 @@ export async function runBundle(
       requested = [];
       requestedRoutes = [];
       const home = join(work, name);
-      mkdirSync(home, { recursive: true });
       const child = await owner.acquire(
         `starting dispatch ${argv.join(" ")}`,
-        async () =>
-          Bun.spawn([process.execPath, bundle, ...argv], {
+        async () => {
+          mkdirSync(home, { recursive: true });
+          return Bun.spawn([process.execPath, bundle, ...argv], {
             cwd: home,
             env: readerEnvironment(home, url, token),
             stdin: "ignore",
             stdout: "pipe",
             stderr: "pipe",
-          }),
+          });
+        },
         stopChild
       );
       try {

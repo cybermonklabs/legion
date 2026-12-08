@@ -51,9 +51,13 @@ const exchanges: Exchange[] = [];
 const reads: Record<string, number> = {};
 const seeds: Capture["seeds"][number][] = [];
 // A signal stops the capture at any await: the database, client, server and readers it holds or is
-// making are released, and nothing more starts (lifetime.ts).
+// making are released, and nothing more starts (lifetime.ts). The handlers stay installed until
+// that stop ends, so a repeated signal joins it and keeps the first signal's exit status.
 const owner = lifetime("the kind-at-cut capture");
+let stoppedBy: "SIGINT" | "SIGTERM" | undefined;
 const onSignal = (signal: "SIGINT" | "SIGTERM") => {
+  if (stoppedBy !== undefined) return;
+  stoppedBy = signal;
   void owner.stop().then(
     () => process.exit(signal === "SIGINT" ? 130 : 143),
     (error) => {
@@ -64,8 +68,8 @@ const onSignal = (signal: "SIGINT" | "SIGTERM") => {
 };
 const interrupted = () => onSignal("SIGINT");
 const terminated = () => onSignal("SIGTERM");
-process.once("SIGINT", interrupted);
-process.once("SIGTERM", terminated);
+process.on("SIGINT", interrupted);
+process.on("SIGTERM", terminated);
 
 try {
   const database = await owner.acquire(

@@ -2168,6 +2168,7 @@ The remaining SQL only reads the capture database's clock.
 Cleanup stops the exact owned processes, closes SQL and drops only the owned database.
 On SIGINT or SIGTERM, `capture.sh` sends its capture SIGTERM, waits for it, and exits 130 or 143.
 `capture.ts` and `replay.ts` exit 130 or 143 after one stop (`test/kind-at-cut/lifetime.ts`).
+A repeated signal of either kind waits for that same stop and keeps the first signal's status.
 That stop first waits for each acquisition under way, such as the database being made, to settle, with no deadline of its own, and then releases it with everything else.
 Once the stop has begun, no server or reader starts, and a reader that the stop ended is recorded as no run.
 Child environments carry fixture credentials and no inherited Dispatch, Envoy or NATS settings.

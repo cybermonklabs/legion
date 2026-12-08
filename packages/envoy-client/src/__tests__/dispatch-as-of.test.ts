@@ -535,11 +535,13 @@ describe("kinds and approvals left out by the real producer at the cut", () => {
       const line = "- handbook-md (handbook.md, doc)";
       const result = await runCapturedCli(capture, "project-list", makeDirectory());
       expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
-      expect(result.stdout).toContain(`Project: ${project}\nDocuments:\n${line}`);
       expect(result.stdout).not.toContain("undefined");
       const actual = capture.runs["project-list"];
       if (actual === undefined) throw new Error("Missing base invocation project-list");
       expect(outputOf(actual).stdout).toContain(`Project: ${project}\nDocuments:\n${line}`);
+      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
+        outputOf(actual)
+      );
     }
   });
 

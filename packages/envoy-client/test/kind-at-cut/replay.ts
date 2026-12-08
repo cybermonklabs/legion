@@ -26,7 +26,8 @@ const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
 if (readdirSync(out).length !== 0) throw new Error(`Replay output ${out} must be empty`);
 // A signal stops the replay at any await: the reader it runs is stopped, the directory is removed,
-// and no reader starts after (lifetime.ts).
+// and no reader starts after (lifetime.ts). The handlers stay installed until that stop ends, so a
+// repeated signal joins it and keeps the first signal's exit status.
 const owner = lifetime("the kind-at-cut replay");
 const work = mkdtempSync(join(tmpdir(), "kind-at-cut-replay-"));
 owner.hold("making the replay's directory", async () =>
@@ -36,7 +37,10 @@ const commands = Object.fromEntries(
   Object.entries(capture.runs).map(([name, run]) => [name, run.argv])
 );
 const recordings = new Map(Object.keys(commands).map((name) => [name, replay(capture, name)]));
+let stoppedBy: "SIGINT" | "SIGTERM" | undefined;
 const onSignal = (signal: "SIGINT" | "SIGTERM") => {
+  if (stoppedBy !== undefined) return;
+  stoppedBy = signal;
   void owner.stop().then(
     () => process.exit(signal === "SIGINT" ? 130 : 143),
     (error) => {
@@ -47,8 +51,8 @@ const onSignal = (signal: "SIGINT" | "SIGTERM") => {
 };
 const interrupted = () => onSignal("SIGINT");
 const terminated = () => onSignal("SIGTERM");
-process.once("SIGINT", interrupted);
-process.once("SIGTERM", terminated);
+process.on("SIGINT", interrupted);
+process.on("SIGTERM", terminated);
 try {
   const result = await runBundle(
     resolve(values.bundle),
