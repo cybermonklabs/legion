@@ -18,7 +18,8 @@
 -- (select version from schema_version order by version desc). A rollback runs the way back of
 -- each migration that the store recorded and that release does not hold, newest release first,
 -- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
--- First run 20261207224058_claim_process_lifetime, then 20261206053940_sign_off_wake, then
+-- First run 20261207224058_claim_process_lifetime, then 20261207052802_status_write_ids for each project
+-- that rolls back, then 20261206053940_sign_off_wake, then
 -- 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,

@@ -208,11 +208,11 @@ func (s rollBackStore) recordID(place string) string {
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert names it, and no newer-key index answers it.
 // The following list is the schema's higher-stamp inventory, not a way-back execution sequence.
-// This fixture omits those ways back. The operator first runs process lifetime, then the
-// sign-off wake, then release claims, pod-resume claim and step suspension, before production
-// check of each merge, claim launch
-// failure times, release holds, claim start, cap prompt and the older releases. Nineteen
-// higher-stamped migrations above phase_step_key are recorded here too, in stamp order:
+// This fixture omits those ways back. The operator first runs process lifetime, then status-write
+// identities, then the sign-off wake, then release claims, pod-resume claim and step suspension,
+// before production check of each merge, claim launch failure times, release holds, claim start,
+// cap prompt and the older releases. The nineteen higher-stamped migrations above phase_step_key
+// are recorded here too, in stamp order:
 // 20261203110224_claim_session_agent, 20261203131223_step_suspension_and_delivery_agent,
 // 20261203182604_pod_resume_claim, 20261203182606_release_suspends_claims, 20261204000100_task_held,
 // 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,

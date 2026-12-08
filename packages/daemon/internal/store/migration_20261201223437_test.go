@@ -359,9 +359,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // above this one by stamp. The test migrates the store through
 // 20261207001429_production_check_of_each_merge, so it holds twenty-four of them. It excludes
 // 20261207052802_status_write_ids and 20261207224058_claim_process_lifetime, above that bound.
-// A full operator rollback runs lifetime's way back first if the store recorded it and the
-// destination release lacks it. This fixture runs only the ways back of the migrations it holds,
-// in the guide's relative order: 20261206053940_sign_off_wake, then
+// A full operator rollback first runs lifetime, then status-write identities, where the store
+// recorded each and the destination release lacks it. This fixture holds neither migration and
+// runs only the ways back of those it holds, in the guide's relative order: sign-off wake, then
 // 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then the
 // production check of each merge's,

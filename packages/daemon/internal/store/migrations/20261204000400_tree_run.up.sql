@@ -29,7 +29,8 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration. Before the
--- newer-release sequence below, first run 20261207224058_claim_process_lifetime and then
+-- newer-release sequence below, first run 20261207224058_claim_process_lifetime, then
+-- 20261207052802_status_write_ids for each project that rolls back, and then
 -- 20261206053940_sign_off_wake, each only when the rollback runs that recorded migration's
 -- way back. Run this way back after the ways
 -- back of the releases that reached main later, 20261203182606_release_suspends_claims,

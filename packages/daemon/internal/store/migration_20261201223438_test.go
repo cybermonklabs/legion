@@ -54,7 +54,8 @@ const (
 // 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge,
 // 20261207052802_status_write_ids and 20261207224058_claim_process_lifetime.
 // The index of pod releases has no way back and stays. The others' ways back would run before
-// the five this fixture runs, newest release first, with lifetime and then the sign-off wake before the claim-token three.
+// the five this fixture runs, with lifetime, then status-write identities, then the sign-off wake
+// before the claim-token three.
 // It is then exactly the store the release before migrated, every migration below this one, which
 // is the store that release boots on.
 //
@@ -183,10 +184,10 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // 20261205224500_pod_releases_issue_suspending, 20261206053940_sign_off_wake,
 // 20261207001429_production_check_of_each_merge, 20261207052802_status_write_ids and
 // 20261207224058_claim_process_lifetime. The index of pod releases has no way back and stays.
-// If recorded and absent from the destination, lifetime's way back and then the sign-off wake's
-// would run before the claim-token three. The other listed ways back would run after those three
-// and before the tree run's. So the release before done-by-checks is the database of every
-// migration below 20261201223437.
+// If recorded and absent from the destination, lifetime's way back, then status-write identities',
+// then the sign-off wake's would run before the claim-token three. The other listed ways back
+// would run after those three and before the tree run's. So the release before done-by-checks is
+// the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
