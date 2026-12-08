@@ -23,6 +23,7 @@ const (
 	o5bChangesVariable        = "DISPATCH_O5B_CHANGES"
 	o5bReferenceBoundVariable = "DISPATCH_O5B_REFERENCE_BOUND"
 	o5bReferenceBoundMax      = 86400
+	o5bReferenceUnbounded     = "unbounded"
 )
 
 // o5bChanges is the set of O5b's changes a server runs, a bit each.
@@ -100,10 +101,13 @@ type o5bSettings struct {
 	// every search of the present (runImpactSearch), for the untimed reference pass that answers
 	// the requests O5 does not answer within its own bound. It requires that no change is on.
 	referenceBound time.Duration
+	// referenceUnbounded disables the statement timeout and adds no request deadline.
+	// Only the zero-change O5 reference may use it; the caller still owns cancellation.
+	referenceUnbounded bool
 }
 
 // o5bSettingsFrom reads the two variables through lookup. A reference bound is a whole number
-// of seconds from 1 to 86400, and only with no change on.
+// of seconds from 1 to 86400, or "unbounded"; either requires no change on.
 func o5bSettingsFrom(lookup func(string) (string, bool)) (o5bSettings, error) {
 	value, _ := lookup(o5bChangesVariable)
 	changes, err := parseO5bChanges(value)
@@ -115,9 +119,18 @@ func o5bSettingsFrom(lookup func(string) (string, bool)) (o5bSettings, error) {
 	if raw = strings.TrimSpace(raw); raw == "" {
 		return settings, nil
 	}
+	if raw == o5bReferenceUnbounded {
+		c, _ := lookup(o5cChangesVariable)
+		if changes != 0 || strings.TrimSpace(c) != "" {
+			return o5bSettings{}, fmt.Errorf("%s=%s requires both %s and %s unset: the reference runs O5's own statements",
+				o5bReferenceBoundVariable, raw, o5bChangesVariable, o5cChangesVariable)
+		}
+		settings.referenceUnbounded = true
+		return settings, nil
+	}
 	seconds, err := strconv.Atoi(raw)
 	if err != nil || seconds < 1 || seconds > o5bReferenceBoundMax {
-		return o5bSettings{}, fmt.Errorf("%s: %q is not a whole number of seconds from 1 to %d", o5bReferenceBoundVariable, raw, o5bReferenceBoundMax)
+		return o5bSettings{}, fmt.Errorf("%s: %q is not %q or a whole number of seconds from 1 to %d", o5bReferenceBoundVariable, raw, o5bReferenceUnbounded, o5bReferenceBoundMax)
 	}
 	if changes != 0 {
 		return o5bSettings{}, fmt.Errorf("%s is set, so %s must name no change, but it names %s: the reference pass runs O5's own statements",
@@ -132,11 +145,13 @@ func o5bSettingsFromEnvironment() (o5bSettings, error) {
 	return o5bSettingsFrom(os.LookupEnv)
 }
 
-// logAttributes are the attributes the INFO line impactSearchEnabledMessage gains: the changes
-// on, and the reference bound in seconds where one is set.
+// logAttributes distinguish an unbounded reference from a finite reference and from an unset
+// reference setting. An unbounded reference reports no numeric deadline.
 func (o o5bSettings) logAttributes() []any {
 	attributes := []any{"o5b_changes", o.changes.String()}
-	if o.referenceBound > 0 {
+	if o.referenceUnbounded {
+		attributes = append(attributes, "o5b_reference_bound", o5bReferenceUnbounded)
+	} else if o.referenceBound > 0 {
 		attributes = append(attributes, "o5b_reference_bound_s", int(o.referenceBound/time.Second))
 	}
 	return attributes

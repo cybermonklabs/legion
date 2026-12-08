@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -331,9 +332,12 @@ func (r impactRead) walk(ctx context.Context, tx pgx.Tx, project, kind string) (
 
 // runImpactSearch is the HTTP-visible present-search seam only. Search at a cut
 // and the related-item check retain their original scorers and statements.
-// A server with an O5b reference bound (o5bSettings.referenceBound) runs every search
-// under that bound instead of bound, as its statement timeout and its deadline.
+// A finite reference bound replaces bound. An explicitly unbounded zero-change reference
+// instead keeps the caller's context and disables PostgreSQL's statement timeout.
 func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound time.Duration, vector []float32) (model.SearchResponse, error) {
+	if s.o5b.referenceUnbounded {
+		return s.runImpactReference(ctx, p, vector)
+	}
 	if s.o5b.referenceBound > 0 {
 		bound = s.o5b.referenceBound
 	}
@@ -360,6 +364,54 @@ func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound 
 	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
+}
+
+// beginImpactReferenceScan is deliberately separate from beginSearchScan:
+// store.StatementTimeoutSetting(0) clamps to 1 ms, rather than disabling the timeout.
+// The same local scan settings preserve client-disconnect checks and meaning-scan policy.
+func (s *server) beginImpactReferenceScan(ctx context.Context, scan []string) (pgx.Tx, error) {
+	tx, err := s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, "set local statement_timeout = 0; "+strings.Join(scan, "; ")); err != nil {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return tx, nil
+}
+
+// runImpactReference changes only timeout policy, never the search pipeline or its answer.
+// No context is detached: caller cancellation and the enclosing process lifetime still apply.
+func (s *server) runImpactReference(ctx context.Context, p searchParameters, vector []float32) (model.SearchResponse, error) {
+	if s.o5b.changes != 0 || s.o5c != 0 || s.o5b.referenceBound != 0 {
+		return model.SearchResponse{}, fmt.Errorf("unbounded O5 reference requires no O5b/O5c changes or finite reference bound")
+	}
+	started := time.Now()
+	scan := searchKeywordScan
+	if vector != nil {
+		scan = searchMeaningScan
+	}
+	tx, err := s.beginImpactReferenceScan(ctx, scan)
+	if err != nil {
+		return model.SearchResponse{}, impactReferenceError(err, ctx)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	response, err := s.readImpactSearch(ctx, tx, p, vector, nil)
+	if err != nil {
+		return model.SearchResponse{}, impactReferenceError(err, ctx)
+	}
+	response.TookMS = time.Since(started).Milliseconds()
+	return response, nil
+}
+
+func impactReferenceError(err error, ctx context.Context) error {
+	if ctx.Err() == nil && searchStatementEnded(err) {
+		// An operator can cancel an unbounded statement. Do not let searchAnswer
+		// describe that as a timeout at its default 15-second bound.
+		return errorf(apicode.SearchTimeout, "PostgreSQL canceled the unbounded O5 reference before a complete answer: %v", err)
+	}
+	return err
 }
 
 // readImpactSearch answers one present search in the caller's transaction and context:
