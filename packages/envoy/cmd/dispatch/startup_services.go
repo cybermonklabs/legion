@@ -119,11 +119,11 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which the two GitHub clients of the process that call with an installation token
-	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
-	// importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook
-	// redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
-	// installation, so it counts on nothing.
+	// kind, which every GitHub client of the process counts on, the rate reading reports
+	// (runRateReading) and the GitHub series on /metrics record (api.RegisterGitHubCalls, below):
+	// the API's, which the architecture importer and the delivery intakes and reconcile share, the
+	// CI reconcile's, and the webhook redelivery sweep's, whose calls the App's JWT signs and the
+	// counter counts under the App, since GitHub charges them to no installation.
 	gitHubCalls := githubrate.NewCounter()
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
@@ -190,6 +190,10 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
+	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
+	// first GitHub client is built and the first loop that calls GitHub starts: a call the
+	// counter sees before its recorder is set is in no series.
+	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}

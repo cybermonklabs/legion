@@ -15,6 +15,7 @@ go_test(
         "window_idle_test.go",
         "window_schedule_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":githubrate"],
     deps = [
         "//packages/envoy/internal/githubtest",
