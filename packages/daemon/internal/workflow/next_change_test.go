@@ -963,8 +963,6 @@ func TestASecondFailOfTheSameCheckJoinsTheOpenChange(t *testing.T) {
 	}
 }
 
-// A fresh failure of a different check joins in the judgment that records it, not a later read.
-// The companion file keeps the input, lifecycle and rollback cases beside their shared assertions.
 func TestANewFailedCheckJoinsTheOpenChangeInTheSameRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

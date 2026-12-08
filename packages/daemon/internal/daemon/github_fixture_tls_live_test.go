@@ -34,9 +34,7 @@ func githubFixtureCert(t *testing.T) (tls.Certificate, []byte) {
 }
 
 // relayConnect joins a CONNECT that its caller's host policy admitted to the loopback stand-in at
-// address: it answers 200 and copies each direction until either end closes. A failed dial is
-// answered 502 with the caller's own unavailable text, before the connection is taken; a failed
-// hijack or handshake write ends the exchange with no tunnel.
+// address.
 func relayConnect(w http.ResponseWriter, address, unavailable string) {
 	upstream, err := net.DialTimeout("tcp", address, time.Second)
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -308,7 +309,7 @@ func (f *reasonFixture) startDaemon() {
 		reasonJSON(t, filepath.Join(path, "package.json"), map[string]any{"name": "@sjawhar/" + pkg, "version": "1.0.0", "legion": map[string]int{"daemonApiVersion": r.contract}})
 	}
 	omp := filepath.Join(caseDir, "omp")
-	reasonWrite(t, omp, []byte(`#!/bin/sh
+	if err := execfile.Write(omp, []byte(`#!/bin/sh
 if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
   exit 0
@@ -320,8 +321,7 @@ if [ "$#" -eq 4 ] && [ "$1" = config ] && [ "$2" = get ] && [ "$3" = retry.model
 fi
 { printf 'unexpected omp invocation, argv:'; printf ' [%s]' "$@"; printf '\n'; } >> "$HOME/agent-launch-refused"
 exit 97
-`))
-	if err := os.Chmod(omp, 0700); err != nil {
+`), 0700); err != nil {
 		t.Fatal(err)
 	}
 	reasonWrite(t, filepath.Join(caseDir, "operator-token"), []byte("next-change-operator\n"))
