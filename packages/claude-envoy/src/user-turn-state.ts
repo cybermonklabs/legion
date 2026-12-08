@@ -163,10 +163,10 @@ export interface UserTurnState {
    *  attempt no Stop withdrew. */
   withdrawal(key: string): string | undefined
   /** When the answer of the Stop that withdrew the attempt `key` names is owed
-   *  (`UserTurnWithdrawals.stopAnswerDue`, `@legion/pi-shared/accept-user-turn`): only for a
-   *  withdrawal the Stop recorded itself (`withdrawal` answers "") of an attempt whose
+   *  (`UserTurnWithdrawals.stopAnswerDue`, `@legion/pi-shared/accept-user-turn`), while its
    *  reservation is held and not confirmed. One a process before this one recorded is owed at
-   *  once; one this process recorded is timed from when it recorded it, on `now`'s clock. */
+   *  once; one this process recorded is timed from when it recorded it, on `now`'s clock. A
+   *  bridge withdrawal named by this server's Stop follows the same answer window. */
   stopAnswerDue(key: string): StopAnswerDue | undefined
   /** The clock this state times its withdrawals by, in milliseconds. */
   now(): number
@@ -306,7 +306,7 @@ export function userTurnState(
     withdrawal: (key) => withdrawals.get(key)?.reason,
     stopAnswerDue(key) {
       const withdrawal = withdrawals.get(key)
-      if (withdrawal?.reason !== "" || receipts.get(key) !== "reserved") return undefined
+      if (withdrawal === undefined || receipts.get(key) !== "reserved") return undefined
       return withdrawal.recordedAt === undefined
         ? { owed: "at-once" }
         : { owed: "after-window", recordedAt: withdrawal.recordedAt }

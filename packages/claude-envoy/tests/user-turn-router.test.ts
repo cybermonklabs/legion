@@ -25,6 +25,7 @@ import {
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
 import {
+  actOnAttempt,
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
   UserTurnAcceptanceUnresolvedError,
@@ -2281,7 +2282,15 @@ for (const [dispatchHolds, recovered] of [
       lines.push(line)
       return { outcome: "withdrawn", reason: WITHDRAWN_BY_STOP }
     }
-    const input = { directory, link: fakeMod({}).link, dispatch: async () => client, inbox }
+    const input = {
+      directory,
+      link: fakeMod({}).link,
+      dispatch: async () => client,
+      inbox,
+      // No outcome is reachable only when these posts fail: a successful reply settles the
+      // attempt at Dispatch, so it could not keep answering pending after a restart.
+      ...(dispatchHolds === "no outcome yet" ? { repliesFail: new Error("post lost") } : {}),
+    }
     const channelOf = (session: Harness) =>
       createChannelDelivery({
         identity: new SessionIdentity(SESSION, directory),
@@ -2292,6 +2301,7 @@ for (const [dispatchHolds, recovered] of [
         },
         reply: async (_delivery, result) => {
           refusals.push(result.error)
+          if (dispatchHolds === "no outcome yet") throw new Error("post lost")
         },
         routing: () => ({ router: session.nativeRouter, state: session.state }),
         stderr: (line) => session.warnings.push(line),
@@ -2303,7 +2313,8 @@ for (const [dispatchHolds, recovered] of [
 
     const first = await harness(input)
     const channel = channelOf(first)
-    expect(await send(channel)).toBe("refused")
+    if (dispatchHolds === "no outcome yet") await expect(send(channel)).rejects.toThrow("post lost")
+    else expect(await send(channel)).toBe("refused")
     // The bridge's withdrawal is on disk before the frame settles.
     expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, WITHDRAWN_BY_STOP]])
     expect(lines).toHaveLength(1)
@@ -2312,18 +2323,26 @@ for (const [dispatchHolds, recovered] of [
     await first.recover()
     expect(lines).toHaveLength(1)
     // A frame of the same attempt redelivered to this process.
-    expect(await send(channel)).toBe(settledAgain)
+    if (dispatchHolds === "no outcome yet") await expect(send(channel)).rejects.toThrow("post lost")
+    else expect(await send(channel)).toBe(settledAgain)
     expect(lines).toHaveLength(1)
     // A frame of the same attempt redelivered after a restart, to a router whose state is read
     // back from the file.
     const resumed = await harness(input)
-    expect(await send(channelOf(resumed))).toBe(settledAgain)
+    if (dispatchHolds === "no outcome yet")
+      await expect(send(channelOf(resumed))).rejects.toBeInstanceOf(
+        UserTurnAcceptanceUnresolvedError,
+      )
+    else expect(await send(channelOf(resumed))).toBe(settledAgain)
     expect(lines).toHaveLength(1)
     expect(refusals).toEqual(
       dispatchHolds === "the withdrawal"
         ? [WITHDRAWAL_REFUSAL]
-        : [WITHDRAWAL_REFUSAL, WITHDRAWAL_REFUSAL, WITHDRAWAL_REFUSAL],
+        : [WITHDRAWAL_REFUSAL, WITHDRAWAL_REFUSAL],
     )
+    if (dispatchHolds === "no outcome yet") {
+      expect(resumed.replies).toEqual([expect.objectContaining({ error: STOP_WITHDREW_SEND })])
+    }
     expect(requests).toEqual(["accept", "recover", "recover", "recover"])
     expect(resumed.state.nativeWritten(key)).toBe(false)
     expect(resumed.state.receiptAttempts()).toEqual(dispatchHolds === "the withdrawal" ? [] : [key])
@@ -4128,4 +4147,232 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
     await server.close()
     await rm(session.directory, { recursive: true, force: true })
   }
+})
+
+test("a recovering frame confirms its saved write under the attempt owner", async () => {
+  const recovering = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const modes: string[] = []
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: fakeMod().link,
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => {
+          modes.push("recover")
+          recovering.resolve()
+          await answer.promise
+          return { ...accepted("saved write"), write_receipt: "pending" }
+        },
+        confirmMessageDeliveryWritten: async () => {
+          modes.push("written")
+        },
+      }) as unknown as DispatchClient,
+  })
+  const key = `${MESSAGE}#1`
+  await session.state.handle(key)
+  await expect(
+    session.state.settleNativeWrite(key, async () => {
+      throw new Error("lost receipt")
+    }),
+  ).rejects.toThrow("lost receipt")
+  const settleNativeWrite = session.state.settleNativeWrite
+  session.state.settleNativeWrite = (attempt, confirm) => {
+    modes.push("settling")
+    return settleNativeWrite(attempt, confirm)
+  }
+  const preparing = session.nativeRouter.prepare(
+    frame(personSends("saved write")),
+    () => undefined,
+    () => undefined,
+  )
+  await recovering.promise
+  const holding = actOnAttempt(key, async () => {
+    entered.resolve()
+    await release.promise
+  })
+  answer.resolve()
+  try {
+    await entered.promise
+    await settled()
+    expect(modes).toEqual(["recover"])
+  } finally {
+    release.resolve()
+    await holding
+    await (await preparing)?.handoff()
+  }
+  expect(modes).toEqual(["recover", "settling", "written"])
+})
+
+for (const evidence of [
+  "fresh",
+  "reserved",
+  "written",
+  "confirmed",
+  "withdrawn",
+  "command",
+  "legacy-held",
+] as const) {
+  test(`a malformed frame reads ${evidence} evidence under the attempt owner before refusing`, async () => {
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: fakeMod({ "session.message": () => ({ as: "prompt" }) }).link,
+      accept: () => accepted("held prompt"),
+    })
+    const key = `${MESSAGE}#1`
+    if (evidence === "legacy-held") {
+      await session.router.route(frame(personSends("held prompt")))
+      expect(session.state.canRecover(key)).toBe(false)
+    } else if (evidence !== "fresh") {
+      await session.state.handle(key)
+      if (evidence === "written") {
+        await expect(
+          session.state.settleNativeWrite(key, async () => {
+            throw new Error("lost receipt")
+          }),
+        ).rejects.toThrow("lost receipt")
+      }
+      if (evidence === "confirmed") await session.state.confirmReceipt(key)
+      if (evidence === "withdrawn") await session.state.withdraw(key, "")
+      if (evidence === "command") await session.state.queueCommand(key)
+    }
+    const release = Promise.withResolvers<void>()
+    const holding = actOnAttempt(key, () => release.promise)
+    const errors: unknown[] = []
+    const channel = createChannelDelivery({
+      identity: new SessionIdentity(SESSION, session.directory),
+      notifier: {
+        notification: async () => {
+          throw new Error("not a card")
+        },
+      },
+      reply: async (_delivery, result) => {
+        errors.push(result)
+      },
+      routing: () => ({ router: session.nativeRouter, state: session.state }),
+      stderr: () => undefined,
+    })
+    const envelope = JSON.parse(personSends("malformed"))
+    envelope.payload = JSON.stringify({
+      event: {
+        actor: { id: "alice", kind: "user" },
+        issue_key: null,
+        payload: { id: MESSAGE, body: "malformed" },
+        type: "message.created",
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    })
+    const rejected = channel.enqueue(
+      { subject: DIRECT, raw: JSON.stringify(envelope) },
+      openDelivery,
+    )
+    try {
+      await settled()
+      expect(errors).toEqual([])
+    } finally {
+      release.resolve()
+      await holding
+      expect(await rejected).toBe(false)
+    }
+    expect(errors).toEqual(
+      evidence === "fresh" ? [{ error: "Invalid Dispatch targeted delivery frame" }] : [],
+    )
+  })
+}
+
+test("queue-full admission recovers a saved write whose handled marker was pruned", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = receiptDirectories()
+  const state = userTurnState(userTurnStateFile(directory, SESSION), {
+    handled: [],
+    commands: [],
+    rows: [],
+    receipt_states: [[key, "written"]],
+  })
+  const modes: string[] = []
+  const errors: unknown[] = []
+  const router = createUserTurnRouter({
+    state,
+    sessionId: () => SESSION,
+    session: modSession({ link: fakeMod().link, warn: () => undefined }),
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => {
+          modes.push("recover")
+          return { ...accepted("saved write"), write_receipt: "pending" }
+        },
+        confirmMessageDeliveryWritten: async () => {
+          modes.push("written")
+        },
+      }) as unknown as DispatchClient,
+    reply: async (_delivery, result) => {
+      errors.push(result)
+    },
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    warn: () => undefined,
+  })
+  const channel = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, directory),
+    notifier: {
+      notification: async () => {
+        throw new Error("not a card")
+      },
+    },
+    reply: async (_delivery, result) => {
+      errors.push(result)
+    },
+    routing: () => ({ router, state }),
+    unreadPersonMessages: async () => Array.from({ length: 100 }, (_, i) => `other-${i}`),
+    stderr: () => undefined,
+  })
+  expect(
+    await channel.enqueue({ subject: DIRECT, raw: personSends("saved write") }, openDelivery),
+  ).toBe(true)
+  expect(errors).toEqual([])
+  expect(modes).toEqual(["recover", "written"])
+})
+
+test("queue-full admission waits for the owner and reads the reservation an earlier action leaves", async () => {
+  const release = Promise.withResolvers<void>()
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: fakeMod({ "session.message": () => ({ as: "prompt" }) }).link,
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => ({ ...accepted("one Send"), write_receipt: "pending" }),
+      }) as unknown as DispatchClient,
+  })
+  const key = `${MESSAGE}#1`
+  const holding = actOnAttempt(key, async () => {
+    await release.promise
+    await session.state.handle(key)
+  })
+  const errors: unknown[] = []
+  const channel = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, session.directory),
+    notifier: {
+      notification: async () => {
+        throw new Error("not a card")
+      },
+    },
+    reply: async (_delivery, result) => {
+      errors.push(result)
+    },
+    routing: () => ({ router: session.nativeRouter, state: session.state }),
+    unreadPersonMessages: async () => Array.from({ length: 100 }, (_, i) => `other-${i}`),
+    stderr: () => undefined,
+  })
+  const delivery = channel.enqueue({ subject: DIRECT, raw: personSends("one Send") }, openDelivery)
+  try {
+    await settled()
+    expect(errors).toEqual([])
+  } finally {
+    release.resolve()
+    await holding
+    await delivery
+  }
+  expect(errors).toEqual([])
 })

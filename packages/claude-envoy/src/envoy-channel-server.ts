@@ -900,13 +900,39 @@ export function createChannelDelivery(input: {
     return "refused"
   }
 
-  const refuseFull = (delivery: DispatchDelivery, recipient: string): Promise<"refused"> =>
-    refuse(
-      delivery,
-      recipient,
-      "queue-full refusal",
-      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+  /** Read only while holding the attempt's owner. A malformed or excess frame cannot refuse
+   *  work another frame accepted, wrote, settled or handed to the native host. */
+  const savedAttempt = (routing: UserTurnRouting | undefined, key: string): boolean => {
+    if (routing === undefined) return false
+    const { router, state } = routing
+    return (
+      state.withdrawal(key) !== undefined ||
+      state.nativeWritten(key) ||
+      state.receiptConfirmed(key) ||
+      state.command(key) !== undefined ||
+      state.canRecover(key) ||
+      state.handled(key) ||
+      router.holdsAttempt(key)
     )
+  }
+
+  const refuseFull = (
+    delivery: DispatchDelivery,
+    recipient: string,
+    routing: UserTurnRouting,
+  ): Promise<"refused" | undefined> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    return actOnAttempt(key, () =>
+      savedAttempt(routing, key)
+        ? undefined
+        : refuse(
+            delivery,
+            recipient,
+            "queue-full refusal",
+            `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+          ),
+    )
+  }
 
   /**
    * Settles a person's message the Legion bridge answered withdrawn. Dispatch marks a message Not
@@ -938,6 +964,8 @@ export function createChannelDelivery(input: {
     entry: WaitingPersonDelivery,
     delivery: DispatchDelivery,
     unread: () => Promise<readonly string[]>,
+    routing: UserTurnRouting,
+    preceding: Promise<void>,
   ): Promise<"refused" | undefined> => {
     if (stopHolds.size > 0) await Promise.all(stopHolds)
     if (!entry.lifetime.isOpen()) return undefined
@@ -967,10 +995,16 @@ export function createChannelDelivery(input: {
       }
     }
     if (held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.delivery.id)) {
-      waiting.delete(entry)
-      releaseSlot(entry)
-      entry.lifetime.started()
-      return await refuseFull(delivery, entry.recipient)
+      // Acceptance preparations precede this admission too. In particular, a second event id
+      // cannot overtake an earlier event's accept before that accept takes the attempt owner.
+      await preceding
+      const outcome = await refuseFull(delivery, entry.recipient, routing)
+      if (outcome !== undefined) {
+        waiting.delete(entry)
+        releaseSlot(entry)
+        entry.lifetime.started()
+        return outcome
+      }
     }
     entry.admitted = true
     return undefined
@@ -1026,19 +1060,26 @@ export function createChannelDelivery(input: {
           `envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`,
         )
         lifetime.started()
-        return input
-          .reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }, recipient)
-          .then(
-            () => false,
-            (error: unknown) => {
-              input.stderr(
-                error instanceof DispatchWriteLandedError
-                  ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
-                  : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
-              )
-              return false
-            },
-          )
+        const routing = input.routing?.()
+        const key = handledAttemptKey(rejected.id, rejected.attempt)
+        return actOnAttempt(key, async () => {
+          if (!savedAttempt(routing, key))
+            await input.reply(
+              rejected,
+              { error: "Invalid Dispatch targeted delivery frame" },
+              recipient,
+            )
+        }).then(
+          () => false,
+          (error: unknown) => {
+            input.stderr(
+              error instanceof DispatchWriteLandedError
+                ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
+                : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
+            )
+            return false
+          },
+        )
       }
       if (rendered.malformedDelivery === true) {
         input.stderr(
@@ -1069,10 +1110,7 @@ export function createChannelDelivery(input: {
         for (const other of reservations) {
           if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
         }
-        if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) {
-          lifetime.started()
-          return refuseFull(candidate, recipient)
-        }
+        const full = reserved >= WITHDRAWABLE_MESSAGE_LIMIT
         const key = handledAttemptKey(candidate.id, candidate.attempt)
         const { state } = routing
         entry = {
@@ -1089,15 +1127,45 @@ export function createChannelDelivery(input: {
                 return false
               },
             ),
-          admitted: input.unreadPersonMessages === undefined,
+          admitted: !full && input.unreadPersonMessages === undefined,
           withdrawn: false,
         }
         waiting.add(entry)
         reservations.add(entry)
-        if (input.unreadPersonMessages !== undefined) {
-          entry.admission = admitTerminal(entry, candidate, input.unreadPersonMessages)
-          void entry.admission.catch(() => undefined)
+        const reservedEntry = entry
+        if (full) {
+          reservedEntry.admission = preparing
+            .then(() => refuseFull(candidate, recipient, routing))
+            .then((outcome) => {
+              if (outcome === undefined) reservedEntry.admitted = true
+              else {
+                waiting.delete(reservedEntry)
+                releaseSlot(reservedEntry)
+                lifetime.started()
+              }
+              return outcome
+            })
+        } else if (input.unreadPersonMessages !== undefined) {
+          reservedEntry.admission = admitTerminal(
+            reservedEntry,
+            candidate,
+            input.unreadPersonMessages,
+            routing,
+            preparing,
+          )
         }
+        // A queue-full answer settles its frame without waiting for an earlier host write.
+        // The ordered run still observes the same admission when it reaches this frame.
+        void reservedEntry.admission?.then(
+          (outcome) => {
+            if (outcome !== undefined) reservedEntry.result.resolve(outcome)
+          },
+          (error: unknown) => {
+            waiting.delete(reservedEntry)
+            releaseSlot(reservedEntry)
+            reservedEntry.result.reject(error)
+          },
+        )
       }
       const startHandoff = (): void => {
         checkRecipient()

@@ -1897,6 +1897,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
               observe: () => undefined,
               recover: async () => undefined,
               commandRefusal: undefined,
+              holdsAttempt: () => false,
             }
           },
         }),

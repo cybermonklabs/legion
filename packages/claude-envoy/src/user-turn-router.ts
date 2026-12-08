@@ -362,6 +362,8 @@ export type PreparedUserTurn =
 export interface UserTurnRouter {
   recover(): Promise<void>
   readonly commandRefusal: string | undefined
+  /** Whether the native host still holds this attempt unwritten. The caller holds its owner. */
+  holdsAttempt(key: string): boolean
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
    * Unresolved acceptance rejects, leaving the frame for listener redelivery without a card.
@@ -378,8 +380,9 @@ export interface UserTurnRouter {
     startHandoff: () => void,
     options?: PrepareOptions,
   ): Promise<PreparedUserTurn | undefined>
-  /** Identifies possible turns a Stop could still withdraw, for admission only: none of an
-   *  attempt handled already or withdrawn already. Dispatch still decides whether to accept. */
+  /** Identifies turns a Stop could still withdraw before their new host handoff. A reserved,
+   *  unwritten attempt can qualify again after restart or deferral; a saved outcome or live
+   *  host hold cannot. Dispatch still decides whether to accept. */
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
@@ -473,6 +476,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  first has to ask Dispatch to post it (`post`). */
   const answered = new Set<string>()
   let recovering: Promise<void> | undefined
+
+  const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
 
   /** Expects the row a message is about to become, so the row is recorded as that message as soon
    *  as the session reports it - which it may do before the call that delivered it answers. */
@@ -577,7 +582,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const saved = savedSendOutcome({
         written: state.nativeWritten(key),
         confirmed: state.receiptConfirmed(key),
-        held: awaited.some((row) => row.key === key),
+        held: holdsAttempt(key),
       })
       if (saved === undefined) return undefined
       startHandoff()
@@ -972,10 +977,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       accept.receipt === "unwritten"
         ? () => state.settleNativeWrite(key, accept.confirmWrite)
         : undefined
-    if (state.nativeWritten(key)) {
+    const savedWrite = await actOnAttempt(key, async () => {
+      if (state.withdrawal(key) !== undefined || !state.nativeWritten(key)) return false
       await written?.()
-      return { handoff: startHandoff }
-    }
+      return true
+    })
+    if (savedWrite) return { handoff: startHandoff }
     return plain(async () => {
       const outcome = await inject(
         delivery,
@@ -1006,6 +1013,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           state,
           recovery: { kind: "native-only" },
           withdrawals,
+          commandRunning: (key) => state.command(key) === "started",
           warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
           queued: (step) => logQueuedRecovery(options.log, step),
         })
@@ -1015,11 +1023,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return recovering
     },
     commandRefusal: undefined,
+    holdsAttempt,
     withdrawalCandidate(rendered) {
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
       const key = handledAttemptKey(delivery.id, delivery.attempt)
-      return state.handled(key) || state.withdrawal(key) !== undefined ? undefined : delivery
+      if (
+        state.withdrawal(key) !== undefined ||
+        state.nativeWritten(key) ||
+        state.receiptConfirmed(key) ||
+        state.command(key) !== undefined ||
+        holdsAttempt(key) ||
+        (state.handled(key) && !state.canRecover(key))
+      )
+        return undefined
+      return delivery
     },
     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
       const btw = rendered.delivery

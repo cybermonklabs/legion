@@ -288,6 +288,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       return recovering
     },
     commandRefusal: CODEX_COMMAND_REFUSAL,
+    holdsAttempt(key) {
+      const attempt = parseAttemptKey(key)
+      return (
+        submitted.has(key) ||
+        (attempt !== undefined && options.nativeAdmission?.held(attempt.messageId) === true) ||
+        state.hostQueued(key)
+      )
+    },
     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {

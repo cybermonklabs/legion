@@ -142,10 +142,8 @@ export interface UserTurnWithdrawals {
   /** The host's clock, in milliseconds, on which `stopAnswerDue` times a withdrawal. */
   now(): number;
   /** When the answer of the Stop that withdrew the attempt `key` names is owed to Dispatch
-   *  (`stopAnswerOwed`). Undefined while no answer is owed: for an attempt no Stop withdrew, once
-   *  a recovery answer showed Dispatch holding the attempt's outcome, or for a bridge's
-   *  withdrawal, whose reason is not "" and which the host answers itself with a refusal naming
-   *  that reason. */
+   *  (`stopAnswerOwed`). Undefined for an attempt no Stop withdrew, or once a recovery answer or
+   *  a posted withdrawal refusal showed Dispatch holding its outcome. */
   stopAnswerDue(key: string): StopAnswerDue | undefined;
   /** Posts on the attempt the Stop's error reply, which says a Stop withdrew the Send before it
    *  reached the session, and resolves once Dispatch holds it, a post Dispatch made and gave no
@@ -355,10 +353,9 @@ function isNoAcceptance(error: unknown): boolean {
  * card reads that record as its action on the attempt (`UserTurnWithdrawals`). These posts do not
  * take it: a BTW's reply, which answers an attempt no accept, recovery or handoff acts on; Oh My
  * Pi's moved-Send reply (`replyToMovedSend`), which goes out as a relay closes and must not hold
- * up the returned copies of its frame; Oh My Pi's reply to a command a restart interrupted
+ * up the returned copies of its frame; and Oh My Pi's reply to a command a restart interrupted
  * (`recoverInterruptedCommands`), which the plugin's own record of the command (`ownedCommands`)
- * keeps every other path from answering; and Claude Code's queue-full refusal (`refuseFull`),
- * which answers a Send before its accept. The owner covers one action at a time, never a wait for
+ * keeps every other path from answering. The owner covers one action at a time, never a wait for
  * something that needs the same attempt (a host's queue, a Stop, a picture, the person): between
  * a frame's accept and its frame's end the frame's claim (`frameHandoffs`) says the handoff is
  * that frame's, while the owner is free. Each host process bundles one copy of this module, so the
@@ -627,6 +624,9 @@ export async function recoverReservations(options: {
       };
   /** The host's record of its Stops' withdrawals; a host with no Stop has none. */
   readonly withdrawals?: UserTurnWithdrawals;
+  /** Whether a live command holds this attempt. Read only inside its owned recovery step, so a
+   *  command that started while the step waited is left to its running frame too. */
+  readonly commandRunning?: (key: string) => boolean;
   readonly warn: (messageId: string, error: unknown) => void;
   /** Hears of each step that waits behind another action on its attempt. */
   readonly queued?: (step: QueuedRecovery) => void;
@@ -670,7 +670,12 @@ async function recoveryStep(
   const { state, actorId, dispatch, withdrawals } = options;
   const withdrawn = (): boolean => isWithdrawn(withdrawals, key);
   // Another path may have settled the attempt, or accepted it for a frame still on its way.
-  if (frameHandoffs.has(key) || !state.receiptAttempts().includes(key)) return;
+  if (
+    (frameHandoffs.has(key) && !withdrawn()) ||
+    options.commandRunning?.(key) === true ||
+    !state.receiptAttempts().includes(key)
+  )
+    return;
   // An attempt whose unaccepted path this process settled is asked of no more, but for a
   // withdrawal whose answer is owed: its step makes that path's accept, as a frame of it does.
   if (
@@ -766,7 +771,8 @@ export function acceptUserTurn(
   const key = handledAttemptKey(delivery.id, delivery.attempt);
   return actOnAttempt(key, async () => {
     const accepted = await frameAccept(options, delivery, key);
-    if (typeof accepted === "object") claimFrameHandoff(key, options.handoffEnds);
+    if (typeof accepted === "object" && !isWithdrawn(options.withdrawals, key))
+      claimFrameHandoff(key, options.handoffEnds);
     return accepted;
   });
 }
@@ -792,7 +798,7 @@ async function frameAccept(
   // Reservations outlive bounded handled-marker histories. They authorize no fresh accept but
   // the unaccepted path's.
   if (options.canRecover(key)) {
-    if (frameHandoffs.has(key)) {
+    if (frameHandoffs.has(key) && !withdrawn()) {
       throw new UserTurnAcceptanceUnresolvedError(
         delivery,
         new Error("another frame of this attempt holds its handoff")
