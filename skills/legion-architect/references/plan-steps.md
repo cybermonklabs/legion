@@ -38,4 +38,3 @@ The one exception is a version that changes only the text of its running task `d
 `read_record` shows such an issue: one of its `assignments` has `plan` `default`.
 
 The reasons a version gets for where its task stands are in `skill://legion-architect/references/plan-changes.md`.
-

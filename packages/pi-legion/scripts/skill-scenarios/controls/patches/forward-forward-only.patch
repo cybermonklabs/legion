@@ -360,7 +360,7 @@ index 39a63f39d..920491f06 100755
  #      ends failed, no rating), then closed done -> no retro after close.
  #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
 diff --git a/skills/legion-architect/references/plan-steps.md b/skills/legion-architect/references/plan-steps.md
-index 034da58d0309771e402d60aa5444c5dfe5d81f0a..9e66c57200e3fa828b70f7b40cf81c00cfa9afde 100644
+index d4a4db34b6d8e36f980d2c60749f1e7bd52d4f58..400595c2de160ca3f918d3af22b19a38989e98b5 100644
 --- a/skills/legion-architect/references/plan-steps.md
 +++ b/skills/legion-architect/references/plan-steps.md
 @@ -17,10 +17,12 @@ The table lists the steps in the order of the default steps:
