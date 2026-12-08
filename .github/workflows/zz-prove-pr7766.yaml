@@ -1,0 +1,127 @@
+name: Ephemeral worker mise proof
+
+# Publish only on the proof branch, whose sole parent is the delivery being proved.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+env:
+  PROOF_M: b187459fa44e9a6d4629ae8b374318b5514a06ef
+
+jobs:
+  heads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      h: ${{ steps.heads.outputs.h }}
+      proof: ${{ steps.heads.outputs.proof }}
+      ref: ${{ steps.heads.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: heads
+        name: Derive delivery H from the proof commit
+        env:
+          PROOF_COMMIT: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          proof=$(git rev-parse HEAD)
+          test "$proof" = "${PROOF_COMMIT:?}"
+          read -r -a parents <<<"$(git show -s --format=%P HEAD)"
+          if [ "${#parents[@]}" -ne 1 ]; then
+            echo '::error::the proof commit must have exactly one parent: delivery H'
+            exit 1
+          fi
+          h=${parents[0]}
+          git cat-file -e "$h^{commit}"
+          delivery=$(gh api "repos/$GITHUB_REPOSITORY/pulls/7766" --jq '.head | [.sha, .ref] | @tsv')
+          read -r delivery_h ref <<<"$delivery"
+          if [ "$delivery_h" != "$h" ]; then
+            printf '::error::delivery PR #7766 is at %s, not sole-parent H %s\n' "$delivery_h" "$h"
+            exit 1
+          fi
+          test -n "$ref"
+          printf 'proof=%s\nh=%s\nref=%s\n' "$proof" "$h" "$ref" >>"$GITHUB_OUTPUT"
+          printf 'proof commit: %s\ndelivery H: %s\ncontrol M: %s\n' "$proof" "$h" "$PROOF_M"
+
+  worker-image-build:
+    needs: heads
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      JOB_TIMEOUT_MINUTES: 45
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          ref: ${{ needs.heads.outputs.h }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Build delivery H's worker image
+        timeout-minutes: 42
+        env:
+          STEP_TIMEOUT_MINUTES: 42
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REF: ${{ needs.heads.outputs.ref }}
+          SHA: ${{ needs.heads.outputs.h }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/worker-image-build-evidence"
+          .github/scripts/dispatch-worker-image.sh 2>&1 | tee "$RUNNER_TEMP/worker-image-build-evidence/dispatch.raw.log"
+      - name: Upload image build receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-worker-image-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/worker-image-build-evidence
+          retention-days: 7
+
+  worker-image:
+    needs: [heads, worker-image-build]
+    runs-on: ubuntu-24.04 # native x64, matching worker-image.yaml's linux/amd64
+    timeout-minutes: 45
+    env:
+      PROOF_H: ${{ needs.heads.outputs.h }}
+      PROOF_COMMIT: ${{ needs.heads.outputs.proof }}
+    steps:
+      - name: Check out proof drivers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.heads.outputs.proof }}
+          path: proof
+          persist-credentials: false
+      - name: Check out delivery H
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.heads.outputs.h }}
+          path: delivery
+          persist-credentials: false
+      - name: Run the worker image proof
+        working-directory: delivery
+        env:
+          PROOF_OUT_ROOT: ${{ runner.temp }}/pr7766-proof-evidence
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/proof/.github/proof-pr7766/worker-image.sh"
+      - name: Upload raw streams and results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-worker-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr7766-proof-evidence
+          retention-days: 7
