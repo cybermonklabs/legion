@@ -19,7 +19,6 @@ jobs:
   # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
   ci:
     if: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && github.event.action != 'edited' }}
-    cache-mode: none
     # The scopes ci.yaml's jobs declare, as rule 8 of .github/scripts/check-workflow-files.sh
     # holds; a fork's run gets a read-only token and no OIDC token whatever this grants.
     permissions:
@@ -39,7 +38,6 @@ jobs:
     name: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && github.event.action != 'edited' && 'ci-ok' || 'ci-ok (fork entry not run)' }}
     needs: ci
     if: ${{ always() && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && github.event.action != 'edited' }}
-    cache-mode: none
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     permissions: {}
@@ -57,7 +55,6 @@ jobs:
   pr-title:
     name: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && !github.event.pull_request.draft && 'pr-title' || 'pr-title (fork entry not run)' }}
     if: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && !github.event.pull_request.draft }}
-    cache-mode: none
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
