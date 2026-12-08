@@ -137,9 +137,9 @@ type bridge struct {
 	// commandInit and commandResult are that block's own `init` and its own `result`, still
 	// owed: the `started` row owes one of each, since the recorded block holds exactly one of
 	// each between its two rows (testdata/command-block.jsonl), and the first such line after it
-	// spends it. The `completed` row spends both. This is the whole of what a block whose
-	// `completed` never came costs the bridge: one init and one result, not every one after
-	// them.
+	// spends it. The row that closes the block, of the same command_uuid and any state but
+	// `started` (commandLifecycle), spends both. This is the whole of what a block whose closing
+	// row never came costs the bridge: one init and one result, not every one after them.
 	commandInit, commandResult bool
 	// queue is the Envoy deliveries waiting for the next step or turn; taking is those sent to
 	// Claude Code that it has yet to re-emit, each answered when it does.
@@ -681,14 +681,17 @@ func httpStatusOf(raw json.RawMessage) int {
 
 // commandLifecycle opens and closes the slash command Claude Code is running for a mod of the
 // plugin's ($.command.run): its `started` row opens the block the command writes on this same
-// stream and owes that block's own `init` and `result`, and the `completed` row of that same
-// command_uuid closes it and spends whichever of the two is still owed. Nothing else of either
-// row is read: a row whose state is neither, and a `completed` of any other command_uuid, leaves
-// the open block as it stands. A `started` row while a block is open replaces it, owing the new
-// block's lines. Nothing else closes a block: the bridge's own user message does not
-// (writeUser), since the command runs on and writes its result whether or not Claude Code has
-// read that message first, and a block whose `completed` is lost costs the one init and the one
-// result its `started` owes and no line after them.
+// stream and owes that block's own `init` and `result`, and a row of that same command_uuid in
+// any other state closes it and spends whichever of the two is still owed: `completed` where the
+// command ran to its end (testdata/command-block.jsonl:8), `cancelled` where an interrupt ended
+// it (testdata/interrupt-command.jsonl:6), and any other state alike. Nothing else of a row is
+// read: a row of any state but `started` that names another command_uuid leaves the open block
+// as it stands, and one that names none, or comes while no block is open, closes nothing. A
+// `started` row while a block is open replaces it, owing the new block's lines. Nothing else
+// closes a block: the bridge's own user message does not (writeUser), since the command runs on
+// and writes its result whether or not Claude Code has read that message first, and a block
+// whose closing row is lost costs the one init and the one result its `started` owes and no
+// line after them.
 func (b *bridge) commandLifecycle(command, state string) {
 	switch {
 	case state == "started":
@@ -707,7 +710,7 @@ func (b *bridge) commandLifecycle(command, state string) {
 // set that state when it wrote the user message, before this line came back. The init a command's
 // `started` owes is that command's, which starts no turn: no prompt and no delivery asked for it,
 // and a turn reported for it would be one the daemon never sees end. Once that one init is spent,
-// the next is a turn's again, so a `started` whose `completed` was lost leaves every turn after
+// the next is a turn's again, so a `started` whose closing row was lost leaves every turn after
 // it reported.
 //
 // model is the model the line names, which is the model the launch runs on. The first init that
@@ -963,7 +966,7 @@ func (b *bridge) result(res resultLine) {
 // errNotTaken and sent to the agent a second time, a prompt answered with its prompt_result
 // before its turn had run — and a person's `/compact` runs for 6 to 29 s (measured in this
 // issue), long enough for a delivery or the daemon's prompt to arrive inside the block. A block
-// is closed by its own `completed` row (commandLifecycle).
+// is closed by a row of its own command_uuid in any state but `started` (commandLifecycle).
 func (b *bridge) writeUser(text string, blocks []json.RawMessage) {
 	content := any([]map[string]string{{"type": "text", "text": text}})
 	if len(blocks) > 0 {
