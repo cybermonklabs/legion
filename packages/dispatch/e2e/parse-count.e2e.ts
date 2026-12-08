@@ -7,6 +7,11 @@
  * `e2e/parse-counting.ts` installs, which say how that count reaches a built page. The last row
  * is the control: the same pages, served with every tree stripped from their answers, draw the
  * same texts by parsing the markdown themselves, and the counter sees those parses.
+ *
+ * @stack real every row counts what the browser parsed while the page drew a text the live server
+ * stored, which is the whole claim: a recording would answer the trees a recording holds rather
+ * than the trees this server sends, and its first row seeds the texts the rest of the file counts
+ * over, which only a live server does
  */
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -29,6 +34,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { modKey } from "./keyboard-palette";
 import {
   countParses,
   type ParseCounts,
@@ -63,7 +69,7 @@ const quotedBlock = "A **quoted** paragraph of its own.";
 
 /** The question of an answered ask the related-item check finds. Its rare words are the ones
  *  `relatedDraft` is typed with, and the issue the ask sits on carries none of them, so the ask
- *  itself is what the check offers and the panel draws its answer
+ *  itself is what the check offers and the panel shows its state and link
  *  (`e2e/create-issue-decision-claim.e2e.ts` seeds the same shape). */
 const hangarQuestion = "Which zeppelin hangar stores the blimps over winter?";
 
@@ -234,12 +240,12 @@ async function seedStoredTexts(): Promise<Seeded> {
     name: "logbook.md",
   });
 
-  // The issue's decisions.md, which the Decisions tab draws block by block: its one decision
-  // holds a paragraph of its own so the tab has a stored text to draw, and it links no spec
-  // block, so the issue page above draws no margin card for it.
+  // A decision of the issue, which the Decisions tab draws block by block: a `decision` block of
+  // a document of its own, holding a paragraph so the tab has a stored text to draw. It shapes
+  // no spec block, so the issue page above draws no margin card for it.
   await createIssueArtifact(issue.key, {
-    content: "## Store the notices\n\nA **decided** thing.\n",
-    name: "decisions.md",
+    content: ":::decision{#d1}\n### Store the notices\n\nA **decided** thing.\n:::\n",
+    name: "choices.md",
   });
 
   // An answered ask on an issue of its own, which the related-item check behind the create
@@ -372,7 +378,7 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();
-        await page.keyboard.press("Control+k");
+        await page.keyboard.press(`${await modKey(page)}+k`);
         const search = page.getByRole("combobox", { name: "Search" });
         await search.fill(searchTerm);
         await expect(
@@ -481,16 +487,6 @@ function surfaces(seeded: Seeded): Surface[] {
     {
       name: "the related panel",
       show: async (page) => {
-        // The create dialog's related-item check, whose answered ask carries the display tree
-        // of its answer: `AskHitStatus` draws that answer under the hit it found.
-        //
-        // The row covers the check's one-project leg, which is the only leg this harness can
-        // drive: the cross-project one is reached from the meaning stage alone
-        // (`relatedMeaningStage`), which needs an embedder, and a run of this suite starts the
-        // server with none (`e2e/harness-embedder.ts`). The dashboard's own read - the GET
-        // form of `/api/v1/projects/{key}/related`, which this dialog makes - runs the
-        // one-project leg whatever the server embeds, so this is the leg the panel draws from
-        // in a browser.
         await page.goto("/");
         await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();
@@ -498,7 +494,8 @@ function surfaces(seeded: Seeded): Surface[] {
         const dialog = page.getByRole("dialog", { name: "Create issue" });
         await expect(dialog).toBeVisible();
         await dialog.getByRole("textbox", { name: "Title" }).fill(relatedDraft);
-        await expect(bold(page, "northern")).toBeVisible();
+        await expect(dialog.getByText("Answered", { exact: true })).toBeVisible();
+        await expect(dialog).not.toContainText("The northern one, which holds them all winter.");
       },
     },
   ];

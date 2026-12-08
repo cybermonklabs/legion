@@ -1,11 +1,12 @@
-/** The Inbox's reading column over one fixed list: the two shapes of card it draws, the keys
+/** @stack stub
+ *  The Inbox's reading column over one fixed list: the two shapes of card it draws, the keys
  *  and the address that drive the selection, the row the narrow widths read in place of the
  *  list, and the card the drawer keeps.
  *
  *  Each reads what the page draws, so each runs against a recording rather than against a
- *  harness (packages/dispatch/README.md, "The stubbed layer"). The rows that answer or approve,
- *  the two the server withdraws a question under, the refusal that reads the Inbox back, and the
- *  two that read a decision block out of the live document editor stayed in
+ *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that answer
+ *  or approve, the two the server withdraws a question under, the refusal that reads the Inbox
+ *  back, and the two that read a decision block out of the live document editor stayed in
  *  `inbox-reading-pane.e2e.ts`.
  */
 import { expect, type Page } from "@playwright/test";

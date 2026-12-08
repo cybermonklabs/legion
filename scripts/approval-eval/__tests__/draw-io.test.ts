@@ -36,14 +36,12 @@ import {
  * was recorded, a cut that is no time, a group key written empty - is a draw recording none.
  */
 
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "draw-io-"));
   made.push(directory);
@@ -60,7 +58,6 @@ const RENDERING_CHECK = renderingCheckOf(
   "none"
 );
 
-/** The roots a draw that applied the never-decide rule recorded. */
 const ROOTS: BacklogRoots = {
   readAt: "2026-10-01T00:00:00.000Z",
   source: "dispatch",
@@ -75,7 +72,6 @@ const ROOTS: BacklogRoots = {
   ],
 };
 
-/** What that draw recorded of the rule. */
 const RULE: DrawRule = {
   model: "anthropic/claude-opus-5-5",
   definitionSha256: "abc",
@@ -87,7 +83,6 @@ const RULE: DrawRule = {
   renderingCheck: RENDERING_CHECK,
 };
 
-/** A draw's record, of the fields a reader of one reads. */
 function draw(overrides: Partial<DrawRecord> = {}): DrawRecord {
   return {
     corpus: "/corpus",
@@ -123,7 +118,6 @@ function draw(overrides: Partial<DrawRecord> = {}): DrawRecord {
   };
 }
 
-/** One draw written to a scratch file, which is the only way a reader is given one. */
 async function written(record: unknown): Promise<string> {
   const path = drawPath(await scratch());
   await writeFile(path, `${JSON.stringify(record)}\n`, "utf8");
@@ -212,7 +206,6 @@ describe("readDraw", () => {
     await expect(readDraw(noStatus)).rejects.toThrow(
       `${noStatus} root INFRA-1 names no key or no status`
     );
-    // With no key to name the root by, the refusal says which entry of the list it was.
     const noKey = await written(rootsOf(root({ key: undefined })));
     await expect(readDraw(noKey)).rejects.toThrow(`${noKey} root 1 names no key or no status`);
     const labels = await written(rootsOf(root({ labels: "legion" })));
@@ -250,7 +243,6 @@ describe("readDraw", () => {
     ];
     const path = await written({ ...draw(), finalTest: { reference: "claim:test", trees } });
     expect((await readDraw(path))?.finalTestTrees).toEqual(trees);
-    // A final test recorded before its trees were, and a draw that read no reserve, carry none.
     const before = await written({ ...draw(), finalTest: { reference: "claim:test" } });
     expect(await readDraw(before)).not.toHaveProperty("finalTestTrees");
     expect(await readDraw(await written({ ...draw(), finalTest: null }))).not.toHaveProperty(
@@ -324,8 +316,6 @@ describe("readDraw", () => {
     expect(chainRefusal(facts?.claimRun, claimRun, BUILD_CHAIN_NAMES)).toBeNull();
     // The text a caller read itself gives the same facts, so its digest is of those bytes.
     expect(drawFactsOf(text, path)).toEqual(facts ?? {});
-    // A draw that read no reserve records no claim run, and one made before either was recorded
-    // carries neither.
     const plain = await readDraw(await written(draw({ claimRun: null })));
     expect(plain).not.toHaveProperty("claimRun");
     expect(plain).not.toHaveProperty("neverDecideApplied");
@@ -340,7 +330,6 @@ describe("readDraw", () => {
     };
     const { treesSha256, ...noTrees } = whole;
     expect(treesSha256).toHaveLength(64);
-    // No reply id, or a sha256 of one of the three files missing or no 64 lowercase hex digits.
     const malformed: unknown[] = [
       { id: "start-1" },
       { ...whole, id: "" },
@@ -368,8 +357,6 @@ describe("readDraw", () => {
   });
 
   test("stops the reading where neverDecideApplied, rule, roots and count disagree", async () => {
-    // One fact in four fields: what the draw says it applied, its rule, its roots, and how many
-    // roots it read. Each row is the applied flag, those three, and the tail of the refusal.
     type Row = [boolean, DrawRule | null, BacklogRoots | null, number | null, string];
     const disagreeing: Row[] = [
       [false, RULE, ROOTS, 1, "a rule, backlog roots and a count of them read"],
@@ -379,8 +366,6 @@ describe("readDraw", () => {
       [true, RULE, null, 1, "a rule, no backlog roots and a count of them read"],
       [true, null, null, 1, "no rule, no backlog roots and a count of them read"],
       [true, null, null, null, "no rule, no backlog roots and no count of them read"],
-      // Only the count disagrees: a ruled draw that records no count, and an unruled one that
-      // records one, a count of none read among them.
       [true, RULE, ROOTS, null, "a rule, backlog roots and no count of them read"],
       [false, null, null, 1, "no rule, no backlog roots and a count of them read"],
       [false, null, null, 0, "no rule, no backlog roots and a count of them read"],
@@ -399,7 +384,6 @@ describe("readDraw", () => {
         `${path} holds a neverDecideApplied of ${applied} beside ${words}`
       );
     }
-    // A rule or a count the record does not hold at all is none either.
     const noRule = await written({ ...draw({ neverDecideApplied: true }), rule: undefined });
     await expect(readDraw(noRule)).rejects.toThrow(
       `${noRule} holds a neverDecideApplied of true beside no rule, backlog roots and a count of ` +
@@ -416,7 +400,6 @@ describe("readDraw", () => {
   });
 
   test("reads a draw whose neverDecideApplied agrees with its rule, roots and count", async () => {
-    // A ruled draw records all three; one that read no root records a count of none.
     expect(await readDraw(await written(draw({ neverDecideApplied: true })))).toEqual({
       cut: "2026-10-01T00:00:00.000Z",
       groupKey: "issue",
@@ -434,7 +417,6 @@ describe("readDraw", () => {
       roots: [],
       neverDecideApplied: true,
     });
-    // A claim draw records none of the three.
     const unruled = draw({
       neverDecideApplied: false,
       rule: null,
@@ -446,7 +428,6 @@ describe("readDraw", () => {
       groupKey: "issue",
       neverDecideApplied: false,
     });
-    // A draw made before the field was recorded says nothing for the three to agree with.
     const before = await readDraw(await written(draw({ rule: null })));
     expect(before).not.toHaveProperty("neverDecideApplied");
     expect(before?.roots).toEqual(ROOTS.issues);
@@ -555,13 +536,11 @@ describe("the facts a reader takes out of a draw", () => {
     });
     expect(rootReadingOf({ key: 7, status: "backlog" })).toEqual({
       root: null,
-      // The key is itself the bad field, so the caller says which entry of the list it was.
       key: null,
       fault: "holds a key that is no string",
     });
     expect(rootReadingOf({ key: "INFRA-1", status: 7 })).toEqual({
       root: null,
-      // The entry names a key, so a refusal over it names the root and not its place.
       key: "INFRA-1",
       fault: "holds a status that is no string",
     });
@@ -636,7 +615,6 @@ describe("chainRefusal", () => {
     expect(chainRefusal({ ...chain, treesSha256: null }, chain, BUILD_CHAIN_NAMES)).toBe(
       `its trees.json is of no record, and this run's is ${chain.treesSha256}`
     );
-    // What is no record at all holds no field, so its first field is of no record.
     for (const found of [undefined, null, "start-1", [chain]]) {
       expect(chainRefusal(found, chain, BUILD_CHAIN_NAMES)).toBe(
         "its claim run is of no record, and this run's is start-1"

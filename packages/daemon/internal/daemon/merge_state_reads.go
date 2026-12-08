@@ -383,10 +383,12 @@ var errUnapplied = errors.New("the record did not take GitHub's answer")
 // per-issue read applies), answering GitHub's merge state as that read found it, whether that
 // answer is one the readers read again (answerIncomplete: `unknown`, or `blocked` missing part of
 // what the round decides it on), and the pull request the record held when it read, as the reads
-// of its base follow it (followed). An issue whose record holds no open pull request is read from
-// nothing and answers record.MergeStateUnread, complete, and no pull request: the state belongs to
-// a pull request, and there is none. An answer whose apply failed is answered with all three, and
-// an error that is errUnapplied.
+// of its base follow it (followed). The pull request is the one the per-issue read judges for the
+// issue with no task named (issueRecords.pullRequest): its implementer's task's, else the task's
+// that merges, and the issue's own for a run with no plan rows. An issue whose record holds no such
+// open pull request is read from nothing and answers record.MergeStateUnread, complete, and no pull
+// request: the state belongs to a pull request, and there is none. An answer whose apply failed is
+// answered with all three, and an error that is errUnapplied.
 //
 // The fact names the head GitHub answered for, which the engine records the answer against only
 // while the record still stands at it (workflow's mergeability): this ladder reads GitHub with no
@@ -395,10 +397,11 @@ var errUnapplied = errors.New("the record did not take GitHub's answer")
 // that asks for a read of the head it left (workflow's askMergeState).
 func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (record.MergeState, bool, *record.PullRequest, error) {
 	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
-	_, recorded, err := issueRecord(ctx, w.pool, w.records, issue)
+	stored, err := issueRecord(ctx, w.pool, w.records, issue, "")
 	if err != nil {
 		return record.MergeStateUnread, false, nil, err
 	}
+	recorded := stored.pullRequest()
 	if recorded == nil || recorded.State != record.PullRequestOpen {
 		return record.MergeStateUnread, false, nil, nil
 	}

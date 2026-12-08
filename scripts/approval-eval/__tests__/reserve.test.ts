@@ -43,17 +43,9 @@ import {
 } from "../reserve";
 import { TreeLog } from "../trees";
 
-/**
- * The reserve of INFRA-2897's next final test, against the rule as it was registered
- * (dispatch://INFRA/artifact/infra-2897-final-test-reserve-md), and `readCorpus` holding its cases
- * out of what every command reads. Nothing here reads Dispatch or a real corpus.
- */
-
-/** A root key the registered rule picks (its digit is 2) and one it does not (its digit is c). */
 const PICKED = "INFRA-3189";
 const NOT_PICKED = "INFRA-2523";
 
-/** A time after the cut. */
 const LATER = "2026-11-16T01:00:00Z";
 
 /**
@@ -63,10 +55,6 @@ const LATER = "2026-11-16T01:00:00Z";
  */
 const HOLDING: Registration = { reads: [], ended: null };
 
-/**
- * One case, with only the fields the reserve reads given values that matter: its ask opened when
- * it was answered, and its issue is the root of its tree at the opening and at the build.
- */
 function caseRow(caseId: string, issueKey: string | null, answeredAt: string): CaseRow {
   return {
     caseId,
@@ -101,7 +89,6 @@ function caseRow(caseId: string, issueKey: string | null, answeredAt: string): C
   };
 }
 
-/** A case on INFRA-4001 whose ask opened at `openedAt` under `root`, and under `buildRoot` later. */
 function treeCase(
   caseId: string,
   openedAt: string,
@@ -117,7 +104,6 @@ function treeCase(
   };
 }
 
-/** The same case as a corpus built before `build-corpus.ts` recorded its tree's roots. */
 function olderBuild(row: CaseRow): CaseRow {
   const older = { ...row };
   delete older.askTreeRoot;
@@ -168,7 +154,6 @@ describe("the registered rule", () => {
   });
 
   test("keeps what the released version 1 held: a picked issue key in a tree the rule does not pick", () => {
-    // Version 1 held INFRA-3601, created after 2026-11-14T06:00:00Z; the owner released it.
     const opened = "2026-11-16T02:00:00Z";
     const row = {
       ...caseRow("version-1", "INFRA-3601", opened),
@@ -207,7 +192,6 @@ describe("the owner's release", () => {
 });
 
 describe("version 3: the list of trees the final test cannot take", () => {
-  /** A case on a root version 2 does not pick, with each root's place in version 3's list. */
   function listedCase(
     caseId: string,
     openedAt: string,
@@ -379,7 +363,6 @@ describe("an ask's tree, from the walk of the log", () => {
   });
 });
 
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 const variableBefore = process.env[RESERVE_VARIABLE];
 const claimRunBefore = process.env[CLAIM_RUN_VARIABLE];
@@ -392,10 +375,6 @@ afterEach(async () => {
   else process.env[CLAIM_RUN_VARIABLE] = claimRunBefore;
 });
 
-/**
- * A corpus of the given cases, written where `--corpus` reads one back from, with what its
- * `snapshot.json` records of the reserve, if anything (none, as a build before builds recorded it).
- */
 async function corpusOnDisk(rows: readonly CaseRow[], reserve?: SnapshotReserve): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "reserve-"));
   made.push(directory);
@@ -781,9 +760,7 @@ describe("the one claim run", () => {
           "the reserve under this registration: claim.ts registers the read anew",
       });
     }
-    // With no start standing, no claim run can start under the registration either.
     expect((await claimRunOf(claim, "start-2", repliesOf(gone))).kind).toBe("refused");
-    // A reply deleted after the first start cannot be the first: the first start is the claim run.
     const later = {
       ...question,
       created_at: "2026-11-22T11:30:00Z",
@@ -866,7 +843,6 @@ describe("what a build writes of the reserve", () => {
     reserveList: null,
   };
 
-  /** A corpus `writeCorpus` wrote under `access`: its directory, the rows it wrote, both files. */
   async function built(rows: readonly CaseRow[], access: Parameters<typeof writeCorpus>[3]) {
     const directory = await mkdtemp(join(tmpdir(), "built-"));
     made.push(directory);
@@ -887,8 +863,6 @@ describe("what a build writes of the reserve", () => {
       artifactSlug: "spec",
       artifactPrimary: true,
     };
-    // A reserved request on the document asks for changes; a kept one, opened there before the
-    // cut, is answered an hour later the same day.
     const first: CaseRow = {
       ...caseRow("first", PICKED, LATER),
       approval,
@@ -1029,7 +1003,6 @@ describe("what a command prints from a file an earlier run wrote", () => {
     expect(counts.approvalByVerdict).toEqual({ approve: 1, request_changes: 0, other: 0 });
   });
 
-  /** The ids readable from a corpus whose build left its one reserved case out and kept one open. */
   async function readable(): Promise<Map<string, CaseRow>> {
     delete process.env[RESERVE_VARIABLE];
     const open = caseRow("open", NOT_PICKED, LATER);

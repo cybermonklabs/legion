@@ -108,13 +108,11 @@ def beside(report: Path, suffix: str) -> Path:
 
 
 def runs(directory: Path) -> list:
-    """Every run under `directory`, as its report's path, found by its report or its marker."""
     return sorted({p for p in directory.rglob(f"*{REPORT}") if p.is_file()}
                   | {p.with_name(p.name[:-len(MARKER)]) for p in directory.rglob(f"*{REPORT}{MARKER}") if p.is_file()})
 
 
 def literal_fault(pattern: str):
-    """Why a -t pattern is not a literal name the record can keep, or None."""
     if len(pattern) > PATTERN_LIMIT:
         return f"it is {len(pattern)} characters, above the bound of {PATTERN_LIMIT}"
     special = sorted(REGEX_CHARACTERS & set(pattern))
@@ -132,7 +130,6 @@ def write_exit(path: Path, status: int, errors, start=None) -> None:
 
 
 def read_exit(path: Path):
-    """The wrapper's `.exit`, None when there is none, or the reason it is not the wrapper's."""
     if not path.is_file():
         return None, None
     try:
@@ -151,7 +148,6 @@ def read_exit(path: Path):
 
 
 def read_pattern(path: Path):
-    """(the run's -t pattern or None, the reason clause 2 refuses it or None)."""
     if not path.is_file():
         return None, None
     try:
@@ -183,7 +179,6 @@ class ReportNestingError(ValueError):
 
 
 def cases(suite):
-    """(describe blocks and name, case) for each <testcase> under a file's suite, in report order."""
     stack = [iter(suite)]
     describes = []
     while stack:
@@ -203,8 +198,6 @@ def cases(suite):
 
 
 def read_report(path: Path, report: str):
-    """(rows, clause 4's reasons, clause 2's reason) for one report; `report` is its path in the
-    artifact, whose directory is put before each test's file."""
     try:
         # An unsupported XML encoding can raise LookupError or ValueError, including UnicodeError.
         root = ElementTree.parse(path).getroot()
@@ -259,8 +252,6 @@ def read_report(path: Path, report: str):
 
 
 def read_run(path: Path, report: str):
-    """One run's rows (empty when its report cannot be read) and its reasons: one per clause of the
-    rule it breaks, but clause 4, which gives one per failed entry."""
     ended, why = read_exit(beside(path, EXIT))
     reasons = []
     if why:

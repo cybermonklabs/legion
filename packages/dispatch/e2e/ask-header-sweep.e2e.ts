@@ -1,4 +1,5 @@
-/** Every state a header is swept in is one the server derives from the row's own seeded writes -
+/** @stack real
+ *  Every state a header is swept in is one the server derives from the row's own seeded writes -
  *  the agent's turn the reader's reply hands back, the decision blocks' asks indexed out of the
  *  spec, and the ask a closed issue's close resolves - and the margin card's and the decision
  *  block's headers are drawn inside the live document, whose Yjs socket no recording replays. */

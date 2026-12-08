@@ -102,7 +102,7 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
 /** How many shapes are spelled twice today. A derivation that found none would pass every row
  *  below in silence, so the count is pinned here and moves deliberately: a schema added beside a
  *  generated type raises it, and a shape that stops being the route table's lowers it. */
-const SPELLED_TWICE_COUNT = 40;
+const SPELLED_TWICE_COUNT = 41;
 
 /** The fields one spelling of a pair knows and the other does not, each named by its shape and
  *  by the side that knows it: a count that mixed the two directions would pass a swap across
@@ -412,4 +412,24 @@ describe("a row written out by hand carries the tolerance it was written for", (
       `the fields measured: ${HAND_COMPOSITION_DIFFERENCES.join(", ")}`
     ).toBe(HAND_COMPOSITION_FIELDS);
   });
+});
+
+test("MessageDelivery writes withdrawn_at and still reads a delivery from before the field", () => {
+  expect(declaredFields("MessageDelivery")).toContain("withdrawn_at");
+  const delivery = {
+    message_id: "11111111-1111-4111-8111-111111111111",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "ses_one",
+    state: "sent",
+    envelope_id: "env-1",
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-01T00:00:00Z",
+  };
+  const withdrawnAt = "2026-12-01T00:00:01Z";
+  expect(contract.MessageDeliverySchema.parse(delivery)).not.toHaveProperty("withdrawn_at");
+  expect(
+    contract.MessageDeliverySchema.parse({ ...delivery, withdrawn_at: withdrawnAt }).withdrawn_at
+  ).toBe(withdrawnAt);
 });

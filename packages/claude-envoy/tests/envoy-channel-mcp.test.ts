@@ -160,8 +160,6 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
           machine_id: "test",
           dir: "/tmp",
           topics: body.topics,
-          // Every stand-in listener answers the session's own consumer
-          // (`@legion/envoy-client/test/subscribe-answer`).
           delivery: consumerDelivery(body.session_id),
         })
       }
@@ -483,7 +481,6 @@ test(
         state,
         untilTheGuard(ROW_TIMEOUT_MS),
       )
-      // Connected, and still starting: the listener holds the registration.
       expect(await whoami()).toContain("Envoy channel server is still starting")
       expect(await whoami()).not.toContain("could not connect")
 

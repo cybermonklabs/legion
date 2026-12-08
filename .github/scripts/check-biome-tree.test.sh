@@ -38,8 +38,6 @@ source "$script_dir/test-lib.sh"
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 [ -x "$node_modules/.bin/biome" ] || { echo "  FAIL: $node_modules/.bin/biome is missing; run bun install first" >&2; exit 1; }
 
-# fixture <name> [max size]: a git repository whose biome.json sets files.maxSize (2000 bytes
-# unless given), with one small TypeScript file and this repository's node_modules. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -63,8 +61,6 @@ JSON
   echo "$root"
 }
 
-# stand_in <root> <script body>: replaces the fixture's node_modules with one whose only Biome is
-# a script of the case's own.
 stand_in() {
   rm "$1/node_modules"
   mkdir -p "$1/node_modules/.bin"
@@ -72,8 +68,6 @@ stand_in() {
   chmod +x "$1/node_modules/.bin/biome"
 }
 
-# ts <file> <bytes>: a formatted TypeScript file of exactly that many bytes (at least 40): export
-# lines, and a comment line that makes up the rest.
 ts() {
   mkdir -p "$(dirname "$1")"
   awk -v n="$2" 'BEGIN {
@@ -91,7 +85,6 @@ ts() {
   }' > "$1"
 }
 
-# run_check <root>: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   set +e
   out=$(cd "$1" && .github/scripts/check-biome-tree.sh 2>&1)

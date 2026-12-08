@@ -372,7 +372,7 @@ mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-wid
 Before starting `k7`, set these operator inputs. An absent or empty input is a usage
 error (exit 2), reported before setup starts, and so is a broker name that is not
 uppercase letters, digits and single underscores starting with a letter, the one form
-the broker reads:
+`k7`'s fixtures map to a store id until their secrets take dotted names:
 
 - `AIRLOCK_GCLOUD_SECRET`: the broker name of the operator's gcloud login, which the
   `gcloud` step reads, for example `GCLOUD_OPERATOR`.
@@ -449,40 +449,56 @@ time.
 
 ## github-profile-check.sh
 
-Runs the end-to-end checks of the broker's named GitHub profiles on a local stack of
-its own — `p1`, the profiles file served; `p2`, a GitHub profile's token asked for with
-its permissions cut to what the installation holds; `p3`, a proxied profile's token
-kept in the proxy and sent only where its block allows; and `p4`, a body carrying the
-removed `github_app` field refused `GITHUB_APP_FIELD_REMOVED` — and prints one `PASS`
-or `FAIL` line for each property they name, then `all <n> assertions passed` when every
-one passed, so a reader tells a complete run from a cut-off one.
+Runs the end-to-end checks of the broker's GitHub credentials on a local stack of its own: `p1`,
+the profiles file served; `p2`, a GitHub profile's token asked for with its permissions cut to
+what the installation holds; `p3`, a proxied profile's token kept in the proxy and sent only where
+its kind allows; `p4`, a body carrying the removed `github_app` field refused
+`GITHUB_APP_FIELD_REMOVED`; `p5`, a dotted App's access words served, its own name refused and a
+target outside its accounts refused; and `p6`, the App's own token put only into a `GET` or a
+`HEAD` under `/app`. It prints one `PASS` or `FAIL` line for each property they name, then
+`all <n> assertions passed` when every one passed, so a reader tells a complete run from a
+cut-off one.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/github-profile-check.sh
 ```
 
-It starts `dev-broker.sh`, whose profiles file declares the kind `github` and names three of
-its `github-app` secrets, and the two proxied profiles (`DEMO_GITHUB_READ` and
-`DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy of
-`DEMO_GITHUB_APP` tagged `proxy=github`, with `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's
-installations hold less than the profiles ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`,
-so the stand-in GitHub is served over TLS on port 443 of a loopback address
-(`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set), where the broker's proxy
-reaches it as `api.github.test`. It is the one driver that hands the stand-in an
-installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
+It starts `dev-broker.sh`, whose profiles file declares the kind `github` and the namespace
+`demo`, names three of its uppercase `github-app` secrets, the two proxied profiles
+(`DEMO_GITHUB_READ` and `DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy
+of `DEMO_GITHUB_APP` tagged `proxy=github`, and `github.demo.app`, the profile of the App's own
+token of `github.demo`, a dotted App that serves its five access words with no profile of theirs.
+It sets `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's installations hold less than the profiles
+and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`, so the stand-in GitHub is served over
+TLS on port 443 of a loopback address (`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set),
+where the broker's proxy reaches it as `api.github.test`. It is the one driver that hands the
+stand-in an installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
 session of the service that owns the secrets, as the Legion daemon enrols a worker pod.
-`p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check`
-on the stack's file, and adds a `github-app` secret no profile names to the store,
-which is refused `PROFILE_REFUSED` naming `github-app-no-profile`. `p2` reads the token
-request the stand-in recorded, the broker's left-out lines and the values answer's
-`github_left_out`, drives an empty cut (`PROFILE_MINT_REFUSED`, no token request) and a
-token wider than asked (`MINT_FAILED`, given back). `p3` runs a child under each proxied
-profile: its value, sent straight to the stand-in, is refused; its read through the
-proxy reaches the stand-in with a minted token; a `POST`, which the `github` kind's
-`allow` does not hold, is refused by the proxy and reaches nothing; and the stand-in's deploy-key,
-organization-installations and commit-status routes answer by what the cut left in
-each token. `p4` posts a `github_app` body with `curl` to `POST /v1/requests` and
-`POST /v1/grants/{id}/values`.
+
+- `p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check` on the
+  stack's file with the store's tags (`--secrets-json`), which reports each profile and the
+  namespace `demo` added, and adds an uppercase `github-app` secret no profile names to the store,
+  which is refused `PROFILE_REFUSED` naming `github-app-by-name`.
+- `p2` reads the token request the stand-in recorded, the broker's left-out lines and the values
+  answer's `github_left_out`, drives an empty cut (`PROFILE_MINT_REFUSED`, no token request) and a
+  token wider than asked (`MINT_FAILED`, given back).
+- `p3` runs a child under each proxied profile: its value, sent straight to the stand-in, is
+  refused; its read through the proxy reaches the stand-in with a minted token; a `POST`, which
+  the `github` kind's `allow` does not hold, is refused by the proxy and reaches nothing; and the
+  stand-in's deploy-key, organization-installations and commit-status routes answer by what the
+  cut left in each token.
+- `p4` posts a `github_app` body with `curl` to `POST /v1/requests` and
+  `POST /v1/grants/{id}/values`.
+- `p5` runs `github.demo.read --target acme-org`, whose token request the stand-in records with
+  the `read` permissions cut; asks for `github.demo` by its own name, which is refused
+  `PROFILE_REFUSED` naming `github-app-by-name` and the five words, `github.demo.push` among
+  them, and runs nothing; and asks for `github.demo.push --target other-org`, which is refused
+  `TARGET_REFUSED` with no token request to the stand-in.
+- `p6` runs a child under `github.demo.app`, as `github.demo.app=DEMO_APP_TOKEN` since a dotted
+  name is no shell name and gets no variable of its own: its `GET /app` through the proxy reaches the
+  stand-in, which verifies the token as the App's own and answers 200, and its
+  `POST /app/installations/<id>/access_tokens` is refused by the proxy, `403 APP_TOKEN_REFUSED`,
+  so the stand-in is sent no such call.
 
 No line it prints is a credential: a child prints the status of each call and no part
 of any answer, a token read back from the stand-in is printed by its length, and a
@@ -493,11 +509,17 @@ every property passed, 1 when one did not, and 2 on a usage error; `--keep-stack
 leaves the stack and the run's work directory up to look at a failure with, and
 `--help` prints the usage.
 
-Its negative control swaps the broker alone: `DEV_BROKER_BROKER_BIN`, which it passes
+Its negative control swaps the broker and drops the namespaces list (and `github.demo.app`) for
+it: `DEV_BROKER_BROKER_BIN`, which it passes
 to `dev-broker.sh`, names a broker binary that script starts in place of the one it
-builds, and a broker built before the profile mint and the proxy's profile token fails
-`p2` and `p3`. It needs bash, curl, jq, go and setsid, and a machine that lets this
-user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
+builds, and a broker built before dotted names fails `p5`, `p6` and the two lines of `p1` that
+want the namespace and the reason `github-app-by-name`. Such a broker reads no `namespaces` list,
+so the control sets `DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1` too, which `dev-broker.sh` takes to
+write the profiles file without the list and without `github.demo.app`:
+`DEV_BROKER_BROKER_BIN=<a broker built before dotted names>
+DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 scripts/github-profile-check.sh`. It needs bash, curl 7.84 or
+later, jq, go and setsid, and a machine that
+lets this user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
 cannot bind it and the run is `UNKNOWN`. It takes a few minutes once Go's build cache
 holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s six builds
 under a bound of their own, up to 30 minutes. The stack runs in a session of its own and
@@ -720,7 +742,7 @@ stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>
 over the packages `.github/go-legs.yaml` lists for that leg, with `--timeout 20m`, `--skip` of
 the web display fixture's two tests, which `envoy-go-build` runs, of the five that
 `envoy-go-skips`' "Count the store-form rows on each backend" runs (`backend-count.sh`, above),
-and of the 38 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
+and of the 45 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
 loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), `--count-table`, and a step
 limit of its own (`timeout-minutes: 30`) that its time budget counts; one go test a leg lets the
 broker's packages share its `-p` slots with the rest of the leg.
@@ -929,12 +951,9 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 
 ## airlock-lean-axioms.sh
 
-Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the
-one copy of that check: `ci.yaml`'s `airlock-lean` job runs it, and so does `k15` of
-`airlock-check.sh`, so what the model must rest on is written once, in this script.
-How many theorems there are is written nowhere: this script and `k15` both count the
-`#print axioms` lines of `Axioms.lean`, so a theorem added there is one both hold the
-model to.
+This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
+The `formal-models` job and `k15` of `airlock-check.sh` both run it.
+Both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
 
 ```bash
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
@@ -1213,7 +1232,8 @@ that key, deployment `dispatch/main.go`, and the listener runs no other image), 
 `listenerImage` when the deployment declares the VM hub, `gcp:NatsHub`, whose listener is that
 pin's only reader. It judges the Dispatch server's own `envoyImage` too, under the key
 `dispatch-server` and never in the listener's place: the server connects to the hub itself
-(`cmd/dispatch` `main.go`, its intakes and its agent conversation relay), and
+(`cmd/dispatch`: its intakes in `startup_delivery.go` and its agent conversation relay in
+`startup_message_bus.go`), and
 `legacy-subjects-gate.sh`'s fact (a3) maps each user of the hub that may publish a notification
 subject to one of these keys. The VM hub's removal deletes its pin with it, so the gate decides the
 hub from the deployment's program, never from the pin: it fetches the deployment repository as one archive at
@@ -1796,7 +1816,8 @@ the other build's server. It extracts `git archive <commit>` into `<dir>/src`, s
 worktree or branch, and builds each part as that commit's own image build does:
 `bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
 commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped
+with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
@@ -1886,7 +1907,8 @@ measurement.
 
 `internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
 its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
-`internal/dispatch/refs`, `internal/dispatch/docs` and `internal/dispatch/sessionanswers`.
+`internal/dispatch/refs`, `internal/dispatch/docs`, `internal/dispatch/sessionanswers` and
+`internal/dispatch/legion/metrics`, whose one run takes a database `main`'s seeder filled and migrates it itself (its doc comment says how).
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
 `PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
@@ -2222,14 +2244,16 @@ and with 1 also when the test printed no `coverage-scale-database:` line, when t
 
 ## session-titles-scale.sh
 
-Times what the first boot of the release that carries `session_titles` does before it listens, on a store larger than production's (dispatch://INFRA-5573, R4):
-migrations `20261117100008`, `20261117100010`, `20261117100015` and `20261117100016`, applied by `store.Migrate` as the boot applies them, and `store.FillSessionTitles`, timed together as one span.
+Times what the first boot of the release that carries `session_titles` does before it listens, on a store larger than production's (R4 of that release's scale contract).
+That release is the one whose last migration is `20261117100016`, and the four migrations the timed span applies are `20261117100008`, `20261117100010`, `20261117100015` and `20261117100016`.
+The timed span applies those four with `store.MigrateThrough` at `20261117100016`, which runs the same internal runner as the boot's `store.Migrate`, stopped at that version, and then runs the unchanged `store.FillSessionTitles`.
 It runs `TestSessionTitlesBootScale` (`internal/dispatch/store`), one run for each session count, each on a database of its own, which it creates and drops.
-A run migrates its database with every shipped migration but those four, writes 15,000 issues across 22 projects (161 open and 540 done P0 issues among them, production's counts of 2026-11-23),
+A run migrates its database with every shipped migration up to `20261117100016` but those four, and with none of a later release, which may depend on them.
+It writes 15,000 issues across 22 projects (161 open and 540 done P0 issues among them, production's counts of 2026-11-23),
 and writes the floor of events: the larger of 1,500,000 and 1.25 times production's newest event id, every one a `comment.created` event by a session actor that stamps a title, spread evenly over the run's sessions.
 Each event's payload is about 1.7 KB of JSON that does not compress, so each heap row stays as wide as a row Postgres keeps whole, under its 2 KB TOAST threshold; production's mean payload is about 2 KB.
-It then vacuums and analyzes `events` and `issues`, checkpoints, and times `Migrate` and the fill.
-A run fails when its store holds fewer events than the floor, when `Migrate` applied anything but the four, when the fill left a session without its title, or when the span took more than 60 s,
+It then vacuums and analyzes `events` and `issues`, checkpoints, and times `MigrateThrough` and the fill.
+A run fails when its store holds fewer events than the floor, when the span's runner applied anything but the four (its failure still reads `Migrate applied <n> of the slice's 4 migrations`), when the fill left a session without its title, or when the span took more than 60 s,
 the bound that, with the boot's 30 s database probe and its other steps before `/healthz`, keeps the boot inside the compose deployer's 90 s (`wait_for_health` in `deploy/scripts/autodeploy.sh`).
 
 It runs as a Job in the cluster's `builds` namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
@@ -2244,7 +2268,7 @@ cd packages/envoy && DISPATCH_SESSION_TITLES_SCALE_URL=postgres://postgres:<pass
 `DISPATCH_SESSION_TITLES_SCALE_SESSIONS` (default `110000 11000`) lists the session counts, space-separated.
 `DISPATCH_SESSION_TITLES_SCALE_LOAD` is the negative control's alone: each run loads that many events instead of the floor, and must fail its count check.
 `SESSION_TITLES_SCALE_SCRATCH` (default `/scratch`) holds `GOCACHE`, `GOTMPDIR` and the test's log, `session-titles-scale.log`.
-A run needs about 3.5 GB of the server's disk for its database and write-ahead log.
+A run needs room on the server's disk for its database and write-ahead log at the event floor it loads, and that grows with the floor; size the disk from a measurement at that input, not from a fixed figure.
 
 It prints the server's version and the settings the times depend on, then the test's output, then each run's line that starts `session-titles-scale:` again, last.
 That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's version, production's newest event id, the floor, the event count, the heap's and the TOAST table's sizes, the mean payload, the sessions and the issues,

@@ -55,6 +55,11 @@ func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
 	pool := isolatedOutboxPool(t)
 	st := outboxTreeStore(t, pool)
 	records := record.NewStore()
+	// The store reads a role's step worker as the daemon wires it (store.ReadWorkerClaimWith), so
+	// the cancel and the arm of a backstop act on the step's worker from the Postgres phases rows.
+	st.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
+		return record.ReadWorkerClaim(ctx, records, tx, project, issue, role)
+	})
 	putOutboxIssue(t, pool, records, podIssueRecord())
 	r := &pauseRig{t: t, ctx: ctx, pool: pool, st: st, logs: &testlog.Buffer{}}
 	for _, role := range roles {
@@ -149,8 +154,14 @@ type pauseStopRecord struct {
 // stops is every stop row pause holds of role's claim, oldest first.
 func (r *pauseRig) stops(pause int64, role claim.Role) []pauseStopRecord {
 	r.t.Helper()
+	return r.stopsOf(pause, mustClaimToken(r.t, pauseIssue, role))
+}
+
+// stopsOf is every stop row pause holds of the claim token, oldest first.
+func (r *pauseRig) stopsOf(pause int64, token claim.Token) []pauseStopRecord {
+	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select coalesce(ended_as, ''), launch_owed from project_pause_stops
-		where pause_id = $1 and claim = $2 order by id`, pause, string(mustClaimToken(r.t, pauseIssue, role)))
+		where pause_id = $1 and claim = $2 order by id`, pause, string(token))
 	if err != nil {
 		r.t.Fatalf("read the stops of pause %d: %v", pause, err)
 	}
@@ -311,6 +322,31 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 	}
 }
 
+// The pause's stop arms the open phase worker's backstop for the step's worker alone
+// (store.OwnsBackstop, the one rule a release's arm and the backstop's cancel read too): where
+// a numbered agent `…-implementer-2` works the implementer's step, a stop of the role's own claim —
+// a second claim of the role, not the worker — arms none, so the role's one backstop row is not
+// taken by a non-worker claim ahead of the worker that owes the phase. The control is the role-keyed
+// arm the stop dropped, which armed one for any open-worker role's claim, the own claim included.
+func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleImplementer)
+	held := r.pauseLegion()
+	// The implementer's step is worked by a numbered agent `…-implementer-2`: its phases row names it.
+	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
+		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
+	}
+	// A stop of the role's own claim, which is not the step's worker, arms no backstop.
+	r.mustStop(r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID})
+	if got := r.count(`select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer'`, pauseIssue); got != 0 {
+		t.Fatalf("the own claim's stop armed %d implementer backstops, want none: the worker is the numbered agent", got)
+	}
+}
+
 // A stop still owed reaches the store with a later write of the claim, which can be a claim
 // running again (supervise's putStops): the resume let its held launch out, say. The stop is
 // recorded with the claim, and nothing a stopped role is given: no held wake and no start row for
@@ -321,7 +357,7 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 func TestAStopOwedToAClaimRunningAgainRecordsTheStopAlone(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer, claim.RoleTester)
-	if taken, err := r.st.TakePodWake(r.ctx, "legion", pauseIssue, mustClaimToken(t, pauseIssue, claim.RoleTester),
+	if taken, err := r.st.TakePodWake(r.ctx, "legion", pauseIssue, mustClaimToken(t, pauseIssue, claim.RoleTester), claim.RoleTester,
 		pods.WakeChecks, time.Now(), 0); err != nil || !taken {
 		t.Fatalf("take the tester's wake = %t, %v", taken, err)
 	}
@@ -827,6 +863,50 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	}
 }
 
+// A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
+// step, beside the tester's own `…-tester` — runs through pauseStop on the row pause.StopRow wrote
+// naming that claim (ClaimOf). Both claims are queued, so pauseStop ends each stop row through the
+// queued refusal with no process to suspend (pause.go:733-735): the stop of the claim the row names
+// (`…-checker`) ends stopped in project_pause_stops, and the role's own (`…-tester`) stays open. The
+// control is pauseStop taking claim.NewToken of the role in place of ClaimOf, which ends the
+// tester's own stop and leaves the checker's.
+func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleTester)
+	const checker claim.Token = "legion-legion-legion-208-checker"
+	keyed := r.claim(claim.RoleTester, supervise.StateIdle)
+	keyed.Token, keyed.Session = checker, "ses-checker"
+	if err := r.st.PutClaim(r.ctx, keyed); err != nil {
+		t.Fatalf("seed the keyed claim: %v", err)
+	}
+	held := r.pauseLegion()
+	sup, _ := r.supervisor()
+	if _, _, err := sup.Create(r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
+		t.Fatalf("create the tester's own machine: %v", err)
+	}
+	keyed.State = supervise.StateQueued
+	if _, _, err := sup.Create(r.ctx, keyed, ""); err != nil {
+		t.Fatalf("create the keyed machine: %v", err)
+	}
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	// The pause wrote the keyed claim's stop row through StopRow; run that row, not one built here.
+	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
+	if err := r.pool.QueryRow(r.ctx, `select id, issue, payload from outbox where kind = 'supervise'
+		and payload->>'op' = 'pause_stop' and payload->>'claim' = $1`, string(checker)).Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
+		t.Fatalf("read the stop row of %s the pause wrote: %v", checker, err)
+	}
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("the pause_stop naming %s: %v", checker, err)
+	}
+	if got := r.stopsOf(held.ID, checker); len(got) != 1 || got[0].end != store.PauseStopStopped {
+		t.Fatalf("the stop of %s = %+v, want one ended stopped: the stop reached the claim its row names", checker, got)
+	}
+	if got := r.stopsOf(held.ID, mustClaimToken(t, pauseIssue, claim.RoleTester)); len(got) != 1 || got[0].end != "" {
+		t.Fatalf("the tester's own stop = %+v, want it open: the row named the checker, not the role's own", got)
+	}
+}
+
 // pauseReadThenResumed is the store as the `pause_stop` executor meets it when the resume commits
 // right after the executor has read its pause open (PauseByID): resumed runs there, before the
 // executor asks the claim's machine to stop.
@@ -1254,7 +1334,7 @@ func (r *pauseRig) markReleased(c supervise.Claim) {
 	r.putClaim(c)
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, 1, 18, 20, 22, 0, $2, $3, now())`, pauseIssue, string(c.Role), []string{string(c.Role)}); err != nil {
+		values ('legion', $1, 1, 18, 20, 22, 0, $2, $3, now())`, pauseIssue, string(c.Role), []string{string(c.Token)}); err != nil {
 		r.t.Fatalf("mark the release of %s: %v", pauseIssue, err)
 	}
 }

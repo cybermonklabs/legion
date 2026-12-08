@@ -105,10 +105,10 @@ type slotsChild struct {
 }
 
 // startSlotsChild starts this test binary as TestSlotsChild with orders, args added to its
-// command line and env to its environment, which carries neither SlotHolderEnv nor SlotsEnv of
-// this process. Its -test.timeout is 2m unless args name another, so a child whose take waits
-// when it should not ends at its bound rather than at this test's. The child is killed when the
-// test ends (cmdtest.Start).
+// command line and env to its environment, which carries none of SlotHolderEnv, SlotsEnv or
+// SlotsDirEnv of this process. Its -test.timeout is 2m unless args name another, so a child whose
+// take waits when it should not ends at its bound rather than at this test's. The child is killed
+// when the test ends (cmdtest.Start).
 func startSlotsChild(t *testing.T, orders slotsOrders, args []string, env ...string) *slotsChild {
 	t.Helper()
 	raw, err := json.Marshal(orders)
@@ -117,7 +117,8 @@ func startSlotsChild(t *testing.T, orders slotsOrders, args []string, env ...str
 	}
 	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestSlotsChild$", "-test.count=1", "-test.v", "-test.timeout=2m"}, args...)...)
 	inherited := slices.DeleteFunc(os.Environ(), func(pair string) bool {
-		return strings.HasPrefix(pair, SlotHolderEnv+"=") || strings.HasPrefix(pair, SlotsEnv+"=")
+		return strings.HasPrefix(pair, SlotHolderEnv+"=") || strings.HasPrefix(pair, SlotsEnv+"=") ||
+			strings.HasPrefix(pair, SlotsDirEnv+"=")
 	})
 	cmd.Env = append(append(inherited, slotsChildEnv+"="+string(raw)), env...)
 	stdin, err := cmd.StdinPipe()
@@ -413,8 +414,10 @@ func TestAWaitThatReachesItsBoundEndsWithAnErrorNamingTheHolders(t *testing.T) {
 
 // TakeSlots reads the slot count from the server's max_connections less its reserved connections
 // and OtherClients, over SlotConnections, and names the slot directory by the server's
-// system_identifier under os.TempDir() (here TMPDIR, a directory of the test's own). Where the
-// command line names no -test.parallel the binary counts GOMAXPROCS tests but at most
+// system_identifier under SlotsDirEnv, or os.TempDir()/dispatch-test-slots when unset or empty.
+// A held child's locked files show the chosen directory.
+// Where SlotsDirEnv names a directory, the child's TMPDIR directory holds no file.
+// Where the command line names no -test.parallel the binary counts GOMAXPROCS tests but at most
 // TestsAtWork, and sets the flag so; where the server's count is below the binary's need,
 // TestsAtWork+1 slots, it lowers the tests and the flag to max(1, took-1). SlotsEnv takes the
 // place of the server's count, and a value that is not a positive integer is an error naming it.
@@ -459,7 +462,7 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 	password, _ := server.User.Password()
 	run := func(t *testing.T, args []string, env ...string) *slotsChild {
 		t.Helper()
-		child := startSlotsChild(t, slotsOrders{Server: true}, args, append(env, "GOMAXPROCS=16")...)
+		child := startSlotsChild(t, slotsOrders{Server: true, Hold: true}, args, append(env, "GOMAXPROCS=16")...)
 		t.Cleanup(func() {
 			if password != "" && strings.Contains(child.Output.String(), password) {
 				t.Errorf("the child printed the URL's password")
@@ -468,25 +471,59 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		return child
 	}
 
-	t.Run("the server's count", func(t *testing.T) {
-		tmp := t.TempDir()
-		child := run(t, nil, "TMPDIR="+tmp)
-		result := child.await(t, slotsResult, "the child's take")
-		took, tests := min(TestsAtWork+1, count), TestsAtWork
-		if took < TestsAtWork+1 {
-			tests = max(1, took-1)
-		}
-		want := []string{strconv.Itoa(took), strconv.Itoa(count), strconv.Itoa(tests), "0", "false", strconv.Itoa(tests), filepath.Join(tmp, "dispatch-test-slots", id)}
-		if got := result[1:8]; !slices.Equal(got, want) {
-			t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.Output.String())
-		}
-		if line := child.await(t, tookLine, "the child's took line"); line[3] != server.Host {
-			t.Errorf("the took line names the server %q, want %q", line[3], server.Host)
-		}
-		if err := child.wait(t, "the child's exit"); err != nil {
-			t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())
-		}
-	})
+	for _, row := range []struct {
+		name string
+		set  bool
+		root string
+	}{
+		{name: "the server's count with SlotsDirEnv unset"},
+		{name: "the server's count with SlotsDirEnv empty", set: true},
+		{name: "SlotsDirEnv's directory", set: true, root: filepath.Join(t.TempDir(), "budget")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			env := []string{"TMPDIR=" + tmp}
+			if row.set {
+				env = append(env, SlotsDirEnv+"="+row.root)
+			}
+			root := row.root
+			if root == "" {
+				root = filepath.Join(tmp, "dispatch-test-slots")
+			}
+			dir := filepath.Join(root, id)
+			child := run(t, nil, env...)
+			result := child.await(t, slotsResult, "the child's take")
+			took, tests := min(TestsAtWork+1, count), TestsAtWork
+			if took < TestsAtWork+1 {
+				tests = max(1, took-1)
+			}
+			want := []string{strconv.Itoa(took), strconv.Itoa(count), strconv.Itoa(tests), "0", "false", strconv.Itoa(tests), dir}
+			if got := result[1:8]; !slices.Equal(got, want) {
+				t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.Output.String())
+			}
+			if got := lockedSlots(t, dir); len(got) != took {
+				t.Errorf("the child holds %v in %s, want %d locked slots", got, dir, took)
+			}
+			if row.root != "" {
+				entries, err := os.ReadDir(tmp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 0 {
+					t.Errorf("the child's unrelated TMPDIR contains %v, want no files", entries)
+				}
+			}
+			if line := child.await(t, tookLine, "the child's took line"); line[3] != server.Host {
+				t.Errorf("the took line names the server %q, want %q", line[3], server.Host)
+			}
+			if err := child.stdin.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := child.wait(t, "the child's exit"); err != nil {
+				t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())
+			}
+		})
+	}
 	t.Run("SlotsEnv's count", func(t *testing.T) {
 		tmp := t.TempDir()
 		child := run(t, []string{"-test.parallel=12"}, "TMPDIR="+tmp, SlotsEnv+"=2")
@@ -498,6 +535,9 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		}
 		if line := child.await(t, tookLine, "the child's took line"); line[5] != "; -test.parallel 12 -> 1" {
 			t.Errorf("the took line says %q of what it lowered, want \"; -test.parallel 12 -> 1\"", line[5])
+		}
+		if err := child.stdin.Close(); err != nil {
+			t.Fatal(err)
 		}
 		if err := child.wait(t, "the child's exit"); err != nil {
 			t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())

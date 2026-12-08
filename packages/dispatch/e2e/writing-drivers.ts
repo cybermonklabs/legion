@@ -2,11 +2,11 @@ import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
-import { agentRow, issueOption } from "./agents";
+import { agentRow, type FakeSession, issueOption } from "./agents";
 import {
   answerAsk,
-  createIssueArtifact,
   createPriority,
+  editArtifact,
   getArtifactText,
   listPriorities,
   publishAgentStreamFrame,
@@ -20,7 +20,8 @@ import {
   openSpec,
   selectEditorText,
 } from "./editor";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { listTrigger } from "./filters";
+import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -34,12 +35,14 @@ import {
   refPicker,
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
+import { sessionIds } from "./session-ids";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
   type BoxWorld,
   type BoxWorldOptions,
+  type CommentRecipients,
   coveredBoxes,
   DOOR_ROWS,
   expectDeliveryClaim,
@@ -81,18 +84,30 @@ async function expectRow(
   field: Locator,
   box: DispatchWritingBox,
   write: DispatchWriting,
-  send?: SendBox
+  send?: SendBox,
+  recipients?: CommentRecipients
 ): Promise<void> {
   await expectDescription(page, field, box, write);
   await expectOffIssuePerson(field);
-  await expectDeliveryClaim(field, box, write, send);
+  await expectDeliveryClaim(field, box, write, send, recipients);
 }
 
 /** How one box is reached and driven. `seed` runs before the browser opens. */
 interface Driver {
+  readonly extraSessions?: readonly FakeSession[];
   readonly seed?: (world: BoxWorld) => Promise<void>;
   readonly drive: (page: Page, world: BoxWorld) => Promise<void>;
 }
+
+/** The dialog's other recipient, whose title does not match the shared picker query. */
+const BROADCAST_RECIPIENT: FakeSession = {
+  capabilities: ["aside", "btw", "steer"],
+  dir: "/srv/checker",
+  machine_id: "box-checker",
+  roles: [],
+  session_id: sessionIds.tester,
+  title: "Checker",
+};
 
 /** Opens the margin's composer of `kind` over the spec's anchor paragraph. */
 async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): Promise<Locator> {
@@ -125,8 +140,9 @@ function composerSend(
     .getByRole("button", { exact: true, name: "Send" });
 }
 
-/** The decision the Decisions panel's box changes: the heading of the issue's `decisions.md`,
- *  which the form the change is written in is named after (`ChangeComposer`). */
+/** The decision the Decisions panel's box changes: the heading of an agent's `decision` block in
+ *  the spec's `## Decisions` part, which the form the change is written in is named after
+ *  (`ChangeComposer`). */
 const DECISION = "Store notices in a table";
 
 const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
@@ -331,7 +347,35 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(page, field, "broadcast", "broadcast");
+
+      await page.goto("/");
+      await page.getByRole("button", { exact: true, name: "New message" }).click();
+      const dialog = page.getByRole("dialog", { name: "New message" });
+      await listTrigger(dialog, "Recipients").click();
+      const recipients = page.getByRole("listbox", { name: "Recipients options" });
+      await recipients.getByRole("option", { exact: true, name: SESSION.title }).click();
+      await recipients
+        .getByRole("option", { exact: true, name: BROADCAST_RECIPIENT.title })
+        .click();
+      await page.keyboard.press("Escape");
+      await expect(recipients).toHaveCount(0);
+      await dialog.getByRole("button", { name: "Choose issue" }).click();
+      await issueOption(dialog, world.host).click();
+      const comment = dialog.getByRole("textbox", { name: "Broadcast message" });
+      await walkBox(comment, world);
+      // Both sessions take BTW, so `compositionDelivery` defaults to it and `sendIssueComment`
+      // chooses it for every mention.
+      await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
+      await expectRow(
+        page,
+        comment,
+        "broadcast",
+        "comment",
+        () => dialog.getByRole("button", { exact: true, name: "Send to 2" }).click(),
+        { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
+      );
     },
+    extraSessions: [BROADCAST_RECIPIENT],
   },
   "conversation-composer": {
     drive: async (page, world) => {
@@ -383,15 +427,22 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       );
     },
     seed: async (world) => {
-      const decisions = await createIssueArtifact(
-        world.host,
+      // An agent's decision waits for a person's review, so the panel offers its Change: the
+      // agent writes it into the host's spec as decisions are written.
+      await editArtifact(
+        world.spec,
         {
-          content: `## ${DECISION}\n\nChosen for the simplest storage.\n`,
-          name: "decisions.md",
+          ops: [
+            {
+              after: "end",
+              markdown: `## Decisions\n\n:::decision{#d-store}\n### ${DECISION}\n\nChosen for the simplest storage.\n:::\n`,
+              op: "insert",
+            },
+          ],
+          summary: "decided",
         },
         { actor: { id: SESSION.session_id, kind: "session" }, as: "agent" }
       );
-      expect(decisions.artifact.slug).toBe("decisions-md");
     },
   },
   "document-body": {
@@ -490,10 +541,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(page, field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      // The box clears its draft once the reply lands, and the thread stays in the Inbox until it
-      // is dismissed. The message's row is selected only then, so no send of this box is still
-      // out when the row it belongs to is left.
-      await expect(field).toHaveValue("");
+      // The reply removes the row. Open it in Dismissed, where its own reply box is empty.
+      await expect(inboxRow(page, replyRowId(world.comment))).toHaveCount(0);
+      await page.goto("/?show=dismissed");
+      await selectRow(page, replyRowId(world.comment));
+      await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toHaveValue("");
+      await page.goto("/");
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();
@@ -736,7 +789,11 @@ export async function driveWritingBox(
   if (driver === undefined) throw new Error(`no driver for ${box}`);
   expect(rowsOfBox(box).length, `${box} has no covered row`).toBeGreaterThan(0);
 
-  const seeded = await seedWritingBoxes(options);
+  const seeded = await seedWritingBoxes(
+    driver.extraSessions === undefined
+      ? options
+      : { ...options, extraSessions: driver.extraSessions }
+  );
   await driver.seed?.(seeded);
   const alice = await asUser(browser, "alice");
   startHolding();

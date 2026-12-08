@@ -9,7 +9,7 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 - The module is outside the root `go.work`: work on it from `packages/envoy/infra`, whose own `go.work` binds it and `packages/envoy`.
 
 - Change dependencies in this module's `go.mod` and `go.sum`.
-  Do not add the module to the root `go.work`: it would move the versions the Envoy binaries and the Legion daemon build with to whatever Pulumi needs.
+  Do not add the module to the root `go.work`: it would move the versions the Legion daemon builds with to whatever Pulumi needs.
 
 - Each Envoy package `core` imports makes every edit to that package cut a plugin release, so `core` copies small listener rules rather than import them.
 

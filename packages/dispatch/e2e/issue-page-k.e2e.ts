@@ -1,3 +1,4 @@
+/** @stack real the view orders the plan's blocks and needs the server stored */
 import type { Locator, Page, Route } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {

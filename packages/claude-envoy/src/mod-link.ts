@@ -52,9 +52,7 @@ const MOD_EVENT_BUFFER = 2_048
  *  sides use the link's own name so a stray request is recognisable. */
 const MOD_HOST = new URL(MOD_URL_BASE).host
 
-/** The link to this session's Claude Code mod: what it said, and what it can be asked to do. */
 export interface ModLink {
-  /** The socket this link is bound to. */
   readonly socketPath: string
   /** Everything the mod has sent, in the order it sent it. One consumer: each event goes to the
    *  first `next()` that asks for it. Events sent before the owner starts reading are held, the
@@ -79,7 +77,6 @@ export interface ModLink {
   /** The session id the mod last reported: its boot id, then whatever a `/clear` moved it to.
    *  Undefined until the mod says hello. */
   readonly sessionId: () => string | undefined
-  /** Called whenever that id changes, the first report included. */
   readonly onSessionId: (listener: (sessionId: string) => void) => void
   /** Whether a mod is talking to this link now: true while a poll is held, and for one hold
    *  after the mod's last poll or event, so a mod that stopped stops counting within about ten
@@ -97,29 +94,23 @@ export interface ModLink {
   readonly close: () => Promise<void>
 }
 
-/** What `startModLink` needs: whose session this is, and the environment the socket path is
- *  resolved against (the same rule the mod resolves it by, in `../hooks/mod-protocol`). */
 export interface ModLinkOptions {
   readonly sessionId: string
   readonly env: Readonly<Record<string, string | undefined>>
-  /** Where a refused second mod is reported; this process's stderr when the caller names none. */
   readonly warn?: (text: string) => void
 }
 
-/** One poll of the mod's, held open until there is work for it or the hold is up. */
 interface HeldPoll {
   readonly answer: (requests: readonly ModRequest[]) => void
   readonly timer: ReturnType<typeof setTimeout>
 }
 
-/** One request made of the mod and not yet answered. */
 interface PendingRequest {
   readonly call: ModCallName
   readonly settle: PromiseWithResolvers<ModResultValue>
   readonly timer: ReturnType<typeof setTimeout>
 }
 
-/** A one-consumer stream of what the mod sent. */
 interface ModEventStream {
   readonly iterator: AsyncIterableIterator<ModEvent>
   readonly push: (event: ModEvent) => void
@@ -188,7 +179,6 @@ function readEvents(body: unknown): readonly ModEvent[] | undefined {
   )
 }
 
-/** The results of a `POST /results` body, or undefined when the body is not one. */
 function readResults(body: unknown): readonly ModResult[] | undefined {
   if (typeof body !== "object" || body === null || !("results" in body)) return undefined
   const results = body.results
@@ -204,8 +194,6 @@ function readResults(body: unknown): readonly ModResult[] | undefined {
   )
 }
 
-/** A stream whose `push` buffers while nobody reads and whose `end` closes the iterator for
- *  good: the owner reads the mod's events from it at its own pace. */
 function createEventStream(limit: number): ModEventStream {
   const buffered: ModEvent[] = []
   let waiting: ((result: IteratorResult<ModEvent>) => void) | undefined
@@ -248,7 +236,6 @@ function createEventStream(limit: number): ModEventStream {
   }
 }
 
-/** Whether something is at `path` at all. */
 async function exists(path: string): Promise<boolean> {
   try {
     await stat(path)
@@ -284,8 +271,6 @@ async function privateDirectory(path: string): Promise<void> {
   }
 }
 
-/** Serve `socketPath`, inside a directory only this user can use, with a stale socket unlinked;
- *  refuses a path a live link already answers. */
 async function bind(server: Server, socketPath: string): Promise<void> {
   await privateDirectory(dirname(socketPath))
   if (await exists(socketPath)) {
@@ -341,7 +326,6 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     ((text: string): void => {
       process.stderr.write(`claude-envoy: ${text}\n`)
     })
-  /** The mod instance this link serves: the first one to name itself in a post. */
   let instance: string | undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
@@ -365,7 +349,6 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     for (const listener of sessionIdListeners) listener(sessionId)
   }
 
-  /** Hand the work waiting to the poll that is held, if one is. */
   const wake = (): void => {
     const [poll] = held
     if (poll === undefined || queued.length === 0) return

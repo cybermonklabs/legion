@@ -15,7 +15,7 @@ jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # 1 + 2 + 1 + 1 + 2 + 1 + 3 + 1 = 12 min + 10 = 22 min; an install step's 2 x 326 s -> 11 min.
+    # 1 (set-up, both checkouts, a merge group's base step) + 2 + 1 + 1 + 2 + 1 + 3 + 1 = 12 min + 10 = 22 min; an install step's 2 x 326 s -> 11 min.
     timeout-minutes: 22
     env:
       JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -25,10 +25,20 @@ jobs:
           persist-credentials: false
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-merge-base-is-checked-out
+      # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
+      - name: Find main's commit under this merge group
+        id: base
+        if: github.event_name == 'merge_group'
+        timeout-minutes: 1
+        run: |
+          sha=$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-merge-base-is-checked-out
       - name: Check out the merge base the negative control installs from
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha || github.sha }}
           path: base
           persist-credentials: false
 

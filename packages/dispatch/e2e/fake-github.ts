@@ -1,12 +1,13 @@
 import { harnessPorts } from "./harness-ports";
 
 // Minimal GitHub App API for the architecture-source access check, the
-// architecture importer, the delivery reconcile and the issue header's GitHub link:
-// the installation lookup, the installation-token mint, the repository read that
-// proves the minted token works, the exact branch read a source's save makes, the
+// architecture importer, the delivery reconcile, the issue header's GitHub link and a
+// reference card: the installation lookup, the installation-token mint, the repository read
+// that proves the minted token works, the exact branch read a source's save makes, the
 // commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
-// holds no such commit, empty delivery listings, and a seeded pull request with its
-// head's check runs and workflow runs. Tests seed per-repository state through
+// holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
+// request and as the issue GitHub also answers it as, with its head's check runs and workflow
+// runs. Tests seed per-repository state through
 // /__fixture/repos and read how many times the server asked for each commit's check runs
 // through /__fixture/requests; the server reaches this via DISPATCH_GITHUB_API_BASE.
 
@@ -285,6 +286,32 @@ const server = Bun.serve({
         title: seeded.title,
         updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
       });
+    }
+
+    // GitHub's issues read answers for a pull request too, as the issue every pull request is,
+    // with a `pull_request` member that says so: a reference card asks it for a pull request's
+    // address (`web/src/features/refs/Unfurl.tsx`) and reads its title and body. A seeded pull
+    // request answers here; any other number falls through to the 404 at the end.
+    const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
+    if (request.method === "GET" && issue !== null) {
+      const fullName = `${issue[1]}/${issue[2]}`;
+      const seeded = repos.get(fullName)?.pulls?.[issue[3] ?? ""];
+      if (seeded !== undefined) {
+        const page = `https://github.com/${fullName}/pull/${issue[3]}`;
+        return Response.json({
+          body: seeded.body ?? null,
+          html_url: page,
+          number: Number(issue[3]),
+          pull_request: {
+            html_url: page,
+            merged_at: seeded.merged_at ?? null,
+            url: `https://api.github.com/repos/${fullName}/pulls/${issue[3]}`,
+          },
+          state: seeded.state,
+          title: seeded.title,
+          updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
+        });
+      }
     }
 
     const checkRuns = url.pathname.match(

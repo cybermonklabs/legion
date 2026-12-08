@@ -366,7 +366,7 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	store.readmit = func() { loc = g.spawn(spec) }
 	g = newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeSuspended, oldTree)},
 		withOptions(func(o *Options) { o.Store = store }))
-	g.dyn.PrependReactor("patch", "sandboxes", k8stesting.ObjectReaction(&versionedTracker{ObjectTracker: generationTracker{g.dyn.Tracker()}}))
+	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(&versionedTracker{ObjectTracker: generationTracker{g.dyn.Tracker()}}))
 	g.dyn.PrependReactor("delete", "sandboxes", fenceSandboxDeletes(g))
 	store.close(testTree)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {

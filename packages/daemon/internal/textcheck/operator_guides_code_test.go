@@ -17,15 +17,16 @@ import (
 //     bot threads the reviewer names, or with no reviewer each it fixed or declined
 //     (roles/core/implementer.md), and the reviewer answers each bot thread
 //     (roles/core/reviewer.md);
-//   - a merged root's wait: its phase stays merging while its Dispatch status is retro
-//     (workflow's closeMerged, phaseStatus);
+//   - a merged issue's wait: the merge moves it to verifying, whose Dispatch status is testing, and
+//     it closes when its checks pass and nothing beneath it is in the workflow (workflow's
+//     closeMerged, phaseStatus);
 //   - a resumed session's model: every pod launch names `--model` (sandbox's agentArgv), and the
 //     pinned Oh My Pi restores a saved model only for a launch that names none;
 //   - the roles the boot gate refuses: an unset `smol` or `slow` takes the `default` role's model,
 //     and a missing `default` is refused nowhere (probe.mjs's agentModels);
-//   - a merged child's pod: a child closed by its merge where a production check opens keeps its
-//     pod past the close, each look's end suspends it, the next look's wake makes it again and the
-//     check's close ends it (workflow's leave, endLookPending, closeCheck);
+//   - a merged child's pod: a merged child that closes while its production check is still to
+//     open or open keeps its pod past the close, each look's end suspends it, the next look's wake
+//     makes it again and the check's close ends it (workflow's leave, endLookPending, closeCheck);
 //   - a wake of a suspended agent: it starts a released one, and a retro after a close starts its
 //     agent and the closed root's architect (workflow's retroWake);
 //   - a repository with no webhook App: the daemon's own read of the issue's pull request brings in
@@ -101,16 +102,18 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 			}},
 		},
 		{
-			name: "a merged root waits in the status retro and the phase merging",
+			name: "a merged issue waits in verifying, with the status testing, until its checks and its tree let it close",
 			texts: []text{{
 				path: usingLegion,
 				want: []string{
-					"A root whose tree still runs stays here after its merge too, in the phase `merging`, until its close.",
-					"A root whose tree still runs waits in the status `retro`, its phase `merging`, until the rest of its tree leaves the workflow.",
+					"Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.",
+					"So a root with work still running beneath it waits there until the rest of its tree is done, and no child's finished work is cut off.",
 				},
 				gone: []string{
 					"through the wait between its merge and its close",
 					"A root whose tree is still running waits in `retro` until the last of it is done",
+					"A root whose tree still runs stays here after its merge too, in the phase `merging`, until its close.",
+					"A root whose tree still runs waits in the status `retro`, its phase `merging`",
 				},
 			}},
 		},
@@ -159,8 +162,8 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 			texts: []text{
 				{
 					path: concepts,
-					want: []string{"Where the close is the child's merge and a production check opens, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends."},
-					gone: []string{"and the disk goes with it; a root's close", "the pod and its disk go when the check's first look ends."},
+					want: []string{"Where a merged child closes while its production check is still to open or open, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends."},
+					gone: []string{"and the disk goes with it; a root's close", "the pod and its disk go when the check's first look ends.", "Where the close is the child's merge"},
 				},
 				{
 					path: kubernetes,

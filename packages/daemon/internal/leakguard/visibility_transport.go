@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -77,12 +78,14 @@ const gitHubAPI = "https://" + gitHubAPIHost
 //   - "context deadline exceeded (Client.Timeout exceeded while awaiting headers)": the HTTP
 //     client's own Timeout ended the request before any response header came. The caller's
 //     bound is never this: a gh that the caller's bound stops is killed and is a *stoppedError.
+//   - "EOF": legion gh's relay closed the connection because its upstream sent no answer.
 var ghTransportFailures = []string{
 	"net/http: TLS handshake timeout",
 	"i/o timeout",
 	"connection reset by peer",
 	"connection refused",
 	"context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+	"EOF",
 }
 
 // ghTransportFailure is the transport failure that gh's REST read of slug reports, where gh exited
@@ -400,6 +403,24 @@ func (g *Guard) CurlGet(ctx context.Context, path, token string, source TokenSou
 	if strings.ContainsAny(token, "\r\n") {
 		return CurlResponse{}, fmt.Errorf("%w: the token holds a line break, which would add a header of its own to the request", errNoCurlRead)
 	}
+	if ctx.Err() != nil {
+		return CurlResponse{}, ctx.Err()
+	}
+	var finish func(CurlResponse, error)
+	var output func(io.Writer) (io.Writer, func(int))
+	exit := -1
+	if g.opts.BeforeCurl != nil {
+		var err error
+		finish, err = g.opts.BeforeCurl(ctx, path)
+		if err != nil {
+			return CurlResponse{}, err
+		}
+		if finish != nil {
+			output = func(stderr io.Writer) (io.Writer, func(int)) {
+				return stderr, func(status int) { exit = status }
+			}
+		}
+	}
 	var stderr bytes.Buffer
 	status, printed, err := g.run(ctx, child{
 		argv: []string{g.curl, "-q", "--no-netrc", "--silent", "--show-error", "--include", "--suppress-connect-headers",
@@ -409,18 +430,28 @@ func (g *Guard) CurlGet(ctx context.Context, path, token string, source TokenSou
 		inherit: func(base []string) func(name, value string) bool { return TokenChildKeeps(base, source, token) },
 		stdin:   strings.NewReader("Authorization: Bearer " + token + "\n"),
 		stderr:  &stderr,
+		output:  output,
 	})
+	response := CurlResponse{Exit: status, Stdout: printed, Stderr: stderr.String()}
 	if err != nil {
-		return CurlResponse{}, procgroup.Said(err, visibilityBody(printed)+"\n"+stderr.String())
+		err = procgroup.Said(err, visibilityBody(printed)+"\n"+response.Stderr)
 	}
-	return CurlResponse{Exit: status, Stdout: printed, Stderr: stderr.String()}, nil
+	if finish != nil {
+		response.Exit = exit
+		finish(response, err)
+	}
+	if err != nil {
+		return CurlResponse{}, err
+	}
+	return response, nil
 }
 
-// CurlResponse is a GET through curl that curl ended itself (Guard.CurlGet). Exit is curl's exit
-// status, which is 0 for any answer GitHub gave, whatever its HTTP status, since curl runs without
-// --fail. Stdout is the status line, the headers and the body, as --include prints them, and
-// Stderr is what curl said of a failure. Its methods read GitHub's answer out of Stdout with the
-// guard's own parse of that output, the one curlAnswer reads the visibility read's answer with.
+// CurlResponse is a GET through curl (Guard.CurlGet). Exit is curl's exit status, which is 0 for
+// any answer GitHub gave, whatever its HTTP status, since curl runs without --fail. The completion
+// callback of Options.BeforeCurl also receives an interrupted read: Exit is 128+<signal>, or -1
+// if curl never started, and Stdout retains any status and headers printed before the stop.
+// Stdout is the status line, headers and body as --include prints them; Stderr is curl's diagnostic.
+// Its methods read GitHub's answer with the same parse as the guard's visibility read.
 type CurlResponse struct {
 	Exit   int
 	Stdout string

@@ -16,7 +16,7 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import { getAskThread } from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -35,7 +35,8 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
-import type { InboxListRow } from "./list-row";
+import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import { type InboxListRow, rowId } from "./list-row";
 import {
   artifactQueryOptions,
   DocumentPane,
@@ -69,14 +70,8 @@ function subjectOf(ask: InboxRow): PaneSubject {
 
 export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
-  onAnswered: (askId: string) => void;
-  /** The reader's own Assign to me from the head started, or has stopped being in flight or
-   *  refused (`ReadingPaneHead`). */
-  onAssignWrite: (askId: string, live: boolean) => void;
-  /** The head's Snooze write is in flight or refused, or has stopped being either: the Inbox
-   *  keeps a live row listed, which is what keeps this column on it long enough for a refusal
-   *  to be read. */
-  onSnoozeLive: (askId: string, live: boolean) => void;
+  onAnswered: AskAnswered;
+  openTiming?: InboxOpenTiming | undefined;
   /** The selected row: an open ask, or a thread of the reader's own. */
   row: InboxListRow;
   viewer: string | undefined;
@@ -85,16 +80,15 @@ export interface ReadingPaneProps {
 /** What every flow's head is given; each adds the controls that are its own. */
 interface PaneFlowProps {
   ask: InboxRow;
-  onAnswered: (askId: string) => void;
-  onAssignWrite: (askId: string, live: boolean) => void;
-  onSnoozeLive: (askId: string, live: boolean) => void;
+  onAnswered: AskAnswered;
   viewer: string | undefined;
 }
 
 /** The question's own card, which the column draws for a question in no document and for one
  *  whose document it could not open. One card per question: the card holds the answer the
  *  reader gave in it, so the next question selected is a card of its own rather than this one
- *  showing that answer. */
+ *  showing that answer. Its hand-on, and the answer or decline it sent, are the Inbox's writes,
+ *  by ask, so the card drawn for the question again shows any of them still out or refused. */
 function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
   return (
     <AskCard
@@ -109,13 +103,7 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
 
 /** An anchored question, and a question in no document: the card the Inbox has always drawn,
  *  under the head's own controls. */
-function CardBody({
-  ask,
-  onAnswered,
-  onAssignWrite,
-  onSnoozeLive,
-  viewer,
-}: PaneFlowProps): ReactNode {
+function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <PaneFrame
       head={
@@ -124,10 +112,8 @@ function CardBody({
           ask={ask}
           key={ask.id}
           onAnswered={onAnswered}
-          onAssignWrite={onAssignWrite}
           onNextChange={undefined}
           onSkipToAnswer={undefined}
-          onSnoozeLive={onSnoozeLive}
           sectionBlockId={undefined}
           viewer={viewer}
         />
@@ -290,8 +276,6 @@ function ApprovalBody({
   artifactId,
   ask,
   onAnswered,
-  onAssignWrite,
-  onSnoozeLive,
   viewer,
 }: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
   const scroller = useRef<HTMLElement>(null);
@@ -380,13 +364,7 @@ function ApprovalBody({
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
   const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(
-      asksQuery.data ?? [],
-      liveTextQuery.data,
-      artifactId,
-      blockId,
-      issueKey === null ? artifact?.project : undefined
-    );
+    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
   /** The request the column has read a version for, which is what the start of the column is
    *  written for: the one scroller outlives the row, so a second request on a document opens
    *  where the first one was left unless the column is sent back. The write waits for the
@@ -465,7 +443,11 @@ function ApprovalBody({
      *  document below it. `AskCard`'s renderer draws it, so a message with a list or a link
      *  reads as it was written, and a rule tells it from the document's first paragraph. */
     const question = (
-      <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
+      <div
+        className={`mb-3 border-b pb-3 ${borderDefault}`}
+        data-inbox-approval-question={ask.id}
+        data-testid="pane-approval-question"
+      >
         <MarkdownBody
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
@@ -543,10 +525,8 @@ function ApprovalBody({
           ask={ask}
           key={ask.id}
           onAnswered={onAnswered}
-          onAssignWrite={onAssignWrite}
           onNextChange={marked ? nextChange : undefined}
           onSkipToAnswer={undefined}
-          onSnoozeLive={onSnoozeLive}
           sectionBlockId={undefined}
           viewer={viewer}
         />
@@ -566,8 +546,6 @@ function DecisionBody({
   ask,
   blockId,
   onAnswered,
-  onAssignWrite,
-  onSnoozeLive,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
   return (
@@ -582,10 +560,8 @@ function DecisionBody({
           ask={ask}
           key={ask.id}
           onAnswered={onAnswered}
-          onAssignWrite={onAssignWrite}
           onNextChange={undefined}
           onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          onSnoozeLive={onSnoozeLive}
           sectionBlockId={document.sectionBlockId}
           viewer={viewer}
         />
@@ -608,23 +584,22 @@ function DecisionBody({
  * page's rebuild or repair prompts. A Reply or an Agent row is one of four thread bodies
  * (`ThreadPane.tsx`), which fall back the same way.
  *
- * Each flow keys its head by the ask: the head's controls hold the writes they made -
- * `Snoozing…`, a refusal and its Retry - so the next question selected is drawn under a head of
- * its own, never under this one still showing the last question's.
+ * Each flow keys its head by the ask, so the next question selected is drawn under a head of its
+ * own. The head holds no write: the Inbox holds each snooze and each Assign to me, by ask, and
+ * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
-export function ReadingPane({
-  onAnswered,
-  onAssignWrite,
-  onSnoozeLive,
-  row,
-  viewer,
-}: ReadingPaneProps): ReactNode {
+export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
+  useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
   if (row.kind === "thread") {
-    return <ThreadPane thread={row.thread} />;
+    return (
+      <InboxOpenContext value={openTiming}>
+        <ThreadPane thread={row.thread} />
+      </InboxOpenContext>
+    );
   }
   const ask = row.ask;
   const subject = subjectOf(ask);
-  const flow = { ask, onAnswered, onAssignWrite, onSnoozeLive, viewer };
+  const flow = { ask, onAnswered, viewer };
   if (subject.kind === "approval") {
     return <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />;
   }

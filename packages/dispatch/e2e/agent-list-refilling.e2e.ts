@@ -1,3 +1,5 @@
+/** @stack real drives the fake Envoy listener's refusal states and asserts the page's reading of
+ *  them */
 import {
   agentRow,
   type FakeSession,

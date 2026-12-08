@@ -1,3 +1,5 @@
+/** @stack real live session settings frames, switch round trips through fake Envoy, `page.reload()`
+ *  after writes */
 import {
   type FakeSession,
   getSentMessages,

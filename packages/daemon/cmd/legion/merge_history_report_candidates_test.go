@@ -23,14 +23,15 @@ import (
 )
 
 // censusStandIns is Dispatch and GitHub as the census's candidate reads read them, each GET
-// counted by its path: the issues' rows and results, and the pull requests a read names. Dispatch
-// serves only the two reads the census makes of an issue, its row (rowPath) and its results
-// (resultsPath); any other request it is asked fails the test.
+// counted by its path: the issues' rows and results, and the pull requests a read names, by path.
+// Dispatch serves only the two reads the census makes of an issue, its row (rowPath) and its
+// results (resultsPath); any other request it is asked fails the test.
 type censusStandIns struct {
 	mu       sync.Mutex
 	gets     map[string]int
 	failing  map[string]int
 	results  map[string]map[string]any
+	pulls    map[string]map[string]any
 	dispatch *httptest.Server
 	github   *httptest.Server
 }
@@ -79,7 +80,7 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 		}
 	}))
 	t.Cleanup(s.dispatch.Close)
-	pulls := map[string]map[string]any{
+	s.pulls = map[string]map[string]any{
 		"/repos/acme/widgets/pulls/14":     {"number": 14, "merged": true, "merge_commit_sha": strings.Repeat("e", 40), "merged_at": "2026-11-20T10:00:00Z", "head": map[string]string{"ref": "legion/ACME-4", "sha": strings.Repeat("d", 40)}, "base": map[string]string{"ref": "main"}},
 		"/repos/acme/old-widgets/pulls/51": {"number": 51, "merged": false, "head": map[string]string{"ref": "legion/ACME-5", "sha": "h51"}, "base": map[string]string{"ref": "main"}},
 		"/repos/acme/widgets/pulls/52":     {"number": 52, "merged": false, "head": map[string]string{"ref": "legion/ACME-5", "sha": "h52"}, "base": map[string]string{"ref": "main"}},
@@ -103,7 +104,10 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 			_, _ = w.Write([]byte(`{"id":99,"login":"legion-implementer[bot]"}`))
 			return
 		}
-		if pull, ok := pulls[r.URL.Path]; ok {
+		s.mu.Lock()
+		pull, ok := s.pulls[r.URL.Path]
+		s.mu.Unlock()
+		if ok {
 			_ = json.NewEncoder(w).Encode(pull)
 			return
 		}
@@ -138,6 +142,14 @@ func (s *censusStandIns) setResult(issue string, results map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.results[issue] = results
+}
+
+// setPull records the pull request GitHub answers at path under s.mu, so the handler reads it under
+// the lock too.
+func (s *censusStandIns) setPull(path string, pull map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pulls[path] = pull
 }
 
 // candidateConfig is a legion.yaml of project ACME whose postgres_dsn is dsn and whose Dispatch is
@@ -397,6 +409,67 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 	}
 	if got := read.read("read_NONE"); got["candidates"] != "1" || got["answering"] != "0" || got["unread"] != "1" {
 		t.Fatalf("ACME-10 came to %v, want one unread candidate, its outcome with no cross-repository basis:\n%s", got, read.stdout)
+	}
+}
+
+// The census judges each merged candidate's base with the daemon merge read's own judge (workflow's
+// Engine.OtherIssueBase), over each issue's default branch. ACME-20's clock names #21, which GitHub
+// answers merged on ACME-20's branch into legion/ACME-0, the branch of ACME-0's pull request #60 in
+// the record: no merge of ACME-20, which ends unread. ACME-21's clock names #22, merged into main,
+// which answers. ACME-22's clock names #23, merged into legion/OTHER-0, the branch of a pull request
+// of OTHER-0, an issue of another project: the daemon reads the record through its own project's
+// scope, where that issue is none, so that merge is ACME-22's and answers, as the daemon's merge read
+// judges it and as both migrations' backfills judge a base of another project. ACME-0's merged row
+// makes it ANSWERED, so it is no candidate issue. The judge reads the record and writes nothing.
+func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
+	t.Parallel()
+	dsn, st := mergeHistoryDatabase(t, false)
+	const repo = "acme/widgets"
+	execAll(t, st,
+		historyIssue("ACME-0", "ACME", repo, "done", "done"),
+		historyPullRequest("ACME-0", repo, 60, "merged"),
+		historyIssue("ACME-20", "ACME", repo, "done", "todo"),
+		historyClock("ACME-20", repo, 21),
+		historyIssue("ACME-21", "ACME", repo, "done", "todo"),
+		historyClock("ACME-21", repo, 22),
+		historyIssue("OTHER-0", "OTHER", repo, "done", "done"),
+		historyPullRequest("OTHER-0", repo, 70, "merged"),
+		historyIssue("ACME-22", "ACME", repo, "done", "todo"),
+		historyClock("ACME-22", repo, 23),
+		`update issues set default_branch = 'main', github_repo = '`+repo+`'`,
+	)
+	standIns := newCensusStandIns(t)
+	merged := func(number int, branch, base string) map[string]any {
+		return map[string]any{"number": number, "merged": true, "merge_commit_sha": strings.Repeat("9", 40), "merged_at": "2026-11-22T10:00:00Z",
+			"head": map[string]string{"ref": branch, "sha": "h" + strconv.Itoa(number)}, "base": map[string]string{"ref": base}}
+	}
+	standIns.setPull("/repos/acme/widgets/pulls/21", merged(21, "legion/ACME-20", "legion/ACME-0"))
+	standIns.setPull("/repos/acme/widgets/pulls/22", merged(22, "legion/ACME-21", "main"))
+	standIns.setPull("/repos/acme/widgets/pulls/23", merged(23, "legion/ACME-22", "legion/OTHER-0"))
+	config := candidateConfig(t, dsn, standIns.dispatch.URL)
+	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
+	rows := testdb.TableRows(t, st.Pool())
+
+	// One pass sends at most eight GET attempts and the three issues need nine (links, results and
+	// one candidate each), so a second run resumes from the progress file to finish the third.
+	var read census
+	for range 2 {
+		read = runCensus(t, "--config", config, "--project", "ACME", "--read-candidates", "--progress", progressFile, "--github-api", standIns.github.URL)
+		if read.code != 0 {
+			t.Fatalf("the census exited %d, want 0:\n%s", read.code, read.stdout)
+		}
+	}
+	if got, want := read.read("read_PARTIAL"), map[string]string{"candidates": "3", "answering": "2", "unread": "1", "unfinished": "0",
+		"unfinished_active": "0", "unfinished_wait": "0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the census read the PARTIAL issues as %v, want %v: #21 merged into legion/ACME-0, which is no merge of ACME-20, and #23 into another project's issue's branch, which is ACME-22's:\n%s", got, want, read.stdout)
+	}
+	for _, path := range []string{"/repos/acme/widgets/pulls/21", "/repos/acme/widgets/pulls/22", "/repos/acme/widgets/pulls/23"} {
+		if n := standIns.count(path); n != 1 {
+			t.Fatalf("the census asked %s %d times, want once", path, n)
+		}
+	}
+	if changed := testdb.ChangedTables(rows, testdb.TableRows(t, st.Pool())); len(changed) != 0 {
+		t.Fatalf("the census's candidate reads changed the rows of %v, want none written", changed)
 	}
 }
 

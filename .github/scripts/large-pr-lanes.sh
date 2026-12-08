@@ -242,8 +242,6 @@ lead() {
   echo "run=true" >>"$GITHUB_OUTPUT"
 }
 
-# conclude <job name> <conclusion> <url> <what it is>: the hold's verdict, from one ci-ok, with the
-# remedy when it failed.
 conclude() {
   echo "$1 concluded $2: $3"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

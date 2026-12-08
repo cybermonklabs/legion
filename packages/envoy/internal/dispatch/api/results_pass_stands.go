@@ -143,19 +143,19 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 // Results is empty. A read at one commit places each result at that commit or at another
 // (commitStands), so no pass there is held up by a commit Dispatch could not place. A check CI
 // proves is read at the named commit in each repository where that commit heads an open or a
-// merged pull request of the issue (ciHeadsOf), each read in compared.ci. Where any of those
-// reads did not answer (unread), the commit is unknown for model.PassStandsReasonReadFailed with
-// no result named, whichever head comes first: the run that read missed may be a fail, and a fail
-// in one repository is never hidden by a pass in another. It is asked before the subject's state,
-// so it stands even where a pass and a fail count there. Otherwise the check answers from its
-// `ci`, the read at the first head that commit is, which the subject takes as a head takes its
-// own read: the result it derived counts there, and an unread `ci` that names no head, where
-// Dispatch cannot order the merged pull requests, is unknown for
-// model.PassSubjectReasonReadFailed. Where the commit heads no pull request its `ci` is
-// not_derived_at, or no_head where the issue holds no open or merged pull request head at all:
-// Dispatch read no run there, and only recorded results decide it. The runs of heads at other
-// commits do not decide it, though a run at the same commit in another repository counts there as
-// at any head.
+// merged pull request among the check's rows (ciHeadsOf), each read in compared.ci, which, like
+// the results derived for the check, holds the check's own heads alone. Where any of those reads
+// did not answer (unread), the commit is unknown for model.PassStandsReasonReadFailed with no
+// result named, whichever head comes first: the run that read missed may be a fail, and a fail in
+// one repository is never hidden by a pass in another. It is asked before the subject's state, so
+// it stands even where a pass and a fail count there. Otherwise the check answers from its `ci`,
+// the read at the first head that commit is, which the subject takes as a head takes its own read:
+// the result it derived counts there, and an unread `ci` that names no head, where Dispatch cannot
+// order the merged pull requests, is unknown for model.PassSubjectReasonReadFailed. Where the
+// commit is none of the check's heads its `ci` is not_derived_at, or no_head where the check's
+// rows hold no open or merged pull request head at all: Dispatch read no run there, and only
+// recorded results decide it. The runs of heads at other commits do not decide it, though a run at
+// the same commit in another repository among the check's heads counts there as at any head.
 func namedCommitStands(check model.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) model.CheckPassStands {
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
@@ -231,10 +231,10 @@ func eachSubjectStands(check model.CheckBlock, compared comparison, conflicted m
 // counts there and the newest pass of each, and a no for a fail names the newest fail
 // (model.PassStandsSubject). ci is the read of a check CI proves at the subject's head, in the
 // repository of that head (deriveCIResults), or, where a named commit is such a head, the read at
-// the first head that commit is (namedCommitStands); not_derived_at where the named commit heads
-// no pull request and no_head where the issue holds no head at all, nil for every other check and
-// for a head it was not read at: the subject carries it, and where
-// GitHub could not be read there, the subject's state is unknown
+// the first head that commit is (namedCommitStands); not_derived_at where the named commit is none
+// of the check's heads and no_head where the check's rows hold no open or merged pull request head
+// at all, nil for every other check and for a head it was not read at: the subject carries it, and
+// where GitHub could not be read there, the subject's state is unknown
 // (model.PassSubjectReasonReadFailed), since the run it would have read may decide either way. The
 // results that count at the commit count whatever repository derived them: a commit holds one
 // answer (R4), so a pass of one repository and a fail of another at one commit make it not known.

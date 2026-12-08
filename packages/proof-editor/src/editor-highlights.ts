@@ -3,13 +3,19 @@ import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown
 import { ReplaceStep } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import {
+  ACTIVE_BLOCK_CLASS,
+  ACTIVE_MARK_CLASS,
+  type BlockMark,
+  blockMarkDrawings,
+} from "./display-decorations";
 import { blockIdOf } from "./editor/schema/block-ids";
 
 type HighlightTarget = "mark" | "block";
 
 const ACTIVE_CLASS: Readonly<Record<HighlightTarget, string>> = {
-  mark: "dispatch-mark-active",
-  block: "dispatch-block-active",
+  mark: ACTIVE_MARK_CLASS,
+  block: ACTIVE_BLOCK_CLASS,
 };
 const PULSE_CLASS = "dispatch-mark-pulse";
 const PULSE_DURATION_MS = 1200;
@@ -19,11 +25,6 @@ const PULSE_DURATION_MS = 1200;
 interface TargetHighlights {
   active: ReadonlySet<string>;
   pulsed: ReadonlyMap<string, number>;
-}
-export interface BlockMark {
-  readonly blockId: string;
-  readonly className: string;
-  readonly title?: string;
 }
 
 interface BlockMarkDrawing {
@@ -239,17 +240,7 @@ export function setActiveHighlights(
 }
 
 export function setBlockMarks(view: EditorView, marks: readonly BlockMark[]): void {
-  const drawings = new Map<string, { classes: string[]; titles: string[] }>();
-  for (const { blockId, className, title } of marks) {
-    let drawing = drawings.get(blockId);
-    if (drawing === undefined) {
-      drawing = { classes: [], titles: [] };
-      drawings.set(blockId, drawing);
-    }
-    if (!drawing.classes.includes(className)) drawing.classes.push(className);
-    if (title !== undefined && !drawing.titles.includes(title)) drawing.titles.push(title);
-  }
-  dispatchHighlightChange(view, { kind: "block-marks", marks: drawings });
+  dispatchHighlightChange(view, { kind: "block-marks", marks: blockMarkDrawings(marks) });
 }
 
 export function pulseHighlight(view: EditorView, target: HighlightTarget, id: string): void {

@@ -79,8 +79,8 @@ func oneIssueRead(r *http.Request) (string, bool) {
 	return "", false
 }
 
-// catchUpOverHTTP is the Dispatch a boot catch-up reads: the daemon's own client for the read of
-// the root, and the catch-up's fake for the root's approval and its event log.
+// catchUpOverHTTP uses the daemon's HTTP client for the root and a fake for approvals, events
+// and the delivery rank decision.
 type catchUpOverHTTP struct {
 	dispatch.Client
 	fake *awaitingDispatch
@@ -92,6 +92,10 @@ func (d *catchUpOverHTTP) Approval(ctx context.Context, artifactID string) (disp
 
 func (d *catchUpOverHTTP) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	return d.fake.EventsAfter(ctx, key, after)
+}
+
+func (d *catchUpOverHTTP) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
 
 // The boot's catch-up of a root reads the root's latest sequence from the root's row alone, so a
@@ -200,18 +204,20 @@ func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 			written := &outboxDispatch{}
 			var fake statusWriteCalls = written
 			refusing := &refusedOnceDispatch{}
-			runner := &outbox{log: quietLogger()}
+			// The write reads its row's lease under its issue's lock before it reads Dispatch, so
+			// the row is enqueued and leased as the lane leases it; after a refusal the write asks
+			// whether it is still wanted, which reads the issue's record: an issue the daemon keeps
+			// none of is judged by the read alone.
+			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore()}
 			if tc.refusedOnce {
 				written, fake = &refusing.outboxDispatch, refusing
-				// After the refusal the write asks whether it is still wanted, which reads the
-				// issue's record: an issue the daemon keeps none of is judged by the read alone.
-				runner.pool, runner.records = isolatedOutboxPool(t), record.NewStore()
 			}
 			runner.dispatch = &statusOverHTTP{Client: reads.client, fake: fake}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
-			if err := runner.execute(ctx, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", tc.reason), time.Now())); err != nil {
+			statusRow := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", tc.reason), time.Now()))
+			if err := runner.execute(ctx, statusRow); err != nil {
 				t.Fatalf("execute the status write on an issue whose detail cannot be read = %v, want it written", err)
 			}
 			if !slices.Equal(written.statuses, []string{"in_progress"}) {

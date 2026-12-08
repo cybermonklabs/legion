@@ -47,8 +47,6 @@ const whole = [
   "default 0 retro implementer - attempt 1 legion-infra-infra-42-implementer anthropic/claude-opus-5 2026-11-20T11:00:00Z 2026-11-20T11:10:00Z passed set - answered unknown",
   "default 0 merge merger - attempt 1 legion-infra-infra-42-merger - 2026-11-20T11:11:00Z 2026-11-20T11:20:00Z passed set anthropic/claude-opus-5 answered none",
 ];
-// unended is line as `dispatch steps` prints a run that has not ended: `running` for its end, its
-// result and its answers.
 const unended = (line: string) =>
   line.replace(/ \S+ \S+ set (\S+) answered \S+$/, " running running set $1 answered running");
 // The line `dispatch steps` prints before the runs of the plan's one task, and the line of the
@@ -56,11 +54,9 @@ const unended = (line: string) =>
 const taskLine =
   "task default needs []: 1 planner passed, 2 implementer passed, 3 tester passed, 4 reviewer passed, 5 acceptance:owner passed";
 const variantLine = "Experiment planning: variant b.";
-// records is the answer of these runs alone, the header's count following.
 function records(lines: string[]): string {
   return `${[`${key}: ${lines.length} steps in 1 tasks`, ...lines].join("\n")}\n`;
 }
-// without is the whole answer with the lines that match drop taken out.
 function without(drop: RegExp): string {
   return records(whole.slice(1).filter((line) => !drop.test(line)));
 }
@@ -127,15 +123,11 @@ async function plans(
   return `${rendered.text}\n`;
 }
 
-// The plans answer of INFRA-42 on the default steps, rendered once.
 let planned = "";
 const readOf = fakeDispatchRead(script, dir, [key]);
 beforeAll(async () => {
   planned = await plans();
 });
-// read runs the script with args against the fake dispatch, which answers `dispatch steps` with
-// steps and `dispatch plans` with plan (by default INFRA-42 on the default steps), prints err on
-// stderr and exits exit, on path, which by default finds the fake first.
 const read = (
   steps: string,
   args?: string[],
@@ -152,7 +144,6 @@ describe("step-records-read.sh", () => {
       `steps --issue ${key}\nplans --project ${project} --since 1970-01-01T00:00:00Z\n`
     );
     expect(stdout).toContain(whole[0]);
-    // The plan read prints the issue's own line alone, not the other finished issues.
     expect(stdout).toContain(
       `${key} closed 2026-11-20T12:00:00Z plan default (1 tasks: ${defaultSteps.join(" ")})`
     );
@@ -180,11 +171,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  // After its 16 words a run's line ends with ` at <start>..<end>` where its record holds a
-  // commit, each commit its first 10 hex digits or `-`, and then, for a fix, ` fix of <check>`,
-  // the rest of the line: a plain word, or one JSON string, which may hold a space (steps.ts).
-  // Neither moves a column the read judges, so a whole answer with a run's line ending in each of
-  // them passes, as it passes without them.
   test("a run's line that ends with its commits and the check a fix fixes is a run: the read passes", () => {
     for (const tail of [
       " at a1b2c3d4e5..b2c3d4e5f6",
@@ -207,10 +193,6 @@ describe("step-records-read.sh", () => {
     }
   });
 
-  // Any other end after the 16 words is no run: a word the command never prints there, a commit
-  // with no end or of another length or case, a check that is missing, of two words or with a
-  // backslash, a JSON string that is cut, followed by more or holding an escape JSON has not, the
-  // two in the other order, either one twice, or a second space before them.
   test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2, naming it", () => {
     for (const tail of [
       " more",
@@ -309,9 +291,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(1);
   });
 
-  // A plan in another order than the default steps runs only its own steps: `implementer reviewer`
-  // is two steps, and its read passes on steps 1 to 2; without step 1, or without step 2, its
-  // last, it fails, naming it.
   test("a plan of two steps passes on its steps 1 to 2, and fails without step 1 or its last", async () => {
     const plan = await plans([finished(key, [["implementer", "reviewer"]])]);
     const two = [
@@ -557,8 +536,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(2);
   });
 
-  // The command before the set model printed 12 words, ending at the result. A read of such a line
-  // would judge no record's models, so it is no run.
   test("an answer of the command before the set model, 12 words a line, is UNKNOWN, exit 2, naming the line", () => {
     const old = whole.map((line) => line.replace(/ set \S+ answered \S+$/, ""));
     const { code, stdout } = read(`${old.join("\n")}\n`);

@@ -1,10 +1,8 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
-import * as Y from "yjs";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
@@ -401,6 +399,19 @@ test("ProofDocument highlights a routed search term again after route and docume
     await waitFor(() => {
       const highlight = highlights.get("dispatch-search");
       expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe"]);
+    });
+
+    rerender({ highlightTerm: "astrolabe reads" });
+    const tokenized = document.createElement("template");
+    tokenized.innerHTML =
+      "<p>The <span>astro</span><span>labe</span> reads altitude.</p>" +
+      "<p>The astro<br>labe reads altitude.</p>" +
+      "<p>The astro</p><p>labe reads altitude.</p>";
+    act(() => editors[0]?.root.replaceChildren(tokenized.content));
+    await waitFor(() => {
+      const highlight = highlights.get("dispatch-search");
+      expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe reads"]);
+      expect(highlight?.ranges[0]?.startContainer.isConnected).toBe(true);
     });
 
     editors[0]?.root.replaceChildren(document.createTextNode("The sextant reads altitude."));

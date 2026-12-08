@@ -1,7 +1,6 @@
-import type { DocumentJSON } from "@legion/proof-editor";
+import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Doc } from "yjs";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
@@ -143,7 +142,7 @@ export function VersionView({
       return;
     }
 
-    let ydoc: Doc | undefined;
+    let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
     let mounted = true;
     let disposeRefocus = () => {};

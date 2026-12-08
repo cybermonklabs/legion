@@ -108,14 +108,14 @@ func Parse(data []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("%s is empty", field)
 		}
 		for _, p := range paths {
-			if err := checkPath(p); err != nil {
+			if err := CheckPath(p); err != nil {
 				return Manifest{}, fmt.Errorf("%s: %w", field, err)
 			}
 		}
 	}
 	for field, patterns := range map[string][]string{"writes": m.Writes, "reads": m.Reads, "non_go_targets": m.NonGoTargets} {
 		for _, p := range patterns {
-			if err := checkPath(p); err != nil {
+			if err := CheckPath(p); err != nil {
 				return Manifest{}, fmt.Errorf("%s: %w", field, err)
 			}
 		}
@@ -130,14 +130,14 @@ func Parse(data []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("a file_rename pairs sources with destinations, and it has %d sources and %d destinations", len(m.Sources), len(m.Destinations))
 		}
 		for i, source := range m.Sources {
-			if destination := m.Destinations[i]; under(destination, source) {
+			if destination := m.Destinations[i]; Under(destination, source) {
 				return Manifest{}, fmt.Errorf("destinations: %s is %s or under it, so the move would not be the same on a tree it already moved", refuse.Path(destination), refuse.Path(source))
 			}
 		}
 		for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
 			for i, a := range paths {
 				for _, b := range paths[i+1:] {
-					if under(a, b) || under(b, a) {
+					if Under(a, b) || Under(b, a) {
 						return Manifest{}, fmt.Errorf("%s: %s and %s overlap, so one path would move twice", field, refuse.Path(a), refuse.Path(b))
 					}
 				}
@@ -147,12 +147,15 @@ func Parse(data []byte) (Manifest, error) {
 	return m, nil
 }
 
-// under reports whether p is dir or a path below it.
-func under(p, dir string) bool {
+// Under reports whether p is dir or a path below it.
+func Under(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
-func checkPath(p string) error {
+// CheckPath refuses a path that is not a clean repository-relative slash path: one that is empty
+// or ".", absolute, unclean, or leaves the tree. Any bytes are a path's name, as git's tree holds
+// them: a path need not be valid UTF-8.
+func CheckPath(p string) error {
 	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
 		return fmt.Errorf("%s is not a clean repository-relative path", refuse.Path(p))
 	}
@@ -322,7 +325,7 @@ func unordered(commit string, ids []string, why string) error {
 // it, but not that directory itself.
 func Match(pattern, p string) bool {
 	if !strings.ContainsAny(pattern, "*?[") {
-		return under(p, pattern)
+		return Under(p, pattern)
 	}
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }

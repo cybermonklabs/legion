@@ -9,10 +9,9 @@
 # tagged owner=APPROVER_LOGIN tier=agent, so APPROVER_LOGIN's sessions get it without asking,
 # DEMO_API_KEY, tagged tier=human, which APPROVER_LOGIN approves, DEMO_SERVICE_TOKEN, tagged
 # owner=SERVICE tier=agent, which every pod session of that registered service gets without
-# asking and no person's session sees, and the four github-app secrets below) and a profiles
-# file declaring the one kind of the broker's proxy and naming the profiles those github-app
-# secrets are served as, then starts cmd/cipherd against both. Prints the exports a second shell
-# needs to drive the clients against it.
+# asking and no person's session sees, and the five github-app secrets below). It writes a
+# profiles file with the github kind, the demo namespace and the GitHub profiles, and starts
+# cmd/cipherd against both files. It prints the exports a second shell needs to drive the clients.
 #
 # The GitHub a github-app secret is minted against is a stand-in this script starts:
 # cmd/dev-proxy-stands, of whose ten stands this stack uses the two GitHub ones: github, plain
@@ -27,8 +26,8 @@
 # with an installation id of its own, and each installation holds the stand's own map of
 # permissions, or what DEV_BROKER_GITHUB_PERMISSIONS names for its owner (below).
 #
-# Four github-app secrets are written for it, each holding that stand's App id and private key
-# as its stored value. Three are owned by the registered service, as DEMO_SERVICE_TOKEN is, so a
+# Five github-app secrets are written for it, each holding that stand's App id and private key
+# as its stored value. Four are owned by the registered service, as DEMO_SERVICE_TOKEN is, so a
 # pod session of that service gets them without asking. DEMO_GITHUB_APP's github-owners tag names
 # the one account acme-org. DEMO_GITHUB_APP_CASE_PAIR's names ada, on which the App has two
 # installations whose logins differ only in case (ada and Ada): GitHubApp.Mint keys the released
@@ -54,18 +53,27 @@
 # as a string, for a source with no tag, but that form is a transitional one the broker is to
 # drop, so this stack does not use it.
 #
-# Every GitHub App token the broker mints is a profile's (policy.ReasonGitHubAppNoProfile refuses
-# a github-app secret no profile names), so the stack's profiles file (profiles.json in WORK_DIR,
-# BROKER_PROFILES_FILE) names five, and it declares one kind, github: the one host
-# api.github.test, GET and HEAD alone, the token in Authorization, and the way mint, which is how
-# a github-app secret's credential goes into a call (policy.WayOf). DEMO_GITHUB_APP is a profile
-# of its own name whose release is the JSON of installations (value: installations).
-# DEMO_GITHUB_APP_PROXIED is the source of two: DEMO_GITHUB_READ and DEMO_GITHUB_ADMIN_READ, each
-# the one account's bare token (value: token) behind the github kind, the first with GitHub's
-# eight reads and the second with those and administration, members and
+# A github-app secret with an uppercase name is served only through a profile: with none, the
+# broker refuses its own name (github-app-by-name). The profiles file (profiles.json in WORK_DIR,
+# BROKER_PROFILES_FILE) names six profiles, declares the namespace demo and declares one kind,
+# github: the one host api.github.test, GET and HEAD alone, the token in Authorization, and the
+# way mint, which is how a github-app secret's credential goes into a call (policy.WayOf).
+# DEMO_GITHUB_APP is a profile of its own name whose release is the JSON of installations
+# (value: installations). DEMO_GITHUB_APP_PROXIED is the source of two: DEMO_GITHUB_READ and
+# DEMO_GITHUB_ADMIN_READ, each the one account's bare token (value: token) behind the github kind,
+# the first with GitHub's eight reads and the second with those and administration, members and
 # organization_administration at read. Each takes the kind's own allow, and has no allow of its
 # own. DEMO_GITHUB_APP_CASE_PAIR and DEMO_GITHUB_APP_HUMAN are each a profile of its own name.
-# The broker asks GitHub for each profile's permissions cut to what the installation holds, and
+#
+# The fifth, github.demo, is a dotted App with the tags of DEMO_GITHUB_APP_PROXIED, so it is
+# behind the github kind too. Its namespace is demo, which the file declares: a service owns it,
+# and a namespace the file does not declare takes a person's secret alone. No profile of the file
+# names its five access words (github.demo.read, github.demo.admin-read, github.demo.review,
+# github.demo.push and github.demo.write): each is the one account's bare token with the word's
+# permissions. The file names one profile of it, github.demo.app, whose github block has
+# value: app, the App's own JSON Web Token, which the proxy puts into a GET or a HEAD under /app
+# on the host BROKER_AIRLOCK_TEST_GITHUB_API_HOST names (api.github.test here). The broker asks
+# GitHub for each profile's and each word's permissions cut to what the installation holds, and
 # names what the cut left out in the release and in its log. The stored secrets of no type are
 # named by no profile and carry no proxy tag, and are served by their own names, as before.
 #
@@ -80,16 +88,21 @@
 # is a local process, in a Legion pod as anywhere else.
 #
 # The proxy reaches the GitHub stand only when DEV_BROKER_PROXIED_GITHUB_IP names a loopback
-# address of 127.0.0.0/8, on whose port 443 the stands then serve github-tls
-# under the name api.github.test: the proxy decrypts a bound host's port 443 alone, and the broker
-# is told where that name is (BROKER_AIRLOCK_TEST_RESOLVE) and that it may dial it there
-# (BROKER_AIRLOCK_TEST_DIAL_ALLOW). Binding port 443 needs a machine that lets this user bind it,
-# so the stack leaves it out unless asked, and a call through the proxy to api.github.test is then
-# refused, since the name resolves nowhere. github-profile-check.sh sets it, and sets
-# DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more space-separated
-# <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
+# address of 127.0.0.0/8, on whose port 443 the stands then serve github-tls under the name
+# api.github.test: the proxy decrypts a bound host's port 443 alone, and the broker is told where
+# that name is (BROKER_AIRLOCK_TEST_RESOLVE), that it may dial it there
+# (BROKER_AIRLOCK_TEST_DIAL_ALLOW) and that it is the GitHub API host, the one host the App's own
+# token goes to (BROKER_AIRLOCK_TEST_GITHUB_API_HOST). Binding port 443 needs a machine that lets
+# this user bind it, so the stack leaves it out unless asked, and a call through the proxy to
+# api.github.test is then refused, since the name resolves nowhere. github-profile-check.sh sets
+# it, and sets DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more
+# space-separated <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
 # --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
-# place of building one, which is how a check's control swaps the broker and nothing else.
+# place of building one, which is how a check's control swaps the broker. A binary from before the
+# namespaces list reads no file that declares it (its profiles check refuses the member), so the
+# control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
+# any non-empty value, the profiles file is written without the namespaces list and without
+# github.demo.app, the profile of the App's own token.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -308,10 +321,11 @@ GITHUB_PROXIED_HOST="api.github.test"
 # The kind's name, which is the value of the proxy tag on the secret those two profiles are
 # served from.
 GITHUB_KIND="github"
-# The three github-app secrets that are each a profile of its own name, named for the account each
-# one's github-owners tag names. The human one is the approver's own, and the only one whose
-# release a person decides. The fourth is the first one's copy behind the github kind, and the
-# source of the two proxied profiles (the header).
+# The three uppercase github-app secrets that are each a profile of its own name, named for the
+# account each one's github-owners tag names. The human one is the approver's own, and the only
+# one whose release a person decides. The fourth is the first one's copy behind the github kind,
+# and the source of the two proxied profiles (the header). The fifth, github.demo, is the dotted
+# App, which the memory file writes under its store id, github_demo.
 GITHUB_SECRET="DEMO_GITHUB_APP"
 GITHUB_CASE_SECRET="DEMO_GITHUB_APP_CASE_PAIR"
 GITHUB_HUMAN_SECRET="DEMO_GITHUB_APP_HUMAN"
@@ -465,8 +479,7 @@ echo "dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-se
 mkdir -p "$BIN_DIR"
 for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
   agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay; do
-  # DEV_BROKER_BROKER_BIN stands in for the broker's build (the header), so nothing else of the
-  # stack differs from a run without it.
+  # DEV_BROKER_BROKER_BIN stands in for the broker's build.
   if [ "${entry%%=*}" = broker ] && [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
@@ -502,7 +515,7 @@ await() {
   exit 1
 }
 
-# --- The stand-in GitHub the four github-app secrets are minted against. dev-airlock-stands
+# --- The stand-in GitHub the five github-app secrets are minted against. dev-airlock-stands
 # serves ten stands and this stack uses the two GitHub ones; the others cost a loopback port each
 # and nothing points at them. It writes this run's App key and the certificate authority the
 # broker's proxy signs with, and prints one JSON report naming those files, the App id and every
@@ -549,9 +562,9 @@ CA_KEY_FILE="$(stand .ca_key_file)"
 # --- The memory store's file: one agent-tier secret its owner's sessions get without asking, two
 # human-tier secrets its owner approves, one of them a github-app secret, one agent-tier secret
 # the registered service owns, which every pod session of that service gets without asking and
-# no person's session sees, and the three other github-app secrets, which that same service owns
-# for the same reason, one of them DEMO_GITHUB_APP's copy tagged proxy=github, which puts it
-# behind the kind of that name (the header). The service-owned ones
+# no person's session sees, and the four other github-app secrets, which that same service owns
+# for the same reason, two of them tagged proxy=github, which puts each behind the kind of that
+# name (the header): DEMO_GITHUB_APP's copy, and the dotted github.demo. The service-owned ones
 # are what BROKER_SERVICES makes servable: a secret owned by a service the deployment never
 # registered is refused owner-tag-malformed by the policy and reaches nobody. Written with jq, so
 # the App's PEM is escaped once and correctly. Under DEV_BROKER_GCP_* no file is written: the
@@ -575,6 +588,9 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
        {name: ($prefix + "demo-github-app-proxied"),
         tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $owner, proxy: $kind},
         value: ({app_id: $appid, private_key: $appkey} | tojson)},
+       {name: ($prefix + "github_demo"),
+        tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $owner, proxy: $kind},
+        value: ({app_id: $appid, private_key: $appkey} | tojson)},
        {name: ($prefix + "demo-github-app-case-pair"),
         tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $casepair},
         value: ({app_id: $appid, private_key: $appkey} | tojson)},
@@ -587,20 +603,22 @@ fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 
 # --- The profiles file (the header): the github kind, the github-tls stand's name for GET and
-# HEAD alone, so a request of any other method carries no token; each github-app secret but the
-# tagged copy a profile of its own name; and the two proxied profiles, whose source is that copy,
-# so they are behind the kind its proxy tag names. The rows each would allow are the kind's own,
-# so neither carries an allow of its own, and their source carries no proxy-narrowed tag. The
-# permissions are each profile's ask, which the broker cuts to what the installation holds at
-# every mint: DEMO_GITHUB_APP's write set leaves out what the stand's own map does not hold (issues,
-# workflows, statuses at write), so even a stack driven with no DEV_BROKER_GITHUB_PERMISSIONS
-# names a cut in its release. Under DEV_BROKER_GCP_* the file declares no kind and names no
-# profile, as the store holds no secret of this stack's: the demo github-app secrets are not there
-# for a profile to name. ---
+# HEAD alone, so a request of any other method carries no token; the namespace demo, which the
+# service-owned github.demo needs; each uppercase github-app secret but the tagged copy a profile
+# of its own name; the two proxied profiles, whose source is that copy, and github.demo.app,
+# whose source is github.demo, which are behind the kind their source's proxy tag names. The rows
+# each would allow are the kind's own, so none carries an allow of its own, and no source carries
+# a proxy-narrowed tag. The permissions are each profile's ask, which the broker cuts to what the
+# installation holds at every mint: DEMO_GITHUB_APP's write set leaves out what the stand's own
+# map does not hold (issues, workflows, statuses at write), so even a stack driven with no
+# DEV_BROKER_GITHUB_PERMISSIONS names a cut in its release. Under DEV_BROKER_GCP_* the file
+# declares no kind and names no profile, as the store holds no secret of this stack's: the demo
+# github-app secrets are not there for a profile to name. DEV_BROKER_PROFILES_WITHOUT_NAMESPACES
+# (the header) leaves out the namespaces list and github.demo.app. ---
 if [ -z "$MEMORY_SECRETS_FILE" ]; then
   printf '{"profiles": []}\n' >"$PROFILES_FILE"
 else
-  jq -n \
+  jq -n --arg without "${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" \
     --arg app "$GITHUB_SECRET" --arg casepair "$GITHUB_CASE_SECRET" --arg human "$GITHUB_HUMAN_SECRET" \
     --arg proxied "$GITHUB_PROXIED_SECRET" --arg kind "$GITHUB_KIND" \
     --arg read "$GITHUB_READ_PROFILE" --arg adminread "$GITHUB_ADMIN_READ_PROFILE" \
@@ -611,6 +629,7 @@ else
          {name: $kind, hosts: [$host], ways: ["mint"],
           allow: [{"method": "GET", "pathPrefix": "/"}, {"method": "HEAD", "pathPrefix": "/"}]}
        ],
+       namespaces: ["demo"],
        profiles: [
          {name: $app, github: {accounts: [$owner], permissions: {
            "contents": "write", "issues": "read", "metadata": "read", "pull_requests": "write",
@@ -621,8 +640,12 @@ else
           github: {accounts: [$owner], value: "token", permissions: ($reads + {
             "administration": "read", "members": "read", "organization_administration": "read"})}},
          {name: $casepair, github: {accounts: [$caseowner], permissions: {"contents": "read", "metadata": "read"}}},
-         {name: $human, github: {accounts: [$owner], permissions: {"contents": "read", "metadata": "read"}}}
-       ]}' >"$PROFILES_FILE"
+         {name: $human, github: {accounts: [$owner], permissions: {"contents": "read", "metadata": "read"}}},
+         {name: "github.demo.app", source: "github.demo",
+          github: {accounts: [$owner], permissions: {"metadata": "read"}, value: "app"}}
+       ]}
+     | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end' \
+    >"$PROFILES_FILE"
 fi
 
 # --- The broker's sign-in client's secret, which the issuer and the broker each read from this
@@ -727,9 +750,11 @@ fi
 # The airlock's test settings are a local run's, which a start on a real store may not set; with
 # one, the stands' GitHub and CA are left out, and no profile of such a run names a proxy block.
 TEST_GITHUB_URL="$GITHUB_URL"
+TEST_GITHUB_HOST="$GITHUB_PROXIED_HOST"
 TEST_CA_FILE="$CA_CERT_FILE"
 if [ "$SECRETS_STORE" != "memory" ]; then
   TEST_GITHUB_URL=""
+  TEST_GITHUB_HOST=""
   TEST_CA_FILE=""
   GITHUB_RESOLVE=""
   GITHUB_DIAL_ALLOW=""
@@ -778,6 +803,7 @@ BROKER_SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT" \
 BROKER_POD_REGISTRARS="$REGISTRAR_ACCOUNT=$EXCHANGE_ACCOUNT" \
 BROKER_SERVICES="$SERVICE=$EXCHANGE_ACCOUNT" \
 BROKER_AIRLOCK_TEST_GITHUB_API_BASE="$TEST_GITHUB_URL" \
+BROKER_AIRLOCK_TEST_GITHUB_API_HOST="$TEST_GITHUB_HOST" \
 BROKER_PROFILES_FILE="$PROFILES_FILE" \
 BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 BROKER_AIRLOCK_PROXY_URL="$PROXY_URL" \
@@ -964,7 +990,7 @@ dev-broker: ready.
   proxied github:      $GITHUB_PROXIED_URL  (the github-tls stand, the same GitHub over TLS, which a command reaches through the proxy: $PROXIED_GITHUB_WHERE; its calls at $GITHUB_TLS_RECORDS_URL)
   github answers:      $GITHUB_ANSWER_URL  (POST {"mode": "ordinary"|"refuse"|"refuse-repository"|"refuse-permissions"|"widen"|"fail-once", "repository": "<name>"}: what each token request is answered from then on; the repository is refuse-repository's own, and fail-once answers the next one 503, which the broker retries, and the rest as ordinary)
   github holds:        $GITHUB_HOLDS  (what the App's installations hold, DEV_BROKER_GITHUB_PERMISSIONS; every commit status is for $GITHUB_COMMIT_SHA)
-  profiles file:       $PROFILES_FILE  (BROKER_PROFILES_FILE: the kind $GITHUB_KIND, the profile each github-app secret is served as, and the two proxied ones)
+  profiles file:       $PROFILES_FILE  (BROKER_PROFILES_FILE: the kind $GITHUB_KIND, the namespace demo, the profile each uppercase github-app secret is served as, the two proxied ones and github.demo.app)
   proxy:               $PROXY_BANNER
   stand-in files:      $STANDS_DIR  (this run's GitHub App key and the stands' certificate authority; the whole report in $STANDS_JSON, its log in $STANDS_LOG)
 

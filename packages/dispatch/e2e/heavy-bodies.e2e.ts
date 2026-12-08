@@ -1,3 +1,5 @@
+/** @stack real its claim is a wall-clock time, so it runs one row at a time in the -alone projects
+ *  and in no other */
 // What a heavy body costs a reader's own thread, in the surfaces that draw one: the Conversation,
 // the Inbox's ask card and a hover card. Six of the seven shapes drawn here are written as
 // documents through the API by Go, in `packages/envoy/internal/dispatch/api`'s
@@ -379,7 +381,7 @@ test("the Inbox's ask card draws a reply of 8,000 list items without holding the
   }
 });
 
-// A hover card previews the target's body on one line (`MarkdownPreview`'s `paintOneLine`), so
+// A hover card previews the target's body on one line (`paintInlineMarkdown`), so
 // the 8,000 items read as their 8,000 `x` separated by 7,999 spaces. The body still has to be
 // parsed whole, which is what froze the tab of a reader who only pointed at a reference.
 test("a hover card of a comment of 8,000 list items draws without holding the main thread for a second", async ({

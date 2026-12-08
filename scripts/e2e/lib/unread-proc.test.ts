@@ -82,8 +82,6 @@ function walks(out: string): Walk[] {
     });
 }
 
-// heldPort listens on a loopback port the kernel chooses, until the row ends, and answers it: the
-// port the probe's two port walks ask for.
 function heldPort(): number {
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   onTestFinished(() => listener.stop(true));
@@ -237,7 +235,6 @@ read -r s </proc/${stranger.pid}/stat; s=\${s##*) }; echo "state \${s%% *}"`,
     );
     expect(ran.stderr.toString()).toBe("");
     expect(ran.stdout.toString()).toBe("stop_pid 0\nsignal_group 0\nstate S\n");
-    // The control: given its own start, stop_pid ends it.
     const own = Bun.spawnSync(
       [
         "bash",
@@ -419,8 +416,6 @@ unspawn "$daemon_pid"`;
   libRowBoundMs
 );
 
-// run runs BODY in a bash with lib/rig.sh sourced as a proof sources it (rigPrelude), its $work
-// holding the logs directory start_process writes to, and answers its status and both streams.
 function run(body: string) {
   const ran = Bun.spawnSync(["bash", "-c", `${rigPrelude()}\nmkdir -p "$work/logs"\n${body}`], {
     env: { PATH: process.env.PATH ?? "", TMPDIR: dir },

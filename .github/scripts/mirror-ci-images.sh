@@ -141,10 +141,6 @@ for entry in (json.load(sys.stdin).get("config") or {}).get("Env") or []:
 '
 }
 
-# check_go <reference> <the Go the row's upstream tag names> <the row's upstream>: holds the
-# bytes at <reference> to the row's label, and fails naming the row where they carry another Go.
-# <reference> holds the row's digest, in the package or at the upstream, and the message names
-# it, so a refusal says which copy of those bytes was read.
 check_go() {
   local reference=$1 claimed_go=$2 upstream=$3 carried_go carries
   carried_go=$(image_go "$reference")

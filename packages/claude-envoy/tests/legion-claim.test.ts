@@ -631,8 +631,6 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
   expect(stops).toBe(0)
 })
 
-/** Boots a claim on the pane `env` describes, with its transcript already written, and returns
- * what it posted to the daemon and the transcript's path. */
 async function bootOn(env: Record<string, string>): Promise<{
   readonly posted: Posted[]
   readonly transcript: string
@@ -902,9 +900,6 @@ test("the pane's daemon client states this build's own daemon API contract on ev
   expect(stated).toEqual([String(PLUGIN_CONTRACT), String(PLUGIN_CONTRACT)])
 })
 
-/** The channel server as `stopPane` reads it (`paneServer` in `../src/envoy-channel-server`): its
- *  stop, and its Legion log through its tell gate. Every SIGTERM `endPane` sends, and every byte
- *  the server's stderr takes, is recorded, and neither reaches the process. */
 function paneServer() {
   let stopping = false
   const kills = spyOn(process, "kill").mockImplementation(() => true)

@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -12,6 +12,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
@@ -41,11 +42,14 @@ import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
-import { AskHandOnLiveContext } from "./hand-on-live";
+import { AskAssignWritesProvider } from "./AssignToMe";
+import { SnoozeWrites } from "./ask-snooze-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -56,11 +60,15 @@ beforeAll(async () => {
 installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
+let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
+  defaultGetArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
+    new Error("no version seeded")
+  );
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -75,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   getArtifact.mockRestore();
+  defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
   getIssue.mockRestore();
 });
@@ -290,6 +299,26 @@ function runtimeWith(
   };
 }
 
+/** Provides the Inbox's hand-on writes and reports each set of pending ask IDs to `onOut`. */
+function HandOnWrites({
+  children,
+  onOut,
+}: {
+  children: ReactNode;
+  onOut: (out: ReadonlySet<string>) => void;
+}): ReactNode {
+  const writes = useAskHandOnWrites();
+  useEffect(() => {
+    onOut(writes.out);
+  }, [onOut, writes.out]);
+  return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
+}
+
+function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
+}
+
 /** Portal targets for the phone's strip and More, kept outside the pane as in the reading view. */
 function PhoneSlots({
   children,
@@ -307,9 +336,11 @@ function PhoneSlots({
     };
   }, [mark, menu]);
   return (
-    <ReadingViewSlotsContext.Provider value={{ closeMenu: () => {}, mark, menu }}>
+    <ReadingViewSlotsContext
+      value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
+    >
       {children}
-    </ReadingViewSlotsContext.Provider>
+    </ReadingViewSlotsContext>
   );
 }
 
@@ -341,10 +372,15 @@ function renderPane({
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const answered: string[] = [];
-  /** Every registration the head's Snooze made, in order: `[askId, live]`. */
-  const snoozeLiveness: (readonly [string, boolean])[] = [];
-  /** Every registration a card's hand-on made, in order: `[askId, live]`. */
-  const handOnLiveness: (readonly [string, boolean])[] = [];
+  // Record the sets of pending ask IDs in the order each provider reports them.
+  const snoozesOut: string[][] = [];
+  const handOnsOut: string[][] = [];
+  const recordOut = (out: ReadonlySet<string>) => {
+    snoozesOut.push([...out]);
+  };
+  const recordHandOnsOut = (out: ReadonlySet<string>) => {
+    handOnsOut.push([...out]);
+  };
   const targets = slots
     ? {
         mark: globalThis.document.createElement("span"),
@@ -355,8 +391,6 @@ function renderPane({
     const pane = (
       <ReadingPane
         onAnswered={(id) => answered.push(id)}
-        onAssignWrite={() => {}}
-        onSnoozeLive={(askId, live) => snoozeLiveness.push([askId, live])}
         row={{ ask: row, kind: "ask" }}
         viewer="alice"
       />
@@ -366,9 +400,20 @@ function renderPane({
         <QueryClientProvider client={client}>
           <DocumentRuntime.Provider value={runtime}>
             <MarginProvider>
-              <AskHandOnLiveContext value={(askId, live) => handOnLiveness.push([askId, live])}>
-                {targets === undefined ? pane : <PhoneSlots slots={targets}>{pane}</PhoneSlots>}
-              </AskHandOnLiveContext>
+              <AnswerWrites>
+                <HandOnWrites onOut={recordHandOnsOut}>
+                  <SnoozeWrites onOut={recordOut}>
+                    {/* The head reads the Inbox's Assign to me state for the ask. */}
+                    <AskAssignWritesProvider>
+                      {targets === undefined ? (
+                        pane
+                      ) : (
+                        <PhoneSlots slots={targets}>{pane}</PhoneSlots>
+                      )}
+                    </AskAssignWritesProvider>
+                  </SnoozeWrites>
+                </HandOnWrites>
+              </AnswerWrites>
             </MarginProvider>
           </DocumentRuntime.Provider>
         </QueryClientProvider>
@@ -379,11 +424,11 @@ function renderPane({
   return {
     answered,
     client,
-    handOnLiveness,
+    handOnsOut,
     opened,
     rerender: (row: InboxRow) => view.rerender(tree(row)),
     runtime: fake,
-    snoozeLiveness,
+    snoozesOut,
     targets,
     view,
   };
@@ -1120,10 +1165,12 @@ test("an approval of two documents answers the ask at the revision shown", async
     expect(keys).toHaveLength(expected.length);
     expect(keys).toEqual(expect.arrayContaining(expected));
   } finally {
+    // The view goes before the stubs: a refresh it starts after `isFetching` read 0 then has no
+    // observer to run for, where with the stubs gone first it read the version from the network.
+    view.unmount();
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
     invalidateQueries.mockRestore();
-    view.unmount();
   }
 });
 
@@ -1260,8 +1307,12 @@ test("a stopped approval says it may have been recorded", async () => {
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
-  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
     const approve = await screen.findByRole("button", { name: "Approve" });
@@ -1272,9 +1323,80 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     await act(async () => answer.resolve({} as Ask));
     await waitFor(() => expect(answered).toContain(ask.id));
     expect(answerAsk).toHaveBeenCalledTimes(1);
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
   } finally {
     view.unmount();
     answer.resolve({} as Ask);
+    answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+// The approval's documents read their versions some hundreds of milliseconds after the pane
+// draws, once their own reads answer. A row that runs that long, as each row does on a loaded
+// machine, must answer those reads: "a same-tick double click on Approve sends only one answer"
+// sends GET /api/v1/artifacts/artifact-1/versions/4 unanswered when the machine is slow. The wait
+// below stands for that machine.
+test("an approval pane's document reads ask nothing the test does not answer", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await act(async () => {
+      approve.click();
+    });
+    await act(async () => answer.resolve({} as Ask));
+    await waitFor(() => expect(answered).toContain(ask.id));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  } finally {
+    view.unmount();
+    answer.resolve({} as Ask);
+    answerAsk.mockRestore();
+  }
+});
+
+test("a whole-request approval stays pending when the reader leaves its pane and comes back", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const next = approvalAsk(undefined, SECOND_REQUEST);
+  const { answered, client, rerender, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      client.setQueryData(["inbox"], [ask, next]);
+    },
+  });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([next]);
+
+    rerender(next);
+    expect(screen.queryByRole("button", { name: "Approving…" })).not.toBeInTheDocument();
+    rerender(ask);
+    expect(await screen.findByRole("button", { name: "Approving…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await act(async () => {
+      answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." }));
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not a reviewer.");
+    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([ask, next]);
+    expect(answered).toEqual([]);
+  } finally {
+    view.unmount();
+    answer.resolve(ask);
     answerAsk.mockRestore();
   }
 });
@@ -1683,9 +1805,9 @@ test("an approval's floor rises inside its observer's notification and comes dow
     });
     expect(box.style.minHeight).toBe("260px");
   } finally {
+    view.unmount();
     requestFrame.mockRestore();
     cancelFrame.mockRestore();
-    view.unmount();
     resizing.restore();
   }
 });
@@ -2020,20 +2142,19 @@ test("a question in no document is today's card", async () => {
   }
 });
 
-test("the head's Snooze registers its write, so the list keeps the row the column is on", async () => {
+test("the head's Snooze writes through the list's snooze writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<AskSnooze>();
   const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(() => held.promise);
-  const { snoozeLiveness, view } = renderPane({ ask: issueAsk() });
+  const { snoozesOut, view } = renderPane({ ask: issueAsk() });
 
   try {
-    await user.selectOptions(
-      await screen.findByLabelText("Snooze CORE-1: Which approach?"),
-      "tomorrow"
-    );
-    // The optimistic snooze folds the row into Later and the column follows the list, so a
-    // head that kept its write to itself would be unmounted with the row it wrote about.
-    await waitFor(() => expect(snoozeLiveness).toEqual([["ask-a", true]]));
+    const snooze = await screen.findByLabelText("Snooze CORE-1: Which approach?");
+    await pickIn(user, () => snooze, "Tomorrow");
+    // The optimistic snooze folds the row into Later and the column follows the list, so the
+    // head goes with the row it wrote about. The list holds the write, and keeps the row while
+    // the write is out.
+    await waitFor(() => expect(snoozesOut.at(-1)).toEqual(["ask-a"]));
   } finally {
     held.resolve({ snoozed_until: "2026-10-31T09:00:00Z" });
     view.unmount();
@@ -2041,7 +2162,7 @@ test("the head's Snooze registers its write, so the list keeps the row the colum
   }
 });
 
-test("the column's card registers its hand-on, so the list keeps the row the column is on", async () => {
+test("the column's card hands on through the list's hand-on writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
   // Handed to alice on an issue bob holds, so handing it back to bob takes it out of her list.
   const row = issueAsk({
@@ -2055,16 +2176,18 @@ test("the column's card registers its hand-on, so the list keeps the row the col
     { login: "alice" },
     { login: "bob" },
   ]);
-  const { handOnLiveness, view } = renderPane({ ask: row });
+  const { handOnsOut, view } = renderPane({ ask: row });
 
   try {
-    await user.selectOptions(await screen.findByLabelText("Hand this question to"), "bob");
+    // The list of people is portalled onto the body, so its option is reached from the screen.
+    await user.click(await screen.findByLabelText("Hand this question to"));
+    await user.click(await screen.findByRole("option", { name: /^bob\b/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
-    // The control sits in the card, not in the head, so the registration reaches the list
-    // through the context the Inbox provides rather than through a prop of this column's: the
-    // optimistic `waiting_on_person` takes the row out of that list as the write starts, and
-    // the card that wrote is the only surface a refusal is shown on.
-    await waitFor(() => expect(handOnLiveness).toEqual([["ask-a", true]]));
+    // The control sits in the card, not in the head, so the write reaches the list through the
+    // context the Inbox provides rather than through a prop of this column's: the optimistic
+    // `waiting_on_person` takes the row out of that list as the write starts, and the list
+    // holds the write, and keeps the row while it is out.
+    await waitFor(() => expect(handOnsOut.at(-1)).toEqual(["ask-a"]));
   } finally {
     held.resolve({ ...row, asked_of: null, waiting_on_person: "bob" });
     view.unmount();
@@ -2091,7 +2214,7 @@ test("a project document's head names the project and the document, and opens it
   try {
     expect(await screen.findByText("CORE · Design notes")).toBeDefined();
     // Neither applies to a project document: it has no priority and nobody is assigned to it.
-    expect(screen.queryByRole("combobox", { name: /^Priority of/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
@@ -2550,7 +2673,7 @@ test("Open page of a decision block's Reply thread opens the thread's own page w
   const { view } = renderThread(askThread(talkDecisionAsk()));
 
   try {
-    await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-a"));
+    await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a"));
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
@@ -2816,8 +2939,6 @@ function renderThread(
           <MarginProvider>
             <ReadingPane
               onAnswered={() => {}}
-              onAssignWrite={() => {}}
-              onSnoozeLive={() => {}}
               row={{ kind: "thread", thread: row }}
               viewer="alice"
             />
@@ -2910,7 +3031,9 @@ test("an issue message conversation reads the issue's messages", async () => {
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
-    await waitFor(() => expect(listIssueMessages).toHaveBeenCalledWith("CORE-1"));
+    await waitFor(() =>
+      expect(listIssueMessages.mock.calls.map(([key]) => key)).toContain("CORE-1")
+    );
   } finally {
     view.unmount();
     listIssueMessages.mockRestore();
@@ -2931,7 +3054,9 @@ test("an Agent row shows the session's name and reads that session's messages", 
       "href",
       "/agents/planner/live"
     );
-    await waitFor(() => expect(listAgentMessages).toHaveBeenCalledWith("planner"));
+    await waitFor(() =>
+      expect(listAgentMessages.mock.calls.map(([id]) => id)).toContain("planner")
+    );
   } finally {
     view.unmount();
     listAgentMessages.mockRestore();
@@ -2953,7 +3078,7 @@ test("an ask's thread shows the ask's own card", async () => {
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "ask");
     await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
-    expect(getAsk).toHaveBeenCalledWith("ask-a");
+    expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();

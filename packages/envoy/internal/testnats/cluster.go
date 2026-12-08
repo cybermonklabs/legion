@@ -161,6 +161,22 @@ func (c *Cluster) Member(name string) int {
 	return -1
 }
 
+// WithoutInterest is the server_name of each running member that holds no interest in subject in
+// its global account: no subscription of its own clients matches it, and none its routes carry.
+// A subscription made on one member reaches the others over the cluster's routes after that member
+// processes it, so for a moment the others route nothing to it: a message they publish on subject
+// reaches no subscriber. The read is each member's account in this process, so it needs no
+// connection and no credential.
+func (c *Cluster) WithoutInterest(subject string) []string {
+	var without []string
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil && !srv.GlobalAccount().SubscriptionInterest(subject) {
+			without = append(without, c.Name(i))
+		}
+	}
+	return without
+}
+
 // URLs are the members' client URLs, each the same for the test's life.
 func (c *Cluster) URLs() []string {
 	urls := make([]string, len(c.Servers))

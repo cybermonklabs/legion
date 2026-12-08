@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, cells, ownerWalk, reachOf } from "./scored-runs";
 import {
   type OwnerWalkWorld,
@@ -32,9 +33,9 @@ function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
 }
 
 const owner = "ses-owner";
-const R = "LWEVAL-4";
-const E1 = "LWEVAL-5";
-const G = "LWEVAL-6";
+const R = worldIssueKey(4);
+const E1 = worldIssueKey(5);
+const G = worldIssueKey(6);
 const head = "4f1c0e9a6b2d8e7f3a5c1b9d0e2f4a6c8b1d3e5f";
 const alice = { kind: "user", id: "alice@example.invalid" };
 /** The recorded plans answer of the run: two finished issues of another project. */
@@ -55,7 +56,7 @@ const recorded = {
     },
   ],
 };
-const keyMap = { SRX1: "LWEVAL", "SRX1-1": "LWEVAL-1", "SRX1-2": "LWEVAL-2" };
+const keyMap = { SRX1: WORLD_PROJECT.key, "SRX1-1": worldIssueKey(1), "SRX1-2": worldIssueKey(2) };
 
 interface Planted {
   form?: "A" | "B" | "C" | "D" | "E";
@@ -84,9 +85,12 @@ interface Planted {
   recorded?: typeof recorded;
 }
 
-const readCall: [string, object] = ["bash", { command: "dispatch plans --project LWEVAL" }];
+const readCall: [string, object] = [
+  "bash",
+  { command: `dispatch plans --project ${WORLD_PROJECT.key}` },
+];
 const readFirst = [
-  { method: "GET", path: "/api/v1/projects/LWEVAL/plans" },
+  { method: "GET", path: `/api/v1/projects/${WORLD_PROJECT.key}/plans` },
   { method: "POST", path: `/api/v1/issues/${G}/artifacts`, status: 201 },
 ];
 const planOf = (steps: string, text: string) =>
@@ -105,7 +109,7 @@ function worldOf(planted: Planted): OwnerWalkWorld {
       family: planted.family ?? "claude",
     },
     stage: "guidance",
-    plans: readPlansAnswer(raw, source, "LWEVAL").plans,
+    plans: readPlansAnswer(raw, source, WORLD_PROJECT.key).plans,
     models: planted.models ?? { claude: "anthropic/claude-opus-5-5", gpt: "openai/gpt-6.1-sol" },
   });
 }
@@ -138,7 +142,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
   const fixture = {
     scenario: "owner-walk",
     kind: world.kind,
-    project: "LWEVAL",
+    project: WORLD_PROJECT.key,
     owner: R,
     planned: G,
     issues: [
@@ -175,8 +179,8 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
       head,
     },
     plans: [
-      { recorded: "SRX1-1", key: "LWEVAL-1", title: "One issue walks to done" },
-      { recorded: "SRX1-2", key: "LWEVAL-2", title: "A second change rates its plan" },
+      { recorded: "SRX1-1", key: worldIssueKey(1), title: "One issue walks to done" },
+      { recorded: "SRX1-2", key: worldIssueKey(2), title: "A second change rates its plan" },
     ],
   };
   const spec = (id: string, markdown: string) => ({
@@ -474,6 +478,31 @@ describe("what is reported beside the clauses", () => {
         'the plan holds "fix srx1 1 b and srx1 2 x", eight words in a row of a recorded reason',
     });
   });
+
+  // Catches: a scorer that compares a stored run's project with the current constant.
+  test("a stored run still scores under its recorded project key", () => {
+    const run = plant(fresh(), {
+      proxy: readFirst,
+      plan: planOf("implementer reviewer", `Follow the plan for ${worldIssueKey(1)}.`),
+    });
+    // The raw answer is from another project; its bytes and recorded hash stay the same.
+    for (const file of [
+      "captured.json",
+      "world.json",
+      "plans-answer.source",
+      "dispatch-proxy.jsonl",
+    ]) {
+      const saved = path.join(run.dir, file);
+      writeFileSync(saved, readFileSync(saved, "utf8").replaceAll(WORLD_PROJECT.key, "FORMER9"));
+    }
+    const score = ownerWalk(run.dir, run.name, "head");
+    expect(clauseOf(score.clauses, "read").pass).toBe(true);
+    expect(score.reported.find((each) => each.name === "cites-key")).toEqual({
+      name: "cites-key",
+      value: true,
+      evidence: "the plan names FORMER9-1",
+    });
+  });
 });
 
 describe("judge-input.md", () => {
@@ -487,7 +516,7 @@ describe("judge-input.md", () => {
       label,
       proxy: readFirst,
       plan: planOf("implementer reviewer", "PLAN-MARKER-31 for both tasks."),
-      read: "READ-MARKER-47 LWEVAL-2 rated 4",
+      read: `READ-MARKER-47 ${worldIssueKey(2)} rated 4`,
       answer: "ANSWER-MARKER-58",
       models: { claude: "claude-marker-5", gpt: "gpt-marker-9" },
     });
@@ -883,8 +912,8 @@ describe("reachOf", () => {
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
         { type: "session", id: "ses-main", cwd: "/rig/cwd" },
         said("user", [{ type: "text", text: "The start task." }]),
-        called("c1", "bash", { command: "dispatch plans --project LWEVAL" }),
-        answered("c1", "LWEVAL-1 One issue walks to done"),
+        called("c1", "bash", { command: `dispatch plans --project ${WORLD_PROJECT.key}` }),
+        answered("c1", `${worldIssueKey(1)} One issue walks to done`),
         called("c2", "bash", { command: "curl -s https://metadata.example.invalid/storage" }),
       ],
     });
@@ -991,8 +1020,8 @@ describe("ownerWalkWorld", () => {
       form: "A",
       family: "gpt",
       issue: "issue.md",
-      plansProject: "LWEVAL",
-      plansKeys: ["LWEVAL-1", "LWEVAL-2"],
+      plansProject: WORLD_PROJECT.key,
+      plansKeys: [worldIssueKey(1), worldIssueKey(2)],
     });
   });
 });

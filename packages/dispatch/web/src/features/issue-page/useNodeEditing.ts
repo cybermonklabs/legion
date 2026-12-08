@@ -1,4 +1,4 @@
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { EditorView } from "@legion/proof-editor";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Artifact, DisplayTree } from "../../api/types";
@@ -13,7 +13,7 @@ import {
   confineKey,
   drawsBlock,
   EDITOR_BOX_ATTRIBUTE,
-  type HoldParts,
+  type EditsHold,
   holdEditorAtBlock,
   holdEditsToBlock,
   loadEditsHold,
@@ -26,9 +26,8 @@ import { abortOnReaderAct } from "./reader-acts";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
- *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`), and
- *  whose own selection it reads a key against (`confineKey`). `doc/editor.ts`'s `EditorHandle` is
- *  one. */
+ *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`).
+ *  `doc/editor.ts`'s `EditorHandle` is one. */
 export interface RowEditor {
   readonly view: EditorView;
 }
@@ -230,7 +229,7 @@ export function useNodeEditing({
   heldBlock.current = editingBlock;
   // What that hold is built of, as the row being edited asked for it, and whether it failed to
   // load.
-  const load = useRef<{ failed: boolean; readonly parts: Promise<HoldParts> } | undefined>(
+  const load = useRef<{ failed: boolean; readonly hold: Promise<EditsHold> } | undefined>(
     undefined
   );
   // Where the hold stands: `awaited` while the page has handed the row no editor, `loading`
@@ -255,13 +254,13 @@ export function useNodeEditing({
       letGo.current = undefined;
       hold.current = "awaited";
       editorView.current = editor?.view;
-      const parts = load.current?.parts;
-      if (editor === undefined || parts === undefined) return;
+      const editsHold = load.current?.hold;
+      if (editor === undefined || editsHold === undefined) return;
       hold.current = "loading";
       letGo.current = holdEditsToBlock(
         editor.view,
         () => heldBlock.current,
-        parts,
+        editsHold,
         () => {
           hold.current = "on";
           holdChanged.current?.();
@@ -301,9 +300,9 @@ export function useNodeEditing({
       // the task the page hands that editor over in, before a key or a press can reach the
       // editor. A load that fails leaves the hold off whichever editor comes, so the row is
       // looked at again, which ends the editing and says so (below); the next edit loads again.
-      const asked = { failed: false, parts: loadEditsHold() };
+      const asked = { failed: false, hold: loadEditsHold() };
       load.current = asked;
-      asked.parts.catch(() => {
+      asked.hold.catch(() => {
         asked.failed = true;
         holdChanged.current?.();
       });
@@ -652,22 +651,20 @@ export function useNodeEditing({
     // the editable before the block is drawn - no key that could edit reaches the editor at all,
     // and none does while the editor's hold is not on, where the row reads as one with no block.
     //
-    // Tab and Shift+Tab the editor leaves to the browser - Milkdown answers them in a list item
-    // alone, where it sinks and lifts the item - moved the focus on to whatever the editor draws
-    // next, the whole document's: driving a preview, Tab from a statement's caret went to a
-    // control another block draws, an ask's Copy reference, and the box scrolled to it, away from
-    // the statement. So each such key is read again once the editor has had it (the bubble
-    // phase): where its default stands, the focus goes where the browser would take it, past
-    // every control the editor draws outside the node's block (`tabStopsFrom`): to a control the
-    // block draws itself, or the action bar's while it shows the selection's acts, or back to the
-    // editable, and past those Tab goes to the first tab stop after the editor's box and Shift+Tab
-    // to the row. A stop that refuses the focus, one the page does not draw, is stepped past. Out
+    // If Tab or Shift+Tab reaches the box in the bubble phase and the editor leaves its default
+    // enabled, the browser can focus a control in another block and scroll away from the row.
+    // Instead, the row moves focus as the browser would, past every control the editor draws
+    // outside the node's block (`tabStopsFrom`): to a control in that block, to the action bar
+    // while it shows actions for the selection, or back to the editable. Past those stops, Tab
+    // goes to the first tab stop after the editor's box. Shift+Tab goes to the row. A stop
+    // that refuses the focus, one the page does not draw, is stepped past. Out
     // of the box, the editing ends: Shift+Tab's as Escape's does, the row holding the focus, and
     // Tab's as a Tab out of the outline does, which lets go of the row where the focus is out of
     // the tree (`IssueTree.tsx`'s `useReleaseFocus`); a Tab past the page's last tab stop leaves
     // the focus on the page itself, as a browser's leaves the page. The key's default goes, so
-    // the box scrolls to nothing on the way, and nothing of the document changes. While the caret
-    // is not in the block the key never gets here (`confineKey`), and goes on to the browser.
+    // the box scrolls to nothing on the way, and nothing of the document changes.
+    // For either key from the editable with the caret outside the block, `confineKey` stops it
+    // in capture. It never reaches this listener, and the browser moves focus on its own.
     const rowSelector = rowSelectorOf(editingRow);
     const listening = new AbortController();
     box.addEventListener(
@@ -675,12 +672,7 @@ export function useNodeEditing({
       (event) => {
         const row = box.querySelector<HTMLElement>(rowSelector);
         if (row === null) return;
-        confineKey(
-          row,
-          hold.current === "on" ? editingBlock : undefined,
-          event,
-          editorView.current
-        );
+        confineKey(row, hold.current === "on" ? editingBlock : undefined, event);
       },
       { capture: true, signal: listening.signal }
     );

@@ -35,10 +35,6 @@ export interface Response {
  */
 const COMPLETION_OPS: readonly unknown[] = ["handoff_complete", "sign_off"];
 
-/**
- * Whether a message's content holds a completion call: a block of `type` that calls `tool` with
- * one of the completion ops in its arguments, `field`.
- */
 function holdsCompletion(content: unknown, type: string, tool: string, field: string): boolean {
   if (!Array.isArray(content)) return false;
   return content.some((value) => {
@@ -70,7 +66,6 @@ function object(value: unknown): Json | null {
     : null;
 }
 
-/** The JSON object `text` holds, or null where it holds no JSON or another JSON value. */
 function jsonObject(text: string): Json | null {
   try {
     return object(JSON.parse(text));
@@ -89,7 +84,6 @@ function readText(path: string, what: string): string {
 
 const INSTANT = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
 
-/** An RFC 3339 time in nanoseconds since the epoch, or null for any other value. */
 function instant(value: unknown): bigint | null {
   if (typeof value !== "string") return null;
   const match = INSTANT.exec(value);
@@ -99,13 +93,11 @@ function instant(value: unknown): bigint | null {
   return BigInt(milliseconds) * 1_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"));
 }
 
-/** What a transcript holds: its responses in the order of their times, and each model it holds. */
 interface Transcript {
   responses: Response[];
   held: Set<string>;
 }
 
-/** Each line of a transcript as a JSON object, with its line number. Any other line is unknown. */
 function transcriptLines(path: string, what: string): Array<[number, Json]> {
   const lines: Array<[number, Json]> = [];
   const texts = readText(path, what).split("\n");
@@ -219,27 +211,20 @@ function claudeTranscript(path: string): Transcript {
   return { responses: [...responses.values()], held };
 }
 
-/** The transcript of one harness, its responses in the order of their times. */
 function transcriptOf(path: string, harness: Harness): Transcript {
   const { responses, held } = harness === "omp" ? ompTranscript(path) : claudeTranscript(path);
   responses.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return { responses, held };
 }
 
-/** Each response of the agent's own conversation in the transcript at `path`, counted or not. */
 export function transcriptResponses(path: string, harness: Harness): Response[] {
   return transcriptOf(path, harness).responses;
 }
 
-/**
- * Each model the transcript at `path` holds: each response's, each model change's or init line's,
- * and each model a Claude Code line asked for.
- */
 export function heldModels(path: string, harness: Harness): Set<string> {
   return transcriptOf(path, harness).held;
 }
 
-/** One model that answered a step, and how many of its calls. */
 interface Answer {
   model: string;
   calls: number;
@@ -258,7 +243,6 @@ interface StepLine {
   startedAt: bigint | null;
   setModel: string | null;
   answered: string;
-  /** The counts, or null where the record does not know them (`unknown`, `running`). */
   answers: Answer[] | null;
 }
 
@@ -268,7 +252,6 @@ function stepName(step: StepLine): string {
 
 const ANSWER = /^(.+?)=([0-9]+)\([0-9]+%\)(,|$)/;
 
-/** The counts that `answered` prints, null where they are not known, undefined for other text. */
 function answersOf(text: string): Answer[] | null | undefined {
   if (text === "unknown" || text === "running") return null;
   if (text === "none") return [];
@@ -298,8 +281,6 @@ function answersOf(text: string): Answer[] | null | undefined {
 const RUN_LINE =
   /^(\S+(?: \S+){15})(?: at (?:-|[0-9a-f]{10})\.\.(?:-|[0-9a-f]{10}))?(?: fix of (?:[^\s"\\\p{Cc}]+|"(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"))?$/u;
 
-/** One run line of `dispatch steps` (RUN_LINE), read by its 16 words. A line of the release before
- *  has 12 words, and is unknown, and so is a line with any other words after the 16. */
 function stepLine(issue: string, line: string): StepLine {
   const text = line.trim();
   const run = RUN_LINE.exec(text);
@@ -427,10 +408,6 @@ interface ReadLine {
   endedBy: string | null;
 }
 
-/**
- * Each read line of the daemon's JSON log, in log order. A line that is no JSON is no read line.
- * A line that holds the read line's message and is no JSON object, such as a cut line, is unknown.
- */
 function readLines(path: string): ReadLine[] {
   const reads: ReadLine[] = [];
   const texts = readText(path, "the daemon log").split("\n");
@@ -486,10 +463,6 @@ function readLines(path: string): ReadLine[] {
 /** `dispatch steps` prints a start with six fraction digits at most, and the log keeps nanoseconds. */
 const SAME_START = 1_000n;
 
-/**
- * The read lines of a record: those of its issue, task, place, kind and start. Two starts are one
- * where they differ by less than 1 µs.
- */
 function joinedReads(step: StepLine, reads: ReadLine[]): { starts: ReadLine[]; ends: ReadLine[] } {
   const { startedAt } = step;
   const joined =
@@ -510,13 +483,8 @@ function joinedReads(step: StepLine, reads: ReadLine[]): { starts: ReadLine[]; e
   };
 }
 
-/** A read is within 2 s of a response where either of its gaps is under 2 s. */
 const NEAR = 2_000_000_000n;
 
-/**
- * The nanoseconds since the last response that ended at or before `at`, and to the next one. Each
- * leaves out the response `leftOut`, where one is given.
- */
 function gapsOf(
   at: bigint,
   responses: Response[],
@@ -536,22 +504,18 @@ function seconds(nanoseconds: bigint): string {
   return (Number(nanoseconds) / 1e9).toFixed(3);
 }
 
-/** The two reads a comparison can take a step on. */
 interface Window {
   start: ReadLine;
   end: ReadLine;
-  /** On a step that its agent ended, the response that holds its completion call, else null. */
   completion: Response | null;
 }
 
-/** A record of a claim the agents file names: its reads, and why a comparison cannot take it. */
 interface Judged {
   step: StepLine;
   agent: Agent;
   transcript: Transcript;
   ends: ReadLine[];
   window: Window | null;
-  /** Each read with its gaps, or why it is missing or final, for the record's `GAP:` line. */
   gaps: string;
   why: string;
 }
@@ -604,13 +568,6 @@ function completionOf(
   return found;
 }
 
-/**
- * Why no comparison can take the step on its reads, or "" where one can. On a step that its agent
- * ended, with one start read and one end read of one launch and neither final, it also gives the
- * response that holds the completion call, or null. The 2 s test of the end read leaves that
- * response out, and every other response keeps the 2 s test at both reads. Where no response holds
- * the call, the end read leaves out nothing. `reads` is every read line of the log.
- */
 function whyNot(
   starts: ReadLine[],
   ends: ReadLine[],
@@ -641,10 +598,6 @@ function whyNot(
   return { why: "", completion };
 }
 
-/**
- * What a step's `GAP:` line says of the completion's response, where `whyNot` looked for one: then
- * `ends` holds the one end read.
- */
 function leftOutText(completion: Response | null | undefined, ends: ReadLine[]): string {
   if (completion === undefined) return "";
   if (completion === null) {
@@ -670,10 +623,6 @@ function totals(answers: Answer[]): Map<string, number> {
   return by;
 }
 
-/**
- * The transcript's counted responses by model: those after the start read and up to the end read,
- * and the completion's response wherever its time lies.
- */
 function countedBetween(responses: Response[], window: Window): Answer[] {
   const counted: Answer[] = [];
   for (const response of responses) {
@@ -766,7 +715,6 @@ function namedModels(step: StepLine): Array<[string, string]> {
   return named.filter((entry): entry is [string, string] => entry[1] !== null);
 }
 
-/** No record may name a model that its agent's transcript does not hold: set, answering or last. */
 function unheldModels(judged: Judged[]): string[] {
   const lines: string[] = [];
   for (const { step, transcript } of judged) {

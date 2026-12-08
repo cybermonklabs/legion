@@ -27,9 +27,8 @@ import (
 // that carries neither of the first two facets. These four hold the rest of the rule: a launch
 // that replaces the pod still builds the start from the configuration as it now reads, since the
 // pod it makes carries it; a kept pod that does carry both is started with both; a stored template
-// this daemon cannot read makes the launch replace the pod rather than guess what it carries; and
-// a kept pod's role is told the session store that pod has, never the one the configuration names
-// now.
+// this daemon cannot read makes the launch replace the pod rather than guess what it carries.
+// The session-store transition below waits for the existing pod's update round.
 
 // keptRolesVolume is the operator's volume of per-role settings overlays and keptRolesMount the
 // mount every pod built with it holds, keptOverlayFile the tester's own file under that mount: the
@@ -217,49 +216,26 @@ func forgetPodContainers(t *testing.T, g *rig, r *Runtime, name string) {
 	})
 }
 
-// A role started in a kept pod is told the session store that pod carries, never the one the
-// configuration names now. The store is the third facet a round, not a launch, replaces a pod for
-// (driftedInPod, movedSessionStore), and it reaches the role's start as Oh My Pi's own two
-// variables: OMP_SESSION_SQL_DSN_FILE names a URL file the pod's providers volume projects under
-// postgres, or one the pod's own launcher writes beside the socket it proxies under cloudsql-iam.
-// A role told the configuration's file instead is told a path its pod has nobody to fill — Oh My
-// Pi refuses to start on an unreadable URL file — so it never registers and never answers the
-// round that is to replace that pod, so the round never ends. The cost of telling it the pod's
-// own store is that it reads the store its pod has until the round replaces the pod, which a role
-// that never started could not do at all.
-func TestARoleStartedInAKeptPodIsToldTheSessionStoreThatPodCarries(t *testing.T) {
+func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		// built is the configuration the pod was created under, now the one the restarted daemon
-		// reads, and forget a pod created before any session store was configured at all.
-		built  func(*Options)
-		now    func(*Options)
-		forget bool
-		// want is the two session variables the kept pod's role is told, by generation; a variable
-		// absent from it is one the start must not carry.
-		want func(generation uint64) map[string]string
+		built   func(*Options)
+		now     func(*Options)
+		forget  bool
+		dsnFile string
 	}{
-		"a pod created before the store was configured": {
-			forget: true,
-			want:   func(uint64) map[string]string { return nil },
-		},
-		"a cloudsql-iam pod under a postgres configuration": {
-			built: func(o *Options) { o.SessionStore = cloudSQLStore },
-			want: func(generation uint64) map[string]string {
-				return map[string]string{
-					ompsessions.StorageVariable: ompsessions.SQLStorage,
-					ompsessions.DSNFileVariable: generationDir(generation) + "/" + ompsessions.DSNFileName,
-				}
+		"a pod created before the store was configured": {forget: true, dsnFile: providersDSNFile},
+		"an IAM pod after a rollback to postgres": {
+			built: func(o *Options) {
+				o.SessionStore = cloudSQLWriterStore
+				o.ProviderKeys = nil
+				o.ProvidersSecrets = nil
 			},
+			dsnFile: providersDSNFile,
 		},
-		"a postgres pod under a cloudsql-iam configuration": {
-			now: func(o *Options) { o.SessionStore = cloudSQLStore },
-			want: func(uint64) map[string]string {
-				return map[string]string{
-					ompsessions.StorageVariable: ompsessions.SQLStorage,
-					ompsessions.DSNFileVariable: providersDSNFile,
-				}
-			},
+		"a postgres pod after a move to IAM": {
+			now:     func(o *Options) { o.SessionStore = cloudSQLStore },
+			dsnFile: generationDir(3) + "/" + ompsessions.DSNFileName,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -281,19 +257,42 @@ func TestARoleStartedInAKeptPodIsToldTheSessionStoreThatPodCarries(t *testing.T)
 			if !slices.ContainsFunc(drifted, func(reason string) bool { return strings.Contains(reason, "the session store") }) {
 				t.Fatalf("the pod has drifted in %v, want its session store among it: this case proves nothing otherwise", drifted)
 			}
-			kept := resumeTester(t, g, r2, loc)
-			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Fatalf("Resume replaced the drifted pod; this case is about the pod a launch keeps")
+			g.clearActions()
+			spec := workerSpec(t)
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+			_, err := r2.Resume(g.ctx, &loc, spec)
+			var wait *runtime.AwaitingPodRound
+			if !errors.As(err, &wait) {
+				t.Fatalf("Resume = %v, want a wait for the old pod's session-store round", err)
 			}
-			env := startEnv(startSent(t, g, 2))
-			want := tc.want(2)
-			for _, variable := range sessionStoreVariables {
-				got, told := env[variable]
-				wanted, wants := want[variable]
-				if told != wants || got != wanted {
-					t.Errorf("the start command carries %s=%q (told %t), want %q (told %t): its kept pod carries %s",
-						variable, got, told, wanted, wants, sessionStoreInPod(&g.pod(loc.Sandbox.Name).Spec))
-				}
+			if wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
+				wait.Pod.Sandbox.Generation != spec.Generation || wait.Pod.Claim != spec.Claim {
+				t.Fatalf("wait names %+v, want the kept pod for claim %s at generation %d", wait.Pod, spec.Claim, spec.Generation)
+			}
+			if next := lastStart(t, g, spec.Claim); next.Generation != loc.Sandbox.Generation {
+				t.Fatalf("the drifted pod received a start for generation %d", next.Generation)
+			}
+			if writes := g.writes(); len(writes) != 0 {
+				t.Fatalf("Resume wrote to the drifted pod before the round: %+v", writes)
+			}
+
+			if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &wait.Pod}, stillDue); err != nil {
+				t.Fatalf("the round could not replace the pod named by the wait: %v", err)
+			}
+			spec.Generation, spec.BootToken = 3, "boot-tester-g3"
+			next, err := r2.Resume(g.ctx, &loc, spec)
+			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == loc.Sandbox.PodUID {
+				t.Fatalf("Resume after replacement = (%+v, %v), want a launch in a new pod", next, err)
+			}
+			if _, drifted := r2.movedSessionStore(g.pod(next.Sandbox.Name)); drifted {
+				t.Fatal("the replacement pod does not have the configured session store")
+			}
+			env := startEnv(startSent(t, g, 3))
+			if got := env[ompsessions.StorageVariable]; got != ompsessions.SQLStorage {
+				t.Errorf("replacement start sets %s=%q, want SQL storage", ompsessions.StorageVariable, got)
+			}
+			if got := env[ompsessions.DSNFileVariable]; got != tc.dsnFile {
+				t.Errorf("replacement start sets %s=%q, want %q", ompsessions.DSNFileVariable, got, tc.dsnFile)
 			}
 		})
 	}

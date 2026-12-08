@@ -98,6 +98,19 @@ func count(t *testing.T, pool *store.Pool, query string, args ...any) int {
 	return n
 }
 
+// ageBuildsPastKeepNewest dates every stored build a day back and stores KeepNewest newer ones.
+func ageBuildsPastKeepNewest(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into dashboard_builds (build, entry, last_started_at)
+		select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A build's every file is stored under the key the router asks for, and read back byte for byte;
 // the build is recorded with the entry its page names and the commit it was given.
 func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
@@ -426,6 +439,40 @@ func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
 	}
 }
 
+// The exception for a source map holds only beside a chunk stored with this build's bytes, as the
+// compressed copy's does: the map of a chunk that is itself a collision maps other code than the
+// stored map does, so it is a collision of its own, and both are named. This is the control of
+// TestAStoredMapOfAnUnchangedChunkIsKeptWithNoCollision, whose map is kept with no log.
+func TestPublishNamesTheSourceMapOfACollidingChunk(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	firstMap := []byte(`{"version":3,"file":"clash-0.js","sources":["src/clash.ts"],"mappings":"AAAA"}`)
+	first := writeDist(t, map[string][]byte{
+		"index.html":                 page("/assets/index-k1.js", "k1"),
+		"assets/index-k1.js":         []byte("console.log('k1')"),
+		"assets/clash-0.js":          []byte("the first build's bytes"),
+		"source-maps/clash-0.js.map": firstMap,
+	})
+	if _, err := Publish(ctx, pool, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	second := writeDist(t, map[string][]byte{
+		"index.html":                 page("/assets/index-k2.js", "k2"),
+		"assets/index-k2.js":         []byte("console.log('k2')"),
+		"assets/clash-0.js":          []byte("the second build's bytes"),
+		"source-maps/clash-0.js.map": []byte(`{"version":3,"file":"clash-0.js","sources":["src/clash.ts"],"mappings":";AAAA"}`),
+	})
+	if _, err := Publish(ctx, pool, second, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"assets/clash-0.js", "source-maps/clash-0.js.map"}
+	if paths := errorRecords(t, logs); !slices.Equal(paths, want) {
+		t.Errorf("ERROR records for %q, want %q", paths, want)
+	}
+	requireAsset(t, NewStore(pool), "source-maps/clash-0.js.map", firstMap)
+}
+
 // publishNumbered publishes build n, holding its own chunk and the shared one, and dates its last
 // start age before now on the database's clock.
 func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, shared []byte) Published {
@@ -533,14 +580,7 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 		}
 		// KeepNewest builds newer than the old one and older than the publish: a prune deletes the
 		// old build, and with it every file, unless the published build links them first.
-		if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `
-			insert into dashboard_builds (build, entry, last_started_at)
-			select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
-			t.Fatal(err)
-		}
+		ageBuildsPastKeepNewest(t, ctx, pool)
 
 		var wg sync.WaitGroup
 		var publishErr, pruneErr error
@@ -591,4 +631,146 @@ func TestPublishPassesALargeAssetInAKindTheReleaseCounts(t *testing.T) {
 	}
 	reader.RequireLarge(t, publish)
 	reader.RequireCounted(t)
+}
+
+// Every hidden source map in a build's source-maps directory is stored under `source-maps/<name>`
+// beside its chunks and linked to the build, and can be read back byte for byte from Store.
+func TestPublishStoresEverySourceMapOfTheBuild(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	files := map[string][]byte{
+		"index.html":                  page("/assets/index-m1.js", "m1"),
+		"assets/index-m1.js":          []byte("import './chart-m1.js'"),
+		"assets/chart-m1.js":          []byte("export const chart = 1"),
+		"source-maps/index-m1.js.map": []byte(`{"version":3,"file":"index-m1.js","sources":["src/main.ts"],"mappings":"AAAA"}`),
+		"source-maps/chart-m1.js.map": []byte(`{"version":3,"file":"chart-m1.js","sources":["src/chart.ts"],"mappings":"AAAA"}`),
+	}
+	dist := writeDist(t, files)
+
+	published, err := Publish(context.Background(), pool, dist, "0123456789abcdef0123456789abcdef01234567")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published.Assets != 4 || published.Written != 4 {
+		t.Fatalf("Publish = %+v, want 4 assets and 4 written", published)
+	}
+	assets := NewStore(pool)
+	for _, key := range []string{"assets/index-m1.js", "assets/chart-m1.js", "source-maps/index-m1.js.map", "source-maps/chart-m1.js.map"} {
+		requireAsset(t, assets, key, files[key])
+	}
+	if n := count(t, pool, `select count(*) from dashboard_build_assets where build = $1`, published.Build); n != 4 {
+		t.Errorf("the build links %d assets, want 4", n)
+	}
+}
+
+// Prune deletes a build's source maps once no kept build still links them, and keeps a map shared
+// with a kept build until that build is pruned too.
+func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	sharedChunk := []byte("export const shared = true")
+	sharedMap := []byte(`{"version":3,"file":"shared-m0.js","sources":["src/shared.ts"],"mappings":"AAAA"}`)
+	first := writeDist(t, map[string][]byte{
+		"index.html":                   page("/assets/index-m0.js", "m0"),
+		"assets/index-m0.js":           []byte("console.log('m0')"),
+		"assets/shared-m0.js":          sharedChunk,
+		"source-maps/index-m0.js.map":  []byte(`{"version":3,"file":"index-m0.js","sources":["src/m0.ts"],"mappings":"AAAA"}`),
+		"source-maps/shared-m0.js.map": sharedMap,
+	})
+	second := writeDist(t, map[string][]byte{
+		"index.html":                   page("/assets/index-m1.js", "m1"),
+		"assets/index-m1.js":           []byte("console.log('m1')"),
+		"assets/shared-m0.js":          sharedChunk,
+		"source-maps/index-m1.js.map":  []byte(`{"version":3,"file":"index-m1.js","sources":["src/m1.ts"],"mappings":"AAAA"}`),
+		"source-maps/shared-m0.js.map": sharedMap,
+	})
+	firstBuild, err := Publish(ctx, pool, first, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondBuild, err := Publish(ctx, pool, second, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ageBuildsPastKeepNewest(t, ctx, pool)
+
+	assets := NewStore(pool)
+	if _, err := Prune(ctx, pool, []string{secondBuild.Build}); err != nil {
+		t.Fatal(err)
+	}
+	requireNoAsset(t, assets, "source-maps/index-m0.js.map")
+	requireAsset(t, assets, "source-maps/shared-m0.js.map", sharedMap)
+	if n := count(t, pool, `select count(*) from dashboard_builds where build = $1`, firstBuild.Build); n != 0 {
+		t.Errorf("first build still stored after prune")
+	}
+
+	if _, err := Prune(ctx, pool, nil); err != nil {
+		t.Fatal(err)
+	}
+	requireNoAsset(t, assets, "source-maps/index-m1.js.map")
+	requireNoAsset(t, assets, "source-maps/shared-m0.js.map")
+}
+
+// A source map larger than routes.MaxRetainedAssetSize refuses the whole publish, naming the map,
+// and stores nothing of the build.
+func TestPublishRefusesASourceMapOverTheLimit(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	dist := writeDist(t, map[string][]byte{
+		"index.html":                   page("/assets/index-big.js", "big"),
+		"assets/index-big.js":          []byte("console.log('big')"),
+		"source-maps/index-big.js.map": bytes.Repeat([]byte("a"), int(routes.MaxRetainedAssetSize)+1),
+	})
+
+	published, err := Publish(context.Background(), pool, dist, "")
+
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("source-maps", "index-big.js.map")) {
+		t.Fatalf("Publish = %+v, %v; want an error naming source-maps/index-big.js.map", published, err)
+	}
+	if n := count(t, pool, `select (select count(*) from dashboard_builds) + (select count(*) from dashboard_assets)`); n != 0 {
+		t.Errorf("a refused publish stored %d rows, want none", n)
+	}
+}
+
+// A chunk whose emitted code did not change keeps its content-hashed name from build to build,
+// while its source map can differ (for instance, when a comment changes line numbers). Keeping the
+// stored map logs no collision as long as the chunk itself is stored with this build's bytes.
+func TestAStoredMapOfAnUnchangedChunkIsKeptWithNoCollision(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	shared := []byte("export const yjs = true")
+	firstMap := []byte(`{"version":3,"file":"yjs-0.js","sources":["src/yjs.ts"],"mappings":"AAAA"}`)
+	secondMap := []byte(`{"version":3,"file":"yjs-0.js","sources":["src/yjs.ts"],"mappings":";AAAA"}`)
+	first := writeDist(t, map[string][]byte{
+		"index.html":               page("/assets/index-s1.js", "s1"),
+		"assets/index-s1.js":       []byte("console.log('s1')"),
+		"assets/yjs-0.js":          shared,
+		"source-maps/yjs-0.js.map": firstMap,
+	})
+	if _, err := Publish(ctx, pool, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	second := writeDist(t, map[string][]byte{
+		"index.html":               page("/assets/index-s2.js", "s2"),
+		"assets/index-s2.js":       []byte("console.log('s2')"),
+		"assets/yjs-0.js":          shared,
+		"source-maps/yjs-0.js.map": secondMap,
+	})
+
+	published, err := Publish(ctx, pool, second, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published.Assets != 3 || published.Written != 1 {
+		t.Errorf("second build: %+v, want 3 assets and only its entry written", published)
+	}
+	if strings.Contains(logs.String(), "dispatch: dashboard asset differs") {
+		t.Errorf("unexpected collision log: %s", logs.String())
+	}
+	if paths := errorRecords(t, logs); len(paths) != 0 {
+		t.Errorf("ERROR records for %q, want none", paths)
+	}
+	requireAsset(t, NewStore(pool), "source-maps/yjs-0.js.map", firstMap)
+	if n := count(t, pool, `select count(*) from dashboard_build_assets where build = $1`, published.Build); n != 3 {
+		t.Errorf("the second build links %d assets, want 3", n)
+	}
 }

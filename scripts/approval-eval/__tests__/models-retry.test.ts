@@ -1,12 +1,6 @@
 import { expect, test } from "bun:test";
 import { askJev, type JevAsk } from "../models";
 
-/**
- * The retry ladder of one call (`send` in `models.ts`) through `askJev`, its real caller, against
- * a stand-in endpoint: the global `fetch` replaced for the row, and a stand-in key in the
- * environment. The ladder waits its first rung, about two seconds, before the second try.
- */
-
 const ASK: JevAsk = {
   model: "jev-latest",
   state: "the case",

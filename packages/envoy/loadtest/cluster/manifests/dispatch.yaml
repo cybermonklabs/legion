@@ -172,11 +172,11 @@ spec:
           resources:
             requests:
               cpu: "16"
-              memory: 32Gi
+              memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
             limits:
               cpu: "16"
-              memory: 32Gi
+              memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
           volumeMounts:
             - name: home

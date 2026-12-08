@@ -30,7 +30,6 @@ trap 'rm -rf "$work"' EXIT
 main_tip=04cec161128c5a1cdada47ba40626f02b1fdbe38
 main_older=7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c
 
-# queue_branch <pull request> <parent sha>: the head branch of that group's run.
 queue_branch() { echo "gh-readonly-queue/main/pr-$1-$2"; }
 
 # mg_run <id> <pull request> <parent sha> <status> <createdAt> [<runStartedAt>]: one run of
@@ -51,8 +50,6 @@ mg_run() {
 # runs <run>...: the RUNS array, in the order given (the script must not depend on it).
 runs() { printf '%s\n' "$@" | jq -s '.'; }
 
-# run_cancels <run id> <head branch> <runs>: sets out (stdout, the cancels), err (stderr, the
-# reasoning) and status.
 run_cancels() {
   set +e
   out=$(RUN_ID=$1 HEAD_BRANCH=$2 RUNS=$3 timeout 60 "$script_dir/merge-group-cancels.sh" 2>"$work/err")
@@ -128,11 +125,8 @@ ls_remote() {
   done
 }
 
-# Both reads of a group the queue removed: main, and no branch.
 gone=$(ls_remote main "$main_tip")
 
-# run_removed <removed ref> <runs> <first read> <second read> [<NAME=value>...]: sets out, err
-# and status; MERGED, RUN_ID and any other input go in as NAME=value.
 run_removed() {
   set +e
   out=$(env REMOVED_REF="$1" RUNS="$2" READ_FIRST="$3" READ_SECOND="$4" "${@:5}" \
@@ -172,8 +166,6 @@ check "it cancels nothing: the first read names the run's head" "$(is "$out" "")
 check "it says why" "$(contains "$err" "^run 41880000100 ($removed_ref) tested $group_head, and a read names the branch at that head (first read: at $group_head, second: gone)")"
 
 echo "case: removed: recreated branch"
-# The queue built pull request 2702's group again under the same name: both reads name the new
-# head, and the run list holds the old group's run and the new one's.
 regroup_run=$(rm_run 41880000200 2702 "$main_older" "$regroup_head" in_progress 2026-11-28T10:05:00Z)
 rebuilt_refs=$(ls_remote main "$main_tip" "$removed_ref" "$regroup_head")
 run_removed "$removed_ref" "$(runs "$regroup_run" "$removed_run")" "$rebuilt_refs" "$rebuilt_refs"
@@ -217,7 +209,6 @@ check "it names the field" "$(contains "$err" '^::error::RUNS is not a JSON arra
 # The two facts the removal act needs before its decision, parsed here alone so the act and the
 # decision cannot read a branch name or a ref line two ways: `base` and `tip`.
 
-# run_query <base|tip> [<NAME=value>...]: sets out, err and status.
 run_query() {
   local query=$1
   shift

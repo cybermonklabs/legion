@@ -40,7 +40,7 @@ const (
 // between two of its stored versions, read off their markdown. It names what it compared - the
 // document and the two versions - so a caller that keeps it can check what it holds.
 //
-// Both versions are compared with their decision blocks cut out (docs.WithoutAskBlocks), so an
+// Both versions are compared with their ask blocks cut out (docs.WithoutAskBlocks), so an
 // answer a person gave, or an ask added, reworded or moved, changes no section and no block.
 //
 // Exactly one of three things is true of a change set, and compareVersions decides which in one
@@ -183,7 +183,7 @@ func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, fro
 }
 
 // cutVersion is one stored version as a change set compares it: the text it cuts to once its
-// decision blocks are left out, that cut text's top-level units in document order (cutUnits),
+// ask blocks are left out, that cut text's top-level units in document order (cutUnits),
 // and its typed blocks.
 type cutVersion struct {
 	text   string
@@ -236,6 +236,14 @@ type placeKey struct {
 	run        string
 	placed     bool
 	at         sectionKey
+	occurrence int
+}
+
+// sectionKey names one `##` section of a cut version across its versions: its heading, and how
+// many sections before it carry that heading (cutUnits). The zero key is no section's, since a
+// `##` heading with no words is keyed from occurrence 1.
+type sectionKey struct {
+	heading    string
 	occurrence int
 }
 
@@ -354,9 +362,9 @@ func keyRuns(earlier, later []cutUnit) {
 }
 
 // readCutVersion parses one stored version with the parser every read of a stored text uses
-// (pmdoc.ParseRendering, as typedBlocksIn and docs.CutDecisionBlocks parse), cuts its decision
-// blocks out of the tree and renders what is left once, which is the text docs.CutDecisionBlocks
-// answers for it, with the offset of every block in that text.
+// (pmdoc.ParseRendering, as typedBlocksIn parses), cuts its ask blocks out of the tree
+// (docs.WithoutAskBlocks) and renders what is left once, with the offset of every block in that
+// text.
 func readCutVersion(markdown string) (cutVersion, error) {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -397,8 +405,7 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 	headings := map[string]*pmdoc.Node{}
 	for _, child := range doc.Children {
 		if child.Type == "heading" {
-			id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-			headings[id] = child
+			headings[child.ID()] = child
 		}
 	}
 	var units []cutUnit
@@ -425,7 +432,8 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 		if !top {
 			continue
 		}
-		level, _ := node.Attrs["level"].(int)
+		heading, _ := node.Attrs.Core.(pmdoc.HeadingAttrs)
+		level := pmdoc.IntOr(heading.Level, 0)
 		if level < 1 || level > 2 {
 			continue
 		}
@@ -471,7 +479,7 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string) []cutBlock {
 		if written == nil {
 			written = writtenIDsIn(stored)
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); written.names(id) {
+		if id := node.ID(); written.names(id) {
 			blocks = append(blocks, cutBlock{id: id, node: node})
 		}
 		return true
@@ -569,10 +577,9 @@ func compareWritten(a, b string) int {
 // writtenIDReads, while a test sets it, is told how many bytes each step of a typed-block cut
 // reads at most: each step of the scan of the stored text (writtenIDsIn), each comparison of two
 // texts (compareWritten), and each look up of a written id (writtenIDs.names). A test bounds that
-// work by the size of the text by counting what the cut does rather than timing it on a machine
-// another process may load, as pmdoc's growsLinearly (pmdoc/linear_test.go) bounds most of its
-// parses and renders by counting; the rows whose walk no counter sees are timed there. The server
-// leaves it nil.
+// work by the size of the text, as pmdoc's counted growth rows (countedVerdict, in
+// pmdoc/counted_verdict_test.go) bound a parse's and a render's: by counting what the cut does
+// rather than timing it on a machine another process may load. The server leaves it nil.
 var writtenIDReads func(bytes int)
 
 // readOf tells writtenIDReads, when a test has set it, of a read of bytes bytes.

@@ -1,4 +1,5 @@
-/** Every header it reads is in a state the server derives from the row's own seeded writes - the
+/** @stack real
+ *  Every header it reads is in a state the server derives from the row's own seeded writes - the
  *  agent's turn the reader's reply hands back, and a decision block's ask indexed out of the spec
  *  and answered on an issue the row closes - and the margin card's and the decision block's
  *  headers are drawn inside the live document, whose Yjs socket no recording replays. */

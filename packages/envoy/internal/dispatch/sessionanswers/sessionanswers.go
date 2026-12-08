@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -31,35 +30,6 @@ import (
 // declinedResolution is the SQL predicate, on a resolution the events carry, that holds for an
 // ask a person declined to answer (model.AskResolutionDeclined).
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
-
-// nodeAnswer is the answer of the ask a as every read of an answer shows it (R3), as
-// model.AskAnswer's JSON without its act: where the row names its node (asks.node_kind), the answer
-// the node holds on an ask it holds answered - its words, its selection, its time and its person,
-// each fact that stands read through the one reading of the node's answer in SQL
-// (asks.NodeAnswerTuples), as api's askNodeAnswerColumn reads them - and null on an ask it holds
-// otherwise; and the row's own answer where the row names no node, its answer's one record until
-// the boot step's backfill marks it. The node holds no act, so scan lays the row's on it where the
-// node holds the row's answer (asks.NodeAnswer.Gave), as asks.NodeAnswer.ApplyTo does.
-//
-// It decodes the node's facts in SQL rather than through the decoder every reader in Go shares
-// (asks.NodeAnswer): the one statement of List reads the answers of every ask that reached the
-// session at once, and holds them to the window and orders them among the comments, messages and
-// declines by the answer's own time (query's answer arm, `(n.answer->>'at')::timestamptz`), so the
-// time must be read in the statement. Its cast refuses a node's answered_at that is no time, which
-// fails the read as the decoder fails it.
-var nodeAnswer = `case when a.node_kind is null then a.answer else (
-		select case when f.state = '` + asks.StateAnswered + `' then jsonb_build_object(
-			'user', f.answered_by, 'selected', coalesce(f.selected::jsonb, '[]'::jsonb), 'text', f.answer, 'at', f.answered_at) end
-		from (
-			select max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnswerState + `') as state,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnswer + `') as answer,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleSelected + `') as selected,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnsweredAt + `') as answered_at,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnsweredBy + `') as answered_by
-			from (` + asks.NodeAnswerTuples(`a.id::text`) + `) n
-			where n.asserted
-		) f
-	) end`
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
 // owns that ask: it wrote the ask (asks.author) or follows it, read through ask_followers' primary
@@ -131,13 +101,19 @@ func destinationPredicate(since, topic string) string {
 // and no such transaction runs for an hour.
 //
 // Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
-// is one row. Every row is then read at its current words: an ask's current answer, as its node
-// holds it (nodeAnswer), when that answer's own time is in the window; a comment or message's
-// current body, with its edit time and deletion mark. A decline is read from its ask.resolved
-// event, whose published_destinations hold the session's topic. The asks row supplies the
-// question, owner and whether the session owns the ask. The read excludes agent and system posts.
-// IDs are compared as text through the asks_id_text, comments_id_text and messages_id_text
-// indexes, so an event with a non-UUID payload ID cannot fail the read.
+// is one row. Every row is then read at its current words: an ask's current answer as every read
+// of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
+// answered, null on an ask it holds otherwise, and the row's own answer where the row names no
+// node, its answer's one record until the boot step's backfill marks it - when that answer's own
+// time is in the window; a comment or message's current body, with its edit time and deletion
+// mark. The answer is read in the statement rather than through the decoder every reader in Go
+// shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
+// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
+// fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
+// published_destinations hold the session's topic. The asks row supplies the question, owner and
+// whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
+// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
+// non-UUID payload ID cannot fail the read.
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -148,15 +124,16 @@ func destinationPredicate(since, topic string) string {
 // replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
 // whose actor is the user the answer names, one per answer time (a settlement that restores an
 // answered block writes the same answer again under its editor). answer_events reads the listed
-// asks' ask.answered events by their payload id alone (events_ask_payload_id) and is materialized,
-// so the actor check runs on those few rows: with it inside the scan, the planner ANDs in
-// events_person_words_with_declines, whose predicate the check implies, and reads every entry of
-// that index for each ask. row_answer is the row's own answer beside it, whose act scan lays on the
-// node's answer; it is null on every other arm.
+// asks' ask.answered events by their payload id alone (presentAnswerEvents, through
+// events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
+// those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
+// whose predicate the check implies, and reads every entry of that index for each ask. row_answer
+// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
+// other arm.
 var query = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents) + itemRows + itemOrder
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
 // destination arm, created since $1 with the session's topic $2 in its published_destinations,
@@ -185,14 +162,30 @@ var cutPublicationQuery = `
 // destination between the two statements. The one write that records it (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
-// cut counts it.
+// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
 var cutQuery = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents) + itemRows + itemOrder
 
-const itemSources = `mentioned as (
+// presentAnswerEvents is the from item and the where clause of answer_events at the present: the
+// ask.answered events of the asks answer_ids lists, read by their type and their payload id
+// through events_ask_payload_id.
+const presentAnswerEvents = `events e
+		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
+
+// cutAnswerEvents is the from item and the where clause of answer_events at the cut $4 (cutQuery):
+// the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested outside it.
+// query keeps presentAnswerEvents, since only a read at a cut may take events_ask_state (migration
+// 20261120004316).
+var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$4::timestamptz`) + `
+		where e.type = 'ask.answered'`
+
+// itemSources lists the items of each source of query and cutQuery, answerEvents being the from
+// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents).
+func itemSources(answerEvents string) string {
+	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'
@@ -200,8 +193,7 @@ const itemSources = `mentioned as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
-		from events e
-		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)
+		from ` + answerEvents + `
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
 		-- An ask holds at most one decline: a resolved ask is not resolved again (api's
@@ -230,10 +222,11 @@ const itemSources = `mentioned as (
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'
 	)`
+}
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
-// node holds it (nodeAnswer). At a cut the asks shadow names no node, so nodeAnswer reads the
-// answer that the ask's newest state event at the cut carries.
+// node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
+// the answer that the ask's newest state event at the cut carries.
 var itemRows = `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -247,7 +240,7 @@ var itemRows = `
 	       ` + ownsAsk + ` as owns
 	from answer_ids x
 	join asks a on a.id::text = x.id
-	cross join lateral (select ` + nodeAnswer + ` as answer) n
+	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2

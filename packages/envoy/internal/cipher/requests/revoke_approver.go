@@ -343,6 +343,47 @@ func withholdOnSession(ctx context.Context, tx pgx.Tx, set *policy.Set, boxes []
 	return w, nil
 }
 
+// withholdReadQuery is withhold's read: request $2's names of decision $3, the names withheld from
+// enrollment $1, and the names of decision $3 that $1's live grants (grantUnexpiredIndexed) hold,
+// each grant's names read by request_secrets' primary key.
+//
+// The lateral over request_secrets ends in `offset 0`, which keeps the planner from pulling it up
+// into a plain join of the statement. Pulled up, a plan that misjudges how many live grants the
+// enrollment holds hashes every name of decision $3 in request_secrets against the grants, which
+// reads all of request_secrets for a handful of grants.
+var withholdReadQuery = `select
+			array(select name from request_secrets where request_id=$2 and decision=$3),
+			array(select name from withheld_secrets where enrollment_id=$1),
+			array(select distinct a.name from grants g cross join lateral (select s.name from request_secrets s where s.request_id=g.request_id and s.decision=$3 offset 0) a
+				where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + `)`
+
+// withholdWriteQuery is withhold's write: it withholds names $4 from enrollment $1, revokes as $2
+// each live grant of $1 (grantUnexpiredIndexed) whose request got one of $5 by decision $3, reading
+// each grant's names by request_secrets' primary key, and audits each grant it revoked.
+//
+// The exists over request_secrets ends in `offset 0`, which keeps the planner from pulling it up
+// into a semi-join of the update, as withholdReadQuery's lateral does for the same reason: pulled
+// up, a plan that misjudges how many live grants the enrollment holds reads every name of $5 in
+// request_secrets, or all of it, for a handful of grants.
+var withholdWriteQuery = `with withheld as (
+			insert into withheld_secrets (enrollment_id, name) select $1, unnest($4::text[])
+			on conflict do nothing
+			returning name
+		), ended as (
+			update grants g set revoked_at=now(), revoked_by=$2
+			where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + `
+			and exists (select 1 from request_secrets a where a.request_id=g.request_id and a.decision=$3 and a.name=any($5::text[]) offset 0)
+			returning g.id, g.request_id
+		), audited as (
+			insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
+			select 'grant.revoked', $1, e.request_id, e.id, $2, jsonb_build_object('withheld', (select jsonb_agg(a.name order by a.name)
+				from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[])))
+			from ended e
+			returning grant_id, request_id, detail
+		)
+		select coalesce((select jsonb_agg(name order by name) from withheld), '[]'::jsonb),
+			coalesce((select jsonb_agg(jsonb_build_object('grant', grant_id, 'request', request_id, 'detail', detail) order by grant_id) from audited), '[]'::jsonb)`
+
 // withhold withholds from enrollmentID every name request requestID, whose grant its operator just
 // revoked, got automatically and set did not already withhold from that enrollment, and ends every
 // other live grant of the enrollment whose request got automatically a name those newly withheld
@@ -359,22 +400,17 @@ func withholdOnSession(ctx context.Context, tx pgx.Tx, set *policy.Set, boxes []
 // which stands. It answers the names it newly withheld, and the grant.revoked audit row it wrote
 // for each grant it ended, so RevokeByApprover logs one grant-log line per row once the
 // transaction has committed.
-// It reads before it writes, in two statements of tx. RevokeByApprover holds every enrollment of
-// the session locked from its first statement on, and Create and ApplyDecision take the
-// enrollment's row for share before they write a grant on it (lockLiveEnrollment), so no grant
-// reaches it between the two.
+// It reads before it writes, in two statements of tx (withholdReadQuery, withholdWriteQuery).
+// RevokeByApprover holds every enrollment of the session locked from its first statement on, and
+// Create and ApplyDecision take the enrollment's row for share before they write a grant on it
+// (lockLiveEnrollment), so no grant reaches it between the two.
 // Everything it writes and everything it ends is keyed by enrollmentID, one enrollment of the
 // session RevokeByApprover holds locked: the one the grant hangs off now, or another live or
 // dormant enrollment of the session, which is where the session runs once it left a box that held
 // nothing, or a box whose grants the session's next adoption carries to where it runs.
 func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, requestID, actor string) ([]string, []endedGrant, error) {
 	var asked, before, held []string
-	if err := tx.QueryRow(ctx, `select
-			array(select name from request_secrets where request_id=$2 and decision=$3),
-			array(select name from withheld_secrets where enrollment_id=$1),
-			array(select distinct a.name from grants g join request_secrets a on a.request_id=g.request_id and a.decision=$3
-				where g.enrollment_id=$1 and g.revoked_at is null and `+grantUnexpired("g")+`)`,
-		enrollmentID, requestID, policy.Automatic).Scan(&asked, &before, &held); err != nil {
+	if err := tx.QueryRow(ctx, withholdReadQuery, enrollmentID, requestID, policy.Automatic).Scan(&asked, &before, &held); err != nil {
 		return nil, nil, err
 	}
 	already := policy.Requester{Withheld: before}
@@ -396,25 +432,7 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 	}
 	var names []string
 	var ended []endedGrant
-	err := tx.QueryRow(ctx, `with withheld as (
-			insert into withheld_secrets (enrollment_id, name) select $1, unnest($4::text[])
-			on conflict do nothing
-			returning name
-		), ended as (
-			update grants g set revoked_at=now(), revoked_by=$2
-			where g.enrollment_id=$1 and g.revoked_at is null and `+grantUnexpired("g")+`
-			and exists (select 1 from request_secrets a where a.request_id=g.request_id and a.decision=$3 and a.name=any($5::text[]))
-			returning g.id, g.request_id
-		), audited as (
-			insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
-			select 'grant.revoked', $1, e.request_id, e.id, $2, jsonb_build_object('withheld', (select jsonb_agg(a.name order by a.name)
-				from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[])))
-			from ended e
-			returning grant_id, request_id, detail
-		)
-		select coalesce((select jsonb_agg(name order by name) from withheld), '[]'::jsonb),
-			coalesce((select jsonb_agg(jsonb_build_object('grant', grant_id, 'request', request_id, 'detail', detail) order by grant_id) from audited), '[]'::jsonb)`,
-		enrollmentID, actor, policy.Automatic, fresh, covered).Scan(&names, &ended)
+	err := tx.QueryRow(ctx, withholdWriteQuery, enrollmentID, actor, policy.Automatic, fresh, covered).Scan(&names, &ended)
 	return names, ended, err
 }
 

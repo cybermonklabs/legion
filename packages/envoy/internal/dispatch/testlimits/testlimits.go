@@ -36,30 +36,21 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // reserved = 1015, the 1015 every CI lane's service allows
 // (.github/scripts/postgres-service-settings.sh).
 //
-// The most one test of cmd/dispatch holds at once, in each build: 3 with multiprocess
-// (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables and
-// TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart, each reserve(t, 3)) and with twobuild
-// (TestTwoBuildsKeepThePriorityMembersEqualToTheWalk, a serial test that runs three processes at
-// once); 2 in the plain build and with basebuild, memory and e2e. A test that comes to need more
-// than MaxProcessesAtOnce is refused by name, and MaxProcessesAtOnce is raised to what it runs.
-// FewestProcesses is the largest of these peaks plus the slots of the tests that pause at
-// t.Parallel holding processes.
+// The most one test of cmd/dispatch holds at once is three with multiprocess and twobuild.
+// The multiprocess admission and key-set rows reserve three, as does runAcknowledgedEdits for a
+// replacement that can start before its predecessor exits. The twobuild priority-members row runs
+// three processes at once in a serial test. A test that comes to need more than MaxProcessesAtOnce
+// is refused by name, and MaxProcessesAtOnce is raised to what it runs. FewestProcesses covers
+// the largest of these peaks.
 const MaxProcessesAtOnce = 8
 
 // FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatch, in
 // any of its builds, can run: the floor below which the binary's take of the test connection
-// budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest). It
-// counts the slots the tests paused at t.Parallel hold together plus the most any other test holds
-// at once, because a test that runs while the paused tests still hold theirs gets only the rest
-// (slotPool.take, takeFree). The paused tests hold one:
-// TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce keeps its successor running
-// across the pause (dispatchSlots.parallelHoldingItsProcesses), so the claim lapse and sweep
-// interval it waits out pass while the serial tests run. Any other test holds three at most (the
-// three that hold three are named in MaxProcessesAtOnce's comment), so the floor is 1 + 3. A
-// reservation the lowered pool cannot give is refused by name (processSlots.reserve): naming this
-// constant where the reservation beside the paused slots fits in MaxProcessesAtOnce, and naming
-// MaxProcessesAtOnce where it does not.
-const FewestProcesses = 4
+// budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest).
+// No test holds a process across t.Parallel, so the floor is the largest single test's peak,
+// three. A reservation the lowered pool cannot give names this constant; one above
+// MaxProcessesAtOnce names that ceiling instead (processSlots.reserve).
+const FewestProcesses = 3
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess

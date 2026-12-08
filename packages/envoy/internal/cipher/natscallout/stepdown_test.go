@@ -40,10 +40,12 @@ const (
 const stepDownWait = 5 * time.Second
 
 // consumerInfoWait bounds one read of the consumer's info while the test waits for its leader to
-// move, as testnats bounds its own reads: a member that still counts a gone leader answers nothing
-// for it (jsConsumerInfoRequest), so a read sent across the election that draws no answer is sent
-// again.
-const consumerInfoWait = 10 * time.Second
+// move. A member that still counts the gone leader answers nothing for that read
+// (jsConsumerInfoRequest), so the read draws no answer, and the wait sends it again. The bound is
+// short because it guards against one read that hangs and is no span the row needs: a read to a
+// settled group is answered within a few milliseconds, and each read that draws no answer costs
+// the row the whole bound. testnats keeps its longer bound for its own reads (readWait).
+const consumerInfoWait = 250 * time.Millisecond
 
 // stepsDown sends subject, a leader step-down, as client until one send is answered, each send to
 // the group whose leader leader reads just before it, and returns the member that led when the
@@ -123,21 +125,27 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, leader func()
 // entry picked by the token's account alone, whatever user the connection sent (the step-down
 // connection's /connz, which names jsread/<account>, the account's first entry).
 func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
+	t.Parallel()
 	listed, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount + " stepdown/-/*=" + stepdownAccount)
 	require.NoError(t, err)
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	cluster := startCalloutCluster(t, keys, adminKey)
-	first := startReplica(t, cluster.URLs(), keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(metrics.New())}, Decide)
+	first := startReplica(t, cluster, keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(metrics.New())}, Decide)
 
 	admin, err := testnats.ConnectSeed(t, cluster.URL(), adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(nats.MaxWait(answerWait))
 	require.NoError(t, err)
+	// The stream's three copies are placed only on members whose JetStream statistics the meta
+	// leader holds (testnats.Cluster.AwaitStatistics says why the cluster's start does not wait).
+	cluster.AwaitStatistics(t)
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3})
-	_, err = js.Publish(stepdownStored, []byte("stored"))
-	require.NoError(t, err)
+	writeWhenRouted(t, "the admin's publish of "+stepdownStored, func() error {
+		_, err := js.Publish(stepdownStored, []byte("stored"))
+		return err
+	})
 	// A consumer's create, as a stream's, can land while its answer is lost, and the same create
 	// sent again is answered with the consumer it made.
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + stepdownDurable
@@ -207,7 +215,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 		jsreadAlone, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount)
 		require.NoError(t, err)
 		registry := metrics.New()
-		second := startReplica(t, cluster.URLs(), keys, jsreadAlone, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
+		second := startReplica(t, cluster, keys, jsreadAlone, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
 		// Each client connects to the member the second replica is connected to, so its
 		// authorization request reaches that replica with no route between them, past any interest
 		// in the closed replica's subscription another member has yet to drop.

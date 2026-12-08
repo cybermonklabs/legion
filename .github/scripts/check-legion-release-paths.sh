@@ -72,7 +72,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 release=.github/workflows/release.yaml
 
-# The targets the release builds legion for, one <os>/<arch> a line.
 if ! .github/scripts/release-push.sh legion-targets >"$work/targets" 2>"$work/errors"; then
   echo "::error file=.github/go-release-targets.json::could not read the legion targets of .github/go-release-targets.json (release-push.sh legion-targets), so the packages the legion binary links are unknown:" >&2
   cat "$work/errors" >&2
@@ -110,8 +109,6 @@ for target in "${targets[@]}"; do
   fi
 done
 
-# LEGION_VERSION_ARGS as release.yaml's workflow env holds it, and the step that reads it, which
-# must read it as this script does (the header's first point).
 if ! arguments=$(python3 - "$release" <<'PY'
 import sys
 from pathlib import Path

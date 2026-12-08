@@ -363,7 +363,7 @@ func TestPrioritiesRead(t *testing.T) {
 	}
 	fillPriorityMembers(t, database)
 	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
-	requirePriorityMembersRead(t, storedServer, true, "the filled store")
+	requirePriorityMembersRead(t, storedServer, true, true, "the filled store")
 	for index, query := range targets {
 		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
 			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
