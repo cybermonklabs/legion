@@ -30,7 +30,8 @@ import (
 // (WindowUntil). It reads Client.maxPayload, whose comment says why that field and not
 // nats.Conn.MaxPayload.
 func (c *Client) checkSend(msg *nats.Msg) error {
-	return payloadTooLarge(int64(messageBytes(msg)), c.maxPayload.Load())
+	// Planted defect C-5701-sends: no send refuses a message for its size before it sends.
+	return nil
 }
 
 // TooLargeToPublish answers the ErrTooLarge a publish of item on its own topic (PublishAckWithin)
