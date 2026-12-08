@@ -62,6 +62,7 @@ go_test(
         "registry_bench_test.go",
         "registry_cas_test.go",
         "registry_test.go",
+        "repair_bound_test.go",
         "repair_lock_test.go",
         "replicated_conflict_test.go",
         "repository_gap_test.go",
@@ -74,6 +75,7 @@ go_test(
     embed = [":session"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
