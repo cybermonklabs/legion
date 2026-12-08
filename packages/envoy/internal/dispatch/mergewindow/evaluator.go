@@ -86,6 +86,9 @@ type Evaluator struct {
 	// GitHub delays every post of the pass. It is the merge bot's seam (package mergebot, which
 	// imports this one); this package imports nothing of the bot.
 	OnEvaluation func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	// OnPass records lease activity for each repository, even when its input is
+	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
+	OnPass func(ctx context.Context, repo string)
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -171,6 +174,9 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	for k, repo := range e.Repos {
 		m := &member{repo: repo, order: k, log: e.log().With("repository", repo)}
 		m.ctx = m.cost.requests.Observe(ctx, repo)
+		if e.OnPass != nil {
+			e.OnPass(m.ctx, repo)
+		}
 		m.owner, m.name, _ = strings.Cut(repo, "/")
 		m.token = e.cachedRepoToken(repo, &e.checkTokens)
 		e.classify(lease, m)

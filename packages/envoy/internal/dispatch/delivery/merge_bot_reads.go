@@ -15,14 +15,60 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// ListMergeGroupRuns lists every workflow run GitHub made for the merge group of owner/repo whose
-// head commit is headSHA, via GET /repos/{owner}/{repo}/actions/runs?event=merge_group&head_sha=,
+// ListMergeGroupRuns lists the required ci.yaml workflow's merge_group runs at headSHA,
+// via GET /repos/{owner}/{repo}/actions/workflows/ci.yaml/runs?event=merge_group&head_sha=,
 // every page, read whole (readRunPages), at the run listing's page size (workflowRunsPageSize). A
 // merge group GitHub ran nothing for answers none. Each page waits between its tries on waits.
 func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/runs?event=merge_group&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
+	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=merge_group&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
 	what := fmt.Sprintf("merge group runs of %s/%s at %s", owner, repo, headSHA)
-	return readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
+	runs, err := readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
+	if err != nil {
+		return nil, err
+	}
+	// GitHub lists only the newest attempt of a run. Read older attempts too,
+	// otherwise a successful rerun would erase the failed run's cause record.
+	for _, run := range runs {
+		if run.RunAttempt == nil {
+			continue
+		}
+		for attempt := 1; attempt < *run.RunAttempt; attempt++ {
+			earlier, err := fetchMergeGroupAttempt(ctx, waits, client, owner, repo, run.RunID, attempt)
+			if err != nil {
+				return nil, err
+			}
+			if earlier.HeadSHA != headSHA {
+				return nil, fmt.Errorf("merge-group run %d attempt %d is at another head", run.RunID, attempt)
+			}
+			runs = append(runs, earlier)
+		}
+	}
+	return runs, nil
+}
+
+// fetchMergeGroupAttempt reads one historical attempt using the same decoding
+// and response checks as FetchWorkflowRun.
+func fetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return FetchedRun{}, err
+	}
+	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d", url.PathEscape(owner), url.PathEscape(repo), run, attempt)
+	body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
+	if err != nil {
+		return FetchedRun{}, err
+	}
+	if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
+		return FetchedRun{}, fmt.Errorf("fetch run %d attempt %d: %w", run, attempt, err)
+	}
+	var item workflowRunItem
+	if err := json.Unmarshal(body, &item); err != nil {
+		return FetchedRun{}, err
+	}
+	if item.ID != run || item.RunAttempt == nil || *item.RunAttempt != attempt {
+		return FetchedRun{}, fmt.Errorf("run %d attempt %d answered another run or attempt", run, attempt)
+	}
+	return fetchedRunFromItem(item), nil
 }
 
 // decodeWorkflowRunsPage decodes one page of a run listing: its runs, and how many the listing has

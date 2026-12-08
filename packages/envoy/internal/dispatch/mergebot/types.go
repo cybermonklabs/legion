@@ -1,12 +1,12 @@
 // Package mergebot is Dispatch's merge bot of cybermonklabs/legion: at each
 // pass of the merge window that judges a repository it chooses the group of ready pull requests it
 // would build, in the window's admission order, and it records each queue read's entries by merge
-// group and each pull-request head's outcome, so the day's groups can be read beside GitHub's
-// merge-group runs. This file holds the types those records are written in and the Store they are
-// kept in; mergebotstore holds the Postgres Store.
+// group, each pull-request head's outcome and each failed run's cause, so the day's groups can be
+// read beside GitHub's merge-group runs. Results are rechecked between judgements too, so a
+// retracted gate pass changes the next group. mergebotstore keeps these records in Postgres.
 //
 // The package imports mergewindow and nothing of delivery, and neither of those imports this
-// package: the window reaches the bot through mergewindow.Evaluator.OnEvaluation alone.
+// package: the window reaches the bot through Evaluator.OnEvaluation and OnPass.
 package mergebot
 
 import (

@@ -184,7 +184,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			files = []map[string]any{{"filename": "d/d.go", "status": "modified"}}
 		}
 		g.encode(w, files)
-	case path == "/repos/"+repo+"/actions/runs":
+	case path == "/repos/"+repo+"/actions/workflows/ci.yaml/runs":
 		runs := []map[string]any{}
 		if page == "1" && r.URL.Query().Get("event") == "merge_group" && r.URL.Query().Get("head_sha") == group {
 			runs = []map[string]any{
@@ -197,6 +197,9 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			total = 2
 		}
 		g.encode(w, map[string]any{"total_count": total, "workflow_runs": runs})
+	case path == "/repos/"+repo+"/actions/runs/21/attempts/1":
+		g.encode(w, map[string]any{"id": 21, "run_attempt": 1, "head_sha": group, "status": "completed",
+			"conclusion": "failure", "updated_at": "2026-12-07T09:15:00Z"})
 	case strings.HasPrefix(path, "/repos/"+repo+"/actions/runs/") && strings.Contains(path, "/attempts/") && strings.HasSuffix(path, "/jobs"):
 		id, _ := strconv.ParseInt(strings.Split(strings.TrimPrefix(path, "/repos/"+repo+"/actions/runs/"), "/")[0], 10, 64)
 		jobs := []map[string]any{}
@@ -296,6 +299,7 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	wantRuns := []mergebot.GroupRun{
 		{ID: 21, Attempt: 2, Completed: true, Conclusion: "failure", CompletedAt: time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)},
 		{ID: 22, Attempt: 1},
+		{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: time.Date(2026, 12, 7, 9, 15, 0, 0, time.UTC)},
 	}
 	if err != nil || !reflect.DeepEqual(runs, wantRuns) {
 		t.Errorf("the merge group's runs read %+v, %v; want %+v", runs, err, wantRuns)

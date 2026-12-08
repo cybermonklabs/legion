@@ -1,0 +1,116 @@
+package mergebot_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type causeReads struct {
+	mergebot.GitHubReads
+	cancelled, unread bool
+}
+
+func (r causeReads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
+	f, err := r.GitHubReads.FailedTargets(ctx, repo, run)
+	f.Cancelled = r.cancelled
+	return f, err
+}
+func (r causeReads) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
+	if r.unread {
+		return mergebot.MemberChange{}, errors.New("injected change read failure")
+	}
+	return r.GitHubReads.Changes(ctx, repo, number, head)
+}
+
+func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
+	for _, row := range []struct {
+		name, path, verdict                    string
+		shared, cancelled, unread, unexplained bool
+		missing                                bool
+		named                                  []int
+	}{
+		{name: "own failure", path: "a/a.go", verdict: "leaves", named: []int{1}},
+		{name: "shared failure", path: "a/a.go", shared: true, verdict: "splits", named: []int{1, 2}},
+		{name: "unrelated failure", path: "b/b.go", verdict: "lands"},
+		{name: "cancelled sibling", path: "b/b.go", cancelled: true, verdict: "runs_again"},
+		{name: "unread changes", path: "a/a.go", unread: true, verdict: "unknown"},
+		{name: "unexplained job", path: "a/a.go", unexplained: true, verdict: "unknown"},
+		{name: "missing members", missing: true, verdict: "unknown"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			s := mergebotstore.New(pool)
+			gh := newFakeReads(t)
+			members := []int{1}
+			gh.changes[1] = change(1, row.path)
+			if row.shared {
+				members = append(members, 2)
+				gh.changes[2] = change(2, "a/a.go")
+			}
+			if row.missing {
+				members = nil
+			}
+			queueRead(t, pool, botRepo, botPassAt.Add(-time.Hour), group("g", 1, members...))
+			gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-time.Minute)}}
+			gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
+			if row.unexplained {
+				gh.files[21] = append(gh.files[21], nil)
+			}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled, unread: row.unread}, Now: func() time.Time { return botPassAt }}
+			evaluate(bot)
+			bot.Step(t.Context())
+			got, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("cause record: %+v, %v", got, err)
+			}
+			c := got[0]
+			if c.Verdict != row.verdict || !slices.Equal(c.Named, row.named) || !slices.Equal(c.Tests, []string{"//a:a_test"}) || c.Cancelled != row.cancelled || c.GroupSHA != "g" {
+				t.Fatalf("cause = %+v; want verdict=%s named=%v tests=[//a:a_test] cancelled=%t", c, row.verdict, row.named, row.cancelled)
+			}
+		})
+	}
+}
+
+type failCauseOnce struct {
+	mergebot.BotStore
+	fail bool
+}
+
+func (s *failCauseOnce) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, error) {
+	if s.fail {
+		s.fail = false
+		return false, errors.New("injected cause record failure")
+	}
+	return s.BotStore.RecordRunCause(ctx, c)
+}
+func TestFailedRunCauseRecordRetriesBeforeItsOutcome(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	s := mergebotstore.New(pool)
+	gh := newFakeReads(t)
+	queueRead(t, pool, botRepo, botPassAt.Add(-time.Hour), group("g", 1, 1))
+	queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute))
+	gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1)}
+	gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-31 * time.Minute)}}
+	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
+	gh.changes[1] = change(1, "a/a.go")
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: &failCauseOnce{BotStore: s, fail: true}, GitHub: gh, Now: func() time.Time { return botPassAt }}
+	evaluate(bot)
+	bot.Step(t.Context())
+	if got := recordedOutcomes(t, s); len(got) != 0 {
+		t.Fatalf("outcome recorded before cause: %v", got)
+	}
+	bot.Step(t.Context())
+	causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
+	if err != nil || len(causes) != 1 || len(recordedOutcomes(t, s)) != 1 {
+		t.Fatalf("failed cause record was not retried: %+v, %v", causes, err)
+	}
+}

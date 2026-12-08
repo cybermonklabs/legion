@@ -55,6 +55,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 			}
 			return mergebot.IssueResults{Read: true}, nil
 		}}
+	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 		w.hooked.Add(1)
 		w.bot.OnEvaluation(ctx, repo, s, e)
@@ -125,11 +126,8 @@ func TestMergeBotRecordsNoGroupForARepeatPassWithTheSameInputs(t *testing.T) {
 	}
 }
 
-// A pass that does not judge the repository, since nothing it reads changed, records nothing,
-// though the issue's results changed since the pass that judged: the bot builds a group only from
-// an evaluation a pass handed it. A bot that builds again from the last evaluation at each step
-// records #1 left out for its results, and fails.
-func TestMergeBotRecordsNoGroupForAPassThatDoesNotJudge(t *testing.T) {
+// A change to issue results re-decides the group even when the window has no new judgement.
+func TestMergeBotRecordsChangedResultsWithoutANewWindowJudgement(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
@@ -139,13 +137,13 @@ func TestMergeBotRecordsNoGroupForAPassThatDoesNotJudge(t *testing.T) {
 	w.mu.Lock()
 	w.failing = true
 	w.mu.Unlock()
-	w.h.Clock.Advance(2 * mergebot.ResultsFresh)
+	w.h.Clock.Advance(2 * time.Minute)
 	w.h.Pass()
 	w.bot.Step(t.Context())
 
 	w.requireHooked(t, "the second pass, with nothing it reads changed", 1)
-	if groups := w.groups(t); len(groups) != 1 {
-		t.Fatalf("the bot recorded %d groups after a pass that did not judge; want the 1 of the pass that did: %+v", len(groups), groups)
+	if groups := w.groups(t); len(groups) != 2 || len(groups[1].Members) != 0 {
+		t.Fatalf("changed results recorded %+v; want a second group with #1 left out", groups)
 	}
 }
 

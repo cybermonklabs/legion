@@ -112,8 +112,8 @@ type FailedTarget struct {
 // change leaves a file at: an added, modified or copied file's filename, and a renamed file's new
 // one. Added holds those of Files where no file was before: an added or copied file's filename,
 // and a renamed file's new one. Removed holds each path the change takes a file away from: a
-// removed file's filename, and a renamed file's previous_filename. Truncated says GitHub cut the
-// list short (it lists at most 3000 files), so the change may touch any file.
+// removed file's filename, and a renamed file's previous_filename. Truncated says the list
+// was cut short or could not be pinned to the tested head, so it identifies no cause.
 type MemberChange struct {
 	Number    int
 	Files     []string
@@ -171,32 +171,46 @@ type Cause struct {
 // read), when an entry is nil or no file this reader reads, and when the files name no failed
 // target, since the run then failed outside them.
 //
-// A member's change reaches a failed target when GitHub cut its file list short; when a path it
-// touches is a global file (the file's global_names and global_suffixes) or lies under one of its
-// global_dirs; when a path it touches is one of the target's inputs; when a path it removes lies
+// Unread member changes make the cause unknown. A known member's change reaches a failed
+// target when a path it touches is a global file (global_names and global_suffixes) or lies
+// under global_dirs; when a path it touches is one of the target's inputs; when a path it removes lies
 // under a package (the nearest directory above it that the file's packages name) whose BUILD or
 // BUILD.bazel file the target reads, since a glob of that package could have read the removed
 // file, and only that package's globs could; and when a BUILD or BUILD.bazel file it adds makes a
 // package below one whose BUILD file the target reads, since the new package takes its files out
 // of that package's globs.
 func FindCause(artifacts [][]byte, members []MemberChange) Cause {
+	c := Cause{Complete: true}
+	for _, member := range members {
+		if member.Truncated {
+			c.Unknown = fmt.Sprintf("the changes of member #%d could not be read at the tested head", member.Number)
+			break
+		}
+	}
 	if len(artifacts) == 0 {
 		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets"}
 	}
-	c := Cause{Complete: true}
 	for i, data := range artifacts {
 		if data == nil {
-			return Cause{Unknown: fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)}
+			c.Unknown = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)
+			continue
 		}
 		var f FailedTargetsFile
 		if err := json.Unmarshal(data, &f); err != nil {
-			return Cause{Unknown: fmt.Sprintf("failed-target file %d: %v", i+1, err)}
+			c.Unknown = fmt.Sprintf("failed-target file %d: %v", i+1, err)
+			continue
 		}
 		if f.Version != FailedTargetsVersion {
-			return Cause{Unknown: fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, FailedTargetsVersion)}
+			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, FailedTargetsVersion)
+			continue
 		}
 		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 || len(f.GlobalDirs) == 0 {
-			return Cause{Unknown: fmt.Sprintf("failed-target file %d names no packages, global files or global directories, so a removed or global file could reach a target unseen", i+1)}
+			c.Unknown = fmt.Sprintf("failed-target file %d names no packages, global files or global directories, so a removed or global file could reach a target unseen", i+1)
+			continue
+		}
+		if len(f.Targets) == 0 {
+			c.Unknown = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1)
+			continue
 		}
 		c.Complete = c.Complete && f.Complete
 		rule := newReachRule(f)
@@ -221,7 +235,7 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 			c.Targets = append(c.Targets, ct)
 		}
 	}
-	if len(c.Targets) == 0 {
+	if len(c.Targets) == 0 && c.Unknown == "" {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them"}
 	}
 	return c
@@ -318,9 +332,6 @@ func (r reachRule) pkg(p string) (string, bool) {
 }
 
 func (r reachRule) reaches(m MemberChange, inputs map[string]bool) bool {
-	if m.Truncated {
-		return true
-	}
 	readsBuildOf := func(pkg string) bool {
 		return inputs[path.Join(pkg, "BUILD.bazel")] || inputs[path.Join(pkg, "BUILD")]
 	}
