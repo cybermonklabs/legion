@@ -320,7 +320,7 @@ func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 
 // TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
 // the eighteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
-// proves the broker runs it at boot, before it migrates the database or binds a socket. The
+// proves the broker runs it at boot, before it checks the database or binds a socket. The
 // database it is given is unreachable, so a broker that read these settings later would fail on
 // the host instead of on the setting.
 func TestMainRefusesAnAirlockTestSettingInProduction(t *testing.T) {
@@ -489,9 +489,9 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 
 // TestMainRefusesPortZeroPublicURLInProduction drives the REAL compiled binary's main(), not
 // refusePortZeroPublicURLInProduction directly: the helper's own tests above prove only that it is
-// correct, and with this guard's only call site moved to run after st.Migrate, the first Secrets
-// Manager read, and net.Listen, a misconfigured production boot would migrate the production
-// database and bind a socket before ever refusing. This builds cmd/cipherd once, execs it with
+// correct, and with this guard's only call site moved to run after the version check, the first
+// Secrets Manager read, and net.Listen, a misconfigured production boot would reach the database
+// and bind a socket before ever refusing. This builds cmd/cipherd once, execs it with
 // BROKER_PUBLIC_URL=http://127.0.0.1:0 on the default store, no development store (plus an unreachable
 // BROKER_DATABASE_URL and just enough other required BROKER_* variables for config.Load to succeed
 // — the refusal must run before store.Open, so no real Postgres or AWS credential, and no
@@ -804,10 +804,9 @@ type brokerOptions struct {
 	// Binary is the broker to start, buildBroker's when empty, which every test of this process
 	// shares (cmdtest.BuildCommand builds each command once per test process).
 	Binary string
-	// NoWaitForListening returns from startBroker as soon as the child is running, before it has
-	// logged "broker listening" — before it has migrated, even. A row about two processes racing
-	// to migrate one database needs both of them started before either has finished, which a
-	// start that waits for that line cannot give it; such a caller calls AwaitListening itself.
+	// NoWaitForListening returns as soon as the child is running, before its version
+	// check or any listener. Schema-refusal tests use it to observe an early exit;
+	// callers that expect serving call AwaitListening themselves.
 	NoWaitForListening bool
 }
 

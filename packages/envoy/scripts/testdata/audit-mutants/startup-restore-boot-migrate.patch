@@ -1,0 +1,14 @@
+# check: c-process-startup
+# must fail: serve-runs-no-ddl
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -362,6 +362,9 @@
+ 	// connections sign in with RDS IAM tokens minted from it.
+ 	st, err := openStore(ctx, cfg)
+ 	fatal(err)
++	// Scratch causal control, never shipped: serving migrates at boot again, as before the
++	// explicit migrate command, then judges the versions it just applied.
++	fatal(st.MigrateAll(ctx))
+ 	versions, err := st.CheckVersions(ctx)
+ 	fatal(err)
+ 	fatal(store.CheckServingVersions(versions))

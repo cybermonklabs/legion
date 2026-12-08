@@ -91,10 +91,13 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		judgeTargetTests(t, e, "migration-history", "named-target-tests", module, []string{"TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil, nil, "57 original identities, bigint widening and late timestamp order preserved")
 	}
 	if selected["serving-boot-skips-concurrent"] {
-		// Serving boot is Store.Migrate, which runs migrate: the function this real-PostgreSQL test drives.
-		judgeTargetTests(t, e, "serving-boot-skips-concurrent", "named-target-tests", module, []string{"TestMigrateLeavesNonTransactionalAndLaterFilesPending"}, map[string][]string{
-			"TestMigrateLeavesNonTransactionalAndLaterFilesPending": {"want only the transactional prefix", "want only the first"},
-		}, nil, "boot applies the transactional prefix and neither builds nor records the pending concurrent index or a later file")
+		// Serving judges the recorded migrations read-only (store.CheckServingVersions): this
+		// real-PostgreSQL test drives that gate on a pending concurrent file, and the
+		// actual-serving-gate row below drives the serving startup itself.
+		const gate = "TestServingRefusesNonTransactionalAndLaterPendingMigrations"
+		judgeTargetTests(t, e, "serving-boot-skips-concurrent", "named-target-tests", module, []string{gate}, map[string][]string{
+			gate: {"want the first pending concurrent migration", "want only the explicitly prepared transactional prefix", "want only the explicit prefix", "serving after explicit migration"},
+		}, nil, "serving refuses the first pending concurrent file and neither builds nor records it or a later file; the explicit runner alone completes the set, which serving then accepts")
 	}
 	if selected["failed-concurrent-unrecorded"] {
 		judgeTargetTests(t, e, "failed-concurrent-unrecorded", "named-target-tests", module, []string{"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt"}, map[string][]string{
@@ -102,27 +105,28 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		}, nil, "a concurrent build that fails records no version")
 	}
 	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] {
-		binary := maintenanceBrokerFrom(t, module, false)
+		binary := maintenanceBrokerFrom(t, module, maintenanceShortProbe)
 		recordRuntimeTarget(t, e, binary, module)
+		recordRuntimeTarget(t, e, maintenanceBrokerFrom(t, module, maintenancePrefixProbe), module)
 		if selected["serving-boot-skips-concurrent"] {
-			var boot servingBoot
+			var gate servingGate
 			completed := false
-			t.Run("actual-serving-boot", func(t *testing.T) { _, _, _, boot = bootServingPrefix(t, binary); completed = true })
+			t.Run("actual-serving-gate", func(t *testing.T) { gate = observeServingGate(t, module, binary); completed = true })
 			if completed {
-				e.judge("serving-boot-skips-concurrent", "actual-serving-boot", boot.skipped(), "the real serving boot serves with the source version recorded, and neither builds nor records the pending concurrent index", boot)
+				e.judge("serving-boot-skips-concurrent", "actual-serving-gate", gate.refusedUntilMigrated(), "on the explicitly migrated transactional prefix the full probe build's real serving startup exits nonzero before listening, naming the pending concurrent-index file, which stays unbuilt and unrecorded; once that build's explicit migrate builds and records it, the same startup listens, answers health and stops cleanly", gate)
 			} else {
-				e.unknown("serving-boot-skips-concurrent", "actual-serving-boot", "complete actual serving boot", "target scenario ended before its observations completed")
+				e.unknown("serving-boot-skips-concurrent", "actual-serving-gate", "complete actual serving startup before and after the explicit migrate", "target scenario ended before its observations completed")
 			}
 		}
 		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] {
 			target := maintenanceTargetFrom(t, module)
 			recordRuntimeTarget(t, e, target, module)
-			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, binary, target, e) })
+			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, module, binary, target, e) })
 		}
 		if selected["invalid-index-retry"] || selected["failed-concurrent-unrecorded"] {
 			var got interruptedBuild
 			completed := false
-			t.Run("actual-interrupt-and-repair", func(t *testing.T) { got = runInterruptedBuildRepair(t, binary); completed = true })
+			t.Run("actual-interrupt-and-repair", func(t *testing.T) { got = runInterruptedBuildRepair(t, module, binary); completed = true })
 			for _, property := range []auditProperty{"failed-concurrent-unrecorded", "invalid-index-retry"} {
 				switch {
 				case !selected[string(property)]:
@@ -149,11 +153,15 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 				}
 			}
 		} else {
-			binary := maintenanceBrokerFrom(t, module, true)
+			binary := maintenanceBrokerFrom(t, module, maintenanceLongProbe)
 			recordRuntimeTarget(t, e, binary, module)
+			recordRuntimeTarget(t, e, maintenanceBrokerFrom(t, module, maintenancePrefixProbe), module)
 			old := previousBrokerIdentity(t, in.previous)
 			completed := false
-			t.Run("long-concurrent-build", func(t *testing.T) { runLongConcurrentBuild(t, binary, in.previous, old, e, selected); completed = true })
+			t.Run("long-concurrent-build", func(t *testing.T) {
+				runLongConcurrentBuild(t, module, binary, in.previous, old, e, selected)
+				completed = true
+			})
 			for _, property := range long {
 				if selected[string(property)] && !completed {
 					e.unknown(property, "long-concurrent-build", "complete actual race observation", "target scenario ended before its observations completed")

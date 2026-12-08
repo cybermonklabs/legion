@@ -12,7 +12,7 @@ import (
 // `broker versions` is the check an operator runs before an image with another set of migrations
 // rolls out, where the broker's settings reach its database (operate.md, "Running a subcommand"):
 // it reads those settings, signs in as a broker pod does, and
-// says what this image's next boot would do with each recorded migration, writing nothing. The
+// says what this image's migrate command would do with each recorded migration, writing nothing. The
 // control is a database this image migrated, which reads ok, exit 0; a row recording another file
 // under a version reads REFUSED, exit 1, and stays as it was; an unmigrated database reads as
 // nothing checked, exit 1, and gains no table; and an argument is a usage error, exit 2.
@@ -45,7 +45,7 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if err := m.Migrate(ctx); err != nil {
+	if err := m.MigrateAll(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 0, versionsCommand)

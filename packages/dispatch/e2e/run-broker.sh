@@ -280,6 +280,7 @@ exec_broker() {
     XDG_CACHE_HOME=/nonexistent \
     XDG_CONFIG_HOME=/nonexistent \
     XDG_DATA_HOME=/nonexistent
+  "$work/broker" migrate
   exec "$work/broker"
 }
 exec_broker

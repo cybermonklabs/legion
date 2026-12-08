@@ -206,6 +206,26 @@ ISSUER
     # proxy port only for a deployment that has one, and the metrics port always, after both.
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
+database="${BROKER_DATABASE_URL:?}"
+database="${database%%\?*}"
+database="${database##*/}"
+calls="${DEV_AIRLOCK_TEST_PSQL_CALLS:?}.broker"
+marker="${0}.migrated-${database}"
+if [[ $# -eq 1 && "$1" == migrate ]]; then
+  printf 'migrate %s\n' "$database" >>"$calls"
+  case "${DEV_AIRLOCK_TEST_MIGRATE_FAILS:-}:$database" in
+    nested:dev_broker_* | airlock:dev_airlock_*) exit 19 ;;
+  esac
+  printf '%s' "$BROKER_DATABASE_URL" >"$marker"
+  printf 'migrated %s\n' "$database" >>"$calls"
+  exit 0
+fi
+[[ $# -eq 0 ]] || exit 2
+printf 'serve %s\n' "$database" >>"$calls"
+if [[ ! -f "$marker" || "$(<"$marker")" != "$BROKER_DATABASE_URL" ]]; then
+  echo "fake broker: serving before this binary migrated this database URL" >&2
+  exit 1
+fi
 printf '%s\n' "$$" >>"${DEV_AIRLOCK_TEST_PIDS:?}"
 echo "fake broker: pid=$$ db=${BROKER_DATABASE_URL:-} public=${BROKER_PUBLIC_URL:-} services=${BROKER_SERVICES:-} logins=${BROKER_SERVICE_LOGINS:-} fake_secrets=${BROKER_MEMORY_SECRETS_FILE:-} azure_secret=${BROKER_AZURE_LOGIN_SECRET:-} machine_login=${BROKER_MACHINE_LOGIN_URL:-} metrics=${BROKER_METRICS_LISTEN_ADDR:-}" >&2
 echo "fake broker airlock: pid=$$ profiles=${BROKER_PROFILES_FILE:-} proxy_url=${BROKER_AIRLOCK_PROXY_URL:-} ca_cert=${BROKER_AIRLOCK_CA_CERT_FILE:-} ca_key=${BROKER_AIRLOCK_CA_KEY_FILE:-} listen=${BROKER_AIRLOCK_LISTEN_ADDR:-} idle=${BROKER_AIRLOCK_IDLE_SECONDS:-} keep_values=${BROKER_AIRLOCK_TEST_KEEP_VALUES:-} no_kind=${BROKER_AIRLOCK_TEST_NO_KIND:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-} google=${BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL:-} anthropic=${BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL:-} iam=${BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL:-} service_accounts=[${BROKER_SERVICE_ACCOUNT_SECRETS:-}] upstream_ca=${BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE:-} azure_authority=${BROKER_AIRLOCK_TEST_AZURE_AUTHORITY:-} dial_allow=[${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}] resolve=[${BROKER_AIRLOCK_TEST_RESOLVE:-}] kubernetes_service_host=[${KUBERNETES_SERVICE_HOST-unset}]" >&2
@@ -322,6 +342,7 @@ readonly pids_file="${temporary_dir}/pids"
 run_stack() {
   : >"$log"
   : >"$psql_calls"
+  : >"${psql_calls}.broker"
   : >"$psql_passwords"
   : >"$curl_calls"
   : >"$stands_calls"
@@ -366,9 +387,28 @@ exported() {
   grep -oE "export $1=[^[:space:]]+" "$log" | tail -n1 | cut -d= -f2- || true
 }
 
+# The nested broker migrates its own database, then the airlock's one migration completes
+# before either replica. The stand-in also checks the complete URL against its private marker.
+assert_migration_order() {
+  local replicas="$1" nested airlock expected
+  nested="$(grep -o 'create database dev_broker_[a-z0-9]*' "$psql_calls" | cut -d' ' -f3)"
+  airlock="$(grep -o 'create database dev_airlock_[a-z0-9]*' "$psql_calls" | cut -d' ' -f3)"
+  [[ -n "$nested" && -n "$airlock" ]] || { echo "FAIL: the migration row found no database" >&2; exit 1; }
+  printf -v expected 'migrate %s\nmigrated %s\nserve %s\nmigrate %s\nmigrated %s' \
+    "$nested" "$nested" "$nested" "$airlock" "$airlock"
+  for _ in $(seq 1 "$replicas"); do expected+=$'\n'"serve $airlock"; done
+  if [[ "$(<"${psql_calls}.broker")" != "$expected" ]]; then
+    cat "${psql_calls}.broker" >&2
+    echo "FAIL: dev-airlock migrate-before-serve: want one successful migration per database before its serving processes" >&2
+    exit 1
+  fi
+  printf 'PASS: dev-airlock migrate-before-serve (%s replicas): both databases migrate once before their serving processes\n' "$replicas"
+}
+
 # --- The default run: two brokers. ---
 run_stack
 wait_for_ready
+assert_migration_order 2
 
 airlock_dir="$(exported AIRLOCK_DIR)"
 dev_broker_dir="$(exported DEV_BROKER_DIR)"
@@ -851,6 +891,7 @@ printf 'PASS: both banners, dev-broker.sh'"'"'s and this run'"'"'s, name their d
 export DEV_AIRLOCK_TEST_DROP_FAILS=1
 run_stack --keep-values --no-kind --idle-seconds 60 --one-broker --judge-skip-checks
 wait_for_ready
+assert_migration_order 1
 mapfile -t airlock_lines < <(grep -o 'fake broker airlock: .*' "$log" | grep -F "profiles=$(exported AIRLOCK_PROFILES_FILE) ")
 if [[ "${#airlock_lines[@]}" -ne 1 ]]; then
   echo "FAIL: --one-broker started ${#airlock_lines[@]} brokers with an airlock; want 1" >&2
@@ -878,6 +919,49 @@ if [[ -z "$failed_db" ]] || grep -q "dropped this instance's database" "$log" \
   exit 1
 fi
 printf 'PASS: a run whose drop database fails says so and names the database left behind (%s)\n' "$failed_db"
+
+# Refuse either database's migration separately. Failure in the airlock database still lets
+# the nested stack come up first, but starts neither airlock replica and stops every dependency.
+for failure in nested airlock; do
+  DEV_AIRLOCK_TEST_MIGRATE_FAILS="$failure" run_stack
+  for _ in $(seq 1 300); do
+    kill -0 "$driver_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$driver_pid" 2>/dev/null; then
+    stop_stack
+    echo "FAIL: dev-airlock migration-failure-starts-none ($failure): the run did not exit" >&2
+    exit 1
+  fi
+  status=0
+  wait "$driver_pid" || status=$?
+  driver_pid=""
+  nested_db="$(grep -o 'create database dev_broker_[a-z0-9]*' "$psql_calls" | cut -d' ' -f3)"
+  expected="migrate $nested_db"
+  if [[ "$failure" == airlock ]]; then
+    own_db="$(grep -o 'create database dev_airlock_[a-z0-9]*' "$psql_calls" | cut -d' ' -f3)"
+    printf -v expected 'migrate %s\nmigrated %s\nserve %s\nmigrate %s' "$nested_db" "$nested_db" "$nested_db" "$own_db"
+  fi
+  if [[ "$status" -eq 0 || -z "$nested_db" || "$(<"${psql_calls}.broker")" != "$expected" ]] \
+    || grep -q '^dev-airlock: ready\.$' "$log"; then
+    cat "${psql_calls}.broker" >&2
+    echo "FAIL: dev-airlock migration-failure-starts-none ($failure): unexpected success or serving invocation" >&2
+    exit 1
+  fi
+  while read -r pid; do
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "FAIL: dev-airlock migration-failure-starts-none ($failure): process $pid outlived cleanup" >&2
+      exit 1
+    fi
+  done <"$pids_file"
+  while read -r database; do
+    if ! grep -qF "drop database if exists ${database};" "$psql_calls"; then
+      echo "FAIL: dev-airlock migration-failure-starts-none ($failure): $database was not dropped" >&2
+      exit 1
+    fi
+  done < <(grep -o 'create database dev_[a-z0-9_]*' "$psql_calls" | cut -d' ' -f3)
+  printf 'PASS: dev-airlock migration-failure-starts-none (%s): no serving on the failed database, every process stopped and every created database dropped\n' "$failure"
+done
 
 # --- A usage error exits 2 and starts nothing. ---
 for args in "--nope" "--idle-seconds" "--idle-seconds five" "--idle-seconds 5"; do

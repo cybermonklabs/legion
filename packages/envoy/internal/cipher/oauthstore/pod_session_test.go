@@ -208,7 +208,7 @@ func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgx
 	if err != nil {
 		t.Fatalf("open the test database: %v", err)
 	}
-	err = st.Migrate(ctx)
+	err = st.MigrateAll(ctx)
 	st.Close()
 	if err != nil {
 		t.Fatalf("migrate the test database: %v", err)

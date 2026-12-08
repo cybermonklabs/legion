@@ -2,9 +2,9 @@
 
 ## audit-check.sh
 
-Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process
-driver against the head and each declared causal control.
-Its modes are `build`, `maintenance`, `locks` and `schema`.
+Builds the maintenance, advisory-registry, previous-release and serving-startup runtime inputs
+once, then runs the real-process driver against the head and each declared causal control.
+Its modes are `build`, `maintenance`, `locks`, `schema`, `previous-release` and `startup`.
 
 ```bash
 bash packages/envoy/scripts/audit-check.sh build \
@@ -22,8 +22,10 @@ The full build, cross-release rows, two-command proof, long build and control ru
 `broker-multiprocess` CI, not an issue pod.
 `build --broker-only` builds the broker and agent-secrets without a driver or controls.
 
-`maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
-that leaves a pending concurrent-index file unexecuted and unrecorded, a failed or interrupted
+`maintenance` proves preserved migration history and bigint/timestamp order, a serving start
+that refuses a pending concurrent-index file before it listens and leaves it unexecuted and
+unrecorded until the explicit `migrate` builds and records it, after which the same start serves,
+a failed or interrupted
 build left unrecorded, a real concurrent build active beyond 300 seconds while the previous
 serving broker serves within its unchanged startup bound, interruption/INVALID-index repair,
 real grant-log work-pool saturation and connection hooks, work redial after a
@@ -68,6 +70,40 @@ A dispatch on main must supply `migration-base`; without it, selection fails rat
 This lock/schema identity is separate from the shared audit harness's pinned previous-serving
 image, whose exact digest remains in `testdata/audit-previous-broker-image`.
 
+`previous-release` runs `TestThePreviousReleaseServesOnTheExpandedSchema`: the `BASELINE_SHA`
+broker, from the same builder, creates and fills a database through its own schema path (its
+explicit `migrate` where it has one, else its serving boot), head's explicit `migrate` expands
+it, and the same baseline binary serves it again.
+`previous-release-routes` holds the baseline's health, the renewal of its earlier enrollment, a
+request whose repeat reuses its grant, that grant's release and revoke, and a refused release
+after the revoke.
+`previous-release-legacy-lifetime` holds two requests moved before migration 0013: the baseline
+still reuses the legacy grant with its expiry and joins the legacy pending request, version 13's
+applied time stays, and each row's stored `lifetime_seconds` is the same before head migrates,
+after it migrates and after the baseline serves.
+Its control, `previous-release-rewrite-legacy-lifetime`, adds a migration that rewrites that
+stored lifetime.
+
+`startup` runs `TestAuditRuntimeStartup` against the head broker with no migration, DDL or
+migration lock at serving startup.
+`serve-runs-no-ddl`: after head's explicit `migrate`, an administrator's `ddl_command_start`
+recorder, calibrated by one no-op DDL statement, counts no DDL attempt of head's marked serving
+session while head answers health and an authenticated request and release.
+`serve-takes-no-migration-lock`: head serves while another backend holds the migration key in
+a transaction, and again while one holds the explicit runner's session class.
+`serve-version-gate`: head refuses, before it listens and with no version row written, an absent
+or empty version table, a missing newest id, an interior hole, an incompatible identity or
+applied text, and a pending id beside incompatible rows; it serves on additional versions and a
+nameless row without writing them, and an accepted-replacement build serves where the same
+build without its declaration refuses.
+`previous-release-compat` runs the `BASELINE_SHA` broker on the head-expanded schema.
+`rollback-image-compat` runs the unmodified broker that `--previous-broker` names, extracted
+from the rollback image under test, on head's migrated schema; that broker's own boot DDL is
+outside head's assertion, and without the flag the property is UNKNOWN.
+Its controls restore boot migration (`startup-restore-boot-migrate`), restore the migration
+locks without DDL (`startup-restore-migration-lock`), and judge only the newest embedded version
+(`startup-drop-subset-guard`); each must fail its one property.
+
 The build records each binary's digest, flags and actual source root.
 The generic runner passes head `.broker.source_root` or the control's `.binary.source_root`
 as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
@@ -92,6 +128,49 @@ Exit codes: 0 means all required observations passed and causal controls were ca
 1 means failure; 2 means usage; 3 means unjudged work.
 `audit-check.test.sh` tests the shared parsers against the original real test2json captures
 without a broker, database or build.
+
+## fresh-broker-check.sh
+
+The real-process proof of each fresh-database broker launcher: the launcher runs from its own
+create-database step on real PostgreSQL with the broker built from the tested source, and the
+script judges what its processes and its database did.
+
+```bash
+TEST_PG_DSN="$LEGION_TEST_PG_DSN" bash packages/envoy/scripts/fresh-broker-check.sh \
+  --source-root "$PWD" --artifacts "$TMPDIR/fresh" --launcher dev-broker --control none
+```
+
+`--launcher` is one of `dev-broker`, `dev-airlock`, `dev-stack`, `callout`, `dispatch-e2e`,
+`ci-results`, `fleet`, `solo`, `restricted-member`, `media` and `approve`.
+`--control` is one of three:
+
+- `none`: the launcher as it is. Its explicit `migrate` succeeds before its first serving
+  process, every serving process answers health, one representative operation of the launcher
+  succeeds, and its stop leaves no process and no database behind.
+- `omit-migrate`: a scratch copy of the source under `TMPDIR` with only that launcher's
+  `migrate` call removed, and the edit must change the file. The real broker exits nonzero before
+  it listens, naming the first missing embedded migration, and no stack becomes ready.
+- `fail-migrate`: a scratch copy whose launcher first plants an incompatible recorded identity of
+  version 1 in the database the launcher created. The real `migrate` refuses it, no serving
+  broker process starts, and the stop leaves nothing behind.
+
+The tested broker is built once from `--source-root`; a launcher with a prebuilt-binary option
+(`DEV_BROKER_BROKER_BIN`, `dev-stack.sh --binaries`, `DISPATCH_E2E_BROKER_BIN_DIR`) runs that
+build, and every other launcher builds the same source itself.
+Nothing stands in for the broker or its `migrate` command.
+PostgreSQL is `TEST_PG_DSN`, else `BROKER_TEST_DATABASE_URL`: a missing DSN is a usage error,
+never a skip, and the live sessions database is refused.
+No argument, result row or artifact holds the DSN.
+It prints one `PASS:`, `FAIL:` or `UNKNOWN:` line per observation, one per replica where a
+launcher starts several, then a summary line, and writes `<artifacts>/<launcher>-<control>.json`.
+Exit codes: 0 means every row passed; 1 means a row failed; 2 means usage; 3 means no row failed
+and one could not be judged.
+The `media` row needs passwordless sudo, `unshare`, `setpriv`, Playwright's Chromium and a
+loopback database; without them it is UNKNOWN, never a pass.
+No CI job runs it.
+`internal/textcheck`'s `TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration` requires that
+each fresh-database launcher migrates before its first serving invocation and that this script
+accepts its name.
 
 ## e2e-local.sh
 

@@ -324,9 +324,26 @@ STANDS
   */cipherd)
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
+database="${BROKER_DATABASE_URL:?}"
+database="${database%%\?*}"
+database="${database##*/}"
+calls="${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}.broker"
+marker="${0}.migrated-${database}"
+if [[ $# -eq 1 && "$1" == migrate ]]; then
+  printf 'migrate %s\n' "$database" >>"$calls"
+  [[ -z "${DEV_BROKER_TEST_MIGRATE_FAILS:-}" ]] || exit 19
+  printf '%s' "$BROKER_DATABASE_URL" >"$marker"
+  printf 'migrated %s\n' "$database" >>"$calls"
+  exit 0
+fi
 if [[ $# -ne 0 ]]; then
   echo "fake broker: unexpected arguments: $*" >&2
   exit 2
+fi
+printf 'serve %s\n' "$database" >>"$calls"
+if [[ ! -f "$marker" || "$(<"$marker")" != "$BROKER_DATABASE_URL" ]]; then
+  echo "fake broker: serving before this binary migrated this database URL" >&2
+  exit 1
 fi
 echo "fake broker: issuer=${BROKER_K8S_OIDC_ISSUER:-} callers=${BROKER_API_ACCOUNTS:-} exchange=${BROKER_EXCHANGE_ACCOUNTS:-} read-exchange=${BROKER_EXCHANGE_READ_ACCOUNTS:-} service-logins=${BROKER_SERVICE_LOGINS:-} services=${BROKER_SERVICES:-} pod-registrars=${BROKER_POD_REGISTRARS:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-}" >&2
 echo "fake broker jobs: job-accounts=${BROKER_EXCHANGE_JOB_ACCOUNTS:-} job-workflows=${BROKER_EXCHANGE_JOB_WORKFLOWS:-} github-issuer=${BROKER_EXCHANGE_GITHUB_ISSUER:-} github-audience=${BROKER_EXCHANGE_GITHUB_AUDIENCE:-}" >&2
@@ -486,6 +503,7 @@ run_instance() {
   : >"${docker_call_file}.passwords"
   : >"$curl_call_file"
   : >"${docker_call_file}.go"
+  : >"${docker_call_file}.broker"
   # KUBERNETES_SERVICE_HOST is set as Kubernetes sets it in every container of a pod, which the
   # broker, a local process with a proxy, must not inherit.
   PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_POSTGRES_URL="$postgres_url" TMPDIR="$temporary_dir" \
@@ -560,6 +578,18 @@ exported_port() {
   # value a human or agent-secrets would actually be told to use.
   local log_file="$1"
   grep -o 'AGENT_SECRETS_URL=http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | sed -E 's/.*:([0-9]+)$/\1/' || true
+}
+
+# The successful migration and the serving call must use the same binary and complete URL:
+# the stand-in checks its private marker, while this row checks the recorded call order.
+assert_migration_order() {
+  local calls="$1" database="$2" expected
+  printf -v expected 'migrate %s\nmigrated %s\nserve %s' "$database" "$database" "$database"
+  if [[ "$(<"${calls}.broker")" != "$expected" ]]; then
+    cat "${calls}.broker" >&2
+    echo "FAIL: dev-broker migrate-before-serve: want one successful migration before serving" >&2
+    exit 1
+  fi
 }
 
 # Sets the global "db"/"port" variables to the database and port this instance used; exits the
@@ -646,6 +676,8 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s starts its broker on the memory store over its own file\n' "$label"
+  assert_migration_order "$docker_call_file" "$db"
+  printf 'PASS: dev-broker migrate-before-serve (%s): the selected binary migrates its exact database URL before serving\n' "$label"
   # Its broker trusts the issuer this instance started, lists the dev account as the caller
   # "dispatch" and the listener account as the caller "listener" (introspection alone), the
   # worker account at the exchange and the reader account as the exchange's read entry, and the
@@ -1004,6 +1036,7 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_POSTGRES_URL run with a password in its query string never reached ready" >&2
   exit 1
 fi
+assert_migration_order "$docker_calls1" "$(created_database "$docker_calls1")"
 kill -TERM "${instance_pid[1]}"
 wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
@@ -1022,6 +1055,19 @@ if grep -q 'not-a-secret' "$log1"; then
   exit 1
 fi
 printf 'PASS: a DEV_BROKER_POSTGRES_URL run prints no line holding the password its URL'"'"'s query string carries\n'
+
+DEV_BROKER_TEST_MIGRATE_FAILS=1 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$password_url"
+wait_for_exit 1
+failed_migration_db="$(created_database "$docker_calls1")"
+if [[ "$exited_status" -eq 0 || -z "$failed_migration_db" || -s "$curl_calls1" ]] \
+  || [[ "$(<"${docker_calls1}.broker")" != "migrate $failed_migration_db" ]] \
+  || ! grep -qF "drop database if exists ${failed_migration_db};" "$docker_calls1" \
+  || grep -q 'not-a-secret' "$log1" "${docker_calls1}.broker"; then
+  cat "${docker_calls1}.broker" >&2
+  echo "FAIL: dev-broker migration-failure-starts-none: want failure, no serving or health check, no password printed and its database dropped" >&2
+  exit 1
+fi
+printf 'PASS: dev-broker migration-failure-starts-none: a failed migration starts no broker, runs no health check and drops its database without printing its password\n'
 
 # --- The same two concurrent instances against a Postgres server named by
 # DEV_BROKER_POSTGRES_URL, through the fake psql: each creates, points its broker at, checks and
@@ -1206,6 +1252,15 @@ printf 'PASS: DEV_BROKER_PROXIED_GITHUB_IP serves the proxied GitHub on that add
 override_broker="${temporary_dir}/override-broker"
 cat >"$override_broker" <<'OVERRIDE'
 #!/usr/bin/env bash
+if [[ $# -eq 1 && "$1" == migrate ]]; then
+  printf '%s' "$BROKER_DATABASE_URL" >"${0}.migrated"
+  echo "override broker: migrated" >&2
+  exit 0
+fi
+if [[ $# -ne 0 || ! -f "${0}.migrated" || "$(<"${0}.migrated")" != "$BROKER_DATABASE_URL" ]]; then
+  echo "override broker: not migrated with this database URL" >&2
+  exit 1
+fi
 echo "override broker: started with profiles=${BROKER_PROFILES_FILE:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2

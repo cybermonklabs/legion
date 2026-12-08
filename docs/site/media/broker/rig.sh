@@ -105,7 +105,7 @@ for tool in go bun python3 psql curl openssl sudo unshare setpriv; do
 done
 sudo -n true 2>/dev/null || { echo "rig: the agent machine's helper needs passwordless sudo" >&2; exit 1; }
 
-work="$(mktemp -d /tmp/legion-docs-broker.XXXXXX)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/legion-docs-broker.XXXXXX")"
 evidence=$work
 timeout_hook=
 note() { printf 'rig: %s\n' "$*" >&2; }
@@ -211,6 +211,12 @@ issuer_url="$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$work/logs/iss
 # serves on a copy of its socket.
 keep_port dispatch_keeper dispatch_port
 dispatch_url="http://127.0.0.1:${dispatch_port}"
+
+note "migrating the broker database"
+if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$broker_database_url" \
+  -- "$work/bin/broker" migrate) >"$work/logs/migrate.log" 2>&1; then
+  fail "broker migration failed; no broker started (see $work/logs/migrate.log)"
+fi
 
 note "starting the broker"
 start_process broker exec_with_env PATH="$PATH" \

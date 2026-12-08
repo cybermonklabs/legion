@@ -1,14 +1,15 @@
 # check: c-maintenance-prerequisite
 # must fail: serving-boot-skips-concurrent
---- a/packages/envoy/internal/cipher/store/store.go
-+++ b/packages/envoy/internal/cipher/store/store.go
-@@ -274,6 +274,9 @@
- 	}
- 	pending, err := s.migrateTransactional(ctx, migrations)
- 	if err == nil && pending != nil {
-+		return s.migrateAll(ctx, fsys)
-+	}
-+	if err == nil && pending != nil {
- 		slog.Warn("broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied",
- 			"migration", pending.Name)
- 	}
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -362,9 +362,7 @@
+ 	// connections sign in with RDS IAM tokens minted from it.
+ 	st, err := openStore(ctx, cfg)
+ 	fatal(err)
+-	versions, err := st.CheckVersions(ctx)
+-	fatal(err)
+-	fatal(store.CheckServingVersions(versions))
++	fatal(st.MigrateAll(ctx))
+ 	workPool, err := st.WorkPool(ctx)
+ 	fatal(err)
+ 	// The schema the explicit migrations created their tables in, by which the NATS writer hold's routes
