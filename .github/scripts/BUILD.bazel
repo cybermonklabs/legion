@@ -946,6 +946,19 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+# Job test: the Go legs' package lists. Each case runs go_legs.py and go list over a fixture module
+# with the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE): the
+# sandbox mounts that read-only, so no-sandbox.
+harness_test(
+    name = "go_legs_test",
+    src = "go-legs.test.sh",
+    data = [
+        "go_legs.py",
+        "test-lib.sh",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # Job test: the go.work.sum check over fixture workspaces and a file proxy. The host go,
 # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
 # own.

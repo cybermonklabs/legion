@@ -44,6 +44,7 @@ scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
 packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
+packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go a Go test file of no module, whose directory the root BUILD.bazel keeps from Gazelle: pi-legion's Bun target runs it, as daemon-pane.test.ts compiles it beside daemon-pane.go as cmd/daemon-pane/main_test.go inside the checkout's packages/daemon (goInDaemonModule in daemon-pane.ts), and the file is in that target's data through the package's glob
 .github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness, which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
 '
 
