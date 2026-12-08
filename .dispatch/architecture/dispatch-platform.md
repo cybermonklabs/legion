@@ -15,6 +15,7 @@ paths:
   - packages/envoy/internal/dispatch/benchtime
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
+  - packages/envoy/internal/dispatch/checkrunjob
   - packages/envoy/internal/dispatch/api/apicode
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/internal/dispatch/routefile
