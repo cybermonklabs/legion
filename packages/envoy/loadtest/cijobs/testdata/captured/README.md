@@ -54,8 +54,6 @@ These further reads use private values only as inputs:
 | `environments-reviewers.json` | `gh api -i 'repos/<private-owner>/<private-repo>/environments?per_page=100'` | 00:49:37Z | 200; `environments` |
 | `deployments-refused.json` | `gh api -i 'repos/<private-owner>/<private-repo>/deployments?environment=<environment>&per_page=100'` | 00:49:39Z | 403, `Resource not accessible by integration`; `github` |
 | `approvals-repository-200.json` | `gh api -i 'repos/<private-owner>/<private-repo>/actions/runs/<run-id>/approvals'` | 00:57:33Z | 200, empty array; `approvals` |
-| `not-found.json` | `gh api -i repos/cybermonklabs/no-such-repository` | 00:45:44Z | Empty stdout; Legion wrapper exit 2 before gh runs |
-| `repository-refused.json` | Same command as `not-found.json`, stdout/stderr/exit saved as a JSON object, repository replaced by a placeholder | 00:45:44Z | Exit 2, refusal retained |
 
 `deployments-refused.json` retains `X-Accepted-Github-Permissions: deployments=read`, the rate headers and the error message.
 The same deployment read through the broker's primary read profile at 00:50:17Z and fallback read profile also returned 403.
@@ -80,9 +78,9 @@ gcloud logging read 'jsonPayload.msg="github_rate_reading" AND jsonPayload.app_i
 
 | File | Command or route | UTC | Status and scrub |
 | --- | --- | --- | --- |
-| `daemon-rate-readings-kubectl.log` | kubectl route above | 00:54:11Z | kubectl exit 0, six matching lines: three installations for each of two Apps; `daemon-log` |
+| `legacy-rate-readings.log` | kubectl route above | 00:54:11Z | kubectl exit 0, six matching lines: three installations for each of two Apps; `daemon-log`; provisional names only, never a complete-list proof |
 | `daemon-rate-readings-logging.json` | Cloud Logging route above | 00:54:11Z | exit 0, 15 JSON entries; `logging-json` |
-| `daemon-rate-readings.log` | **derived**: each captured Cloud Logging entry's `jsonPayload`, encoded as one JSON line, then `ci-jobs scrub -kind daemon-log` | 00:59:43Z | 15 lines; rendered from the Cloud Logging capture to retain its multi-pass sample in JSON-line form |
+| `daemon-rate-readings.log` | **derived**: each captured Cloud Logging entry's `jsonPayload`, encoded as one JSON line, then `ci-jobs scrub -kind daemon-log` | 00:59:43Z | 15 lines; provisional names only, with no inferred pass boundary |
 | `sweep-summary.log` | `gcloud logging read 'resource.labels.container_name="envoy-dispatch" AND textPayload:"webhook redelivery sweep"' --project <project> --format json --limit 5` | 00:54:14Z | exit 0; `logging-json` |
 | `sweep-failed.log` | `gcloud logging read 'resource.labels.container_name="envoy-dispatch" AND textPayload:"webhook redelivery sweep failed"' --project <project> --format json --limit 1` | 00:54:17Z | exit 0; `logging-json` |
 | `sweep-summary-empty.log` | `gcloud logging read 'resource.labels.container_name="envoy-dispatch" AND textPayload:"webhook redelivery sweep" AND timestamp>="2026-11-01T00:00:00Z" AND timestamp<"2026-11-01T01:00:00Z"' --project <project> --format json` | 00:54:18Z | exit 0, empty array; `logging-json` |
@@ -126,7 +124,6 @@ They are hand-written `gh api -i`-shape answers at a fixed reset, without issuin
 | `integration-refused.http` | Troubleshooting: `Resource not accessible by integration`, remaining above zero, no `Retry-After` | 00:59:43Z | derived 403 |
 | `saml-refused.http` | Authentication refusal naming SAML enforcement, remaining above zero, no `Retry-After` | 00:59:43Z | derived 403 |
 | `server-error.http` | HTTP Bad Gateway answer in the same transport shape | 00:59:43Z | derived 502, covers transient-server backoff |
-| `session-budget.json` | `packages/daemon/cmd/legion/gh_budget.go`, `ghBudgetSpent.Error`; stdout/stderr/exit object with the renewal line | 00:59:43Z | derived no-status refusal, exit 1; avoids exhausting a real shared budget |
 | `transport-eof.json` | `curl -sS -i --noproxy '*' --max-time 0.2 'http://127.0.0.1:<port>/'` against a local socket that reads the request and closes without a response | 00:59:43Z | derived local EOF/empty reply, exit 52; actual stdout/stderr/exit retained |
 | `transport-timeout.json` | Same command against a local socket held open without a response until curl exits | 00:59:43Z | derived local timeout, exit 28; actual stdout/stderr/exit retained |
 | `deployments.json` | GitHub's [List deployments response schema](https://docs.github.com/en/rest/deployments/deployments#list-deployments), then `scrub -kind deployments` | 00:59:43Z | derived 200 because the real private-repository read returned 403 at 00:49:39Z through the routes above |
@@ -180,3 +177,45 @@ The UTC time records the extraction.
 | `octokit/workflow_run/completed.with-pull-requests.payload.json` | 00:55:04Z | git exit 0 |
 | `octokit/workflow_run/requested.payload.json` | 00:55:04Z | git exit 0 |
 | `octokit/workflow_run/requested.with-conclusion.payload.json` | 00:55:05Z | git exit 0 |
+
+## Retained histories and per-suite reads
+
+These four responses were captured through the `GITHUB_READ` broker route.
+The granted value was read into a shell variable and unset before curl ran.
+The Authorization header reached curl through standard input with `-H @-`.
+Each command used `curl -sS -i`, the GitHub JSON Accept header and API version `2022-11-28`, and saved its response outside the checkout.
+Every file then passed through `ci-jobs scrub -kind github`.
+The times below are the response's Date header, not an inferred request start.
+These are response-page fixtures, not assertions that a single page enumerates all branches or history.
+
+| File | Path after `repos/cybermonklabs/legion/` | UTC | Status |
+| --- | --- | --- | --- |
+| `branches.json` | `branches?per_page=100` | 01:53:34Z | 200; 100 branch tips and a next-page link |
+| `branch-commits.json` | `commits?sha=044d78a547e372dda26165a115bbe68ae2475eca&per_page=100` | 01:54:01Z | 200; a non-default retained tip's history, without a date cutoff, with its next-page link |
+| `check-suites.json` | `commits/044d78a547e372dda26165a115bbe68ae2475eca/check-suites?per_page=100` | 01:54:01Z | 200; two suites |
+| `suite-check-runs.json` | `check-suites/64321241139/check-runs?filter=all&per_page=100` | 01:54:09Z | 200; the selected suite has no check runs |
+
+The scrub retains `parents`, `check_suites` and `check_suite` for the history and suite readers.
+All branch names, actors, App identities, SHAs and identifiers in these files are scrubbed placeholders.
+
+## Further derived collection inputs
+
+These fixtures are derived, not evidence of a deployed installation-list producer or a real proxy failure.
+
+| File | Basis and construction | Meaning |
+| --- | --- | --- |
+| `installation-list.log` | The daemon installation-list producer's approved `installation_list` field contract, in the captured slog JSON envelope, with three placeholder installation ids and owners at a fixed time | One atomic complete-list answer |
+| `installation-list-logging.json` | The same derived line wrapped in the captured Cloud Logging `jsonPayload` and `timestamp` envelope | The same atomic answer through the fallback route |
+| `many-check-suites.json` | Clone the scrubbed suite shape into 1,001 distinct placeholder suite ids on one head, split 100 per page and one on page 11, with next-page links | A JSON array of 11 raw HTTP answers; suite enumeration must continue beyond the commit check-runs endpoint's 1,000-suite cap |
+| `superseded-check-runs.json` | Clone the scrubbed non-Actions record from `check-runs.json` into two distinct ids with the same App and name, with fixed in-window start/completion times | Both superseded records remain available to the later action counter |
+| `broker-grant-ended.http` | `skill://agent-secrets`, “A secret behind the airlock”: proxy 407 means the grant ended | End the batch with its read pending; do not renew a grant in that batch |
+| `broker-grant-read-failed.http` | The same broker contract: proxy 503 means the broker could not read the grant | Retryable transport backoff, not a repository refusal |
+
+Population tests derive empty, partial replacement, added/removed installation, wrong-App and refused-latest-list rows from the complete snapshot's field contract.
+They never infer boundaries between legacy rate lines.
+The retained legacy rate captures and writer error variants test provisional or rejected source evidence only.
+Only the deployed producer's actual output, with its separate build and producer-proof records, can establish the live population.
+The positive deployment/status/approval variants above remain derived.
+The real `deployments-refused.json` capture retains its status, permission header, rate headers and body unchanged.
+The proxy tests serve the two proxy failures through a local CONNECT proxy and the real HTTP transport, rather than presenting them as GitHub repository answers.
+

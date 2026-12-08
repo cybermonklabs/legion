@@ -1,11 +1,15 @@
 package cijobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 )
+
+const maxBatchDuration = 170 * time.Second
 
 type Action string
 
@@ -66,7 +70,6 @@ func NewPacer(now func() time.Time, state PaceState) *Pacer {
 }
 func (p *Pacer) BeginBatch() {
 	p.batchStart = p.now()
-	p.State.Failures = 0
 	p.backoffUntil = time.Time{}
 }
 
@@ -138,9 +141,14 @@ func (p *Pacer) Before(resumeAfterLimit bool) Decision {
 		return Decision{Action: Backoff, NextAt: p.backoffUntil, Delay: p.backoffUntil.Sub(now), Commit: true}
 	}
 	if p.State.Failures >= 5 {
-		return Decision{Action: EndBatch, Exit: 10, NextAt: now.Add(5 * time.Minute), Commit: true}
+		p.State.Failures = 0
+		p.State.PauseReason = "five transient failures; wait five minutes before retrying"
+		d := p.pause(now.Add(5 * time.Minute))
+		d.Action = EndBatch
+		d.Exit = 10
+		return d
 	}
-	if !p.batchStart.IsZero() && now.Sub(p.batchStart) >= 170*time.Second {
+	if !p.batchStart.IsZero() && now.Sub(p.batchStart) >= maxBatchDuration {
 		return Decision{Action: EndBatch, Exit: 10, NextAt: now, Commit: true}
 	}
 	return Decision{Action: Continue, Commit: true}
@@ -149,22 +157,12 @@ func (p *Pacer) Observe(a Answer, err error) Decision {
 	now := p.now()
 	p.reset(now)
 	kind := a.ErrorKind
-	until := a.RetryAt
 	var read *ReadError
 	if errors.As(err, &read) {
 		kind = read.Kind
-		if until.IsZero() {
-			until = read.Until
-		}
 	}
-	if kind == FailureBudget {
-		if until.IsZero() {
-			until = now.UTC().Truncate(time.Hour).Add(time.Hour)
-		}
-		return p.pause(until)
-	}
-	if kind == FailureRefused {
-		return Decision{Action: Unreadable, Commit: true, Reason: a.Error}
+	if errors.Is(err, context.Canceled) {
+		kind = FailureCanceled
 	}
 	p.State.OwnCalls++
 	if limit, ok := a.RateLimit(); ok {
@@ -181,6 +179,15 @@ func (p *Pacer) Observe(a Answer, err error) Decision {
 		// A headerless attempt can still have spent a call. Persist this boundary before any
 		// early return; a restored batch must not start another allowance in the same hour.
 		p.State.ResetAt = now.Add(time.Hour)
+	}
+	if kind == FailureCanceled {
+		return Decision{Action: EndBatch, Exit: 10, NextAt: now, Commit: true, Reason: "read canceled; request remains pending"}
+	}
+	if kind == FailureRefused {
+		return Decision{Action: Unreadable, Commit: true, Reason: a.Error}
+	}
+	if a.Status == http.StatusProxyAuthRequired {
+		return Decision{Action: EndBatch, Exit: 10, NextAt: now, Commit: true, Reason: "broker grant ended; obtain a new grant"}
 	}
 	if err != nil || a.Error != "" || a.Status >= 500 {
 		p.State.Failures++
@@ -221,7 +228,7 @@ func (p *Pacer) Observe(a Answer, err error) Decision {
 			return Decision{Action: Unreadable, Commit: true, Reason: "repository read returned 404"}
 		}
 	}
-	if a.Status == 422 && a.Purpose == "check-runs" {
+	if a.Status == 422 && (a.Purpose == "suite-check-runs" || a.Purpose == "check-suites") {
 		return Decision{Action: OmitSHA, Commit: true, Reason: "commit no longer available"}
 	}
 	if a.Status < 200 || a.Status >= 300 {
@@ -249,4 +256,27 @@ func secondaryMessage(a Answer) bool {
 		return strings.Contains(strings.ToLower(body.Message), "secondary rate limit")
 	}
 	return strings.Contains(strings.ToLower(a.BodyText), "secondary rate limit")
+}
+
+// beforeRead limits admission, never the lifetime of a request that has already been charged.
+func (p *Pacer) beforeRead(ctx context.Context, resume bool, batchSeconds int) Decision {
+	if err := ctx.Err(); err != nil {
+		return Decision{Action: EndBatch, Exit: 10, NextAt: p.now(), Commit: true, Reason: err.Error()}
+	}
+	d := p.Before(resume)
+	if d.Action != Continue && d.Action != Backoff {
+		return d
+	}
+	cutoff := p.batchStart.Add(min(time.Duration(batchSeconds)*time.Second, maxBatchDuration-ReadTimeout))
+	now := p.now()
+	if now.Before(cutoff) && (d.Action != Backoff || d.NextAt.Before(cutoff)) {
+		return d
+	}
+	if d.Action == Backoff {
+		d = p.pause(d.NextAt)
+		d.Action = EndBatch
+		d.Exit = 10
+		return d
+	}
+	return Decision{Action: EndBatch, Exit: 10, NextAt: now, Commit: true}
 }

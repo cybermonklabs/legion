@@ -1,5 +1,0 @@
-{
-  "stdout": "",
-  "stderr": "legion gh: this session's budget of 1500 REST calls to api.github.com an hour is spent: 1500 calls since 00:00Z; it renews at 01:00Z (LEGION_GH_SESSION_REST_BUDGET)\n",
-  "exit": 1
-}

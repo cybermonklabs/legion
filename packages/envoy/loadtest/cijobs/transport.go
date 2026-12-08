@@ -4,40 +4,40 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
-// Transport returns HTTP refusals as answers, not errors. Errors describe a read for which
-// no complete HTTP answer arrived, or a local refusal before the request was sent.
+// Transport honors parent cancellation and bounds an admitted read by ReadTimeout.
 type Transport interface {
 	Get(context.Context, string) (Answer, error)
 }
+
+// ReadTimeout bounds a complete admitted read independently of the batch's admission cutoff.
+const ReadTimeout = time.Minute
+
 type FailureKind string
 
 const (
 	FailureTransport FailureKind = "transport"
 	FailureRefused   FailureKind = "refused"
-	FailureBudget    FailureKind = "budget-spent"
+	FailureCanceled  FailureKind = "canceled"
 )
 
 type ReadError struct {
 	Kind   FailureKind
-	Until  time.Time
 	Detail string
 }
 
 func (e *ReadError) Error() string { return e.Detail }
 
-// Command and Output let tests run the transport without gh, a broker, or a network.
 type Command struct {
 	Binary string
 	Args   []string
@@ -65,118 +65,17 @@ func runCommand(ctx context.Context, c Command) Output {
 	}
 	return Output{Stdout: out.Bytes(), Stderr: stderr.Bytes(), Err: err, ExitCode: code}
 }
-
-// GHTransport runs one gh api -i read. Dir is required and must be outside a checkout:
-// an ownerless path otherwise inherits the checkout owner's installation in Legion's gh.
-type GHTransport struct {
-	Binary, Dir string
-	Env         []string
-	Run         CommandRunner
-	Now         func() time.Time
+func failure(call string, at time.Time, kind FailureKind, detail string) (Answer, error) {
+	return Answer{Call: call, At: at, Error: detail, ErrorKind: kind}, &ReadError{Kind: kind, Detail: detail}
 }
 
-func (g GHTransport) Get(ctx context.Context, call string) (Answer, error) {
-	now := time.Now
-	if g.Now != nil {
-		now = g.Now
-	}
-	at := now().UTC()
-	if err := outsideCheckout(g.Dir); err != nil {
-		return failure(call, at, FailureRefused, err.Error(), time.Time{})
-	}
-	binary := g.Binary
-	if binary == "" {
-		binary = "gh"
-	}
-	env := g.Env
-	if env == nil {
-		env = os.Environ()
-	}
-	run := g.Run
-	if run == nil {
-		run = runCommand
-	}
-	o := run(ctx, Command{binary, []string{"api", "-i", call}, g.Dir, env})
-	if a, e := ParseHTTP(o.Stdout); e == nil {
-		a.Call = call
-		a.At = at
-		return a, nil
-	}
-	detail := strings.TrimSpace(string(o.Stderr))
-	if detail == "" {
-		if ctx.Err() != nil {
-			detail = ctx.Err().Error()
-		} else if o.Err != nil {
-			detail = o.Err.Error()
-		} else {
-			detail = "gh returned no HTTP response status line"
-		}
-	}
-	if strings.Contains(detail, "legion gh: this session's budget of ") && strings.Contains(detail, "is spent") {
-		return failure(call, at, FailureBudget, detail, budgetRenewal(detail, at))
-	}
-	kind := FailureTransport
-	if o.ExitCode == 2 && strings.HasPrefix(detail, "legion gh:") {
-		kind = FailureRefused
-	}
-	return failure(call, at, kind, detail, time.Time{})
-}
-
-var renewalPattern = regexp.MustCompile(`it renews at ([0-9]{2}):([0-9]{2})Z`)
-
-func budgetRenewal(detail string, at time.Time) time.Time {
-	fallback := at.UTC().Truncate(time.Hour).Add(time.Hour)
-	parts := renewalPattern.FindStringSubmatch(detail)
-	if parts == nil {
-		return fallback
-	}
-	clock, e := time.Parse("15:04", parts[1]+":"+parts[2])
-	if e != nil {
-		return fallback
-	}
-	next := time.Date(at.Year(), at.Month(), at.Day(), clock.Hour(), clock.Minute(), 0, 0, time.UTC)
-	if !next.After(at) {
-		next = next.AddDate(0, 0, 1)
-	}
-	return next
-}
-func failure(call string, at time.Time, kind FailureKind, detail string, until time.Time) (Answer, error) {
-	return Answer{Call: call, At: at, Error: detail, ErrorKind: kind, RetryAt: until}, &ReadError{Kind: kind, Detail: detail, Until: until}
-}
-func outsideCheckout(dir string) error {
-	if dir == "" {
-		return errors.New("set the transport working directory outside a checkout")
-	}
-	abs, e := filepath.Abs(dir)
-	if e != nil {
-		return e
-	}
-	abs, e = filepath.EvalSymlinks(abs)
-	if e != nil {
-		return e
-	}
-	for path := abs; ; path = filepath.Dir(path) {
-		for _, marker := range []string{".git", ".jj"} {
-			if _, e := os.Stat(filepath.Join(path, marker)); e == nil {
-				return errors.New("transport working directory is inside a checkout")
-			} else if !errors.Is(e, os.ErrNotExist) {
-				return e
-			}
-		}
-		if path == filepath.Dir(path) {
-			return nil
-		}
-	}
-}
-
-// BrokerTransport is the subprocess route for an owner outside the role App's installations.
-// The secret is consumed and unset inside the broker command, never put in argv or logs.
+// BrokerTransport is the alternate App's subprocess route. Profile is an operator input;
+// the granted credential is consumed inside the broker child and never enters argv.
 type BrokerTransport struct {
-	Binary, Dir, Reason string
-	Profile             string
-	Env                 []string
-	Run                 CommandRunner
-	Now                 func() time.Time
+	Binary, Dir, Reason, Profile string
+	Env                          []string
+	Run                          CommandRunner
+	Now                          func() time.Time
 }
 
 var brokerProfilePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
@@ -188,17 +87,14 @@ func (b BrokerTransport) Get(ctx context.Context, call string) (Answer, error) {
 	}
 	at := now().UTC()
 	if !brokerProfilePattern.MatchString(b.Profile) {
-		return failure(call, at, FailureRefused, "set a broker read profile matching ^[A-Z][A-Z0-9_]*$", time.Time{})
+		return failure(call, at, FailureRefused, "set a broker read profile matching ^[A-Z][A-Z0-9_]*$")
 	}
-	repo, _, e := repositoryOf(call)
-	if e != nil {
-		return failure(call, at, FailureRefused, e.Error(), time.Time{})
+	repo, _, err := repositoryOf(call)
+	if err != nil {
+		return failure(call, at, FailureRefused, err.Error())
 	}
-	if e := outsideCheckout(b.Dir); e != nil {
-		return failure(call, at, FailureRefused, e.Error(), time.Time{})
-	}
-	if b.Reason == "" {
-		return failure(call, at, FailureRefused, "set a reason for the broker read", time.Time{})
+	if b.Reason == "" || b.Dir == "" {
+		return failure(call, at, FailureRefused, "set the alternate broker read reason and working directory")
 	}
 	binary := b.Binary
 	if binary == "" {
@@ -213,11 +109,19 @@ func (b BrokerTransport) Get(ctx context.Context, call string) (Answer, error) {
 		env = os.Environ()
 	}
 	script := `k="$` + b.Profile + `" && unset ` + b.Profile + ` && printf "Authorization: Bearer %s" "$k" | curl -sS -i -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "https://api.github.com/$1"`
-	o := run(ctx, Command{binary, []string{b.Profile, "--target", repo, "--reason", b.Reason, "--", "sh", "-c", script, "ci-jobs", strings.TrimPrefix(call, "/")}, b.Dir, env})
-	if a, e := ParseHTTP(o.Stdout); e == nil {
+	readCtx, cancel := context.WithTimeout(ctx, ReadTimeout)
+	defer cancel()
+	o := run(readCtx, Command{Binary: binary, Args: []string{b.Profile, "--target", repo, "--reason", b.Reason, "--", "sh", "-c", script, "ci-jobs", strings.TrimPrefix(call, "/")}, Dir: b.Dir, Env: env})
+	if a, err := ParseHTTP(o.Stdout); err == nil {
 		a.Call = call
 		a.At = at
 		return a, nil
+	}
+	if ctx.Err() != nil {
+		return failure(call, at, FailureCanceled, ctx.Err().Error())
+	}
+	if readCtx.Err() != nil {
+		return failure(call, at, FailureTransport, readCtx.Err().Error())
 	}
 	detail := strings.TrimSpace(string(o.Stderr))
 	if detail == "" {
@@ -227,63 +131,37 @@ func (b BrokerTransport) Get(ctx context.Context, call string) (Answer, error) {
 	if strings.Contains(detail, "agent-secrets: "+b.Profile+" from ") {
 		kind = FailureTransport
 	}
-	return failure(call, at, kind, detail, time.Time{})
+	return failure(call, at, kind, detail)
 }
 
-// Router selects by owner, not by whether one individual request happened to fail.
-// Kubernetes mounts the owner directories as symlinks; hidden projection directories are not owners.
+// Router selects an App by owner before the read, never by a failed response.
 type Router struct {
-	OwnersDir string
-	GH        GHTransport
-	Broker    BrokerTransport
+	Owners  []string
+	Primary Transport
+	Broker  BrokerTransport
 }
 
 func (r Router) Get(ctx context.Context, call string) (Answer, error) {
-	_, owner, e := repositoryOf(call)
-	if e != nil {
-		return Answer{}, e
+	if err := relativeCall(call); err != nil {
+		return failure(call, time.Now().UTC(), FailureRefused, err.Error())
 	}
-	dir := r.OwnersDir
-	if dir == "" {
-		dir = os.Getenv("LEGION_GH_OWNERS_DIR")
+	if strings.HasPrefix(strings.TrimPrefix(call, "/"), "installation/repositories?") {
+		if r.Primary != nil {
+			return r.Primary.Get(ctx, call)
+		}
+		return failure(call, time.Now().UTC(), FailureRefused, "the installation repository list requires the primary broker grant")
 	}
-	if dir == "" {
-		return Answer{}, errors.New("set the role App's owners directory")
+	_, owner, err := repositoryOf(call)
+	if err != nil {
+		return failure(call, time.Now().UTC(), FailureRefused, err.Error())
 	}
-	entries, e := os.ReadDir(dir)
-	if e != nil {
-		return Answer{}, fmt.Errorf("read role App owners: %w", e)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".") || !strings.EqualFold(entry.Name(), owner) {
-			continue
+	if slices.ContainsFunc(r.Owners, func(known string) bool { return strings.EqualFold(known, owner) }) {
+		if r.Primary == nil {
+			return failure(call, time.Now().UTC(), FailureRefused, "no primary broker grant for this owner")
 		}
-		path := filepath.Join(dir, entry.Name())
-		info, e := os.Stat(path)
-		if e != nil {
-			return Answer{}, fmt.Errorf("read owner directory: %w", e)
-		}
-		if !info.IsDir() {
-			continue
-		}
-		g := r.GH
-		env := g.Env
-		if env == nil {
-			env = os.Environ()
-		}
-		g.Env = replaceEnv(env, "GH_CONFIG_DIR", path)
-		return g.Get(ctx, call)
+		return r.Primary.Get(ctx, call)
 	}
 	return r.Broker.Get(ctx, call)
-}
-func replaceEnv(env []string, key, value string) []string {
-	out := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, key+"=") {
-			out = append(out, entry)
-		}
-	}
-	return append(out, key+"="+value)
 }
 func repositoryOf(call string) (repo, owner string, err error) {
 	if err = relativeCall(call); err != nil {
@@ -297,26 +175,30 @@ func repositoryOf(call string) (repo, owner string, err error) {
 	return parts[1] + "/" + parts[2], parts[1], nil
 }
 func relativeCall(call string) error {
-	u, e := url.Parse(call)
-	if e != nil || u.IsAbs() || u.Host != "" || strings.HasPrefix(call, "//") || u.Fragment != "" || call == "" {
+	u, err := url.Parse(call)
+	if err != nil || u.IsAbs() || u.Host != "" || strings.HasPrefix(call, "//") || u.Fragment != "" || call == "" {
 		return errors.New("the GitHub call must be a relative API path")
 	}
 	return nil
 }
 
-// HTTPTransport holds the broker credential only in memory. Each batch constructs one before
-// starting any child process. The client uses the broker's proxy and Go's system certificate pool.
 type HTTPTransport struct {
 	BaseURL string
 	Client  *http.Client
 	Now     func() time.Time
 	bearer  string
 }
+type proxyAnswer struct {
+	status int
+	header http.Header
+	body   []byte
+}
 
+func (p *proxyAnswer) Error() string            { return "broker proxy refused CONNECT" }
 func NewHTTPTransport() (*HTTPTransport, error) { return newHTTPTransport(os.Getenv, os.Unsetenv) }
 func newHTTPTransport(getenv func(string) string, unset func(string) error) (*HTTPTransport, error) {
 	token := getenv("GITHUB_READ")
-	if e := unset("GITHUB_READ"); e != nil {
+	if err := unset("GITHUB_READ"); err != nil {
 		return nil, errors.New("unset the GitHub read credential failed")
 	}
 	if token == "" {
@@ -324,7 +206,17 @@ func newHTTPTransport(getenv func(string) string, unset func(string) error) (*HT
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = http.ProxyFromEnvironment
-	return &HTTPTransport{BaseURL: "https://api.github.com", bearer: token, Client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	transport.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, response *http.Response) error {
+		if response.StatusCode != 407 && response.StatusCode != 503 {
+			return nil
+		}
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			return err
+		}
+		return &proxyAnswer{status: response.StatusCode, header: response.Header, body: body}
+	}
+	return &HTTPTransport{BaseURL: "https://api.github.com", bearer: token, Client: &http.Client{Transport: transport, Timeout: ReadTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func (h *HTTPTransport) Get(ctx context.Context, call string) (Answer, error) {
 	now := time.Now
@@ -333,40 +225,49 @@ func (h *HTTPTransport) Get(ctx context.Context, call string) (Answer, error) {
 	}
 	at := now().UTC()
 	fail := func(err error) (Answer, error) {
-		return failure(h.redact(call), at, FailureTransport, h.redact(err.Error()), time.Time{})
+		if ctx.Err() != nil {
+			return failure(h.redact(call), at, FailureCanceled, h.redact(ctx.Err().Error()))
+		}
+		return failure(h.redact(call), at, FailureTransport, h.redact(err.Error()))
 	}
-	if e := relativeCall(call); e != nil {
-		return fail(e)
+	if err := relativeCall(call); err != nil {
+		return fail(err)
 	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(h.BaseURL, "/")+"/"+strings.TrimPrefix(call, "/"), nil)
-	if e != nil {
-		return fail(e)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(h.BaseURL, "/")+"/"+strings.TrimPrefix(call, "/"), nil)
+	if err != nil {
+		return fail(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+h.bearer)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	response, e := h.Client.Do(req)
-	if e != nil {
-		return fail(e)
+	response, err := h.Client.Do(req)
+	if err != nil {
+		var proxy *proxyAnswer
+		if errors.As(err, &proxy) {
+			return h.answer(call, at, proxy.status, proxy.header, proxy.body), nil
+		}
+		return fail(err)
 	}
 	defer response.Body.Close()
-	body, e := io.ReadAll(response.Body)
-	if e != nil {
-		return fail(e)
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return fail(err)
 	}
-	header := response.Header
+	return h.answer(call, at, response.StatusCode, response.Header, body), nil
+}
+func (h *HTTPTransport) answer(call string, at time.Time, status int, header http.Header, body []byte) Answer {
 	for key, values := range header {
 		for i, v := range values {
 			values[i] = h.redact(v)
 		}
 		header[key] = values
 	}
-	a := Answer{Call: h.redact(call), At: at, Status: response.StatusCode, Header: header}
+	a := Answer{Call: h.redact(call), At: at, Status: status, Header: header}
 	if h.bearer != "" && bytes.Contains(body, []byte(h.bearer)) {
 		body = bytes.ReplaceAll(body, []byte(h.bearer), []byte("[redacted]"))
 	}
 	a.setBody(body)
-	return a, nil
+	return a
 }
 func (h *HTTPTransport) redact(s string) string {
 	if h.bearer == "" {

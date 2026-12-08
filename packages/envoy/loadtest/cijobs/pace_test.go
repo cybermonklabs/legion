@@ -124,7 +124,7 @@ func TestPacingStateTable(t *testing.T) {
 		{"422 check run SHA left out", func(t *testing.T) {
 			p, _ := fresh()
 			a := capturedAnswer(t, "check-runs-no-commit.json")
-			a.Purpose = "check-runs"
+			a.Purpose = "suite-check-runs"
 			if d := p.Observe(a, nil); d.Action != OmitSHA {
 				t.Fatal(d)
 			}
@@ -220,14 +220,7 @@ func TestPacingStateTable(t *testing.T) {
 				t.Fatal(d)
 			}
 		}},
-		{"session budget pauses without backoff or own call", func(t *testing.T) {
-			p, _ := fresh()
-			d := p.Observe(Answer{Error: "session budget spent", ErrorKind: FailureBudget, RetryAt: reset}, &ReadError{Kind: FailureBudget})
-			if d.Action != Pause || !d.NextAt.Equal(reset) || p.State.Failures != 0 || p.State.OwnCalls != 0 {
-				t.Fatal(d, p.State)
-			}
-		}},
-		{"preflight wrapper refusal is not a transport retry", func(t *testing.T) {
+		{"preflight broker refusal is not a transport retry", func(t *testing.T) {
 			p, _ := fresh()
 			d := p.Observe(Answer{Error: "repository refused", ErrorKind: FailureRefused}, &ReadError{Kind: FailureRefused})
 			if d.Action != Unreadable || p.State.Failures != 0 {
@@ -315,7 +308,7 @@ func TestPacingStateTable(t *testing.T) {
 	}{
 		{"404", 404, "runs", Unreadable},
 		{"403", 403, "runs", Unreadable},
-		{"422", 422, "check-runs", OmitSHA},
+		{"422", 422, "suite-check-runs", OmitSHA},
 		{"5xx", 502, "runs", Backoff},
 		{"transport", 0, "runs", Backoff},
 	} {

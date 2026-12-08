@@ -105,6 +105,15 @@ func capturedNameProblems(root string) []string {
 						}
 						visit(y, k)
 					}
+				case string:
+					if strings.HasPrefix(x, "HTTP/") {
+						if answer, err := ParseHTTP([]byte(x)); err == nil {
+							var nested any
+							if json.Unmarshal(answer.Body, &nested) == nil {
+								visit(nested, key)
+							}
+						}
+					}
 				case []any:
 					for _, y := range x {
 						visit(y, key)
@@ -149,6 +158,7 @@ func TestNoCapturedFixtureNamesAPrivateAccount(t *testing.T) {
 		{"owner profile URL", `{"url":"https://github.com/restricted-account"}`},
 		{"Cloud project URL", `{"url":"https://monitoring.googleapis.com/v3/projects/restricted-cloud-project/timeSeries"}`},
 		{"JSON lines infrastructure", "{\"msg\":\"first\"}\n{\"project_id\":\"restricted-cloud-project\"}\n"},
+		{"encoded HTTP response array", `["HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"user\":{\"login\":\"restricted-account\"}}"]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()

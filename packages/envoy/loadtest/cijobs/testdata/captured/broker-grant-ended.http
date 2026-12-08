@@ -1,0 +1,5 @@
+HTTP/1.1 407 Proxy Authentication Required
+Content-Type: application/json
+Cipher-Proxy-Error: grant-ended
+
+{"error":"grant_ended","message":"The broker grant ended; obtain a new grant."}

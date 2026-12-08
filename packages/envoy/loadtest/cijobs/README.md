@@ -1,77 +1,246 @@
-# CI job inputs
+# CI job collection
 
-This package provides raw answer envelopes, GitHub transports, pacing decisions and fixture scrubbing.
-It does not discover or count jobs.
-The `ci-jobs` command currently exposes only `scrub`.
+This package collects the records needed to measure CI jobs and preserves every response as a raw answer envelope.
+The `ci-jobs` command exposes `population`, `census`, `collect`, `next-at` and `scrub`.
+Each subcommand has `-h` help.
+Action counting, inventory verification, one-day comparison and payload sizing are separate consumers of these records.
+A successful collection exit means that every scheduled read has a result or a recorded cause, not that the inventory is complete.
 
-## Answers and transports
+## Broker routes
 
-`Answer` keeps the response status, canonical response headers and the JSON body, or `body_text` when the body is not JSON.
-The collector supplies `seq`, `installation`, `purpose` and the identifiers of the read.
-`EncodeAnswer` writes one JSON object per line.
-A streaming reader retains its own `json.Decoder` and decodes `Answer` values until EOF.
-`DecodeAnswer` is for a single envelope.
-The rate helpers read the limit, remaining allowance, reset, `Retry-After`, and the `next` and `last` links.
+Every GitHub-reading command defaults to `-route broker`.
+There is no runtime `gh` route or fallback after a refused request.
+The `gh api -i` commands in the capture README describe how older fixtures were captured, not how collection runs.
 
-All routes implement `Transport.Get(context.Context, call)`.
-HTTP refusals remain answers, including a non-2xx response from a subprocess that exits unsuccessfully.
-A `ReadError` distinguishes a transport failure from a refusal before a request and a spent session budget.
-Its kind, detail and retry time also remain in the answer for persistence.
+Run each installation's command inside an owner-scoped `GITHUB_READ` grant.
+`NewHTTPTransport` reads `GITHUB_READ` once and unsets it before log readers or Dispatch can start a subprocess.
+The HTTP client uses `http.ProxyFromEnvironment` and Go's certificate handling, including `SSL_CERT_FILE`.
+Requests carry the bearer only in memory, the GitHub JSON Accept header and API version `2022-11-28`.
+The client refuses absolute API paths and does not follow redirects.
+Request headers are never saved.
+Response fields and error text that echo the placeholder are redacted.
 
-- `GHTransport` runs `gh api -i <call>` with a configurable binary, environment, working directory and command runner.
-  Its working directory must exist outside a Git or Jujutsu checkout, including through symlinks.
-  Legion's wrapper otherwise chooses the checkout owner's installation for an ownerless API call.
-  The parser accepts CRLF headers, HTTP/2 status lines, repeated headers, informational responses and an HTTPS proxy's CONNECT response.
-  A spent session budget pauses until the renewal printed on stderr, or the next UTC hour if that time cannot be parsed.
-  An exit-2 refusal from Legion's wrapper stays a refusal rather than a transport retry.
-- `Router` sends a repository to `GHTransport` when its owner has a directory under `OwnersDir`, defaulting to `LEGION_GH_OWNERS_DIR`.
-  It follows the owner symlinks in Kubernetes projections, ignores hidden projection directories and files, and sets that owner's `GH_CONFIG_DIR` without changing the caller's environment.
-  Other owners use `BrokerTransport`.
-  The operator must supply the deployment's broker profile in `BrokerTransport.Profile`; no deployment profile is built in.
-  An empty profile or one outside `^[A-Z][A-Z0-9_]*$` is refused before any command runs.
-  That route passes the API path as a shell argument, consumes the granted credential inside the broker command and unsets it before running curl.
-  A broker refusal remains unread with its reason.
-- `NewHTTPTransport` is the in-process route for a batch started inside a `GITHUB_READ` broker grant.
-  It reads `GITHUB_READ` once and unsets it immediately, before the caller starts any subprocess.
-  The client uses `http.ProxyFromEnvironment` and Go's certificate handling, including `SSL_CERT_FILE`.
-  Requests carry the bearer only in memory, the GitHub JSON Accept header and API version `2022-11-28`.
-  The default client does not follow redirects.
-  No request headers are saved, and the bearer is removed from error text and any response field that echoes it.
+`Router` selects a route by owner before making a request.
+`-primary-owners <owner,owner>` names owners reached by the primary grant and defaults to the population's installation owners.
+A restored collection can recover its installation owner from the uploaded state.
+Other owners use `BrokerTransport` only when the operator supplies `-alternate-profile <PROFILE>` and `-alternate-reason <reason>`.
+The profile must match `^[A-Z][A-Z0-9_]*$`; no alternate deployment profile is built in.
+That transport runs the broker with the repository as its target and sends curl its Authorization header on standard input.
+It consumes and unsets the alternate credential inside the broker child.
+A missing or refused route remains an unread source with its cause.
 
-## Pacing
+A proxy 407 ends the batch with its read still pending and its admitted request charged.
+The command does not renew a grant inside that batch or mark the repository inaccessible.
+A new invocation obtains a new grant through the outer broker command.
+A proxy 503 takes the same bounded backoff as a transport failure.
+CONNECT refusals retain their proxy response status, headers and body.
 
-Construct a `Pacer` with an injected `func() time.Time` and the installation's saved `PaceState`.
-Call `BeginBatch`, then `Before` before each request and after each backoff, and `Observe` on every response or failure.
-The caller acts on the returned `Decision`; the pacer neither sleeps nor reads GitHub.
-Persist `PaceState` with collection progress.
-When the local state is missing and progress is restored from an upload, call `ResumeFromUpload` once before the batch.
-It records why the installation must remain paused for a full hour: a lost batch may have made calls that the uploaded state does not record.
-The own-call count is zero after that guard expires.
-A local-state resume does not add this pause, and the guard does not bypass a recorded secondary-limit stop.
+## Population
 
-- Count this collector's calls per reset window, never `X-RateLimit-Used`.
-  Stop at 20% of the limit read from the response, or when remaining allowance is below half that limit.
-  A reset clears the own-call count; the end of a secondary-limit pause alone does not.
-  `Before` enforces both thresholds after every response classification, including an omitted read or a transient failure, and after a saved-state resume.
-  A missing reset header retains a known future reset; otherwise the attempt records a conservative boundary one hour later.
-  That boundary is persisted rather than restarted by each batch.
-  `RemainingKnown` distinguishes a reading in this window from the last window's cached remaining count; a reset clears it.
-  The allowance gate never shortens a longer retry, secondary-limit or uploaded-state pause.
-- A primary limit or a `Retry-After` response pauses until the later of its reset and retry time.
-  A session-budget refusal pauses until its renewal without counting a request or increasing the transport backoff.
-- A 5xx response or transport failure backs off for 2, 4, 8, 16 and 32 seconds.
-  After the fifth backoff, end the batch with exit 10 and `next_at` five minutes later.
-- A secondary-limit body without those headers, or a 429, pauses for 60, 120, 240, 480 and 960 seconds.
-  The streak survives batches.
-  The sixth saves the stop and its answer with exit 20.
-  `Before(false)` refuses further reads; an explicit `Before(true)` clears that stop and streak.
-  A successful response clears the secondary-limit streak.
-- Other 403 responses and a repository's 404 make the repository unreadable without retrying it.
-  A jobs or attempt 404 omits the entire run and asks for one run read to identify the cause.
-  A check-runs 422 omits that SHA from the sample.
-- At 170 seconds the batch ends with exit 10 and `next_at` now.
-  `Done` exits 0 when the caller has resolved all work, including recorded omissions and refusals.
-  `SaveFailed` exits 1 with `Commit` false: no progress from that unsaved batch may be counted.
+```sh
+agent-secrets GITHUB_READ --target "$owner" \
+  --reason "$issue: $owner ci-jobs population, read-only collection" -- \
+  "$TMPDIR/ci-jobs" population -project "$project" -dir "$dir" \
+  -installation "$installation"
+```
+
+Use one invocation per installation because each grant is owner-scoped.
+All invocations merge into the collection directory's `population.json`.
+The command first reads the daemon's logs with `kubectl -n legion logs -l app=legion-infra-daemon -c legion --tail=-1`.
+Cloud Logging is the fallback, with `--freshness=30m`, the supplied project and filters for the daemon, configured App and installation-list or legacy rate messages.
+The raw log response is also saved as `population-source.json` outside the checkout.
+
+The newest valid `github_installation_list` line supplies one atomic installation set, including a successful empty set.
+The file records its source, timestamp, original snapshot and evidence.
+A partial or malformed latest snapshot, or a later refused-list line, leaves the source incomplete.
+A later complete snapshot replaces the installation set rather than mixing installations from different snapshots.
+Legacy `github_rate_reading` lines supply provisional names only.
+Their proof is exactly `provisional: no github_installation_list record; the github_rate_reading lines carry no pass boundary`.
+Refused-list lines and lines without an installation supply no installation.
+Neither matching times nor repeated sets establish completeness.
+The live inventory still requires the deployed producer's independent proof; derived snapshot fixtures do not supply it.
+
+The command lists every page of the selected installation's `installation/repositories?per_page=100` endpoint.
+It retains those answers in `ci-population-<installation>-<nnnnn>.tar.gz` files and records their hashes in `population.json`.
+The operator supplies every authorized exclusion explicitly:
+
+```sh
+ci-jobs population -project "$project" -dir "$dir" -installation "$installation" \
+  -exclude-repo '<owner>/<repository>' \
+  -exclude-reason '<the authorization or repository policy>'
+```
+
+Run that command inside the same broker grant as the first example.
+`-exclude-repo` is repeatable and requires `-exclude-reason`.
+The private population file records the full repository name and reason.
+`collect` skips an excluded entry before making any repository endpoint call.
+No deployment-specific exclusion name is built into this public package.
+
+## Census
+
+```sh
+agent-secrets GITHUB_READ --target "$owner" \
+  --reason "$issue: $owner ci-jobs census, estimate the collection reads" -- \
+  "$TMPDIR/ci-jobs" census -dir "$dir" -installation "$installation" \
+  -window-end "$window_end"
+```
+
+`-window-end` is an RFC3339 UTC midnight ending in `Z`.
+A census uses one `per_page=1` probe over the whole discovery range for each non-excluded repository.
+A repository whose probe returns zero needs no daily probes.
+For a repository with runs, the census reads the seven daily window ranges and splits any range above 1,000 down to one second.
+It saves its progress and raw response parts locally.
+It uses the same installation admission ledger as population and collection.
+
+Standard output is JSON and standard error is a short table.
+Measured request counts are separate from estimates for discovery pages, jobs, missing attempts, earlier attempt records, environments, deployments/statuses, approvals, commits, pulls, branches, retained history, check-suite pages and per-suite check-run pages.
+The JSON records the assumptions behind the estimates and the hours at 20% of the observed installation limit.
+Observed collection page counts update the estimates when a saved collection exists.
+The estimates are planning inputs, never observed job counts or a completeness proof.
+
+## One collection batch
+
+```sh
+agent-secrets GITHUB_READ --target "$owner" \
+  --reason "$issue: $owner ci-jobs collect, paced read-only collection" -- \
+  "$TMPDIR/ci-jobs" collect -dir "$dir" -installation "$installation" \
+  -window-end "$window_end" -upload-issue "$issue" \
+  -part-bytes 20971520 -batch-seconds 110
+```
+
+The first batch fixes the seven complete UTC days before `-window-end` and a discovery start 65 days before the window's start.
+A later invocation with another window end exits 2.
+The installation's state is `ci-collection-state-<installation>.json`.
+An empty `-upload-issue` disables uploads for tests and local dry runs.
+`-max-calls <n>` is an optional additional batch bound for a smoke run; zero leaves admission to the pacer.
+`-batch-seconds` is an admission cutoff, not a deadline that cancels an admitted read.
+The default is 110 seconds, and the existing range of 1 through 170 seconds remains accepted.
+The actual cutoff is the earlier of the requested cutoff and 110 seconds from batch start, including setup.
+Every built-in transport has a fixed 60-second per-read timeout, so the last admitted read stays inside the 170-second envelope.
+The pacer's separate 170-second end guard remains in place.
+An admitted read may finish after the requested cutoff; its complete answer is still saved.
+
+Phase A completes for every repository before Phase B begins.
+It reads all environment pages, splitting discovery ranges and preserving each final range's page-one count, rows, pages and proof result.
+Only runs updated at or after the window's start get job reads.
+All job pages use `filter=all`.
+Missing attempts get their own job pages, and every earlier attempt gets its own run-attempt record.
+A jobs or attempt 404 omits the entire run and triggers one run read to distinguish a missing run from a failed read.
+The previously read job pages remain raw evidence but do not authorize a partial count of that run.
+
+A repository with a `required_reviewers` environment gets every qualifying run's approval history, independently of deployments or job joins.
+The compact run state retains the latest run start and creation timestamps needed for an approval-only model's later choice of time.
+Deployment and status reads retain their own pagination and discovery bounds.
+A refused deployment/status read remains `deployments refused` for that repository with its answer sequence, call and status.
+It does not prevent approval reads or mark the whole repository unreadable.
+Other refusals are scoped to their source; a refused run list marks the repository unreadable.
+The later summary resolves positive approval evidence and job joins from the saved records.
+Once a run has no later collection read, the cursor retains only omissions, unresolved work and non-empty approval-history time bases.
+Other completed run details remain solely in the hashed raw parts, with a settled-run counter in state.
+Discovery SHAs have one state copy in the deduplicated frame rather than a second copy on every run cursor.
+
+Phase B reads window commits, updated pull requests and every current branch tip, without a protected-branch filter.
+It combines their SHAs with discovery run heads and traverses reachable commit history from each unique retained root without a date cutoff.
+Only completed history traversals enter the visited closure, so a restart cannot mistake a partial page for a completed shared history.
+A root already in that closure needs no second traversal.
+The state retains the ref-list time, roots, visited SHAs and failed histories.
+
+A fixed seed orders the deduplicated frame and selects up to 200 readable heads.
+Every sampled head's check suites are enumerated through every page.
+Each suite's check runs are read with `filter=all`, through every page, rather than using the commit endpoint's capped suite view.
+The state retains suite and page proofs and deduplicated check-run ids.
+Superseded records remain in raw answers for the later counter.
+A 422 or another missing required read stays an incompleteness cause even when another head replaces it in the sample.
+The retained frame cannot reconstruct unobservable deleted or force-replaced history; the later inventory must state that model boundary.
+
+Each batch logs its start and final budget reading as JSON and writes one final JSON line to standard output.
+The final line includes installation, start/end, calls, exit, `next_at`, repository/run progress and the last `x-ratelimit-remaining` and `x-ratelimit-limit`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All scheduled work is settled, or `-flush` completed |
+| 10 | More work remains; wait until `next_at` and invoke a new batch |
+| 20 | Six lasting secondary-limit answers stopped the installation; explicit authorization is required |
+| 1 | A state, part or upload failed; no unsaved progress is durable |
+| 2 | Invalid flags or a different fixed window |
+
+## Parts, uploads and recovery
+
+An answer has a unique increasing installation sequence, timestamp, exact API call, purpose, relevant repository/run/attempt/range/head/suite/deployment identifiers, response status/headers and raw JSON body.
+A non-JSON body uses `body_text`, and a transport failure uses `error` and `error_kind`.
+The same shape supports resume evidence, the later summary, verification and one-day comparison.
+`EncodeAnswer` writes one JSON object per line; streaming readers retain their `json.Decoder`.
+
+A raw collection part is `ci-raw-<installation>-<nnnnn>.tar.gz` and never exceeds 25 MiB.
+Its gzip members form one tar stream, allowing batches to append without recompressing earlier answers.
+The local `.open` file is not an uploaded artifact.
+The part closes at the configured compressed threshold, on completion, on a secondary-limit stop, or with `-flush`.
+`-part-bytes 0` closes it at each batch's end.
+The state records names, compressed sizes, SHA-256 values, sequence ranges and upload status.
+Parts upload before their progress checkpoint.
+The uploaded cursor is the uploaded answer frontier, not a newer local cursor with its part list filtered.
+A failed part or checkpoint upload stops the batch and preserves local progress and the prior uploaded checkpoint.
+Population and census retain their separate input parts and manifests in the private collection directory for the inventory's evidence upload.
+
+`DispatchUploader` uploads file artifacts and uses `doc-read`'s document token when replacing the state.
+Restoring from Dispatch downloads the latest state's named version and any missing uploaded parts, then verifies their size and hash.
+It also checks for a part whose upload succeeded before its checkpoint and replays those saved answers through the request cursor without calling GitHub again.
+An upload retry compares an existing part's hash instead of replacing its bytes.
+A clean same-pod restart keeps its exact local progress and charges, including its open part.
+Uncommitted bytes beyond the saved open-part length are not counted.
+
+Request accounting lives separately in `ci-request-charges-<installation>.json`.
+All three reading subcommands share it.
+The progress file's `pace` describes its answered frontier for replay; the separate admission ledger can be newer after an interrupted request.
+It records admitted calls, the reset, pod identity, an unclean marker and `recovery_not_before`.
+The command saves admission before sending each request and marks the batch clean only after final accounting and progress are saved.
+On a new pod or after an unclean batch, no request is admitted before the later of the saved reset and recovery time plus one hour.
+That wait is saved locally and cannot be shortened by restarting recovery.
+Replayed lost answers consume the new window's allowance; lost raw parts never refund calls.
+An uploaded secondary-limit stop survives recovery even when no part is open.
+`-resume-after-limit` clears that stop only when explicitly supplied and does not bypass the recovery wait.
+
+The pacer counts this collector's calls, never GitHub's shared Used header.
+It stops at 20% of the observed limit or when remaining allowance is below half the limit.
+Primary limits and `Retry-After` pause to the later reset/retry boundary.
+Transport failures and 5xx answers back off for 2, 4, 8, 16 and 32 seconds, then end the batch with a five-minute wait.
+A parent-context cancellation ends the batch with the read pending and charged, without advancing or clearing either failure streak.
+Its saved error kind is `canceled`, so replay preserves that distinction.
+The transport's own 60-second timeout remains a transport failure when the parent context is still active.
+A headerless secondary limit backs off for 60, 120, 240, 480 and 960 seconds across batches; the sixth records exit 20.
+
+Flush without reading GitHub:
+
+```sh
+ci-jobs collect -dir "$dir" -installation "$installation" \
+  -upload-issue "$issue" -flush
+ci-jobs next-at -state "$dir/ci-collection-state-$installation.json"
+```
+
+A background loop runs one installation at a time and gets a fresh grant for each batch:
+
+```sh
+while :; do
+  agent-secrets GITHUB_READ --target "$owner" \
+    --reason "$issue: $owner ci-jobs collect, paced read-only collection" -- \
+    "$TMPDIR/ci-jobs" collect -dir "$dir" -installation "$installation" \
+    -window-end "$window_end" -upload-issue "$issue" \
+    -part-bytes 20971520 -batch-seconds 110 >>"$dir/batches.jsonl"
+  code=$?
+  case "$code" in
+    0) break ;;
+    10)
+      next=$("$TMPDIR/ci-jobs" next-at -state "$dir/ci-collection-state-$installation.json") || break
+      delay=$(( $(date -u -d "$next" +%s) - $(date -u +%s) ))
+      if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+      ;;
+    *) break ;;
+  esac
+done
+```
+
+Keep `$dir`, its population/census inputs and its batch log on the private issue volume, never in the public repository.
+Do not resume an exit-20 job without the operator's authorization.
 
 ## Scrubbing fixtures
 
@@ -80,17 +249,12 @@ ci-jobs scrub -kind <kind> -in <raw-file> -out <scrubbed-file>
 ```
 
 Kinds are `environments`, `deployments`, `deployment-statuses`, `approvals`, `installation-repositories`, `github`, `daemon-log`, `logging-json`, `prometheus` and `monitoring`.
-GitHub answer kinds take the full `gh api -i` shape, not just its JSON body.
-The other kinds take their writers' JSON or JSON-line output.
-Unknown kinds and malformed input fail before the output is written.
-
-The scrub keeps the fields its readers parse and drops other fields.
-Names and IDs become deterministic placeholders, so related files retain their joins without a private mapping file.
-Deployment status URLs retain the `/actions/runs/<id>/job/<id>` shape.
-Installation repository names are opaque, even when one of the listed repositories is public.
-Production log labels and resources are dropped; Prometheus retains only `pod` as `server-<n>` and `stream_name`; Monitoring retains metric types and point intervals and values.
-
-`testdata/captured/README.md` lists every capture, command, UTC time, status, scrub and derivation.
-The pinned public webhook examples retain their original bytes and use an explicit allow-list of their documented example accounts and public hosts.
-`TestNoCapturedFixtureNamesAPrivateAccount` checks every captured file and includes a private-account negative control in a temporary directory.
-All tests use local fixtures, injected clocks and fake executables or command runners; they need no credentials or external network.
+GitHub kinds take the full HTTP status/header/body shape.
+Other kinds take their writer's JSON or JSON-line output.
+Unknown kinds and malformed input fail before output is written.
+Names, ids, URLs, SHAs and branches become deterministic placeholders while parsed fields and joins are retained.
+Production infrastructure labels and unrelated payload fields are dropped.
+`testdata/captured/README.md` records each capture and explicitly identifies derived fixtures.
+The pinned public webhook examples retain their original bytes and use the documented public-example allow-list.
+The privacy test scans every capture and includes negative controls.
+All unit tests use local fixtures, fake transports or a local proxy, injected clocks and temporary directories; they need no credentials or external network.

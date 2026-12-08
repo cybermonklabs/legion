@@ -1,0 +1,213 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/loadtest/cijobs"
+)
+
+type exclusions []string
+
+func (x *exclusions) String() string { return strings.Join(*x, ",") }
+func (x *exclusions) Set(value string) error {
+	if strings.Count(value, "/") != 1 || strings.ContainsAny(value, "?\\\n\r") {
+		return errors.New("-exclude-repo needs owner/repository")
+	}
+	*x = append(*x, value)
+	return nil
+}
+func collectionCommand(args []string, stdout, stderr io.Writer) int {
+	name := args[0]
+	f := flag.NewFlagSet(name, flag.ContinueOnError)
+	f.SetOutput(stderr)
+	if name == "next-at" {
+		path := f.String("state", "", "collection state file")
+		if err := f.Parse(args[1:]); err != nil {
+			if err == flag.ErrHelp {
+				return 0
+			}
+			return 2
+		}
+		if *path == "" || f.NArg() != 0 {
+			fmt.Fprintln(stderr, "next-at requires -state <file>")
+			return 2
+		}
+		state, err := cijobs.LoadState(*path)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, state.NextAt.Format(time.RFC3339Nano))
+		return 0
+	}
+	dir := f.String("dir", "", "private collection directory on the issue volume")
+	installation := f.String("installation", "", "installation id from the daemon evidence")
+	route := f.String("route", "broker", "GitHub route: broker; no runtime gh route")
+	owners := f.String("primary-owners", "", "comma-separated owners reached by GITHUB_READ; defaults to population owners")
+	profile := f.String("alternate-profile", "", "operator-supplied broker read profile for other owners")
+	alternateReason := f.String("alternate-reason", "", "reason for the alternate App's broker grant")
+	var project, endText, issue, reason string
+	var partBytes int64 = cijobs.DefaultPartBytes
+	var flush, resume bool
+	batchSeconds, maxCalls := cijobs.DefaultBatchSeconds, 0
+	var excluded exclusions
+	if name == "population" {
+		f.StringVar(&project, "project", "", "GCP project for Cloud Logging fallback")
+		f.Var(&excluded, "exclude-repo", "repository listed but never read; repeat for each authorized exclusion")
+		f.StringVar(&reason, "exclude-reason", "", "authorization or policy reason for the excluded repositories")
+	}
+	if name == "census" || name == "collect" {
+		f.StringVar(&endText, "window-end", "", "exclusive RFC3339 UTC midnight ending the seven-day window")
+	}
+	if name == "collect" {
+		f.StringVar(&issue, "upload-issue", "", "Dispatch issue for part and checkpoint uploads; empty disables uploads")
+		f.Int64Var(&partBytes, "part-bytes", cijobs.DefaultPartBytes, "close compressed parts at this size; 0 closes at each batch end; maximum 26214400")
+		f.BoolVar(&flush, "flush", false, "close and upload the open part and checkpoint without reading GitHub")
+		f.BoolVar(&resume, "resume-after-limit", false, "explicitly authorize a saved secondary-limit stop to resume")
+		f.IntVar(&batchSeconds, "batch-seconds", cijobs.DefaultBatchSeconds, "admission cutoff seconds, from 1 through 170; reserves a complete read inside the 170-second maximum")
+		f.IntVar(&maxCalls, "max-calls", 0, "optional batch request cap; 0 uses only the pacer's limits")
+	}
+	if err := f.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if *route != "broker" {
+		fmt.Fprintf(stderr, "unsupported -route %q; use broker\n", *route)
+		return 2
+	}
+	if *dir == "" || *installation == "" || f.NArg() != 0 || *route != "broker" || name == "population" && project == "" || len(excluded) > 0 && reason == "" || name != "population" && !flush && endText == "" || batchSeconds < 1 || batchSeconds > 170 || partBytes < 0 || partBytes > cijobs.MaxPartBytes || maxCalls < 0 {
+		fmt.Fprintln(stderr, "set the required -dir, -installation, -project (population), -window-end (census/collect), and -exclude-reason with exclusions; use -h for ranges")
+		return 2
+	}
+	var end time.Time
+	if endText != "" {
+		var err error
+		end, err = time.Parse(time.RFC3339, endText)
+		if err != nil || !strings.HasSuffix(endText, "Z") || !end.Equal(end.UTC().Truncate(24*time.Hour)) {
+			fmt.Fprintln(stderr, "-window-end must be an RFC3339 UTC midnight ending in Z")
+			return 2
+		}
+	}
+	absolute, err := filepath.Abs(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	*dir = absolute
+	if err = os.MkdirAll(*dir, 0700); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	engine := cijobs.Engine{}
+	// Consume and unset the bearer before the log readers or Dispatch can start a child.
+	if !flush || os.Getenv("GITHUB_READ") != "" {
+		engine.Transport, err = cijobs.NewHTTPTransport()
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	ctx := context.Background()
+	var logs []byte
+	var population cijobs.Population
+	if name == "population" {
+		logs, err = cijobs.ReadPopulationLogs(ctx, project, nil)
+		if err == nil {
+			population, err = cijobs.PopulationFromLogs(logs, "5341240")
+		}
+	} else {
+		var raw []byte
+		raw, err = os.ReadFile(filepath.Join(*dir, "population.json"))
+		if err == nil {
+			err = json.Unmarshal(raw, &population)
+		}
+		if errors.Is(err, os.ErrNotExist) && name == "collect" {
+			err = nil
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	primaryOwners := []string{}
+	if *owners != "" {
+		primaryOwners = strings.Split(*owners, ",")
+	} else {
+		for _, installation := range population.Installations {
+			primaryOwners = append(primaryOwners, installation.Owner)
+		}
+	}
+	engine.Transport = cijobs.Router{Owners: primaryOwners, Primary: engine.Transport, Broker: cijobs.BrokerTransport{Profile: *profile, Reason: *alternateReason, Dir: *dir}}
+	if issue != "" {
+		engine.Uploader = cijobs.DispatchUploader{Issue: issue, Dir: *dir}
+	}
+	switch name {
+	case "population":
+		population, err = engine.Population(ctx, *dir, *installation, logs, "5341240", excluded)
+		if err == nil && len(excluded) > 0 {
+			for i := range population.Installations {
+				for j := range population.Installations[i].Repositories {
+					repo := &population.Installations[i].Repositories[j]
+					if slices.Contains(excluded, repo.Name) {
+						repo.Excluded = reason
+					}
+				}
+			}
+			var raw []byte
+			raw, err = json.MarshalIndent(population, "", "  ")
+			if err == nil {
+				err = os.WriteFile(filepath.Join(*dir, "population.json"), append(raw, '\n'), 0600)
+			}
+		}
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(population)
+		}
+	case "census":
+		var c cijobs.Census
+		c, err = engine.Census(ctx, *dir, *installation, end)
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(c)
+			fmt.Fprintf(stderr, "repositories\twith runs\twindow runs\thours at 20%%\n%d\t%d\t%d\t%.2f\n", c.Repositories, c.WithRuns, c.Runs, c.Hours)
+			keys := make([]string, 0, len(c.Calls))
+			for kind := range c.Calls {
+				keys = append(keys, kind)
+			}
+			slices.Sort(keys)
+			for _, kind := range keys {
+				fmt.Fprintf(stderr, "%s\t%d estimated calls\n", kind, c.Calls[kind])
+			}
+		}
+	case "collect":
+		engine.Log = func(b cijobs.Batch) { _ = json.NewEncoder(stderr).Encode(b) }
+		b, e := engine.Collect(ctx, cijobs.Options{Dir: *dir, Installation: *installation, WindowEnd: end, UploadIssue: issue, PartBytes: partBytes, Flush: flush, ResumeAfterLimit: resume, BatchSeconds: batchSeconds, MaxCalls: maxCalls})
+		if e != nil {
+			fmt.Fprintln(stderr, e)
+		}
+		if e = json.NewEncoder(stdout).Encode(b); e != nil {
+			fmt.Fprintln(stderr, e)
+			return 1
+		}
+		return b.Exit
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		var pause *cijobs.PausedError
+		if errors.As(err, &pause) {
+			return 10
+		}
+		return 1
+	}
+	return 0
+}

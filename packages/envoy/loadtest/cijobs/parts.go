@@ -1,0 +1,261 @@
+package cijobs
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+// Each answer is a gzip member containing one padded tar entry, without an end marker.
+// Concatenated members decompress to one tar stream, so a closed batch can be appended
+// without recompressing its predecessors. Only a closed part receives the tar end marker.
+func compressedAnswer(a Answer) ([]byte, error) {
+	var body bytes.Buffer
+	if err := EncodeAnswer(&body, a); err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	g := gzip.NewWriter(&out)
+	t := tar.NewWriter(g)
+	if err := t.WriteHeader(&tar.Header{Name: fmt.Sprintf("%020d.json", a.Seq), Mode: 0600, Size: int64(body.Len())}); err != nil {
+		return nil, err
+	}
+	if _, err := body.WriteTo(t); err != nil {
+		return nil, err
+	}
+	if err := t.Flush(); err != nil {
+		return nil, err
+	}
+	if err := g.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+var partEnd = func() []byte {
+	var b bytes.Buffer
+	g := gzip.NewWriter(&b)
+	_, _ = g.Write(make([]byte, 1024))
+	_ = g.Close()
+	return b.Bytes()
+}()
+
+func appendSynced(path string, b []byte, offset int64) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() < offset {
+		return errors.New("raw part is shorter than its saved frontier")
+	}
+	if err = f.Truncate(offset); err != nil {
+		return err
+	}
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	if _, err = f.Write(b); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+func (e *Engine) appendAnswer(ctx context.Context, o Options, s *State, a Answer) error {
+	b, err := compressedAnswer(a)
+	if err != nil {
+		return err
+	}
+	if int64(len(b)+len(partEnd)) > MaxPartBytes {
+		return fmt.Errorf("answer %d exceeds the %d-byte part bound", a.Seq, MaxPartBytes)
+	}
+	if s.OpenPart != nil && s.OpenPart.Size+int64(len(b)+len(partEnd)) > MaxPartBytes {
+		if err = e.closePart(ctx, o, s); err != nil {
+			return err
+		}
+	}
+	if s.OpenPart == nil {
+		s.OpenPart = &Part{Name: fmt.Sprintf("ci-raw-%s-%05d.tar.gz", s.Installation, len(s.Parts)+1), First: a.Seq}
+	}
+	p := s.OpenPart
+	if err = appendSynced(filepath.Join(o.Dir, p.Name+".open"), b, p.Size); err != nil {
+		return err
+	}
+	p.Size += int64(len(b))
+	p.Last = a.Seq
+	return nil
+}
+func partDigest(path string) (int64, string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return n, hex.EncodeToString(h.Sum(nil)), err
+}
+func (e *Engine) closePart(ctx context.Context, o Options, s *State) error {
+	if s.OpenPart != nil {
+		p := *s.OpenPart
+		open := filepath.Join(o.Dir, p.Name+".open")
+		path := filepath.Join(o.Dir, p.Name)
+		if _, err := os.Stat(open); err == nil {
+			if err = appendSynced(open, partEnd, p.Size); err != nil {
+				return err
+			}
+			if err = os.Rename(open, path); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		} else if info, err := os.Stat(path); err != nil || info.Size() != p.Size+int64(len(partEnd)) {
+			return errors.New("closed raw part does not match its unsaved close frontier")
+		}
+		size, hash, err := partDigest(path)
+		if err != nil {
+			return err
+		}
+		p.Size = size
+		p.SHA256 = hash
+		if size > MaxPartBytes {
+			return errors.New("closed part exceeds 25 MiB")
+		}
+		s.Parts = append(s.Parts, p)
+		s.OpenPart = nil
+		s.CheckpointPending = o.UploadIssue != ""
+		if err = e.saveState(o, s); err != nil {
+			return err
+		}
+	}
+	return e.uploadCheckpoint(ctx, o, s)
+}
+func (e *Engine) uploadCheckpoint(ctx context.Context, o Options, s *State) error {
+	if o.UploadIssue == "" {
+		return nil
+	}
+	if e.Uploader == nil {
+		return errors.New("set an uploader for -upload-issue")
+	}
+	for i := range s.Parts {
+		p := &s.Parts[i]
+		if p.Uploaded {
+			continue
+		}
+		if err := e.Uploader.Put(ctx, p.Name, filepath.Join(o.Dir, p.Name), false); err != nil {
+			return err
+		}
+		p.Uploaded = true
+		s.CheckpointPending = true
+		if err := e.saveState(o, s); err != nil {
+			return err
+		}
+	}
+	if !s.CheckpointPending {
+		return nil
+	}
+	if s.OpenPart != nil {
+		return errors.New("cannot upload a cursor past the uploaded answer frontier")
+	}
+	// This is a distinct file: the local cursor may subsequently advance into an open part.
+	// The upload is always made synchronously before any such advancement.
+	checkpoint := *s
+	checkpoint.CheckpointPending = false
+	path := filepath.Join(o.Dir, StateName(s.Installation)+".checkpoint")
+	if err := atomicJSON(path, &checkpoint); err != nil {
+		return err
+	}
+	if err := e.Uploader.Put(ctx, StateName(s.Installation), path, true); err != nil {
+		return err
+	}
+	s.CheckpointPending = false
+	return e.saveState(o, s)
+}
+func verifyPart(dir string, p Part) error {
+	if filepath.Base(p.Name) != p.Name || p.Name == "." {
+		return errors.New("invalid part name")
+	}
+	n, sum, err := partDigest(filepath.Join(dir, p.Name))
+	if err != nil {
+		return err
+	}
+	if n != p.Size || sum != p.SHA256 {
+		return fmt.Errorf("part %s size or sha256 differs from the checkpoint", p.Name)
+	}
+	return nil
+}
+func atomicJSON(path string, v any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".ci-save-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err = f.Chmod(0600); err == nil {
+		err = json.NewEncoder(f).Encode(v)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func walkRawPart(path string, visit func(Answer) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	g, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer g.Close()
+	reader := tar.NewReader(g)
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if header.Typeflag != tar.TypeReg {
+			return errors.New("raw part has a non-record tar entry")
+		}
+		var answer Answer
+		if err = json.NewDecoder(reader).Decode(&answer); err != nil {
+			return err
+		}
+		if err = visit(answer); err != nil {
+			return err
+		}
+	}
+}

@@ -31,13 +31,13 @@ type Answer struct {
 	SHA          string          `json:"sha,omitempty"`
 	Environment  string          `json:"environment,omitempty"`
 	DeploymentID int64           `json:"deployment_id,omitempty"`
+	SuiteID      int64           `json:"suite_id,omitempty"`
 	Status       int             `json:"status,omitempty"`
 	Header       http.Header     `json:"header,omitempty"`
 	Body         json.RawMessage `json:"body,omitempty"`
 	BodyText     string          `json:"body_text,omitempty"`
 	Error        string          `json:"error,omitempty"`
 	ErrorKind    FailureKind     `json:"error_kind,omitempty"`
-	RetryAt      time.Time       `json:"retry_at,omitzero"`
 }
 
 // EncodeAnswer writes one envelope followed by a newline, for streaming raw parts.

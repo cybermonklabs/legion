@@ -266,6 +266,9 @@ func init() {
 	for _, key := range strings.Fields("action total_count workflow_runs jobs check_runs workflow_job workflow_run check_run repository repositories repo head_repository head base sha ref commit author committer date timestamp owner full_name name private archived id login slug app environments protection_rules type reviewers reviewer run_id run_attempt run_number workflow_id head_sha head_branch event status conclusion created_at updated_at run_started_at started_at completed_at check_run_url url html_url target_url log_url steps number runner_id runner_name runner_group_id runner_group_name labels deployment environment deployments state user installation message documentation_url path pull_requests head_commit") {
 		githubFields[key] = true
 	}
+	for _, key := range []string{"check_suites", "check_suite", "parents"} {
+		githubFields[key] = true
+	}
 }
 func (s *scrubber) github(v any, key string) any {
 	switch x := v.(type) {
@@ -464,6 +467,12 @@ func (s *scrubber) daemon(m map[string]any) map[string]any {
 	}
 	if v, ok := m["error"]; ok {
 		out["error"] = scrubMessage(fmt.Sprint(v))
+	}
+	if entries, ok := m["installation_list"]; ok {
+		out["installation_list"] = values(entries, func(v any) any {
+			entry := object(v)
+			return map[string]any{"id": scrubID(entry["id"]), "owner": ownerName(entry["owner"])}
+		})
 	}
 	return out
 }
