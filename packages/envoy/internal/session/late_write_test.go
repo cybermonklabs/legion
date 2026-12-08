@@ -61,7 +61,9 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	// Expiry must not hide a replay after the refusal: the registry and bucket keep the
+	// record until a write or delete changes it, however late this test reads it.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

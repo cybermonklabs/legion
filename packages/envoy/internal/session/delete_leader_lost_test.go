@@ -86,9 +86,7 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 // deleted it at its revision, where a read that answered the key absent deletes nothing.
 func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if leader, err := registry.watcher.KV().ReadFromLeader(ctx, sessionID); err != nil || leader.Kind != bus.LeaderMarker {
+	if leader, err := registry.watcher.KV().ReadFromLeader(testwait.Context(t), sessionID); err != nil || leader.Kind != bus.LeaderMarker {
 		t.Fatalf("the leader's newest message for %s after the delete made again = kind %d, %v; want the delete marker (kind %d)", sessionID, leader.Kind, err, bus.LeaderMarker)
 	}
 }
@@ -113,9 +111,7 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *
 		return registry.Delete(ctx, sessionID)
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if err := registry.Delete(again, sessionID); err != nil {
+	if err := registry.Delete(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("the delete of %s again after the reconnect: %v", sessionID, err)
 	}
 	requireDeleted(t, registry, sessionID)
@@ -146,9 +142,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnec
 		return err
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if outcome, err := registry.DeleteIf(again, sessionID, stop); err != nil || outcome != EntryDeleted {
+	if outcome, err := registry.DeleteIf(testwait.Context(t), sessionID, stop); err != nil || outcome != EntryDeleted {
 		t.Fatalf("the conditional delete of %s again after the reconnect = %s, %v; want %s", sessionID, outcome, err, EntryDeleted)
 	}
 	requireDeleted(t, registry, sessionID)
@@ -178,9 +172,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconne
 		return err
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if outcome, err := registry.DeleteIf(again, sessionID, stop); err != nil || outcome != EntryKeptForAnotherInstance {
+	if outcome, err := registry.DeleteIf(testwait.Context(t), sessionID, stop); err != nil || outcome != EntryKeptForAnotherInstance {
 		t.Fatalf("the conditional delete of %s again after the reconnect = %s, %v; want %s", sessionID, outcome, err, EntryKeptForAnotherInstance)
 	}
 }
@@ -224,9 +216,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFail
 		t.Fatalf("the stop cut under its fenced delete's leader read made %d fenced deletes, want the one the heartbeat beat (1)", got)
 	}
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if outcome, err := registry.DeleteIf(again, sessionID, stop); err != nil || outcome != EntryDeleted {
+	if outcome, err := registry.DeleteIf(testwait.Context(t), sessionID, stop); err != nil || outcome != EntryDeleted {
 		t.Fatalf("the conditional delete of %s again after the reconnect = %s, %v; want %s", sessionID, outcome, err, EntryDeleted)
 	}
 	requireDeleted(t, registry, sessionID)
