@@ -334,7 +334,7 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	// Read gates for the same issues the Inbox listed, in its ask-details batch: the route's rows
 	// and an inbox view's alike.
 	batch := &pgx.Batch{}
-	applyAskDetails := queueAskDetails(ctx, batch, caller, askPointers)
+	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
 	gates := queueApprovalGates(ctx, batch, issueKeys)
 	if read.view != nil {
 		var listedIssues []string
