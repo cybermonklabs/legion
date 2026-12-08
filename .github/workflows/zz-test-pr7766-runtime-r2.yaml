@@ -21,18 +21,17 @@ jobs:
           path: proof-src
           persist-credentials: false
           sparse-checkout: .github/proof-pr7766
-      - name: Verify the proof parent and copy its drivers
+      - name: Verify the delivery ancestor and copy the proof drivers
         env:
           PROOF_COMMIT: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git -C proof-src fetch --no-tags --depth=1 origin "$PROOF_H"
-          parents=$(git -C proof-src cat-file -p "$PROOF_COMMIT" | awk '$1 == "parent" { print $2 }')
-          test "$parents" = "$PROOF_H"
+          git -C proof-src fetch --no-tags --depth=8 origin "$PROOF_COMMIT" "$PROOF_H"
+          git -C proof-src merge-base --is-ancestor "$PROOF_H" "$PROOF_COMMIT"
           echo "proof $PROOF_COMMIT tests delivery $PROOF_H"
           git -C proof-src diff --name-only "$PROOF_H" "$PROOF_COMMIT" > "$RUNNER_TEMP/proof-paths"
           cat "$RUNNER_TEMP/proof-paths"
-          if grep -v -E '^\.github/(proof-pr7766/[^/]+|workflows/zz-test-pr7766-runtime-r2\.yaml)$' "$RUNNER_TEMP/proof-paths"; then
+          if grep -v -E '^\.github/(proof-pr7766(-memory)?/[^/]+|workflows/zz-test-pr7766-(runtime-r2|shell-memory)\.yaml)$' "$RUNNER_TEMP/proof-paths"; then
             exit 1
           fi
           cp -R proof-src/.github/proof-pr7766 "$RUNNER_TEMP/pr7766"
