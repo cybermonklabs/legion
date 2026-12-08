@@ -2077,6 +2077,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/enroll/enrolltest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/groups/groupstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/identity/identitytest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/judge/replay/replaytest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/policy/policytest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest$

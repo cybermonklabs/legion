@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,7 @@ import (
 type GCS struct {
 	url    string
 	bucket string
+	server *httptest.Server
 	// stopped is closed when the test ends, before the server closes: a held upload stops
 	// waiting, rather than keep the server's Close waiting for it.
 	stopped chan struct{}
@@ -86,13 +88,30 @@ type nextUpload struct {
 // fake.ClientOptions()...) and auditexport.NewGCS(ctx, bucket, fake.ClientOptions()...) reach it.
 func ServeGCS(t testing.TB, bucket string) *GCS {
 	t.Helper()
-	fake := &GCS{bucket: bucket, objects: map[string]memoryObject{}, stopped: make(chan struct{})}
-	server := httptest.NewServer(fake)
-	t.Cleanup(server.Close)
-	// Registered after server.Close, so it runs before it.
-	t.Cleanup(func() { close(fake.stopped) })
-	fake.url = server.URL
+	fake := New(bucket)
+	t.Cleanup(fake.Close)
 	return fake
+}
+
+// New starts a bucket for a compiled development stand; the caller must Close it.
+func New(bucket string) *GCS {
+	fake := &GCS{bucket: bucket, objects: map[string]memoryObject{}, stopped: make(chan struct{})}
+	fake.server = httptest.NewServer(fake)
+	fake.url = fake.server.URL
+	return fake
+}
+
+// Close stops held uploads before waiting for the server's connections.
+func (f *GCS) Close() {
+	close(f.stopped)
+	f.server.Close()
+}
+
+// Keys returns the stored object names in lexical order.
+func (f *GCS) Keys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.objects))
 }
 
 // URL is the bucket's server, http://127.0.0.1:<port>. Its JSON API endpoint is URL() +

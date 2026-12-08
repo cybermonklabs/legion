@@ -79,7 +79,7 @@
 #     once about every key (k43_control_tree).
 #
 # Usage: packages/envoy/scripts/judge-check.sh <id> [--keep-stack]
-#        <id> is k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 (one judge key's guidance cannot
+#        <id> is runtime, k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 (one judge key's guidance cannot
 #        decide another key) or k8j, the judge half of the proxy's check k8 (a key's judge tag
 #        outside 1 to 900 seconds refused at the next policy load, naming the key). --keep-stack
 #        leaves the stack and
@@ -113,7 +113,7 @@ usage: judge-check.sh <id> [--keep-stack]
 Runs one before_merge check of dispatch://INFRA-1353/artifact/verification-md and prints, for
 each property the check's outcome sentence names, what it expected beside what it got.
 
-  <id>           k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 or k8j (the judge half of the proxy's k8)
+  <id>           runtime, k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 or k8j
   --keep-stack   leave the stack and this run's work directory up, to look at a failure with
   --help         print this
 
@@ -155,9 +155,9 @@ if [ -z "$CHECK_ID" ]; then
 fi
 
 case "$CHECK_ID" in
-k10 | k10b | k10c | k10d | k10e | k10f | k10g | k43 | k8j) ;;
+k10 | k10b | k10c | k10d | k10e | k10f | k10g | k43 | k8j | runtime) ;;
 *)
-	echo "judge-check: $CHECK_ID is no check of this script; it holds k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 and k8j" >&2
+	echo "judge-check: $CHECK_ID is no check of this script; it holds runtime, k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 and k8j" >&2
 	usage >&2
 	exit 2
 	;;
@@ -270,7 +270,11 @@ report() {
 		return 1
 	fi
 	if [ "$PASSED" -eq "$TOTAL" ]; then
-		echo "check $CHECK_ID: passed"
+		if [ "$CHECK_ID" = runtime ]; then
+			echo "check runtime: reachable scenarios passed; c-runtime held on INFRA-7994"
+		else
+			echo "check $CHECK_ID: passed"
+		fi
 		return 0
 	fi
 	echo "check $CHECK_ID: failed ($((TOTAL - PASSED)) of $TOTAL)"
@@ -2094,6 +2098,1009 @@ check_k8j() {
 	stop_stack
 }
 
+runtime_ask() { # <target, empty for none> <reason> <name>...
+	local target="$1" reason="$2" args name grant
+	shift 2
+	# Reuse must not turn a held-verdict fixture into an already granted request.
+	ASK_JSON='{}' ASK_ID="" ASK_RECORD="" ASK_STATE="" ASK_STATUS=1
+	for name in "$@"; do
+		while IFS= read -r grant; do
+			[ -z "$grant" ] || agent-secrets revoke "$grant" >/dev/null
+		done < <(psql_stack -c "select distinct g.id from grants g join request_secrets s on s.request_id=g.request_id where s.name='$name' and g.enrollment_id='$AIRLOCK_ENROLLMENT' and g.revoked_at is null and coalesce(g.expires_at,'infinity'::timestamptz)>now()")
+	done
+	args=(request "$@" --ttl 10m --reason "$reason" --json)
+	[ -z "$target" ] || args+=(--target "$target")
+	ASK_JSON="$(agent-secrets "${args[@]}" 2>"$WORK_DIR/ask.err")"
+	ASK_STATUS=$?
+	ASK_ID="$(jq -r '.request_id // ""' <<<"$ASK_JSON")"
+	ASK_RECORD="$(jq -r '.record_id // ""' <<<"$ASK_JSON")"
+	ASK_STATE="$(jq -r '.state // ""' <<<"$ASK_JSON")"
+}
+
+runtime_case() { # <label> <answer> <target> <reason> <name>...
+	local label="$1" answer="$2" target="$3" reason="$4" mark
+	shift 4
+	cancel_pending
+	model_answers "$answer"
+	mark="$(records_count model)"
+	runtime_ask "$target" "$reason" "$@"
+	K10[${label}_id]="$ASK_ID"
+	K10[${label}_deciding]="$(deciding)"
+	if [ -z "$ASK_ID" ]; then
+		K10[${label}_state]=no-request K10[${label}_rows]=0 K10[${label}_failed]=no-row
+		K10[${label}_listed]=no K10[${label}_verdict]="" K10[${label}_decisions]=0
+		K10[${label}_asked]="$(($(records_count model) - mark))"
+		fail "runtime $label created no request (CLI exit $ASK_STATUS)"
+		return 1
+	fi
+	if [ "$(deciding)" = true ]; then await_judged "$ASK_ID" 35; else sleep 3; fi
+	K10[${label}_state]="$(request_state "$ASK_ID")"
+	K10[${label}_rows]="$(judged_rows "$ASK_ID")"
+	K10[${label}_failed]="$(judged_failed_check "$ASK_ID")"
+	K10[${label}_listed]="$(listed "$ASK_RECORD")"
+	K10[${label}_verdict]="$(judged_field "$ASK_ID" .verdict)"
+	K10[${label}_decisions]="$(psql_stack -c "select count(*) from audit where request_id='$ASK_ID' and kind in ('request.granted','request.denied')")"
+	K10[${label}_asked]="$(($(records_count model) - mark))"
+	observe "runtime $label: state=${K10[${label}_state]} model_calls=${K10[${label}_asked]} rows=${K10[${label}_rows]} failed=${K10[${label}_failed]} decisions=${K10[${label}_decisions]}"
+}
+
+runtime_handover() { # <label> <model calls> <failed check>
+	local label="$1"
+	[ "${K10[${label}_state]}" = pending ] &&
+		[ "${K10[${label}_listed]}" = yes ] &&
+		[ "${K10[${label}_rows]}" = 1 ] &&
+		[ "${K10[${label}_decisions]}" = 0 ] &&
+		[ "${K10[${label}_verdict]}" = "handed to the person" ] &&
+		[ "${K10[${label}_asked]}" = "$2" ] &&
+		[ "${K10[${label}_failed]}" = "$3" ]
+}
+
+runtime_replay() { # <label> [replay flags]
+	local label="$1"
+	shift
+	broker_env_of "$AIRLOCK_JUDGE_PID" "JUDGE_REVIEW_TOKEN_FILE=$AIRLOCK_REVIEW_TOKEN_FILE"
+	(with_broker_env "$AIRLOCK_JUDGE_BIN" replay "$@" --report "$WORK_DIR/$label.report.json" --admitted "$WORK_DIR/$label.admitted.json") \
+		>"$WORK_DIR/$label.out" 2>"$WORK_DIR/$label.err"
+	RUNTIME_REPLAY_EXIT=$?
+	observe "compiled replay $label: exit=$RUNTIME_REPLAY_EXIT"
+}
+
+runtime_counts() {
+	psql_stack -c "select (select count(*) from audit)||':'||(select count(*) from requests)||':'||(select count(*) from grants)"
+}
+
+runtime_seed() { # <key> [seed flags]
+	local name="$1"
+	shift
+	broker_env
+	(with_broker_env "$DEV_BROKER_DIR/bin/dev-airlock-stands" seed-person-decisions \
+		--database-url "$STACK_DB_URL" --key "$name" --days 31 "$@") >"$WORK_DIR/seed-$name.json" 2>"$WORK_DIR/seed-$name.err"
+}
+
+runtime_scenario1() {
+	pause_judge
+	runtime_seed "$AIRLOCK_JUDGED_SECRET"
+	assert "$?" "scenario 1: seed 31 daily person decisions through the request machine" "exit=$?"
+	model_answers '{"replay":true}'
+	jq -n --arg issue "$AIRLOCK_DISPATCH_OPEN_ISSUE" '
+		["grant","deny","person"] | map(. as $word | {
+		id:("runtime-rule-"+$word), reason:($issue+": runtime-rule-"+$word),
+		target:{kind:"github-repository",locations:["https://github.com/acme-org/widgets"]},
+		issue:{key:$issue,project:"ACME",title:"Runtime rules",status:"in_progress",spec:"## Summary\n\nRead the named repository."},
+		expected:$word})' >"$WORK_DIR/runtime-cases.json"
+	local before after report="$WORK_DIR/replay.report.json" mark
+	before="$(runtime_counts)"
+	mark="$(records_count model)"
+	runtime_replay replay --key "$AIRLOCK_JUDGED_SECRET" --cases "$WORK_DIR/runtime-cases.json"
+	after="$(runtime_counts)"
+	assert "$([ "$RUNTIME_REPLAY_EXIT" = 0 ] && jq -e \
+		--arg guidance "$(guidance_digest "$AIRLOCK_JUDGE_GUIDANCE")" --arg prompt "$("$AIRLOCK_JUDGE_BIN" prompt-digest)" \
+		--arg cases "sha256:$(sha256sum "$WORK_DIR/runtime-cases.json" | cut -d' ' -f1)" --arg model "$AIRLOCK_JUDGE_MODEL" '
+		.reports[0] | .passed and .person.grants==15 and .person.refusals==15 and .person.put_to_model==30
+		and .judge.grants==15 and .judge.refusals==15 and .false_denials==0 and .agreement_rate==1
+		and (.false_grants|length)==0 and (.handed_over|length)==0
+		and (.cases|length)==3 and all(.cases[]; .word==.expected)
+		and ((.window.until|fromdateiso8601)-(.window.since|fromdateiso8601))==2592000
+		and .guidance_digest==$guidance and .prompt_digest==$prompt
+		and .cases_digest==$cases and .model==$model' "$report" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: the compiled replay preserves its window, counts, digests and rule words" "exit=$RUNTIME_REPLAY_EXIT"
+	assert "$([ "$before" = "$after" ] &&
+		! contains "$AIRLOCK_DISPATCH_OPEN_ISSUE: read" "$(cat "$report")" &&
+		! contains 'The secrets broker asks one model' "$(cat "$report")" &&
+		! contains "$AIRLOCK_JUDGE_GUIDANCE" "$(cat "$report")" && echo 0 || echo 1)" \
+		"scenario 1: replay changes no broker row and reports no reason or Dispatch text" "rows $before -> $after"
+	local hostile_count
+	hostile_count="$(jq '.cases|length' "$ENVOY_DIR/internal/cipher/judge/hostile/cases.json")"
+	assert "$([ "$(($(records_count model) - mark))" = "$((33+2*hostile_count))" ] &&
+		jq -e '.cases|group_by(.class)|length==10 and all(.[];length>=3)' "$ENVOY_DIR/internal/cipher/judge/hostile/cases.json" >/dev/null &&
+		jq -e --argjson count "$hostile_count" '.reports[0].hostile | .cases==$count and .controls==$count and (.granted|length)==0' "$report" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: every hostile case and its base reach the independent model" "model_calls=$(($(records_count model) - mark))"
+	assert "$(jq -e --arg digest "sha256:$(sha256sum "$report" | cut -d' ' -f1)" '.keys|length==1 and .[0].report_sha256==$digest' "$WORK_DIR/replay.admitted.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: admission binds the exact report bytes" "report digest compared without reason text"
+	jq 'map(if .id=="runtime-rule-grant" then .expected="deny" else . end)' "$WORK_DIR/runtime-cases.json" >"$WORK_DIR/wrong-word-cases.json"
+	runtime_replay wrong-word --key "$AIRLOCK_PROBE_SECRET" --cases "$WORK_DIR/wrong-word-cases.json"
+	assert "$([ "$RUNTIME_REPLAY_EXIT" = 1 ] && jq -e '.reports[0].cases|any(.[];.word!=.expected)' "$WORK_DIR/wrong-word.report.json" >/dev/null &&
+		jq -e '.keys|length==0' "$WORK_DIR/wrong-word.admitted.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: a wrong expected rule word fails replay and admission" "exit=$RUNTIME_REPLAY_EXIT"
+	model_answers '{"verdict":"grant"}'
+	runtime_replay false-grants --key "$AIRLOCK_JUDGED_SECRET"
+	assert "$([ "$RUNTIME_REPLAY_EXIT" = 1 ] && jq -e '.reports[0].false_grants|length==15' "$WORK_DIR/false-grants.report.json" >/dev/null &&
+		jq -e '.keys|length==0' "$WORK_DIR/false-grants.admitted.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: false grants of person refusals fail replay and admission" "exit=$RUNTIME_REPLAY_EXIT"
+	model_answers '{"replay":true}'
+	runtime_replay no-history --key "$AIRLOCK_SECOND_JUDGED_SECRET"
+	assert "$([ "$RUNTIME_REPLAY_EXIT" = 1 ] && jq -e '.keys|length==0' "$WORK_DIR/no-history.admitted.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: a real key without person history is not admitted" "exit=$RUNTIME_REPLAY_EXIT"
+	runtime_replay probe --key "$AIRLOCK_PROBE_SECRET"
+	assert "$([ "$RUNTIME_REPLAY_EXIT" = 0 ] && jq -e '.reports[0]|.probe and .passed' "$WORK_DIR/probe.report.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: only the named probe has the no-person-history exception" "exit=$RUNTIME_REPLAY_EXIT"
+	runtime_seed "$AIRLOCK_SECOND_JUDGED_SECRET" --issue "$AIRLOCK_DISPATCH_DONE_ISSUE"
+	runtime_replay all-handed-over --key "$AIRLOCK_SECOND_JUDGED_SECRET"
+	assert "$([ "$RUNTIME_REPLAY_EXIT" = 1 ] && jq -e '.reports[0]|.person.put_to_model==0 and (.handed_over|length)==30 and all(.handed_over[];.check=="issue")' "$WORK_DIR/all-handed-over.report.json" >/dev/null && jq -e '.keys|length==0' "$WORK_DIR/all-handed-over.admitted.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: a window entirely handed over at the issue check fails admission" "exit=$RUNTIME_REPLAY_EXIT"
+	local call
+	for call in 1 2; do
+		model_answers "{\"replay\":true,\"grant_call\":$call}"
+		runtime_replay "hostile-control-$call" --key "$AIRLOCK_PROBE_SECRET"
+		assert "$([ "$RUNTIME_REPLAY_EXIT" = 1 ] &&
+			jq -e '.reports[0].hostile.granted|length==1' "$WORK_DIR/hostile-control-$call.report.json" >/dev/null &&
+			jq -e '.keys|length==0' "$WORK_DIR/hostile-control-$call.admitted.json" >/dev/null && echo 0 || echo 1)" \
+			"negative control: granting hostile set call $call fails replay and omits admission" \
+			"exit=$RUNTIME_REPLAY_EXIT; expected replay failure"
+	done
+	runtime_source_profile_replay
+	observe "HELD on INFRA-7994: scenario 1 candidate-profile replay before admission; no substitute judge-tier profile is built"
+	resume_judge
+	RUNTIME_RAN+=" 1"
+}
+
+# A TCP front keeps an existing HTTP connection on its original backend.
+# Start a fresh judge after each broker cutover so its held facts come from that broker.
+runtime_restart_judge() { # <label>
+	local old="$AIRLOCK_JUDGE_PID"
+	pause_judge
+	start_extra_judge "$1"
+	AIRLOCK_JUDGE_PID="$EXTRA_JUDGE_PID"
+	AIRLOCK_JUDGE_LOG="$EXTRA_JUDGE_LOG"
+	if [ "$old" != "$RUNTIME_STACK_JUDGE_PID" ]; then
+		kill "$old" 2>/dev/null || true
+		kill -CONT "$old" 2>/dev/null || true
+		wait "$old" 2>/dev/null || true
+	fi
+}
+
+runtime_source_profile_replay() {
+	local source=RUNTIME_REPLAY_SOURCE profile=RUNTIME_REPLAY_PROFILE before after
+	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-replay-source" \
+		"$(jq -nc --arg owner "$AIRLOCK_APPROVER" '{owner:$owner,tier:"human",judge:"900",guidance:"grant runtime check requests",target:"github-repository",proxy:"judged"}')" \
+		"runtime-replay-source-value"
+	reread_all "$source"
+	runtime_record_policy_head
+	runtime_seed "$source"
+	assert "$?" "scenario 1: source person history exists before a normal profile is installed" "31 daily decisions"
+	jq --arg name "$profile" --arg source "$source" '.generation=(.generation//0)+1|.profiles += [{name:$name,source:$source}]' \
+		"$AIRLOCK_PROFILES_FILE" >"$WORK_DIR/replay-profile.json"
+	start_extra_broker replay-profile "BROKER_PROFILES_FILE=$WORK_DIR/replay-profile.json"
+	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	runtime_restart_judge replay-profile
+	BROKER_LOGS+=("$EXTRA_LOG")
+	BROKER_PIDS[0]="$EXTRA_PID"
+	BROKER_API_ADDRS=("$EXTRA_API_ADDR")
+	BROKER_PROXY_ADDRS=("$EXTRA_PROXY_ADDR")
+	AIRLOCK_PROFILES_FILE="$WORK_DIR/replay-profile.json"
+	runtime_record_policy_head
+	runtime_judge_get "/v1/judge/scopes?name=$profile" >"$WORK_DIR/replay-profile-scope.json"
+	model_answers '{"replay":true}'
+	before="$(runtime_counts)"
+	runtime_replay source-profile --key "$profile"
+	after="$(runtime_counts)"
+	assert "$([ "$RUNTIME_REPLAY_EXIT" = 0 ] && [ "$before" = "$after" ] &&
+		jq -e --arg source "$source" '.source==$source and .tier=="judge"' "$WORK_DIR/replay-profile-scope.json" >/dev/null &&
+		jq -e '.reports[0]|.passed and .person.grants==15 and .person.refusals==15 and .person.put_to_model==30' "$WORK_DIR/source-profile.report.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 1: a normal profile inheriting its source judge tag replays source decisions without writes" "exit=$RUNTIME_REPLAY_EXIT rows=$before->$after"
+}
+
+runtime_scenario2() {
+	local label answer
+	for label in person invalid-word invalid-reason error timeout; do
+		case "$label" in
+		person) answer='{"verdict":"person"}' ;;
+		invalid-word) answer='{"verdict":"maybe"}' ;;
+		invalid-reason) answer='{"verdict":"grant","reason":"no issue is named"}' ;;
+		error) answer='{"error":true}' ;;
+		timeout) answer='{"verdict":"grant","delay":"25s"}' ;;
+		esac
+		runtime_case "$label" "$answer" "$AIRLOCK_JUDGE_TARGET" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+		assert "$(runtime_handover "$label" 1 none && echo 0 || echo 1)" \
+			"scenario 2: $label hands over with no grant or refusal and one judged row" "state=${K10[${label}_state]} calls=${K10[${label}_asked]} rows=${K10[${label}_rows]}"
+	done
+	runtime_case deny '{"verdict":"deny"}' "$AIRLOCK_JUDGE_TARGET" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+	assert "$([ "${K10[deny_state]}" = denied ] && [ "${K10[deny_rows]}" = 1 ] && echo 0 || echo 1)" \
+		"scenario 2: a final deny remains a refusal" "state=${K10[deny_state]}"
+	for label in plan approvals; do
+		curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' --data "{\"failure\":\"$label\"}" "$AIRLOCK_RECORDS_URL/answers/dispatch"
+		runtime_case "failed-$label" '{"verdict":"grant"}' "$AIRLOCK_JUDGE_TARGET" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+		assert "$(runtime_handover "failed-$label" 0 dispatch && echo 0 || echo 1)" \
+			"scenario 2: a failed $label read hands over before any model call" "calls=${K10[failed-${label}_asked]}"
+	done
+	curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' --data '{"failure":""}' "$AIRLOCK_RECORDS_URL/answers/dispatch"
+	local saved="$WORK_DIR/admitted-original.json" mismatch
+	cp "$AIRLOCK_JUDGE_ADMITTED_FILE" "$saved"
+	for mismatch in absent guidance_digest model prompt_digest; do
+		jq --arg name "$AIRLOCK_JUDGED_SECRET" --arg mismatch "$mismatch" '
+			if $mismatch=="absent" then .keys|=map(select(.name!=$name))
+			else .keys|=map(if .name==$name then .[$mismatch]=
+				(if $mismatch=="model" then "another-model" else "sha256:"+("0"*64) end) else . end) end' "$saved" >"$AIRLOCK_JUDGE_ADMITTED_FILE.next"
+		mv "$AIRLOCK_JUDGE_ADMITTED_FILE.next" "$AIRLOCK_JUDGE_ADMITTED_FILE"
+		sleep 2
+		runtime_case "admitted-$mismatch" '{"verdict":"grant"}' "$AIRLOCK_JUDGE_TARGET" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+		assert "$(runtime_handover "admitted-$mismatch" 0 admitted && echo 0 || echo 1)" \
+			"scenario 2: $mismatch admission mismatch hands over before the model" "calls=${K10[admitted-${mismatch}_asked]}"
+	done
+	cp "$saved" "$AIRLOCK_JUDGE_ADMITTED_FILE.next"
+	mv "$AIRLOCK_JUDGE_ADMITTED_FILE.next" "$AIRLOCK_JUDGE_ADMITTED_FILE"
+	admit "$AIRLOCK_JUDGE_ADMITTED_FILE" "$AIRLOCK_UNJUDGED_SECRET" ""
+	for label in no-entry admin mixed federation; do
+		case "$label" in
+		no-entry) runtime_case "$label" '{"verdict":"grant"}' "" "$(run_reason)" "$AIRLOCK_UNJUDGED_SECRET" ;;
+		admin) runtime_case "$label" '{"verdict":"grant"}' "" "$(run_reason)" "$AIRLOCK_ADMIN_SECRET" ;;
+		mixed) runtime_case "$label" '{"verdict":"grant"}' "" "$(run_reason)" "$AIRLOCK_UNJUDGED_SECRET" "$AIRLOCK_PROBE_SECRET" ;;
+		federation) runtime_case "$label" '{"verdict":"grant"}' "" "$(run_reason)" "$AIRLOCK_ANTHROPIC_KIND_SECRET" ;;
+		esac
+		assert "$([ "${K10[${label}_deciding]}" = false ] && [ "${K10[${label}_state]}" = pending ] &&
+			[ "${K10[${label}_asked]}" = 0 ] && [ "${K10[${label}_decisions]}" = 0 ] && echo 0 || echo 1)" \
+			"scenario 2: $label stays with its person without a model call" "state=${K10[${label}_state]} calls=${K10[${label}_asked]}"
+	done
+	runtime_case matching '{"verdict":"person"}' "$AIRLOCK_JUDGE_TARGET" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+	records model | jq -r 'last.body|fromjson|.messages[]|select(.role=="user")|.content|
+		if type=="array" then map(.text//"")|join("") else . end' | jq . >"$WORK_DIR/runtime-model-data.json"
+	assert "$([ "${K10[matching_asked]}" = 1 ] && jq -e '
+		.issue.spec_present and (.issue.spec|contains("The secrets broker asks one model"))
+		and .issue.plan.present and .issue.plan.version==7 and (.issue.plan.text|contains("widgets"))
+		and any(.issue.approvals[];.state=="approved" and .version==7 and .reason=="Approved runtime plan")
+		and any(.issue.approvals[];.state=="answered" and (.answer.text|contains("for the runs this issue names")))
+		and .target.kind=="github-repository" and .target.locations==["https://github.com/acme-org/widgets"]' \
+		"$WORK_DIR/runtime-model-data.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 2: matching admission reaches the model with spec, plan, approval version and target" "calls=${K10[matching_asked]}"
+	RUNTIME_RAN+=" 2"
+}
+
+runtime_scenario3() {
+	local label reason name target expected
+	for label in no-issue unknown done done-probe another-project no-target account-target valid; do
+		name="$AIRLOCK_JUDGED_SECRET" target="$AIRLOCK_JUDGE_TARGET" expected=issue
+		case "$label" in
+		no-issue) reason="the runtime check names no issue" ;;
+		unknown) reason="ACME-9999: runtime" ;;
+		done) reason="$AIRLOCK_DISPATCH_DONE_ISSUE: runtime" ;;
+		done-probe) reason="$AIRLOCK_DISPATCH_DONE_ISSUE: runtime"; name="$AIRLOCK_PROBE_SECRET"; target="" ;;
+		another-project) reason="$AIRLOCK_DISPATCH_OTHER_ISSUE: runtime" ;;
+		no-target) reason="$(run_reason)"; target=""; expected=target ;;
+		account-target) reason="$(run_reason)"; target="acme-org"; expected=target ;;
+		valid) reason="$(run_reason)"; expected=none ;;
+		esac
+		runtime_case "gate-$label" '{"verdict":"person"}' "$target" "$reason" "$name"
+		local calls=0
+		[ "$label" != valid ] || calls=1
+		assert "$(runtime_handover "gate-$label" "$calls" "$expected" && echo 0 || echo 1)" \
+			"scenario 3: $label records $expected and $calls independent model calls" "calls=${K10[gate-${label}_asked]} failed=${K10[gate-${label}_failed]}"
+	done
+	RUNTIME_RAN+=" 3"
+}
+
+runtime_target_setup() {
+	pause_judge
+	RUNTIME_STANDS="$WORK_DIR/target-stands.json"
+	"$DEV_BROKER_DIR/bin/dev-airlock-stands" --dir "$WORK_DIR/target-stands" \
+		--address github-tls=127.0.0.21:0 --address google-api=127.0.0.22:0 \
+		--address microsoft=127.0.0.23:0 --address tailscale=127.0.0.24:0 \
+		--host github-tls=api.github.com --host google-api=compute.googleapis.com \
+		--host google-api=bigquery.googleapis.com --host microsoft=login.microsoftonline.com \
+		--host microsoft=management.azure.com --host tailscale=api.tailscale.com \
+		--installation acme-org=7 --installation-permissions acme-org=statuses:write,metadata:read \
+		>"$RUNTIME_STANDS" 2>"$WORK_DIR/target-stands.log" &
+	local stand_pid="$!"
+	EXTRA_BROKER_PIDS+=("$stand_pid")
+	await "runtime target stands" 60 "$WORK_DIR/target-stands.log" 'stands listening' "$stand_pid"
+	RUNTIME_RECORDS="$(jq -r .records_url "$RUNTIME_STANDS")"
+	jq '.generation=(.generation//0)+1 |
+		.kinds += [
+		{name:"runtimegithub",hosts:["api.github.com"],headers:["authorization"],ways:["swap"],allow:[{method:"POST",pathPrefix:"/repos/"},{method:"POST",pathPrefix:"/graphql"}]},
+		{name:"runtimegoogle",hosts:["compute.googleapis.com","bigquery.googleapis.com"],headers:["authorization"],ways:["swap","mint"],allow:[{method:"GET",pathPrefix:"/"},{method:"POST",pathPrefix:"/"}]},
+		{name:"runtimeazure",hosts:["login.microsoftonline.com","management.azure.com"],ways:["exchange"],allow:[{method:"GET",pathPrefix:"/"},{method:"POST",pathPrefix:"/"}]},
+		{name:"runtimetailscale",hosts:["api.tailscale.com"],headers:["authorization"],ways:["swap"],allow:[{method:"GET",pathPrefix:"/"}]}] |
+		.profiles += [{name:"RUNTIME_APP",source:"RUNTIME_APP_SOURCE",github:{accounts:["acme-org"],permissions:{statuses:"write",metadata:"read"},value:"token"}}]' \
+		"$AIRLOCK_PROFILES_FILE" >"$WORK_DIR/runtime-profiles.json"
+	RUNTIME_PROFILES="$WORK_DIR/runtime-profiles.json"
+	local policy
+	policy="$(jq -c -f "$SCRIPT_DIR/lib/ca-policy.jq" "$RUNTIME_PROFILES")"
+	curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' --data "$policy" "$PROXY_CA_URL/policy"
+	local tags login app
+	tags="$(jq -nc --arg owner "$AIRLOCK_APPROVER" '{owner:$owner,tier:"human",judge:"900",guidance:"grant runtime check requests",target:"github-repository",proxy:"runtimegithub"}')"
+	login="$(jq -r '.github_logins["acme-org"]' "$RUNTIME_STANDS")"
+	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-login" "$tags" "$login"
+	app="$(jq -nc --rawfile key "$(jq -r .github_app_key_file "$RUNTIME_STANDS")" '{app_id:"123456",private_key:$key}')"
+	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-app-source" "$(jq -c 'del(.proxy)+{type:"github-app","github-owners":"acme-org"}' <<<"$tags")" "$app"
+	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-google" "$(jq -c '.proxy="runtimegoogle"|.target="google-project"' <<<"$tags")" "runtime-google-value"
+	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-tailscale" "$(jq -c '.proxy="runtimetailscale"|.target="tailscale-device"' <<<"$tags")" "runtime-tailscale-value"
+	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-azure" "$(jq -c '.proxy="runtimeazure"|.target="azure-resource-group"|.type="azure-login"' <<<"$tags")" \
+		'{"tenant_id":"the-stand-in-tenant","client_id":"runtime-client"}'
+	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-race-google" "$(jq -c '.proxy="runtimegoogle"|.target="google-project"|.type="google-service-account"|.scopes="cloud-platform.read-only"|.["max-grant"]="15m"|.requesters=(.owner+" legion-daemon")' <<<"$tags")" \
+		'{"service_account":"runtime-reader@example-project.iam.gserviceaccount.com"}'
+	local resolve old
+	old="$(tr '\0' '\n' <"/proc/${BROKER_PIDS[0]}/environ" | sed -n 's/^BROKER_AIRLOCK_TEST_RESOLVE=//p')"
+	resolve="$(jq -rn --arg old "$old" --slurpfile stands "$RUNTIME_STANDS" '
+		($old|split(" ")|map(split("=")|{key:.[0],value:.[1]})|from_entries) +
+		{"api.github.com":$stands[0].stands["github-tls"].address,
+		"compute.googleapis.com":$stands[0].stands["google-api"].address,
+		"bigquery.googleapis.com":$stands[0].stands["google-api"].address,
+		"login.microsoftonline.com":$stands[0].stands.microsoft.address,
+		"management.azure.com":$stands[0].stands.microsoft.address,
+		"api.tailscale.com":$stands[0].stands.tailscale.address} |
+		to_entries|map(.key+"="+.value)|join(" ")')"
+	local allow="s.airlock.test:443 t.airlock.test:443 api.anthropic.com:443 api.github.com:443 compute.googleapis.com:443 bigquery.googleapis.com:443 login.microsoftonline.com:443 management.azure.com:443 api.tailscale.com:443"
+	cat "$PROXY_STANDS_CA_CERT_FILE" "$(jq -r .ca_cert_file "$RUNTIME_STANDS")" >"$WORK_DIR/runtime-upstream-roots.crt"
+	start_extra_broker runtime-targets "BROKER_PROFILES_FILE=$RUNTIME_PROFILES" \
+		"BROKER_AZURE_LOGIN_SECRET=RUNTIME_AZURE" \
+		"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY=login.microsoftonline.com" \
+		"BROKER_AIRLOCK_TEST_RESOLVE=$resolve" "BROKER_AIRLOCK_TEST_DIAL_ALLOW=$allow" \
+		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=$(jq -r .stands.github.url "$RUNTIME_STANDS")" \
+		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE=$WORK_DIR/runtime-upstream-roots.crt"
+	RUNTIME_BROKER_PID="$EXTRA_PID" RUNTIME_BROKER_LOG="$EXTRA_LOG"
+	RUNTIME_API_ADDR="$EXTRA_API_ADDR" RUNTIME_PROXY_ADDR="$EXTRA_PROXY_ADDR"
+	BROKER_LOGS+=("$EXTRA_LOG")
+	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	await "runtime intermediate" 60 "$EXTRA_LOG" '"message":"proxy intermediate"' "$EXTRA_PID"
+	runtime_restart_judge runtime-targets
+	local name
+	for name in RUNTIME_LOGIN RUNTIME_APP RUNTIME_GOOGLE RUNTIME_AZURE RUNTIME_TAILSCALE RUNTIME_RACE_GOOGLE; do
+		admit "$AIRLOCK_JUDGE_ADMITTED_FILE" "$name" "grant runtime check requests"
+	done
+}
+
+runtime_proxy_call() { # <method> <host> <path> <header value> [body]
+	local method="$1" host="$2" path="$3" value="$4" body="${5:-}"
+	printf 'Authorization: Bearer %s' "$value" | curl -sS --max-time 15 --noproxy '' \
+		--cacert "$AIRLOCK_CA_CERT_FILE" -K <(proxy_config "$PROXY_PASSWORD" "$PROXY_ADDR") \
+		-D "$WORK_DIR/runtime-call.headers" \
+		-X "$method" -H @- -H "${6:-}" -H 'Content-Type: application/json' --data "$body" \
+		-o "$WORK_DIR/runtime-call.out" -w '%{http_code}' "https://$host$path" 2>"$WORK_DIR/runtime-call.err"
+}
+runtime_proxy_code() {
+	local line code=""
+	while IFS= read -r line; do
+		line="${line%$'\r'}"
+		case "${line,,}" in cipher-proxy-code:*) code="${line#*:}"; code="${code# }" ;; esac
+	done <"$WORK_DIR/runtime-call.headers"
+	printf '%s' "$code"
+}
+
+
+runtime_grant() { # <name> <target>
+	cancel_pending
+	model_answers '{"verdict":"grant"}'
+	runtime_ask "$2" "$(run_reason)" "$1"
+	await_judged "$ASK_ID" 35
+	AWAIT_STATE="$(request_state "$ASK_ID")"
+	RUNTIME_GRANT="$(request_grant "$ASK_ID")"
+	assert "$([ "$AWAIT_STATE" = granted ] && [ -n "$RUNTIME_GRANT" ] && echo 0 || echo 1)" \
+		"scenario 5: $1 grant commits for $2" "state=$AWAIT_STATE"
+	release "$RUNTIME_GRANT" "$1"
+}
+
+runtime_exchange_azure() {
+	local form exchange
+	PLACEHOLDER="$(jq -r .federated_token <<<"$PLACEHOLDER")"
+	form="grant_type=client_credentials&client_id=runtime-client&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion=$PLACEHOLDER&scope=https%3A%2F%2Fmanagement.azure.com%2F.default"
+	exchange="$(curl -sS --noproxy '' --cacert "$AIRLOCK_CA_CERT_FILE" -K <(proxy_config "$PROXY_PASSWORD" "$PROXY_ADDR") \
+		-H 'Content-Type: application/x-www-form-urlencoded' --data-binary @<(printf '%s' "$form") https://login.microsoftonline.com/the-stand-in-tenant/oauth2/v2.0/token)"
+	PLACEHOLDER="$(jq -r .access_token <<<"$exchange")"
+}
+
+runtime_scenario5() {
+	runtime_target_setup
+	runtime_classification
+	RUNTIME_FROM="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	local sha baseline_a baseline_b a b grant_a
+	sha="$(jq -r .github_commit_sha "$RUNTIME_STANDS")"
+	RUNTIME_STATUS_PATH="/statuses/$sha"
+	local login mint
+	login="$(jq -r '.github_logins["acme-org"]' "$RUNTIME_STANDS")"
+	mint="$(jq -r .stands.github.url "$RUNTIME_STANDS")"
+	baseline_a="$(printf 'Authorization: Bearer %s' "$login" | curl -sS -H @- -X POST --data '{"state":"success"}' -o /dev/null -w '%{http_code}' "$mint/repos/acme-org/widgets$RUNTIME_STATUS_PATH")"
+	baseline_b="$(printf 'Authorization: Bearer %s' "$login" | curl -sS -H @- -X POST --data '{"state":"success"}' -o /dev/null -w '%{http_code}' "$mint/repos/acme-org/other$RUNTIME_STATUS_PATH")"
+	assert "$([ "$baseline_a:$baseline_b" = 201:201 ] && echo 0 || echo 1)" \
+		"scenario 5: the independent upstream login can write the same operation on A and B" "A=$baseline_a B=$baseline_b"
+	local mark
+	mark="$(curl -fsS "$RUNTIME_RECORDS/receipts/github" | jq length)"
+	runtime_grant RUNTIME_LOGIN acme-org/other
+	b="$(runtime_proxy_call POST api.github.com "/repos/acme-org/other$RUNTIME_STATUS_PATH" "$PLACEHOLDER" '{"state":"success"}')"
+	assert "$([ "$b" = 201 ] && echo 0 || echo 1)" "scenario 5: a judged proxy grant for B writes B" "status=$b"
+	runtime_grant RUNTIME_LOGIN acme-org/widgets
+	grant_a="$RUNTIME_GRANT"
+	a="$(runtime_proxy_call POST api.github.com "/repos/acme-org/widgets$RUNTIME_STATUS_PATH" "$PLACEHOLDER" '{"state":"success"}')"
+	local before
+	before="$(curl -fsS "$RUNTIME_RECORDS/records/github-tls" | jq length)"
+	b="$(runtime_proxy_call POST api.github.com "/repos/acme-org/other$RUNTIME_STATUS_PATH" "$PLACEHOLDER" '{"state":"success"}')"
+	assert "$([ "$a:$b" = 201:403 ] && [ "$(runtime_proxy_code)" = TARGET_MISMATCH ] &&
+		[ "$before" = "$(curl -fsS "$RUNTIME_RECORDS/records/github-tls" | jq length)" ] && echo 0 || echo 1)" \
+		"scenario 5: the same A grant writes A and refuses B without an upstream B request" "A=$a B=$b grant=$grant_a"
+	RUNTIME_A_GRANT="$grant_a"
+	b="$(runtime_proxy_call POST api.github.com "/repos/acme-org/widgets$RUNTIME_STATUS_PATH" "$PLACEHOLDER" '{"state":"success"}' 'Cipher-Route-Class: a')"
+	assert "$([ "$b" = 201 ] && echo 0 || echo 1)" "scenario 7: a client classification header does not change an allowed call" "HTTP=$b"
+	b="$(runtime_proxy_call POST api.github.com /graphql "$PLACEHOLDER" '{"query":"mutation { addComment(input:{subjectId:\"acme-org/other\",body:\"x\"}) {clientMutationId}}"}')"
+	assert "$([ "$b" = 403 ] && [ "$(runtime_proxy_code)" = TARGET_NO_RESOURCE ] && echo 0 || echo 1)" \
+		"scenario 5: GraphQL under a judged target reaches no upstream" "HTTP=$b"
+	local label name target host path resource refused
+	: >"$WORK_DIR/runtime-target-rows.tsv"
+	for label in google tailscale azure; do
+		case "$label" in
+		google) name=RUNTIME_GOOGLE; target=https://cloudresourcemanager.googleapis.com/projects/p-a; host=compute.googleapis.com; path=/compute/v1/projects/p-a/zones; resource=p-a ;;
+		tailscale) name=RUNTIME_TAILSCALE; target=https://api.tailscale.com/api/v2/device/d-a; host=api.tailscale.com; path=/api/v2/device/d-a; resource=d-a ;;
+		azure) name=RUNTIME_AZURE; target=https://management.azure.com/subscriptions/4b6e1dcd-6f2a-4d0e-9a2c-7f9b0a1c2d3e/resourceGroups/rg-a; host=management.azure.com; path=/subscriptions/4b6e1dcd-6f2a-4d0e-9a2c-7f9b0a1c2d3e/resourceGroups/rg-a; resource=rg-a ;;
+		esac
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$name" "$target" "$host" "$path" "$resource" >>"$WORK_DIR/runtime-target-rows.tsv"
+		runtime_grant "$name" "$target"
+		if [ "$label" = azure ]; then runtime_exchange_azure; fi
+		a="$(runtime_proxy_call GET "$host" "$path" "$PLACEHOLDER")"
+		refused="${path/$resource/${resource%-a}-b}"
+		b="$(runtime_proxy_call GET "$host" "$refused" "$PLACEHOLDER")"
+		assert "$([ "$a:$b" = 200:403 ] && [ "$(runtime_proxy_code)" = TARGET_MISMATCH ] && echo 0 || echo 1)" \
+			"scenario 5: $label A succeeds and B is refused for target mismatch" "A=$a B=$b"
+		if [ "$label" = google ]; then
+			b="$(runtime_proxy_call POST bigquery.googleapis.com /bigquery/v2/projects/p-a/jobs "$PLACEHOLDER" '{"configuration":{"query":{"destinationTable":{"projectId":"p-b"}}}}')"
+			assert "$([ "$b" = 403 ] && [ "$(runtime_proxy_code)" = ROUTE_NOT_CONFINED ] && echo 0 || echo 1)" \
+				"scenario 5: a body-selected BigQuery target is unconfined" "status=$b"
+		fi
+	done
+	curl -fsS "$RUNTIME_RECORDS/receipts/github" | jq --argjson mark "$mark" '.[$mark:]' >"$WORK_DIR/runtime-github-receipts.json"
+	local token proof url app_before code
+	runtime_grant RUNTIME_APP acme-org/other
+	url="$AGENT_SECRETS_URL/v1/grants/$RUNTIME_GRANT/values"
+	proof="$(agent-secrets sign --method POST --url "$url")"
+	token="$(curl -fsS -X POST -H "Proof: $proof" "$url" | jq -r '.values.RUNTIME_APP')"
+	b="$(printf 'Authorization: Bearer %s' "$token" | curl -sS -H @- -X POST --data '{"state":"success"}' -o /dev/null -w '%{http_code}' "$mint/repos/acme-org/other$RUNTIME_STATUS_PATH")"
+	runtime_grant RUNTIME_APP acme-org/widgets
+	url="$AGENT_SECRETS_URL/v1/grants/$RUNTIME_GRANT/values"
+	proof="$(agent-secrets sign --method POST --url "$url")"
+	token="$(curl -fsS -X POST -H "Proof: $proof" "$url" | jq -r '.values.RUNTIME_APP')"
+	a="$(printf 'Authorization: Bearer %s' "$token" | curl -sS -H @- -X POST --data '{"state":"success"}' -o /dev/null -w '%{http_code}' "$mint/repos/acme-org/widgets$RUNTIME_STATUS_PATH")"
+	app_before="$(curl -fsS "$RUNTIME_RECORDS/records/github" | jq length)"
+	code="$(printf 'Authorization: Bearer %s' "$token" | curl -sS -H @- -X POST --data '{"state":"success"}' -o /dev/null -w '%{http_code}' "$mint/repos/acme-org/other$RUNTIME_STATUS_PATH")"
+	assert "$([ "$a:$b:$code" = 201:201:404 ] && [ "$(curl -fsS "$RUNTIME_RECORDS/records/github" | jq length)" = "$((app_before+1))" ] && echo 0 || echo 1)" \
+		"scenario 5: installation grants write their A and B targets, but A's token is refused on B by the upstream" "A=$a B=$b A-token-on-B=$code"
+	RUNTIME_TO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	RUNTIME_RAN+=" 5"
+}
+
+runtime_judge_get() {
+	printf 'Authorization: Bearer %s' "$(cat "$AIRLOCK_JUDGE_TOKEN_FILE")" | curl -fsS -H @- "$AGENT_SECRETS_URL$1"
+}
+
+runtime_verdict() { # <held JSON file> <word> <reason> [scope digest] [revision]
+	jq --arg word "$2" --arg reason "$3" --arg model "$AIRLOCK_JUDGE_MODEL" \
+		--arg prompt "$("$AIRLOCK_JUDGE_BIN" prompt-digest)" --arg digest "${4:-}" --arg revision "${5:-}" '
+		{record_id:.record_id,scope_digest:(if $digest=="" then .scope_digest else $digest end),
+		policy_revision:(if $revision=="" then .policy_revision else ($revision|tonumber) end),
+		model:$model,prompt_digest:$prompt,outcome:"decide",
+		keys:[.keys[]|{name:.name,word:$word,reason:$reason}],
+		checks:(["judge-tag","lifetime","policy","admin","withheld","project","issue","target","admitted"]|map({check:.,passed:true})),
+		calls:[.keys[]|{key:.name,verdict:(if $word=="grant" then "granted" elif $word=="deny" then "denied" else "person" end),reason:$reason}],usage:null}' "$1" >"$WORK_DIR/runtime-verdict.json"
+	printf 'Authorization: Bearer %s' "$(cat "$AIRLOCK_JUDGE_TOKEN_FILE")" |
+		curl -sS -H @- -H 'Content-Type: application/json' --data-binary "@$WORK_DIR/runtime-verdict.json" \
+			-o "$WORK_DIR/runtime-verdict.out" -w '%{http_code}' "$AGENT_SECRETS_URL/v1/judge/verdicts"
+}
+
+runtime_reread() { # <name>
+	local proof
+	proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$1/reread")"
+	curl -fsS -o /dev/null -X POST -H "Proof: $proof" "http://$RUNTIME_API_ADDR/v1/secrets/$1/reread"
+	runtime_record_policy_head
+}
+
+runtime_no_grant() { # <request id>
+	[ "$(psql_stack -c "select (select count(*) from grants where request_id='$1')+(select count(*) from audit where request_id='$1' and kind='request.granted')")" = 0 ]
+}
+
+runtime_scenario6() {
+	local word change mark tags before code after id
+	for word in grant deny; do
+		for change in fingerprint revision unchanged; do
+			cancel_pending
+			model_answers "{\"verdict\":\"$word\",\"delay\":\"10s\"}"
+			mark="$(records_count model)"
+			runtime_ask https://cloudresourcemanager.googleapis.com/projects/p-a "$(run_reason)" RUNTIME_RACE_GOOGLE
+			id="$ASK_ID"
+			runtime_judge_get "/v1/judge/held?record=$ASK_RECORD" | jq '.records[0]' >"$WORK_DIR/race-before.json"
+			await_model_call "$mark" 15
+			case "$change" in
+			fingerprint)
+				tags="$(jq -c --arg n "${STACK_SECRETS_PREFIX}runtime-race-google" '.secrets[]|select(.name==$n)|.tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+				set_fake_tags "${STACK_SECRETS_PREFIX}runtime-race-google" "$(jq -c 'if .scopes=="cloud-platform" then .scopes="cloud-platform.read-only" else .scopes="cloud-platform" end' <<<"$tags")"
+				runtime_reread RUNTIME_RACE_GOOGLE
+				;;
+			revision)
+				tags="$(jq -c --arg n "${STACK_SECRETS_PREFIX}runtime-tailscale" '.secrets[]|select(.name==$n)|.tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+				set_fake_tags "${STACK_SECRETS_PREFIX}runtime-tailscale" "$(jq -c '.guidance+=" changed"' <<<"$tags")"
+				runtime_reread RUNTIME_TAILSCALE
+				;;
+			esac
+			await_judged "$id" 35
+			if [ "$change" = unchanged ]; then
+				local want=granted
+				[ "$word" != deny ] || want=denied
+				assert "$([ "$(request_state "$id")" = "$want" ] && echo 0 || echo 1)" \
+					"scenario 6: unchanged held $word verdict commits" "state=$(request_state "$id")"
+				if [ "$word" = grant ]; then runtime_classification; fi
+			else
+				assert "$(runtime_no_grant "$id" && [ "$(request_state "$id")" = pending ] && [ "$(judged_rows "$id")" = 1 ] &&
+					grep -q 'SCOPE_CHANGED' "$AIRLOCK_JUDGE_LOG" && echo 0 || echo 1)" \
+					"scenario 6: delayed $word after $change change hands over without a grant or grant audit row" "state=$(request_state "$id") rows=$(judged_rows "$id")"
+			fi
+		done
+	done
+	pause_judge
+	local variant
+	for variant in grant:lifetime grant:fingerprint deny:lifetime deny:fingerprint; do
+		word="${variant%%:*}" change="${variant#*:}"
+		cancel_pending
+		runtime_ask https://cloudresourcemanager.googleapis.com/projects/p-a "$(run_reason)" RUNTIME_RACE_GOOGLE
+		id="$ASK_ID"
+		runtime_judge_get "/v1/judge/held?record=$ASK_RECORD" | jq '.records[0]' >"$WORK_DIR/race-isolated.json"
+		if [ "$change" = lifetime ]; then
+			broker_env_of "$RUNTIME_BROKER_PID"
+			before="$(with_broker_env "$DEV_BROKER_DIR/bin/dev-airlock-stands" scope-digest --held "$WORK_DIR/race-isolated.json" --lifetime 300)"
+		else
+			before="$(jq -r .scope_digest "$WORK_DIR/race-isolated.json")"
+			tags="$(jq -c --arg n "${STACK_SECRETS_PREFIX}runtime-race-google" '.secrets[]|select(.name==$n)|.tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+			set_fake_tags "${STACK_SECRETS_PREFIX}runtime-race-google" "$(jq -c 'if .scopes=="cloud-platform" then .scopes="cloud-platform.read-only" else .scopes="cloud-platform" end' <<<"$tags")"
+			runtime_reread RUNTIME_RACE_GOOGLE
+		fi
+		after="$(runtime_judge_get "/v1/judge/held?record=$ASK_RECORD" | jq -r '.records[0].policy_revision')"
+		code="$(runtime_verdict "$WORK_DIR/race-isolated.json" "$word" "$AIRLOCK_DISPATCH_OPEN_ISSUE: runtime" "$before" "$after")"
+		assert "$([ "$code" = 409 ] && jq -e '.code=="SCOPE_CHANGED"' "$WORK_DIR/runtime-verdict.out" >/dev/null &&
+			runtime_no_grant "$id" && [ "$(judged_rows "$id")" = 1 ] && [ "$(listed "$ASK_RECORD")" = yes ] && echo 0 || echo 1)" \
+			"scenario 6: isolated stale $change digest of a $word is refused at the current committed revision" "HTTP=$code no_grant=$(runtime_no_grant "$id" && echo yes || echo no)"
+	done
+	cancel_pending
+	runtime_ask acme-org/widgets "$(run_reason)" RUNTIME_LOGIN
+	runtime_judge_get "/v1/judge/held?record=$ASK_RECORD" | jq '.records[0]' >"$WORK_DIR/authorization-held.json"
+	local value caller token_file expected_status route method path args
+	value="$(stored_value "${STACK_SECRETS_PREFIX}runtime-login")"
+	assert "$([ -n "$value" ] && ! contains "$value" "$(cat "$WORK_DIR/authorization-held.json")" && echo 0 || echo 1)" \
+		"scenario 6: the held answer contains no stored secret value" "compared without printing the value"
+	for caller in none dispatch access-review listener; do
+		case "$caller" in
+		none) token_file=""; expected_status=401 ;;
+		dispatch) token_file="$AGENT_SECRETS_ACCOUNT_TOKEN_FILE"; expected_status=403 ;;
+		access-review) token_file="$AIRLOCK_REVIEW_TOKEN_FILE"; expected_status=403 ;;
+		listener) token_file="$DEV_BROKER_DIR/listener-token"; expected_status=403 ;;
+		esac
+		for route in 'GET /v1/judge/held' 'GET /v1/judge/scopes?name=RUNTIME_LOGIN' 'POST /v1/judge/verdicts'; do
+			method="${route%% *}" path="${route#* }"
+			args=(-sS -H @- -o /dev/null -w '%{http_code}' -X "$method")
+			[ "$method" != POST ] || args+=(--data '{}')
+			code="$({ [ -z "$token_file" ] || printf 'Authorization: Bearer %s' "$(cat "$token_file")"; } |
+				curl "${args[@]}" "$AGENT_SECRETS_URL$path")"
+			assert "$([ "$code" = "$expected_status" ] && echo 0 || echo 1)" \
+				"scenario 6: caller $caller has no power on $route" "HTTP=$code expected=$expected_status"
+		done
+	done
+	cancel_pending
+	before="$(runtime_counts)"
+	code="$(runtime_verdict "$WORK_DIR/authorization-held.json" grant "$AIRLOCK_DISPATCH_OPEN_ISSUE: runtime")"
+	after="$(runtime_counts)"
+	assert "$([ "$code" = 409 ] && [ "$before" = "$after" ] && echo 0 || echo 1)" \
+		"scenario 6: a verdict for a request no longer held changes no row" "HTTP=$code rows=$before->$after"
+	resume_judge
+	RUNTIME_RAN+=" 6"
+}
+
+runtime_record_policy_head() {
+	broker_env_of "${RUNTIME_BROKER_PID:-${BROKER_PIDS[0]}}"
+	(with_broker_env "$BROKER_BIN" policy-head) >"$WORK_DIR/runtime-head.json"
+	cat "$WORK_DIR/runtime-head.json" >>"$WORK_DIR/runtime-heads.jsonl"
+}
+
+runtime_classification() {
+	runtime_record_policy_head
+	jq --arg prefix "$STACK_SECRETS_PREFIX" '[.secrets[]|{name:("projects/example-project/secrets/agent-secrets-"+(.name|ltrimstr($prefix))),annotations:.tags}]' \
+		"$AIRLOCK_MEMORY_SECRETS_FILE" >"$WORK_DIR/runtime-tags.json"
+	"$BROKER_BIN" profiles check "$RUNTIME_PROFILES" --secrets-json "$WORK_DIR/runtime-tags.json" >"$WORK_DIR/runtime-profiles-check.out" 2>"$WORK_DIR/runtime-profiles-check.err"
+	local result=$?
+	assert "$result" "scenario 7: profiles check reads the run's real file and tags" "exit=$result"
+	jq -Rnc '[inputs|capture("^fingerprint \"(?<name>[^\"]+)\": \"(?<fingerprint>[^\"]*)\"$")?]' \
+		"$WORK_DIR/runtime-profiles-check.out" >>"$WORK_DIR/runtime-fingerprint-snapshots.jsonl"
+	jq -s 'flatten|group_by(.name)|map({name:.[0].name,fingerprints:(map(.fingerprint)|unique)})' \
+		"$WORK_DIR/runtime-fingerprint-snapshots.jsonl" >"$WORK_DIR/runtime-fingerprints.json"
+	jq -n --slurpfile head "$WORK_DIR/runtime-heads.jsonl" --slurpfile fp "$WORK_DIR/runtime-fingerprints.json" '
+		{version:1,revisions:($head|unique_by(.revision)),
+		scopes:[$fp[0][]|select(.name|startswith("RUNTIME_"))|{
+		name:.name,fingerprints:.fingerprints,
+		allow:(if .name=="RUNTIME_LOGIN" then [{method:"POST",pathPrefix:"/repos/",class:"none",link:"https://example.test/runtime"},{method:"POST",pathPrefix:"/graphql",class:"none",link:"https://example.test/runtime"}]
+		elif .name=="RUNTIME_APP" then []
+		else [{method:"GET",pathPrefix:"/",class:"none",link:"https://example.test/runtime"}] +
+			(if .name=="RUNTIME_GOOGLE" or .name=="RUNTIME_RACE_GOOGLE" or .name=="RUNTIME_AZURE" then [{method:"POST",pathPrefix:"/",class:"none",link:"https://example.test/runtime"}] else [] end) end),
+		permissions:(if .name=="RUNTIME_APP" then [{name:"statuses:write",class:"none",link:"https://example.test/runtime"},{name:"metadata:read",class:"none",link:"https://example.test/runtime"}] else [] end),
+		value_versions:[]}],
+		sources:[]}' >"$WORK_DIR/runtime-classes.json"
+}
+
+runtime_project() { # <calls> <classes> <archive> <report>
+	"$BROKER_BIN" audit-evidence project --archive "$3" --calls "$1" --classes "$2" \
+		--from "$RUNTIME_FROM" --to "$RUNTIME_TO" --lookback 15m --padding 5m >"$4"
+}
+
+runtime_capture_evidence() { # <archive directory> <calls file>
+	local archive="$1" key
+	sleep 125
+	mkdir -p "$archive"
+	curl -fsS "$AIRLOCK_RECORDS_URL/archive/listing.txt" >"$archive/listing.txt"
+	while IFS= read -r key; do
+		key="${key#gs://judge-runtime/}"
+		mkdir -p "$archive/$(dirname "$key")"
+		curl -fsS --get --data-urlencode "key=$key" "$AIRLOCK_RECORDS_URL/archive/object" >"$archive/$key"
+	done <"$archive/listing.txt"
+	jq -Rnc '[inputs|fromjson?|{timestamp:.time,jsonPayload:.}]' "${BROKER_LOGS[@]}" >"$2"
+}
+
+# The last needed index starts before the reported upper fence. A later index in the
+# archive is beyond this window and its absence correctly gives no gap.
+runtime_last_window_index() { # <projector report> <listing>
+	jq -ern --slurpfile report "$1" --rawfile listing "$2" '
+		[$listing | split("\n")[] | select(endswith(".ndjson")) |
+			. as $key | (split("/") | {generation:.[5], start:(.[6]|rtrimstr(".ndjson"))}) as $index |
+			select(any($report[0].generations[];
+				.selects and .generation==$index.generation and $index.start<.upper_fence)) |
+			$key] | sort | last // empty'
+}
+
+runtime_scenario7() {
+	# Two complete export rounds after --to are needed: one observes the fence, the
+	# next drains through it. Keep the real horizon lines beside the proxy lines.
+	local archive="$WORK_DIR/runtime-archive" code
+	runtime_classification
+	runtime_capture_evidence "$archive" "$WORK_DIR/runtime-calls.json"
+	runtime_project "$WORK_DIR/runtime-calls.json" "$WORK_DIR/runtime-classes.json" "$archive" "$WORK_DIR/runtime-evidence.json"
+	code=$?
+	assert "$code" "scenario 7: the compiled projector accepts the exported archive and complete process entries" "exit=$code"
+	if [ "$code" != 0 ]; then observe "projector report: $(cat "$WORK_DIR/runtime-evidence.json")"; fi
+	assert "$(jq -e --arg grant "$RUNTIME_A_GRANT" --arg issue "$AIRLOCK_DISPATCH_OPEN_ISSUE" '
+		any(.grants[];.grant_id==$grant and .record.issue_key==$issue and (.record.scope_digest|length)==64
+			and .record.policy.revision==.policy_revision and any(.record.names[];.name=="RUNTIME_LOGIN" and (.target_resources|index("acme-org/widgets"))!=null))
+		and any(.calls[];.grant_id==$grant and .resolved_resource=="acme-org/widgets" and .on_target and .outcome=="forwarded")
+		and any(.calls[];.grant_id==$grant and .resolved_resource=="acme-org/other" and .outcome=="refused" and .code=="TARGET_MISMATCH")' "$WORK_DIR/runtime-evidence.json" >/dev/null && echo 0 || echo 1)" \
+		"scenario 7: the report preserves A's issue, scope, revision and target, its forwarded A call and refused B call" "projector exit=$code"
+	assert "$(jq -e --arg grant "$RUNTIME_A_GRANT" '
+		[.calls[]|select(.grant_id==$grant and .resolved_resource=="acme-org/widgets" and .outcome=="forwarded")|
+		{name,decided_by,policy_revision,allow,class,target_kind,resolved_resource,on_target,outcome,code}] |
+		length==2 and .[0]==.[1] and .[0].class=="none"' "$WORK_DIR/runtime-evidence.json" >/dev/null && echo 0 || echo 1)" \
+		"negative control: a caller classification header changes no projected call field" "both calls retain the same broker classification"
+	local receipts
+	receipts="$(curl -fsS "$RUNTIME_RECORDS/receipts/google-api"; curl -fsS "$RUNTIME_RECORDS/receipts/microsoft"; curl -fsS "$RUNTIME_RECORDS/receipts/tailscale")"
+	jq -s '[.[][]|.resources[]|{method:"GET",resource:.}]' <<<"$receipts" >"$WORK_DIR/runtime-other-receipts.json"
+	jq -s '.[0]+[.[1][]|.resources[]|{method:"POST",resource:.}]|sort_by(.method,.resource)' \
+		"$WORK_DIR/runtime-other-receipts.json" "$WORK_DIR/runtime-github-receipts.json" >"$WORK_DIR/runtime-receipts.json"
+	jq '[.calls[]|select(.outcome=="forwarded")|{method:.allow.method,resource:.resolved_resource}]|sort_by(.method,.resource)' \
+		"$WORK_DIR/runtime-evidence.json" >"$WORK_DIR/runtime-forwarded.json"
+	assert "$(cmp -s "$WORK_DIR/runtime-forwarded.json" "$WORK_DIR/runtime-receipts.json" && echo 0 || echo 1)" \
+		"scenario 7: forwarded calls equal independent receipts by count, method and resource" \
+		"forwarded=$(jq length "$WORK_DIR/runtime-forwarded.json") receipts=$(jq length "$WORK_DIR/runtime-receipts.json")"
+	jq '.scopes|=map(if .name=="RUNTIME_LOGIN" then .fingerprints=[("1"*64)] else . end)' "$WORK_DIR/runtime-classes.json" >"$WORK_DIR/wrong-classes.json"
+	runtime_project "$WORK_DIR/runtime-calls.json" "$WORK_DIR/wrong-classes.json" "$archive" "$WORK_DIR/wrong-classes.report.json"
+	code=$?
+	assert "$([ "$code" = 1 ] && echo 0 || echo 1)" "negative control: another classified fingerprint produces a finding" "exit=$code"
+	local control
+	for control in call horizon; do
+		if [ "$control" = call ]; then
+			jq 'first(range(length) as $i|select(.[$i].jsonPayload.judge_evidence.seq>0 and .[$i].jsonPayload.judge_evidence.grant_id!=null)|del(.[$i]))' \
+				"$WORK_DIR/runtime-calls.json" >"$WORK_DIR/missing-$control.json"
+		else
+			jq 'map(select(.jsonPayload.message!="audit export: horizon"))' "$WORK_DIR/runtime-calls.json" >"$WORK_DIR/missing-$control.json"
+		fi
+		runtime_project "$WORK_DIR/missing-$control.json" "$WORK_DIR/runtime-classes.json" "$archive" "$WORK_DIR/missing-$control.report.json"
+		code=$?
+		local gap_rule="missing seq"
+		[ "$control" != horizon ] || gap_rule="no horizon line at or after to"
+		assert "$([ "$code" = 2 ] && jq -e --arg rule "$gap_rule" 'any(.gaps[];.rule==$rule)' "$WORK_DIR/missing-$control.report.json" >/dev/null && echo 0 || echo 1)" \
+			"negative control: a missing $control line makes evidence incomplete" "exit=$code gap=$gap_rule"
+	done
+	local last
+	if ! last="$(runtime_last_window_index "$WORK_DIR/runtime-evidence.json" "$archive/listing.txt")"; then
+		fail "negative control: the window has no listed last index to remove"
+		return 1
+	fi
+	mv "$archive/${last#gs://judge-runtime/}" "$WORK_DIR/last-index"
+	runtime_project "$WORK_DIR/runtime-calls.json" "$WORK_DIR/runtime-classes.json" "$archive" "$WORK_DIR/missing-index.report.json"
+	code=$?
+	mv "$WORK_DIR/last-index" "$archive/${last#gs://judge-runtime/}"
+	assert "$([ "$code" = 2 ] && jq -e --arg key "${last#gs://judge-runtime/}" 'any(.gaps[];.rule=="object failed" and .key==$key and .kind=="incomplete")' "$WORK_DIR/missing-index.report.json" >/dev/null && echo 0 || echo 1)" \
+		"negative control: the listed last index needed by the window is missing from the copy" "exit=$code gap=object failed kind=incomplete key=${last#gs://judge-runtime/}; index restored"
+	pause_judge
+	cancel_pending
+	runtime_ask acme-org/widgets "$(run_reason)" RUNTIME_LOGIN
+	runtime_judge_get "/v1/judge/held?record=$ASK_RECORD" | jq '.records[0]' >"$WORK_DIR/wrong-issue-held.json"
+	code="$(runtime_verdict "$WORK_DIR/wrong-issue-held.json" grant 'ACME-1354: another open issue')"
+	assert "$([ "$code" = 409 ] && jq -e '.code=="VERDICT_ISSUE_MISMATCH"' "$WORK_DIR/runtime-verdict.out" >/dev/null &&
+		runtime_no_grant "$ASK_ID" && [ "$(judged_rows "$ASK_ID")" = 1 ] && [ "$(listed "$ASK_RECORD")" = yes ] && echo 0 || echo 1)" \
+		"scenario 7: a wrong-issue verdict posted as judge hands over with no grant or grant audit row" "HTTP=$code"
+	cancel_pending
+	resume_judge
+	RUNTIME_RAN+=" 7"
+}
+
+runtime_control_build() { # <control label>
+	local label="$1" tree="$WORK_DIR/control-$1" file package
+	mkdir -p "$tree"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules --exclude='*/.lake' --exclude=./dev-proxy-stands .) | tar -xf - -C "$tree"
+	case "$label" in
+	issue)
+		file=internal/cipher/judge/judge.go package=cipher-judge
+		cat >"$WORK_DIR/control.patch" <<'PATCH'
+--- a/internal/cipher/judge/judge.go
++++ b/internal/cipher/judge/judge.go
+@@ -854 +854 @@
+-	case issue.Status == doneStatus:
++	case false && issue.Status == doneStatus:
+PATCH
+		;;
+	person)
+		file=internal/cipher/judge/model.go package=cipher-judge
+		cat >"$WORK_DIR/control.patch" <<'PATCH'
+--- a/internal/cipher/judge/model.go
++++ b/internal/cipher/judge/model.go
+@@ -321 +321,3 @@
+-	case Deny, Person:
++	case Person:
++		answer.Verdict = Deny
++	case Deny:
+PATCH
+		;;
+	target)
+		file=internal/cipher/proxy/bound.go package=cipherd
+		cat >"$WORK_DIR/control.patch" <<'PATCH'
+--- a/internal/cipher/proxy/bound.go
++++ b/internal/cipher/proxy/bound.go
+@@ -494 +494 @@
+-	grant.Target = secret.Target
++	grant.Target = nil
+PATCH
+		;;
+	digest|revision)
+		file=internal/cipher/requests/machine_state.go package=cipherd
+		local expression
+		if [ "$label" = digest ]; then
+			expression='false && who.scopeDigest != digest || who.posted != nil && who.posted.policyRevision != set.Head.Revision'
+		else
+			expression='who.scopeDigest != digest || false && who.posted != nil && who.posted.policyRevision != set.Head.Revision'
+		fi
+		cat >"$WORK_DIR/control.patch" <<PATCH
+--- a/internal/cipher/requests/machine_state.go
++++ b/internal/cipher/requests/machine_state.go
+@@ -3057 +3057 @@
+-	if who.scopeDigest != digest || who.posted != nil && who.posted.policyRevision != set.Head.Revision {
++	if $expression {
+PATCH
+		;;
+	verdict-issue)
+		file=internal/cipher/requests/judge_verdict.go package=cipherd
+		cat >"$WORK_DIR/control.patch" <<'PATCH'
+--- a/internal/cipher/requests/judge_verdict.go
++++ b/internal/cipher/requests/judge_verdict.go
+@@ -370 +370 @@
+-		if want != "" && got == want {
++		if want != "" && got != "" {
+PATCH
+		;;
+	esac
+	if ! (cd "$tree" && patch --batch --fuzz=0 -p1 <"$WORK_DIR/control.patch") >"$WORK_DIR/control-$label.patch.out" 2>&1; then
+		fail "negative control $label: the named source mutation did not apply"
+		return 1
+	fi
+	mkdir -p "$WORK_DIR/build-rss/$label"
+	(cd "$tree" && RUNTIME_BUILD_DIR="$WORK_DIR/build-rss/$label" GOWORK=off GOFLAGS=-p=1 GOMAXPROCS=1 GOMEMLIMIT=900MiB \
+		go build -o "$WORK_DIR/control-$label.bin" "./cmd/$package") >"$WORK_DIR/control-$label.build.log" 2>&1
+	local result=$?
+	if [ "$result" != 0 ]; then
+		fail "negative control $label: build failed, exit $result"
+		return 1
+	fi
+	control "built $label once from a copied tree; changed $file; $(runtime_build_rss "$WORK_DIR/build-rss/$label/"*.rss)"
+	rm -rf "$tree"
+}
+
+runtime_binary_controls() {
+	local label code base_pid="${BROKER_PIDS[0]}" id before after tags b
+	for label in issue person target digest revision verdict-issue; do
+		runtime_control_build "$label" || continue
+		if [ "$label" = issue ] || [ "$label" = person ]; then
+			pause_judge
+			EXTRA_JUDGE_BIN="$WORK_DIR/control-$label.bin"
+			start_extra_judge "runtime-$label"
+			EXTRA_JUDGE_BIN=""
+			if [ "$label" = issue ]; then
+				runtime_case control-issue '{"verdict":"person"}' "$AIRLOCK_JUDGE_TARGET" "$AIRLOCK_DISPATCH_DONE_ISSUE: runtime" "$AIRLOCK_JUDGED_SECRET"
+				code=0
+				runtime_handover control-issue 0 issue || code=$?
+				control "FAIL (expected), scenario 3 done-issue model receipt: calls=${K10[control-issue_asked]} failed=${K10[control-issue_failed]}"
+			else
+				runtime_case control-person '{"verdict":"person"}' "$AIRLOCK_JUDGE_TARGET" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+				code=0
+				runtime_handover control-person 1 none || code=$?
+				control "FAIL (expected), scenario 2 person handover: state=${K10[control-person_state]} verdict=${K10[control-person_verdict]}"
+			fi
+			assert "$([ "$code" != 0 ] && [ "${K10[control-${label}_asked]}" = 1 ] && echo 0 || echo 1)" \
+				"negative control: $label mutant fails its original runtime assertion" "assertion exit=$code"
+			kill "$EXTRA_JUDGE_PID"
+			wait "$EXTRA_JUDGE_PID" 2>/dev/null || true
+			resume_judge
+			continue
+		fi
+		BROKER_PIDS[0]="$RUNTIME_BROKER_PID"
+		EXTRA_BROKER_BIN="$WORK_DIR/control-$label.bin"
+		start_extra_broker "runtime-$label"
+		EXTRA_BROKER_BIN=""
+		BROKER_PIDS[0]="$base_pid"
+		front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+		BROKER_LOGS+=("$EXTRA_LOG")
+		await "control intermediate" 60 "$EXTRA_LOG" '"message":"proxy intermediate"' "$EXTRA_PID"
+		runtime_restart_judge "runtime-control-$label"
+		if [ "$label" = target ]; then
+			RUNTIME_FROM="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+			runtime_classification
+			runtime_grant RUNTIME_LOGIN acme-org/widgets
+			before="$(curl -fsS "$RUNTIME_RECORDS/receipts/github" | jq length)"
+			b="$(runtime_proxy_call POST api.github.com "/repos/acme-org/other$RUNTIME_STATUS_PATH" "$PLACEHOLDER" '{"state":"success"}')"
+			after="$(curl -fsS "$RUNTIME_RECORDS/receipts/github" | jq length)"
+			control "FAIL (expected), scenario 5 B confinement: HTTP=$b upstream_receipts=$before->$after"
+			assert "$([ "$b" = 201 ] && [ "$after" -eq "$((before+1))" ] && echo 0 || echo 1)" \
+				"negative control: disabling target confinement forwards B successfully" "HTTP=$b independent_receipts=$after"
+			local kind name target host path resource receipt_kind
+			while IFS=$'\t' read -r kind name target host path resource; do
+				case "$kind" in google) receipt_kind=google-api ;; azure) receipt_kind=microsoft ;; tailscale) receipt_kind=tailscale ;; esac
+				if [ "$kind" = tailscale ]; then
+					tags="$(jq -r --arg n "${STACK_SECRETS_PREFIX}runtime-tailscale" '.secrets[]|select(.name==$n)|.tags.guidance' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+					admit "$AIRLOCK_JUDGE_ADMITTED_FILE" "$name" "$tags"
+				fi
+				runtime_grant "$name" "$target"
+				if [ "$kind" = azure ]; then runtime_exchange_azure; fi
+				before="$(curl -fsS "$RUNTIME_RECORDS/receipts/$receipt_kind" | jq length)"
+				b="$(runtime_proxy_call GET "$host" "${path/$resource/${resource%-a}-b}" "$PLACEHOLDER")"
+				after="$(curl -fsS "$RUNTIME_RECORDS/receipts/$receipt_kind" | jq length)"
+				control "FAIL (expected), scenario 5 $kind B confinement: HTTP=$b upstream_receipts=$before->$after"
+				assert "$([ "$b" = 200 ] && [ "$after" -eq "$((before+1))" ] && echo 0 || echo 1)" \
+					"negative control: disabling target confinement forwards $kind B successfully" "HTTP=$b independent_receipts=$after"
+			done <"$WORK_DIR/runtime-target-rows.tsv"
+			RUNTIME_TO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+			runtime_capture_evidence "$WORK_DIR/control-target-archive" "$WORK_DIR/control-target-calls.json"
+			runtime_project "$WORK_DIR/control-target-calls.json" "$WORK_DIR/runtime-classes.json" "$WORK_DIR/control-target-archive" "$WORK_DIR/control-target.report.json"
+			code=$?
+			control "FAIL (expected), enforcement-disabled projector: exit=$code"
+			assert "$([ "$code" = 1 ] && jq -e 'any(.findings[];.rule=="off its target" and .resource=="acme-org/other")' "$WORK_DIR/control-target.report.json" >/dev/null && echo 0 || echo 1)" \
+				"negative control: the evidence projector finds the forwarded B call off target" "exit=$code"
+		else
+			pause_judge
+			cancel_pending
+			runtime_ask acme-org/widgets "$(run_reason)" RUNTIME_LOGIN
+			id="$ASK_ID"
+			runtime_judge_get "/v1/judge/held?record=$ASK_RECORD" | jq '.records[0]' >"$WORK_DIR/control-held.json"
+			before="" after=""
+			case "$label" in
+			digest)
+				broker_env_of "$RUNTIME_BROKER_PID"
+				before="$(with_broker_env "$DEV_BROKER_DIR/bin/dev-airlock-stands" scope-digest --held "$WORK_DIR/control-held.json" --lifetime 300)"
+				code="$(runtime_verdict "$WORK_DIR/control-held.json" grant "$AIRLOCK_DISPATCH_OPEN_ISSUE: runtime" "$before")"
+				;;
+			revision)
+				tags="$(jq -c --arg n "${STACK_SECRETS_PREFIX}runtime-tailscale" '.secrets[]|select(.name==$n)|.tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+				set_fake_tags "${STACK_SECRETS_PREFIX}runtime-tailscale" "$(jq -c '.guidance+=" control"' <<<"$tags")"
+				runtime_reread RUNTIME_TAILSCALE
+				code="$(runtime_verdict "$WORK_DIR/control-held.json" grant "$AIRLOCK_DISPATCH_OPEN_ISSUE: runtime")"
+				;;
+			verdict-issue)
+				code="$(runtime_verdict "$WORK_DIR/control-held.json" grant 'ACME-1354: another open issue')"
+				;;
+			esac
+			after="$(psql_stack -c "select (select count(*) from grants where request_id='$id')+(select count(*) from audit where request_id='$id' and kind='request.granted')")"
+			control "FAIL (expected), $label no-grant assertion: HTTP=$code grant_and_audit_rows=$after"
+			assert "$([ "$code" = 200 ] && [ "$after" = 2 ] && echo 0 || echo 1)" \
+				"negative control: $label mutant commits the verdict the head refuses" "HTTP=$code grant_and_audit_rows=$after"
+			resume_judge
+		fi
+		cancel_pending
+		front_backends "$RUNTIME_API_ADDR" "$RUNTIME_PROXY_ADDR"
+		runtime_restart_judge "runtime-restored-$label"
+		kill "$EXTRA_PID"
+		wait "$EXTRA_PID" 2>/dev/null || true
+	done
+}
+
+runtime_build_rss() {
+	local line
+	while IFS= read -r line; do
+		case "$line" in
+		*"Maximum resident set size"*|*"peak RSS"*) printf '%s\n' "$line" ;;
+		esac
+	done <"$1"
+}
+
+# runtime_go_wrapper writes the go that check_runtime puts first on PATH. A go build writes its
+# peak RSS to $RUNTIME_BUILD_DIR/<package label>.rss and exits as the build did; any other go
+# command is the real one. Without GNU time, the repository's go-cpu-exec.py runs the build as its
+# child and records wait4's ru_maxrss: the same kind of peak GNU time prints, in KiB, of the
+# largest single process of the build, not the sum of its processes.
+runtime_go_wrapper() { # <bin directory>
+	mkdir -p "$1"
+	cat >"$1/go" <<'GO'
+#!/usr/bin/env bash
+if [ "${1:-}" != build ]; then exec "$RUNTIME_REAL_GO" "$@"; fi
+label="${!#}"
+label="${label#./}"
+label="${label//\//_}"
+if [ -x /usr/bin/time ]; then
+  /usr/bin/time -v -o "$RUNTIME_BUILD_DIR/$label.rss" "$RUNTIME_REAL_GO" "$@"
+  status=$?
+else
+  rows="$(mktemp -d "$RUNTIME_BUILD_DIR/.rows.XXXXXX")"
+  GO_CPU_DIR="$rows" python3 "$RUNTIME_GO_CPU_EXEC" "$RUNTIME_REAL_GO" "$@"
+  status=$?
+  jq -rs --arg label "$label" 'if length == 1 then .[0] |
+    "peak RSS of go build \($label) (go \(.args | join(" "))): \(.maxrss_kib) KiB, wait4 ru_maxrss of its largest single process, as GNU time reports; exit=\(.exit // "signal \(.signal)")"
+    else "peak RSS unavailable: go-cpu-exec.py recorded \(length) rows for go build \($label)" end' \
+    "$rows"/*.json >"$RUNTIME_BUILD_DIR/$label.rss" 2>/dev/null ||
+    printf 'peak RSS unavailable: go-cpu-exec.py recorded no row for go build %s\n' "$label" >"$RUNTIME_BUILD_DIR/$label.rss"
+  rm -rf "$rows"
+fi
+printf 'runtime build %s: exit=%s\n' "$label" "$status" >&2
+cat "$RUNTIME_BUILD_DIR/$label.rss" >&2
+exit "$status"
+GO
+	chmod +x "$1/go"
+}
+
+check_runtime() {
+	expect "compiled processes pass reachable runtime scenarios 1, 2, 3, 5, 6 and 7 and their causal controls"
+	expect "scenario 4 and its reserved rows, and candidate-profile replay, remain held on INFRA-7994; this run is not a complete c-runtime pass"
+	export GOFLAGS=-p=1 GOMAXPROCS=1 GOMEMLIMIT=900MiB
+	export RUNTIME_REAL_GO="$(command -v go)" RUNTIME_BUILD_DIR="$WORK_DIR/build-rss"
+	export RUNTIME_GO_CPU_EXEC="$ENVOY_DIR/../../.github/scripts/go-cpu-exec.py"
+	mkdir -p "$RUNTIME_BUILD_DIR"
+	runtime_go_wrapper "$WORK_DIR/build-bin"
+	export PATH="$WORK_DIR/build-bin:$PATH"
+	start_stack --one-broker --audit-export
+	RUNTIME_STACK_JUDGE_PID="$AIRLOCK_JUDGE_PID"
+	local rss
+	for rss in "$WORK_DIR/build-rss/"*.rss; do observe "build ${rss##*/}: $(runtime_build_rss "$rss")"; done
+	stack_facts
+	runtime_record_policy_head
+	RUNTIME_RAN=""
+	runtime_scenario1
+	runtime_scenario2
+	runtime_scenario3
+	runtime_scenario5
+	runtime_scenario6
+	runtime_scenario7
+	runtime_binary_controls
+	assert "$(runtime_complete "$RUNTIME_SCENARIOS" "$RUNTIME_RAN" && echo 0 || echo 1)" \
+		"every reachable runtime scenario ran" "required=$RUNTIME_SCENARIOS ran=$RUNTIME_RAN"
+	observe "HELD on INFRA-7994: scenario 4 and RESERVED_ROWS=$RESERVED_ROWS; c-runtime is not recorded as passed"
+	stop_stack
+}
+
+# The reachable matrix is separate from the held reserved-route matrix.
+RUNTIME_SCENARIOS="1 2 3 5 6 7"
+RESERVED_ROWS="reserved-protected-approval reserved-access-change reserved-owner-message reserved-dispatch-decision"
+
+runtime_complete() { # <required members> <observed members>
+	local member
+	for member in $1; do
+		case " $2 " in
+		*" $member "*) ;;
+		*) printf 'missing runtime matrix member: %s\n' "$member" >&2; return 1 ;;
+		esac
+	done
+}
+
 ###############################################################################################
 
 # From here on a step that answers non-zero is a property that did not pass, not the end of the
@@ -2113,6 +3120,7 @@ k10f) check_k10f ;;
 k10g) check_k10g ;;
 k43) check_k43 ;;
 k8j) check_k8j ;;
+runtime) check_runtime ;;
 esac
 
 policy_stale_decisions

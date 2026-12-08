@@ -48,8 +48,15 @@
 #       refusal that check ends the run with writes nothing and the request goes to its person. It
 #       fails that refusal committed as a denial, a request the run never handed over, and a
 #       request the model was asked about.
+#   (m) runtime's completeness assertion refuses a missing scenario or reserved row;
+#   (o) runtime appears in the header, usage, accepted ids and dispatch.
+#   (p) runtime reads a refusal's code from its authoritative response header, not its text body.
+#   (q) runtime's go wrapper reports each go build's peak RSS by its package and exits as the build
+#       did, through GNU time or, without it, .github/scripts/go-cpu-exec.py's wait4 ru_maxrss.
+#   (r) the last-index control removes the last index needed by the window, not a future tail
+#       beyond the upper fence or an index of a generation the window does not select.
 # The lib is sourced into this shell, each other function is read out of the script that defines
-# it, and all of them run here. Needs bash, jq, perl and Linux's /proc.
+# it, and all of them run here. Needs bash, jq, perl, python3 and Linux's /proc.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-test.XXXXXX")"
@@ -594,6 +601,102 @@ check "k10's withheld step fails a withheld request the run never handed to its 
   withheld_case_refused rows=0 verdict= listed=no page=
 check "k10's withheld step fails a withheld request the model was asked about, as with the checks before the model turned off" \
   withheld_case_refused asked=1
+
+# --- (m) Runtime matrix completeness, with each missing member tested independently. ---
+definition="$(sed -n '/^runtime_complete() {/,/^}/p' "$script_dir/judge-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no runtime_complete()\n'; exit 1; }
+eval "$definition"
+runtime_matrix() {
+  runtime_complete "$1" "$2" >/dev/null 2>&1
+}
+check "runtime completeness accepts every reachable scenario" runtime_matrix '1 2 3 5 6 7' '1 2 3 5 6 7'
+for missing in 1 2 3 5 6 7; do
+  actual=""
+  for member in 1 2 3 5 6 7; do [[ "$member" == "$missing" ]] || actual+=" $member"; done
+  check "runtime completeness refuses missing scenario $missing" \
+    bash -c "$(declare -f runtime_complete); ! runtime_complete '1 2 3 5 6 7' '$actual' 2>/dev/null"
+done
+reserved='reserved-protected-approval reserved-access-change reserved-owner-message reserved-dispatch-decision'
+check "runtime completeness accepts every reserved row" runtime_matrix "$reserved" "$reserved"
+for missing in $reserved; do
+  actual=""
+  for member in $reserved; do [[ "$member" == "$missing" ]] || actual+=" $member"; done
+  check "runtime completeness refuses missing $missing" \
+    bash -c "$(declare -f runtime_complete); ! runtime_complete '$reserved' '$actual' 2>/dev/null"
+done
+
+# --- (o) Every selector entry point must name runtime. ---
+check "runtime is in the script's header" grep -qE '^#.*<id>.*runtime' "$script_dir/judge-check.sh"
+check "runtime is in usage" \
+  bash -c 'sed -n "/^usage() {/,/^}/p" "$1" | grep -qE "^  <id>.*runtime"' _ "$script_dir/judge-check.sh"
+check "runtime is in the accepted id list" grep -qE '^k10 \|.*\| runtime\) ;;' "$script_dir/judge-check.sh"
+check "runtime dispatches check_runtime" grep -qx 'runtime) check_runtime ;;' "$script_dir/judge-check.sh"
+
+# --- (p) A CONNECT response followed by a refusal with a plain-text body. ---
+definition="$(sed -n '/^runtime_proxy_code() {/,/^}/p' "$script_dir/judge-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no runtime_proxy_code()\n'; exit 1; }
+eval "$definition"
+mkdir -p "$work/proxy-response"
+# shellcheck disable=SC2034 # runtime_proxy_code, read above, uses this directory
+WORK_DIR="$work/proxy-response"
+printf 'HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 403 Forbidden\r\ncipher-proxy-code: TARGET_MISMATCH\r\n\r\n' >"$WORK_DIR/runtime-call.headers"
+printf 'target resource differs from the grant\n' >"$WORK_DIR/runtime-call.out"
+check "runtime reads TARGET_MISMATCH from the final response header despite a non-JSON body" \
+  test "$(runtime_proxy_code)" = TARGET_MISMATCH
+printf 'HTTP/1.1 201 Created\r\n\r\n' >"$WORK_DIR/runtime-call.headers"
+check "runtime reads no stale refusal code on a forwarded response" test -z "$(runtime_proxy_code)"
+
+# --- (q) A runtime build through the go wrapper: its arguments, its exit and its peak RSS. ---
+for name in runtime_go_wrapper runtime_build_rss; do
+  definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/judge-check.sh")"
+  [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$name"; exit 1; }
+  eval "$definition"
+done
+cat >"$work/real-go" <<'GO'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$BUILD_ARGS"
+exit 3
+GO
+chmod +x "$work/real-go"
+mkdir -p "$work/build-rss"
+runtime_go_wrapper "$work/build-bin"
+build_status=0
+RUNTIME_REAL_GO="$work/real-go" RUNTIME_BUILD_DIR="$work/build-rss" BUILD_ARGS="$work/build-args" \
+  RUNTIME_GO_CPU_EXEC="$script_dir/../../../.github/scripts/go-cpu-exec.py" \
+  "$work/build-bin/go" build -o "$work/fake.bin" ./cmd/fake-build 2>"$work/build.err" || build_status=$?
+check "a runtime build exits as its go build did" test "$build_status" = 3
+check "a runtime build gives the real go its arguments unchanged" \
+  test "$(cat "$work/build-args")" = "build -o $work/fake.bin ./cmd/fake-build"
+check "a runtime build reports its peak RSS in KiB, named by its package" \
+  bash -c 're="^(peak RSS of go build cmd_fake-build \(go build -o .*\): [1-9][0-9]* KiB, .*; exit=3|.*Maximum resident set size \(kbytes\): [1-9][0-9]*)$"; [[ $1 =~ $re ]]' \
+  _ "$(runtime_build_rss "$work/build-rss/cmd_fake-build.rss")"
+check "a runtime build leaves no row directory of its own behind" \
+  bash -c '! compgen -G "$1/.rows.*" >/dev/null' _ "$work/build-rss"
+
+# --- (r) Indexes beyond the upper fence are not evidence gaps of this window. ---
+definition="$(sed -n '/^runtime_last_window_index() {/,/^}/p' "$script_dir/judge-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no runtime_last_window_index()\n'; exit 1; }
+eval "$definition"
+cat >"$work/index-report.json" <<'JSON'
+{"generations":[
+  {"generation":"00000000-0000-4000-8000-000000000001","selects":true,"upper_fence":"x-00000000000000000020-0000000000000000000"},
+  {"generation":"00000000-0000-4000-8000-000000000002","selects":false}
+]}
+JSON
+cat >"$work/index-listing.txt" <<'LIST'
+gs://fixture/audit/v1/00000000-0000-4000-8000-000000000001/x-00000000000000000000-0000000000000000000.ndjson
+gs://fixture/audit/v1/00000000-0000-4000-8000-000000000001/x-00000000000000000010-0000000000000000000.ndjson
+gs://fixture/audit/v1/00000000-0000-4000-8000-000000000001/x-00000000000000000020-0000000000000000000.ndjson
+gs://fixture/audit/v1/00000000-0000-4000-8000-000000000001/x-00000000000000000030-0000000000000000000.ndjson
+gs://fixture/audit/v1/00000000-0000-4000-8000-000000000002/x-00000000000000000000-0000000000000000000.ndjson
+LIST
+check "the last-index control selects the last needed index before the exclusive upper fence, not a future or unselected tail" \
+  test "$(runtime_last_window_index "$work/index-report.json" "$work/index-listing.txt")" = \
+  gs://fixture/audit/v1/00000000-0000-4000-8000-000000000001/x-00000000000000000010-0000000000000000000.ndjson
+jq '.generations[0].upper_fence="x-00000000000000000000-0000000000000000000"' "$work/index-report.json" >"$work/no-index-report.json"
+check "the last-index control refuses a window with no listed index to remove" \
+  bash -c "$(declare -f runtime_last_window_index); ! runtime_last_window_index \"\$1\" \"\$2\" >/dev/null" \
+  _ "$work/no-index-report.json" "$work/index-listing.txt"
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

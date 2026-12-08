@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/judge/hostile"
 	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/judge/replay"
+	"github.com/sjawhar/envoy/internal/cipher/judge/replay/replaytest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -266,10 +267,17 @@ func (b *broker) seedMonth(t *testing.T, name string, lifetime int, reason func(
 // seedMonthFrom is seedMonth from sessions whose enrollments name projects.
 func (b *broker) seedMonthFrom(t *testing.T, name string, lifetime int, reason func(k int) string, projects []string, locations ...string) []seeded {
 	t.Helper()
-	out := make([]seeded, days)
-	for k := range days {
-		out[k] = seeded{day: k, granted: k%2 == 0, reason: reason(k)}
-		out[k].id = b.decidedFrom(t, name, out[k].reason, lifetime, b.dayAt(k), out[k].granted, projects, locations...)
+	decisions, err := replaytest.SeedMonth(t.Context(), replaytest.Fixture{
+		Store: b.st, Machine: b.machine, Page: b.page, Until: b.until,
+		Days: days, Name: name, Requester: requester, Lifetime: lifetime,
+		Reason: reason, Projects: projects, Locations: locations,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]seeded, len(decisions))
+	for i, d := range decisions {
+		out[i] = seeded{id: d.ID, day: d.Day, granted: d.Granted, reason: d.Reason}
 	}
 	return out
 }

@@ -167,6 +167,7 @@ and prints the exports a check needs.
   --one-broker      start one broker rather than two
   --judge-skip-checks
                     BROKER_JUDGE_TEST_SKIP_CHECKS=true on the judge, the model judge's negative control
+  --audit-export    export the isolated database's audit rows to the local GCS stand
   --help            print this
 EOF
 }
@@ -176,6 +177,7 @@ NO_KIND=false
 IDLE_SECONDS=300
 BROKER_COUNT=2
 JUDGE_SKIP_CHECKS=false
+AUDIT_EXPORT=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep-values) KEEP_VALUES=true ;;
@@ -194,6 +196,7 @@ while [ $# -gt 0 ]; do
       ;;
     --one-broker) BROKER_COUNT=1 ;;
     --judge-skip-checks) JUDGE_SKIP_CHECKS=true ;;
+    --audit-export) AUDIT_EXPORT=true ;;
     --help|-h)
       usage
       exit 0
@@ -617,6 +620,12 @@ ANTHROPIC_TOKENS_URL="$(stand .anthropic_tokens_url)"
 IAM_TOKENS_URL="$(stand .iam_tokens_url)"
 MODEL_URL="$(stand '.stands.model.url')"
 MODEL_ANSWER_URL="$(stand .model_answer_url)"
+AUDIT_BUCKET=""
+AUDIT_GCS_URL=""
+if [ "$AUDIT_EXPORT" = true ]; then
+  AUDIT_BUCKET=judge-runtime
+  AUDIT_GCS_URL="$(curl -fsS "$RECORDS_URL/gcs")"
+fi
 DISPATCH_URL="$(stand '.stands.dispatch.url')"
 JUDGE_DISPATCH_URL="${AIRLOCK_JUDGE_DISPATCH_URL:-$DISPATCH_URL}"
 # GCE_METADATA_HOST is a host and no scheme, so the metadata stand is named by its address.
@@ -855,6 +864,8 @@ start_broker() {
   local n="$1" log="$2"
   : >"$log"
   BROKER_DATABASE_URL="$POSTGRES_URL" \
+  BROKER_AUDIT_EXPORT_BUCKET="$AUDIT_BUCKET" \
+  BROKER_AUDIT_TEST_GCS_URL="$AUDIT_GCS_URL" \
   BROKER_PUBLIC_URL="$API_FRONT_URL" \
   BROKER_LISTEN_ADDR="127.0.0.1:0" \
   BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \

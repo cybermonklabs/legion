@@ -676,6 +676,37 @@ needs what `dev-airlock.sh` needs, takes the stack's start plus about five minut
 and is not part of CI. Without the renewer, the second call is refused 407 "grant is
 expired, revoked, or its session ended".
 
+## judge-check.sh runtime
+
+`judge-check.sh runtime` starts compiled brokers, `cipher-judge`, `agent-secrets`, fronts and controlled upstreams on one isolated database.
+Set `DEV_BROKER_POSTGRES_URL` to a test server, never a live session store.
+The selector runs replay and hostile cases, person handovers, fixed issue and target checks, target-confined calls, held-verdict races and offline evidence projection.
+The model stand counts requests independently and accepts a configurable answer delay.
+The race cases use 10 seconds, below the judge's 20-second model-call bound.
+The fixture seeder, `dev-airlock-stands seed-person-decisions --database-url URL --key NAME --days 31`, takes the stack broker's environment and creates person decisions through the real request machine.
+It restores the database's audit timestamp default before returning.
+
+The evidence scenario uses `dev-airlock.sh --audit-export` and the shared `internal/gcstest` Cloud Storage stand.
+It waits two export rounds after the call window and retains the exporter's horizon lines with the broker's call and process lines.
+It copies the immutable objects with their `listing.txt`, classifies the policy identity and fingerprints printed by the broker commands, and compares projected forwarded calls with independent upstream receipts.
+The missing-last-index control removes the last listed index needed by the report's upper fence, not a later index beyond the window.
+The projector's off-target finding checks the target kind's confined route as well as the resource, so the resource-free Azure token exchange is no finding; the report's `on_target` still says only whether `resolved_resource` is one of the grant's `target_resources`.
+Builds are serial and each keeps its peak RSS: `/usr/bin/time -v` when that binary is installed, else `.github/scripts/go-cpu-exec.py`'s wait4 `ru_maxrss` in KiB, which is the same kind of peak, the largest single process of the build and not the sum of its processes.
+The script never claims a complete `c-runtime` pass while the narrowed-profile scenario and reserved-route matrix are held.
+The reachable scenario list is `1 2 3 5 6 7`; scenario 4 and candidate-profile replay wait for the separate narrowed-profile work.
+
+Run the harness in its own process group so its stack cleanup cannot signal sibling checks:
+
+```bash
+GOFLAGS=-p=1 GOMAXPROCS=1 GOMEMLIMIT=900MiB \
+  DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" \
+  setsid --wait bash -c 'set -m; bash scripts/judge-check.sh runtime & wait "$!"'
+bash scripts/judge-check.test.sh
+```
+
+`judge-check.test.sh` tests the reachable-scenario and reserved-row completeness guard without starting a stack.
+It also checks all four selector entry points.
+
 ## proxy-chain-check.sh
 
 Runs the checks of the proxy's chain on the local stack (`dev-airlock.sh --one-broker`)

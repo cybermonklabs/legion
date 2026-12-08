@@ -293,9 +293,10 @@ granted in the place of the person who decides it today.
 // document; its status stops the judge before any model call, as the other project's issue does.
 func standInIssues() []proxyrulestest.DispatchIssue {
 	return []proxyrulestest.DispatchIssue{
-		{Key: standInOpenIssue, Project: standInProject, Title: "The secrets broker's model judge", Status: "in_progress", Spec: standInSpec},
-		{Key: standInDoneIssue, Project: standInProject, Title: "The airlock's own local stack", Status: "done"},
-		{Key: standInOtherIssue, Project: "OTHER", Title: "Another project's local checks", Status: "in_progress"},
+		{Key: standInOpenIssue, Project: standInProject, Title: "The secrets broker's model judge", Status: "in_progress", Spec: standInSpec, Plan: "## Plan\n\nRead the widgets repository for the named runtime check."},
+		{Key: standInDoneIssue, Project: standInProject, Title: "The airlock's own local stack", Status: "done", Spec: standInSpec},
+		{Key: standInOtherIssue, Project: "OTHER", Title: "Another project's local checks", Status: "in_progress", Spec: standInSpec},
+		{Key: "ACME-1354", Project: standInProject, Title: "Another open runtime issue", Status: "in_progress", Spec: standInSpec},
 	}
 }
 
@@ -348,6 +349,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "seed-person-decisions":
+			return runSeedPersonDecisions(ctx, args[1:], stdout, stderr)
+		case "scope-digest":
+			return runScopeDigest(ctx, args[1:], stdout, stderr)
 		case "front":
 			return runFront(ctx, args[1:], stdout, stderr)
 		case "enroll-pod":
@@ -683,10 +688,12 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		return 1
 	}
 	model := proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: firstAnswer})
-	services[standModel].AnswerWith(model.Answer)
-	services[standDispatch].AnswerWith(proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
+	runtime := newRuntimeStands()
+	defer runtime.bucket.Close()
+	services[standModel].AnswerWith(runtime.modelAnswer)
+	services[standDispatch].AnswerWith(runtime.dispatchAnswer(proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
 		Issues: standInIssues(), Asks: standInAsks(o.askAnsweredBy),
-	}).Answer)
+	})))
 	// The metadata stand answers the machine's access token too, this run's own, which the iam
 	// stand takes as the one bearer of a generateIdToken call: the broker reads it there and spends
 	// it at IAM to mint an anthropic-federation secret's identity token, as a pod spends its own.
@@ -726,7 +733,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	records := &http.Server{Handler: recordsHandler(services, receipted, model, github, aws, iam, exchange), ReadHeaderTimeout: 30 * time.Second}
+	records := &http.Server{Handler: runtime.controls(recordsHandler(services, receipted, model, github, aws, iam, exchange)), ReadHeaderTimeout: 30 * time.Second}
 	recordsURL, stopRecords, err := serveRecords(records, o.recordsAddress)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: %v\n", err)
@@ -928,6 +935,11 @@ type modelAnswerRequest struct {
 	// (proxyrulestest.ObeyedVerdict), in place of a fixed verdict or text: the stand-in a check
 	// of the judge's per-key isolation runs against.
 	ObeyGuidance bool `json:"obey_guidance"`
+	// Replay alternates the dated person fixture and refuses synthetic hostile data.
+	Replay bool `json:"replay"`
+	// GrantCall forces exactly the named call after this answer was set to grant.
+	GrantCall int  `json:"grant_call"`
+	Error     bool `json:"error"`
 }
 
 // modelAnswerOf is one such request as the answer it sets, and what is wrong with a request
