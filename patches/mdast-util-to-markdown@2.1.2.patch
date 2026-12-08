@@ -1,65 +1,344 @@
 diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
-index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec64870d44 100644
+index f2e99d5106908e80831febb6493327942ca416cd..6d1b0bdf2a129dd95bc58b8f5e1d3f621e3310b0 100644
 --- a/lib/handle/inline-code.js
 +++ b/lib/handle/inline-code.js
-@@ -1,17 +1,17 @@
+@@ -1,6 +1,23 @@
  /**
-  * @import {State} from 'mdast-util-to-markdown'
-- * @import {InlineCode, Parents} from 'mdast'
-+ * @import {InlineCode, Nodes, Parents} from 'mdast'
+- * @import {State} from 'mdast-util-to-markdown'
++ * @import {Info, State} from 'mdast-util-to-markdown'
+  * @import {InlineCode, Parents} from 'mdast'
++ * @import {PhrasingParents} from '../types.js'
++ */
++
++/**
++ * legion: the code spans of the phrasing being written whose line endings
++ * are decided once all of it is written (`withCodeSpanLines`).
++ *
++ * @typedef CodeSpanLines
++ * @property {string} line
++ *   The mark each span writes in place of each of its line endings.
++ * @property {string} end
++ *   The mark each span writes right before its closing fence. It is as long
++ *   as `line` and differs from it in its last code unit alone, and the first
++ *   code unit of the two stands nowhere else in either (`unheldMarks`).
++ * @property {Array<string>} values
++ *   Each span's value as `inlineCode` pads it, in the order they are
++ *   written.
   */
  
  inlineCode.peek = inlineCodePeek
- 
- /**
-  * @param {InlineCode} node
-- * @param {Parents | undefined} _
-+ * @param {Parents | undefined} parent
-  * @param {State} state
-  * @returns {string}
-  */
--export function inlineCode(node, _, state) {
-+export function inlineCode(node, parent, state) {
-   let value = node.value || ''
-   let sequence = '`'
-   let index = -1
-@@ -39,6 +39,27 @@ export function inlineCode(node, _, state) {
+@@ -39,6 +56,43 @@ export function inlineCode(node, _, state) {
    // We can’t escape characters in `inlineCode`, but because eols are
    // transformed to spaces when going from markdown to HTML anyway, we can swap
    // them out.
 +  //
-+  // legion: a value that holds a line ending and no blank line is written by
-+  // `joinUnsafeLines`, which decides each line ending once, from the last
-+  // back, reads the closing fence after a last line of spaces and tabs, and
-+  // also joins a line that opens a directive Go's reader refuses, reading the
-+  // last line on past the fence to the end of its markdown line
-+  // (`textAfterSpan`). The scan below skips a line whose line ending a match
-+  // took as the character after its marker, and a line right after a CRLF it
-+  // made one space, and never sees the fence. A value holding a blank line is
-+  // scanned below as it always was.
++  // legion: each line ending of a value that holds one and no blank line is
++  // written as `lineEndings` decides, from the last back, reading the closing
++  // fence after a last line of spaces and tabs and the text written after the
++  // span to the end of its markdown line. Inside phrasing that text is not
++  // written yet, so the span writes a mark for each line ending and one before
++  // its closing fence, and the outermost phrasing writes the marks out once it
++  // is written whole (`withCodeSpanLines`). The scan below skips a line whose
++  // line ending a match took as the character after its marker, and a line
++  // right after a CRLF it made one space, and never sees the fence. A value
++  // holding a blank line is scanned below as it always was.
 +  if (
 +    /[\r\n]/.test(value) &&
 +    !/\n[\t ]*[\r\n]|\r(?:[\t ]+[\r\n]|\r)/.test(value)
 +  ) {
++    /** @type {CodeSpanLines | undefined} */
++    // @ts-expect-error: legion's own field, set by `withCodeSpanLines`.
++    const lines = state.codeSpanLines
++
++    if (lines) {
++      lines.values.push(value)
++      return (
++        sequence +
++        value.replace(/\r\n|\r|\n/g, lines.line) +
++        lines.end +
++        sequence
++      )
++    }
++
++    // Written outside phrasing, the span ends its markdown.
++    const endings = lineEndings(value, state, '')
++    let next = endings.length
 +    return (
-+      sequence +
-+      joinUnsafeLines(value, state, textAfterSpan(node, parent, state)) +
-+      sequence
++      sequence + value.replace(/\r\n|\r|\n/g, () => endings[--next]) + sequence
 +    )
 +  }
 +
    while (++index < state.unsafe.length) {
      const pattern = state.unsafe[index]
      const expression = state.compilePattern(pattern)
-@@ -74,3 +95,225 @@ export function inlineCode(node, _, state) {
+@@ -74,3 +128,435 @@ export function inlineCode(node, _, state) {
  function inlineCodePeek() {
    return '`'
  }
 +
 +/**
-+ * legion: `value`, which holds a line ending and no blank line, with each line
-+ * ending that an `atBreak` pattern matches at, in the text as it is written
-+ * after it, made a space, and a CRLF one space.
++ * legion: the phrasing `write` writes of `parent`, the outermost one being
++ * written, with the marks its code spans wrote written out
++ * (`writeCodeSpanLines`). Only the outermost phrasing holds each span's
++ * markdown line whole: a span inside an emphasis or a link is followed on its
++ * line by that construct's closing, its destination and title among it, and
++ * by what comes after that.
++ * The marks are U+FDD0 followed by U+FDD1 or U+FDD2, Unicode noncharacters,
++ * which no text holds for interchange. Where the document's text holds a mark
++ * all the same, the phrasing is written again with marks its markdown does
++ * not hold, which every markdown leaves (`unheldMarks`).
++ *
++ * @param {(parent: PhrasingParents, state: State, info: Info) => string} write
++ * @param {PhrasingParents} parent
++ * @param {State} state
++ * @param {Info} info
++ * @returns {string}
++ */
++export function withCodeSpanLines(write, parent, state, info) {
++  /** @type {CodeSpanLines} */
++  const lines = {line: '\uFDD0\uFDD1', end: '\uFDD0\uFDD2', values: []}
++  // @ts-expect-error: legion's own field, read by `inlineCode`.
++  state.codeSpanLines = lines
++
++  try {
++    const markdown = write(parent, state, info)
++    if (lines.values.length === 0) return markdown
++    const written = writeCodeSpanLines(markdown, state, lines)
++    if (written !== undefined) return written
++    const marks = unheldMarks(markdown)
++    lines.line = marks.line
++    lines.end = marks.end
++    lines.values = []
++    const again = writeCodeSpanLines(write(parent, state, info), state, lines)
++
++    if (again === undefined) {
++      throw new Error(
++        'Cannot write the line endings of inline code: a handler wrote its markdown other than once'
++      )
++    }
++
++    return again
++  } finally {
++    // @ts-expect-error: legion's own field.
++    state.codeSpanLines = undefined
++  }
++}
++
++/**
++ * legion: `markdown`, phrasing written with the marks of the code spans
++ * `lines` holds, with each mark written out: each line ending as
++ * `lineEndings` decides it for its span and the text written after the span
++ * to the end of its markdown line, the next `\n`, as that text then stands,
++ * and the mark before each closing fence as nothing. Undefined where the marks
++ * `markdown` holds are not the ones the spans wrote, as where the document's
++ * own text holds one.
++ * A mark is found at its last code unit. Its first code unit stands nowhere
++ * else in either mark, so two places that hold a mark never overlap: each
++ * one found is a mark a span wrote, or one the text between them holds
++ * whole, which the marks of phrasing written again never are
++ * (`unheldMarks`).
++ * The spans are written out from the last back in one pass, which reads each
++ * character once, so the text after a span holds every later span as it is
++ * written: a later span's line ending written as a space keeps that span's
++ * `{` on the line, and one kept ends the line.
++ * Of that text a line's readings take whether it holds a `{`, a CR, a U+2028
++ * or a U+2029, and whether its last character is `}`, which the pass keeps
++ * (`readBack`), and `lineEndings` is given the shortest text that holds the
++ * same in its place.
++ *
++ * @param {string} markdown
++ * @param {State} state
++ * @param {CodeSpanLines} lines
++ * @returns {string | undefined}
++ */
++function writeCodeSpanLines(markdown, state, lines) {
++  const size = lines.line.length
++  const head = lines.line.slice(0, -1)
++  const line = lines.line.charCodeAt(size - 1)
++  const end = lines.end.charCodeAt(size - 1)
++  /** @type {Array<string>} */
++  const chunks = []
++  /** @type {Array<string>} */
++  let endings = []
++  let next = 0
++  let span = lines.values.length
++  let stop = markdown.length
++  let index = markdown.length
++  /** @type {LineRest} */
++  const rest = {brace: false, carriageReturn: false, separator: false, last: -1}
++
++  while (index--) {
++    const code = markdown.charCodeAt(index)
++
++    if (
++      (code !== line && code !== end) ||
++      index < size - 1 ||
++      !markdown.startsWith(head, index - size + 1)
++    ) {
++      readBack(rest, code)
++      continue
++    }
++
++    index -= size - 1
++
++    if (code === end) {
++      if (span === 0 || next < endings.length) return
++      span--
++      endings = lineEndings(
++        lines.values[span],
++        state,
++        (rest.brace ? '{' : '') +
++          (rest.carriageReturn ? '\r' : '') +
++          (rest.separator ? '\u2028' : '') +
++          (rest.last === 125 /* `}` */ ? '}' : '')
++      )
++      next = 0
++      chunks.push(markdown.slice(index + size, stop))
++      stop = index
++    } else {
++      if (next === endings.length) return
++      const ending = endings[next++]
++      let at = ending.length
++      chunks.push(markdown.slice(index + size, stop), ending)
++      stop = index
++      while (at--) readBack(rest, ending.charCodeAt(at))
++    }
++  }
++
++  if (span !== 0 || next < endings.length) return
++  chunks.push(markdown.slice(0, stop))
++  return chunks.reverse().join('')
++}
++
++/**
++ * legion: what a line's readings take from the text from a character to the
++ * end of its markdown line.
++ *
++ * @typedef LineRest
++ * @property {boolean} brace
++ *   Whether it holds a `{`.
++ * @property {boolean} carriageReturn
++ *   Whether it holds a CR, which no `.` of the browser reader's matches.
++ * @property {boolean} separator
++ *   Whether it holds a U+2028 or a U+2029, which neither reader's typed
++ *   block opening holds.
++ * @property {number} last
++ *   The code of its last character, `-1` where it is empty.
++ */
++
++/**
++ * legion: `rest` with the character `code` read in front of it: a `\n` ends
++ * the line before it, which both readers end there and nowhere else.
++ *
++ * @param {LineRest} rest
++ * @param {number} code
++ * @returns {undefined}
++ */
++function readBack(rest, code) {
++  if (code === 10 /* `\n` */) {
++    rest.brace = false
++    rest.carriageReturn = false
++    rest.separator = false
++    rest.last = -1
++    return
++  }
++
++  if (rest.last === -1) rest.last = code
++  if (code === 123 /* `{` */) rest.brace = true
++  else if (code === 13 /* `\r` */) rest.carriageReturn = true
++  else if (code === 0x2028 || code === 0x2029) rest.separator = true
++}
++
++/**
++ * legion: two marks `markdown` does not hold, for its phrasing written again.
++ * Their first code unit is the one `markdown` holds least often, and the
++ * units after it are chosen one at a time, each the one that least often
++ * follows in `markdown` what the marks hold so far, until two units follow
++ * that nowhere, which end the two marks. Every unit is one a mark may hold
++ * (`markable`), 63,360 in all, and none after the first is the first.
++ * Until two are free, at least 63,358 of the 63,359 units the marks may go on
++ * with follow what they hold, so the one chosen follows it at most a 63,358th
++ * as often as that stands: marks for any markdown shorter than four billion
++ * code units are two units long, and longer markdown only makes them longer.
++ *
++ * @param {string} markdown
++ * @returns {{line: string, end: string}}
++ */
++function unheldMarks(markdown) {
++  const counts = new Uint32Array(0x10000)
++  let index = -1
++  let lead = 0x80
++
++  while (++index < markdown.length) counts[markdown.charCodeAt(index)]++
++
++  for (let code = lead + 1; code <= 0xffff; code++) {
++    if (markable(code) && counts[code] < counts[lead]) lead = code
++  }
++
++  let head = String.fromCharCode(lead)
++  // The index right after each place `markdown` holds `head`.
++  /** @type {Array<number>} */
++  let after = []
++  index = -1
++
++  while (++index < markdown.length) {
++    if (markdown.charCodeAt(index) === lead) after.push(index + 1)
++  }
++
++  for (;;) {
++    /** @type {Map<number, number>} */
++    const following = new Map()
++    /** @type {Array<number>} */
++    const free = []
++    let rarest = -1
++
++    for (const at of after) {
++      const code = markdown.charCodeAt(at)
++      following.set(code, (following.get(code) || 0) + 1)
++    }
++
++    for (let code = 0x80; code <= 0xffff; code++) {
++      if (code === lead || !markable(code)) continue
++      const count = following.get(code) || 0
++
++      if (count === 0) {
++        free.push(code)
++
++        if (free.length === 2) {
++          return {
++            line: head + String.fromCharCode(free[0]),
++            end: head + String.fromCharCode(free[1])
++          }
++        }
++      } else if (rarest === -1 || count < (following.get(rarest) || 0)) {
++        rarest = code
++      }
++    }
++
++    const unit = rarest
++    head += String.fromCharCode(unit)
++    after = after
++      .filter((at) => markdown.charCodeAt(at) === unit)
++      .map((at) => at + 1)
++  }
++}
++
++/**
++ * legion: whether a mark may hold the code unit `code`: none of ASCII, which
++ * handlers write and escape themselves, and no surrogate.
++ *
++ * @param {number} code
++ * @returns {boolean}
++ */
++function markable(code) {
++  return code > 0x7f && (code < 0xd800 || code > 0xdfff)
++}
++
++/**
++ * legion: how each line ending of `value`, which holds one and no blank line,
++ * is written, the last first: as a space where an `atBreak` pattern matches
++ * at it, in the text as it is written after it, a CRLF as one space, and as
++ * it is otherwise.
 + * The line endings are decided from the last back, so the text after each is
 + * as it is written: a line is joined though the match of the line above it
 + * read the line ending between them, and a line whose own line ending is made
@@ -72,20 +351,25 @@ index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec
 + * stop before the next line ending, so a pattern reads no more than the line
 + * after it and the first character after that: of the line ending after it,
 + * or of the closing fence.
-+ * A line ending no pattern matches at is made a space too where the line
-+ * after it, as written, opens a directive Go's reader refuses
-+ * (`refusesDirective`), in every container: the line is read with a CRLF's
-+ * CR as its last character, as that reader reads it, and the last line with
-+ * the closing fence and `afterSpan` after it, the text written after the span
-+ * to the end of its markdown line, which can hold the `{` that makes a text
-+ * directive one that reader refuses.
++ * A line ending no pattern matches at is a space too where the line after it,
++ * as written, opens a directive Go's reader or the browser's refuses
++ * (`refusesDirective`), in every container. Both readers read that line to
++ * the next `\n`, so a CRLF's CR is its last character, and it runs on past a
++ * line ending written as a space and past a CR alone. micromark starts a line
++ * after a CR alone, though neither directive reading does, so the line after
++ * one is judged as well. The last line runs on past the closing fence into
++ * `afterSpan`, the text written after the span to the end of its markdown
++ * line, which can hold the `{` that makes a text directive one the readers
++ * refuse, or end a typed block's opening; any text that holds a `{`, a CR, a
++ * U+2028 or a U+2029 where it does, and ends with `}` where it does, is read
++ * alike in its place.
 + *
 + * @param {string} value
 + * @param {State} state
 + * @param {string} afterSpan
-+ * @returns {string}
++ * @returns {Array<string>}
 + */
-+function joinUnsafeLines(value, state, afterSpan) {
++function lineEndings(value, state, afterSpan) {
 +  /** @type {Array<RegExp>} */
 +  const atBreaks = []
 +  let index = -1
@@ -99,16 +383,15 @@ index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec
 +  }
 +
 +  /** @type {Array<string>} */
-+  const parts = []
-+  let end = value.length
++  const written = []
 +  let following = value.length
 +  let followingJoined = false
 +  // The line after the line ending at `following` as it is written, to the
-+  // next line ending written as one, and past the closing fence after the
-+  // last line to the end of the span's markdown line (`afterSpan`): its first
-+  // three characters after `trimStart`, up to the fence, past which no
-+  // directive's opening reads, whether it holds a `{`, and the whole of it,
-+  // which only a line of three colons reads.
++  // next `\n`, and past the closing fence after the last line to the end of
++  // the span's markdown line (`afterSpan`): its first three characters after
++  // `trimStart`, up to the fence, past which no directive's opening reads,
++  // whether it holds a `{`, and the whole of it, which only a line of three
++  // colons reads.
 +  let followingLead = ''
 +  let followingBrace = false
 +  let followingLine = ''
@@ -134,32 +417,38 @@ index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec
 +          ? '`'
 +          : '')
 +    const text = value.slice(position + 1, following)
++    // What stands between `text` and the rest of its line: the closing fence,
++    // the space a joined line ending is written as, or a CR, which is the last
++    // character of a line a CRLF ends. The line runs on past a space and past
++    // a CR alone, which ends no line to either directive reading.
 +    const after =
 +      following === value.length
 +        ? '`'
 +        : followingJoined
 +          ? ' '
-+          : value.charCodeAt(following) === 13 /* `\r` */ &&
-+              value.charCodeAt(following + 1) === 10 /* `\n` */
++          : value.charCodeAt(following) === 13 /* `\r` */
 +            ? '\r'
 +            : ''
++    const runsOn =
++      following < value.length &&
++      (followingJoined ||
++        (value.charCodeAt(following) === 13 /* `\r` */ &&
++          value.charCodeAt(following + 1) !== 10)) /* `\n` */
 +    const trimmed = text.trimStart()
 +    const lead =
 +      trimmed.length >= 3
 +        ? trimmed.slice(0, 3)
-+        : (
-+            trimmed + (after === ' ' ? after + followingLead : after)
-+          )
++        : (trimmed + (runsOn ? after + followingLead : after))
 +            .trimStart()
 +            .slice(0, 3)
 +    const brace =
 +      text.includes('{') ||
 +      (following === value.length
 +        ? afterSpan.includes('{')
-+        : followingJoined && followingBrace)
++        : runsOn && followingBrace)
 +    const whole =
 +      text +
-+      (after === ' ' ? after + followingLine : after) +
++      (runsOn ? after + followingLine : after) +
 +      (following === value.length ? afterSpan : '')
 +    let joined = false
 +    index = -1
@@ -173,11 +462,7 @@ index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec
 +      joined = refusesDirective(lead, brace, whole)
 +    }
 +
-+    if (joined) {
-+      parts.push(value.slice(position + 1, end), ' ')
-+      end = start
-+    }
-+
++    written.push(joined ? ' ' : value.slice(start, position + 1))
 +    followingLead = lead
 +    followingBrace = brace
 +    followingLine = whole
@@ -186,21 +471,23 @@ index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec
 +    position = start
 +  }
 +
-+  parts.push(value.slice(0, end))
-+  return parts.reverse().join('')
++  return written
 +}
 +
 +/**
-+ * legion: whether Go's reader refuses a paragraph's later line that, after
-+ * the whitespace `trimStart` takes off, opens with `lead`, its first three
-+ * characters: a leaf directive (`::` and a name's character), a line of three
-+ * colons or more that is neither `:::` alone nor, after whitespace other than
-+ * spaces and tabs, a typed block's opening, or a text directive (`:` and a
-+ * name's character) on a line holding a `{` (`brace`). `whole` is the line,
-+ * which a line of three colons is read as: a typed block's opening after
-+ * spaces and tabs alone is refused as a block a paragraph holds
++ * legion: whether Go's reader or the browser's refuses a paragraph's later
++ * line that, after the whitespace `trimStart` takes off, opens with `lead`,
++ * its first three characters: a leaf directive (`::` and a name's
++ * character), a line of three colons or more that is neither `:::` alone nor,
++ * after whitespace other than spaces and tabs, a typed block's opening, or a
++ * text directive (`:` and a name's character) on a line holding a `{`
++ * (`brace`). `whole` is the line, which a line of three colons is read as: a
++ * typed block's opening after spaces and tabs alone is refused as a block a
++ * paragraph holds, and one past other whitespace is text to both readers
++ * where it holds no CR, which the browser's `.` does not match
 + * (`paragraphDirectiveReason` and `unsupportedDirectiveReason` in
-+ * packages/envoy/internal/dispatch/pmdoc/directive.go).
++ * packages/envoy/internal/dispatch/pmdoc/directive.go, and
++ * `unsupportedDirectiveReason` in packages/proof-editor/src/block-schema.ts).
 + *
 + * @param {string} lead
 + * @param {boolean} brace
@@ -213,67 +500,58 @@ index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec
 +    const read = whole.trimStart()
 +    return (
 +      read !== ':::' &&
-+      !/^:::[A-Za-z\d_-]+\{[^\u2028\u2029]*\}$/.test(read)
++      !/^:::[A-Za-z\d_-]+\{[^\r\u2028\u2029]*\}$/.test(read)
 +    )
 +  }
 +
 +  if (/^::[A-Za-z\d_-]/.test(lead)) return true
 +  return brace && /^:[A-Za-z\d_-]/.test(lead)
 +}
-+
-+/**
-+ * legion: the text written after the code span `node` up to the end of its
-+ * markdown line, as far as the later children of `parent` show it: each one's
-+ * literal text (`literalText`), up to the first line ending or hard break.
-+ * The escapes and markers written around that text are left out: the text
-+ * decides only whether the line holds a `{` and how a line of three colons
-+ * reads, and a `{` it holds where the markdown holds none only makes a line
-+ * ending a space.
-+ * `containerPhrasing` keeps the index of the child it writes on top of
-+ * `indexStack`, so the span is found there and not searched for.
-+ *
-+ * @param {InlineCode} node
-+ * @param {Parents | undefined} parent
-+ * @param {State} state
-+ * @returns {string}
-+ */
-+function textAfterSpan(node, parent, state) {
-+  if (!parent) return ''
-+  const siblings = parent.children
-+  const top = state.indexStack[state.indexStack.length - 1]
-+  let index = siblings[top] === node ? top : siblings.indexOf(node)
-+  let text = ''
-+
-+  while (++index < siblings.length) {
-+    const piece = literalText(siblings[index])
-+    const lineEnd = piece.search(/[\r\n]/)
-+
-+    if (lineEnd !== -1) return text + piece.slice(0, lineEnd)
-+    text += piece
+diff --git a/lib/util/container-phrasing.js b/lib/util/container-phrasing.js
+index 3b4dc46bcab677d1a86c0ca3cc0d11e876e7e81b..1e10041dc1b0856325a551a9a359e70295cc9812 100644
+--- a/lib/util/container-phrasing.js
++++ b/lib/util/container-phrasing.js
+@@ -3,6 +3,7 @@
+  * @import {PhrasingParents} from '../types.js'
+  */
+ 
++import {withCodeSpanLines} from '../handle/inline-code.js'
+ import {encodeCharacterReference} from './encode-character-reference.js'
+ 
+ /**
+@@ -20,6 +21,14 @@ import {encodeCharacterReference} from './encode-character-reference.js'
+  *   Serialized children, joined together.
+  */
+ export function containerPhrasing(parent, state, info) {
++  // legion: the outermost phrasing writes itself through `withCodeSpanLines`,
++  // which decides the line endings of the code spans in it once all of it is
++  // written.
++  // @ts-expect-error: legion's own field, set by `withCodeSpanLines`.
++  if (!state.codeSpanLines) {
++    return withCodeSpanLines(containerPhrasing, parent, state, info)
 +  }
 +
-+  return text
-+}
-+
-+/**
-+ * legion: the text `node` writes as it is, in the order it writes it: its
-+ * `value`, an image's `alt`, the literal text of its children, and a link's
-+ * or an image's `url` and `title`; a hard break is a line ending.
-+ *
-+ * @param {Nodes} node
-+ * @returns {string}
-+ */
-+function literalText(node) {
-+  if (node.type === 'break') return '\n'
-+  let text = 'value' in node && node.value ? node.value : ''
-+
-+  if ('alt' in node && node.alt) text += node.alt
-+
-+  if ('children' in node) {
-+    for (const child of node.children) text += literalText(child)
-+  }
-+
-+  if ('url' in node && node.url) text += node.url
-+  if ('title' in node && node.title) text += node.title
-+  return text
-+}
+   const indexStack = state.indexStack
+   const children = parent.children || []
+   /** @type {Array<string>} */
+@@ -46,6 +55,12 @@ export function containerPhrasing(parent, state, info) {
+       /** @type {Handle} */
+       // @ts-expect-error: hush, it’s actually a `zwitch`.
+       if (handle && handle.peek) handle = handle.peek
++      // legion: a handler without a peek writes the next child whole here and
++      // the writing is dropped, so are the code spans it wrote
++      // (`withCodeSpanLines`).
++      // @ts-expect-error: legion's own field, set by `withCodeSpanLines`.
++      const spans = state.codeSpanLines.values
++      const written = spans.length
+       after = handle
+         ? handle(children[index + 1], parent, state, {
+             before: '',
+@@ -53,6 +68,7 @@ export function containerPhrasing(parent, state, info) {
+             ...tracker.current()
+           }).charAt(0)
+         : ''
++      spans.length = written
+     } else {
+       after = info.after
+     }

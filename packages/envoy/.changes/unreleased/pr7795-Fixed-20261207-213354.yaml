@@ -9,8 +9,9 @@ body: |-
   footnote, a line ending before a line Go writes without the container's prefix is a space, since
   Go's reader refuses that line. A code span's last line of spaces in a list item or a footnote
   keeps its spaces. The browser writer also joins a matching line after another match or a CRLF,
-  and a line that opens a directive Go refuses, reading the text after the span for a text
-  directive's brace.
+  and a line that opens a directive either reader refuses, reading for a text directive's brace the
+  whole line it writes: past an emphasis, a strikethrough or a link around the code, the link's
+  address and title, and a later code span it writes on that line.
   Go's reader removes one padding space from each end of code that contains a tab, as CommonMark
   and the browser reader do, so spaces around a tab no longer grow with each save; it counts a
   carriage return as a line ending there, as both writers now do, and keeps a tab that follows a
