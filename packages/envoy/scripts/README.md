@@ -142,16 +142,18 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
 a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass. `recreate-live` runs an
-`INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
-`FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
-such as the merge base's listener for a negative control. A natsd given with `--natsd-bin` must
-honor `-a` and `-p`: the run claims its address, passes it with `-a` at each start, and refuses a
-server that reports another host. The evidence (each scenario's listener and NATS
-logs and every poll, one JSON line each) goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
-`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports. NATS listens on a
-loopback address the run claims for itself (`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1
-elsewhere) and is restarted on that address, so its URLs in the output name that address.
+self-health tick inside the read of `recreate-live`), which is never a pass.
+`recreate-live` runs an `INVALID` shape again, up to three attempts (above).
+It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+`--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
+A natsd given with `--natsd-bin` must honor `-a` and `-p`:
+the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
+The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
+(default `$TMPDIR/envoy-e2e-refill`).
+`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
+NATS listens on a loopback address the run claims for itself
+(`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1 elsewhere) and is restarted on that address,
+so its URLs in the output name that address.
 
 A record's set and variant are in what the listener keeps of it: the session id names the set, a
 session row's title (`refill <set> <index> v<n>`) and an interest row's directory
