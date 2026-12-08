@@ -77,9 +77,9 @@ var errSettleTimedOut = errors.New("the read did not settle past its barrier")
 
 // beginSettle starts generation's wait past a barrier, once its scan has ended: it writes the
 // barrier from a goroutine of its own, whose answer consume reads on the returned wait's acks, so
-// the consumer's deliveries go on meanwhile. A read that may no longer complete - replaced,
-// stopped, ended, or disconnected since its watch began - waits for nothing: it is ended here
-// (completeRead, which completes nothing for it) and nil is returned.
+// the consumer's deliveries go on meanwhile. A read that may no longer complete - retired,
+// replaced, stopped, ended, or disconnected since its watch began - waits for nothing: it is ended
+// here (completeRead, which completes nothing for it) and nil is returned.
 func (w *Watcher) beginSettle(generation uint64, read Read) *settling {
 	w.mu.Lock()
 	if !w.completes(generation) {
@@ -168,7 +168,7 @@ func (w *Watcher) completeSettle(generation uint64, read Read, settle *settling,
 func (w *Watcher) armSettle(generation uint64, idle chan<- struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if generation == w.generation && !w.stopped {
+	if w.subscribed(generation) {
 		w.settleDeadline = w.now().Add(w.scanIdle)
 		w.armIdle(w.scanIdle, idle)
 	}
@@ -183,7 +183,7 @@ func (w *Watcher) armSettle(generation uint64, idle chan<- struct{}) {
 func (w *Watcher) settleExpired(generation uint64, idle chan<- struct{}) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if generation != w.generation || w.stopped || w.idleTimer == nil {
+	if !w.subscribed(generation) || w.idleTimer == nil {
 		return false
 	}
 	if remaining := w.settleDeadline.Sub(w.now()); remaining > 0 {

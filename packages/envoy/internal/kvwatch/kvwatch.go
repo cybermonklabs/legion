@@ -1007,11 +1007,21 @@ func (w *Watcher) completeRead(generation uint64, read Read) {
 	}
 }
 
-// completes reports, under mu, whether generation's read may complete: it is still the current
-// one, the watcher is not stopped, no terminal error is recorded (its own end, or a recreate Check
-// found), and no disconnect came since its watch began.
+// completes reports, under mu, whether generation's read may complete: its subscription is current
+// and live (subscribed), no terminal error is recorded (its own end, or a recreate Check found),
+// and no disconnect came since its watch began.
 func (w *Watcher) completes(generation uint64) bool {
-	return generation == w.generation && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
+	return w.subscribed(generation) && w.err == nil && w.disconnects == w.readDisconnects
+}
+
+// subscribed reports, under mu, whether generation is current, the watcher is not stopped, and
+// generation still has its subscription. retire takes the subscription away while a re-read
+// waits and keeps the generation, so the retired consume still drains ordinary late records
+// (applyCurrent) but its read may no longer arm, expire, fail or begin a settlement, nor arm a
+// re-read of its own. A disconnected read stays subscribed: it may still apply what it reads and
+// end its wait at its bound, though it cannot complete (completes).
+func (w *Watcher) subscribed(generation uint64) bool {
+	return generation == w.generation && !w.stopped && w.watcher != nil
 }
 
 // logWarmUp logs the line that says what one read's scan cost: the cache, the bucket, how long it

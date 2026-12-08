@@ -87,7 +87,8 @@ var ErrUnverified = errors.New("kvwatch: no read could read its bucket past a ba
 //   - for a run, only when a read completes (completeRead;
 //     TestReadErrReportsAReadFailureThatOutlastsTheStaleBound);
 //   - for a wait that no failed read precedes, when its read completes
-//     (TestReadErrEndsAWaitWhoseReadCompletes), and with its generation: a new watch, the
+//     (TestReadErrEndsAWaitWhoseReadCompletes), when its subscription is retired for a re-read
+//     (TestARetiredReadIgnoresLateSettlementCallbacks), and with its generation: a new watch, the
 //     watcher's own end or Stop (clearSettleLocked; TestAWaitItsGenerationEndedIsNoWaitToReadErr).
 //
 // Neither starts nor adds to a run, and each leaves a run there is as it was
@@ -106,7 +107,11 @@ var ErrUnverified = errors.New("kvwatch: no read could read its bucket past a ba
 //   - the failure of a read that may no longer complete (completes), such as one the connection
 //     dropped under, whose wait counts only while it is under way
 //     (TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder, and the row "a read the
-//     connection dropped under" of TestAnUncountedReadLeavesARunAsItWas).
+//     connection dropped under" of TestAnUncountedReadLeavesARunAsItWas);
+//   - a retired read's late acknowledgment, idle signal or scan-end nil: retirement ends its
+//     active wait, but preserves an earlier run's start, count and error and the pending re-read's
+//     timer and backoff. Its ordinary late records still drain until updates close
+//     (TestARetiredReadIgnoresLateSettlementCallbacks).
 //
 // From the bound on the copy is refused (Servable), because those reads do not complete, and only
 // a read that completes repairs it. It names the watcher and its bucket, how long the reads have

@@ -48,7 +48,7 @@ const unrepairedDelay = bus.RepairGrace
 func (w *Watcher) readAgainLater(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if generation != w.generation || w.stopped {
+	if !w.subscribed(generation) {
 		return
 	}
 	w.reading = false
@@ -76,7 +76,7 @@ const unverifiedRetryMax = time.Minute
 func (w *Watcher) readAgainUnverified(generation uint64, since time.Time, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if generation != w.generation || w.stopped {
+	if !w.completes(generation) {
 		return
 	}
 	if w.unverifiedRuns == 0 {
@@ -145,6 +145,7 @@ func (w *Watcher) retire() {
 	}
 	w.watcher = nil
 	w.clearIdleArm()
+	w.clearSettleLocked()
 	done := make(chan error, 1)
 	if w.stopping == nil {
 		w.stopping = map[*subscription]chan error{}
