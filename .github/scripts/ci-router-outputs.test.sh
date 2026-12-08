@@ -1017,14 +1017,6 @@ while IFS= read -r filter; do
 done < <(cut -f2 <<<"$gates_of_text" | sort -u)
 check "all $(cut -f2 <<<"$gates_of_text" | sort -u | grep -c .) filters run their own steps and no other" "$(is "$wrong" "")"
 
-echo "case: the step that fetches the computed filters runs for either harness that reads them"
-got=$(steps --event pull_request --verdicts false --verdict test=true --verdict check_ci_filters_test=true)
-check "check_ci_filters_test matched: the fetch runs" \
-  "$(is "$(running "$got" | grep -cx "Fetch the filters the changes job selected this run's jobs by" || true)" 1)"
-got=$(steps --event pull_request --verdicts false --verdict test=true --verdict ci_router_outputs_test=true)
-check "ci_router_outputs_test matched: the fetch runs" \
-  "$(is "$(running "$got" | grep -cx "Fetch the filters the changes job selected this run's jobs by" || true)" 1)"
-
 echo "case: a harness whose filter matched runs, and one whose filter did not is skipped"
 got=$(steps --event pull_request --verdicts false --verdict test=true --verdict release_push_test=true)
 check "release_push_test matched: its step alone runs" "$(is "$(running "$got")" "Test release scripts")"

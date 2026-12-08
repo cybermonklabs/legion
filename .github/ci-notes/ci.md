@@ -386,8 +386,7 @@ must run both jobs.
 Its src/broker-credential.ts imports @legion/cipher-client (brokerTokenClient from its
 /environment module, chooseSignIn from /signins and isFinalRefusal from /token-client), whose exports
 map every entry to `./src/<module>.ts`, so a build compiles that package's seven
-sources with envoy-client's. check-ci-filters.test.sh holds a hand-written list of
-such pairs to this pattern, and ci_job_reads.py's envoy_client_dep is the one
+sources with envoy-client's. ci_job_reads.py's envoy_client_dep is the one
 place that declares the pair, which check-ci-filters.sh then holds to the filter.
 
 ## claude_envoy: tests/envoy-channel-server.test.ts holds the marketplace
@@ -3055,7 +3054,7 @@ Rule 4 of `.github/scripts/check-ci-filters.sh` needs a Run of a gate on the job
 The version read, the install and the run are outside the simple form, so `.github/ci-gates/lint.go_notices.py#GATE` pins the step whole to `.github/scripts/ci_job_reads.py#BOUNDARY_SCRIPT`, with one Run for `go run ./cmd/dispatch-modules` and one for what `golangci-lint` loads, the packages of `internal/dispatch/tables/lint-packages.txt` without their tests (mode `build`).
 The gate reads each input of the step's commands that can change a refusal: the module notes, the lint file, the list, `cmd/dispatch-modules` with its baseline, the `GolangciVersion` pin, the mode script, `fetch-depth-if-shallow.sh` and every non-test Go file.
 The Run of `go run ./cmd/dispatch-modules` reads the files beside the source of each package it builds, so it reads `internal/dispatch/tables`, the module reader that `check` and `prove` use.
-So a head that the gate does not select changes no input of those commands, and each command's result there is its base's; `.github/scripts/check-ci-filters.test.sh` holds the gate to each input.
+So a head that the gate does not select changes no input of those commands, and each command's result there is its base's.
 The gate reads no move map: a map changes no refusal, the mode script reads it only to choose `check` over `check --exact` for a change to an output, which the gate reads, and a move's Go files are reads of the gate.
 A test file is no input of those commands, so the gate need not read one: the Go test jobs, whose filters read test files, check that a package with a changed test file still loads.
 The cost of the shared filter: it also selects every file that sits beside the Go files of the packages the step builds from and every file they embed (`cmd/dispatch/README.md` among them), so a change to one of those, or to a module note or the configuration, also runs the notices step and the release-path check.
@@ -3417,9 +3416,8 @@ a harness outlives the step that queued it and the job's timeout-minutes still b
 A harness belongs in the pool when nothing else in the job writes what it reads and it reads
 nothing of its parents. One that needs an earlier step is queued after it
 (release-push.test.sh after install-changie, disk_watch.test.sh after the user-namespace
-sysctl, check-ci-filters.test.sh and go-cache-working-set.test.sh after setup-go, and the first
-of them and ci-router-outputs.test.sh after the
-step that fetches the filters the run's changes job computed, whose path each takes in its step's
+sysctl, go-cache-working-set.test.sh after setup-go, and ci-router-outputs.test.sh after the
+step that fetches the filters the run's changes job computed, whose path it takes in its step's
 env). In envoy-go-checks they are queued right after the Go cache restore and the helm install
 (the cluster test's nats.yaml render runs that helm, and a pooled harness takes the PATH of the
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
@@ -3899,7 +3897,7 @@ their own times. Two more are envoy's own:
   keys, the race legs to the race lane's envoy-go-race packages, `twice` to the race packages the
   table holds, and `elsewhere` to the packages other jobs' steps are built to run
   (envoy-go-race-api's and envoy-go-race-docs', envoy-go-natslive's integration suite, the text checks
-  and envoy-go-build's). check-ci-filters.test.sh holds those refusals.
+  and envoy-go-build's).
 
 What it costs: each job repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
 the legs use more runner minutes than the two jobs did. envoy-go-race-impossible installs

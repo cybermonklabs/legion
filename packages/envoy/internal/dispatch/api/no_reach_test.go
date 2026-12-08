@@ -54,7 +54,7 @@ var traversalWords = []string{
 // contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
 // in, relative to the repository root, one per version: the module every consumer of /api/v1
 // imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
-// version's document, which every `bun install` renders and git does not hold
+// version's document, rendered by local postinstall or explicit CI generation and not held in git
 // (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
 const (
 	contractsModule   = "packages/contracts/src/dispatch-api.ts"

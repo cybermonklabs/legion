@@ -30,7 +30,7 @@ def runs_results_action(steps) -> bool:
 # a package models:<id> with a test per property, whose frame lines it marks, and the events of the
 # go test it runs for a model's Go comparison, which it starts with -json and no -v. Its `--` ends
 # its flags, so a model id a spec file names, each word of "${models[@]}", is never a flag. A job
-# that needs another command adds its line here, with a row of its own in check-ci-filters.test.sh.
+# that needs another command adds its line here.
 REPORT_FORMS = (
     'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',

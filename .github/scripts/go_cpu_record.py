@@ -2080,7 +2080,7 @@ GENERATED_COMMIT = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
 # A test server's address that the test puts in a subtest's name: internal/cipher/helper,
 # internal/cipherclient and internal/googleidentity name subtests by an httptest URL.
 GENERATED_PORT = re.compile(r"(?<=127\.0\.0\.1:)[0-9]{1,5}(?![0-9])")
-# A harness case that prints a path under a directory mktemp made (check-ci-filters.test.sh).
+# A harness case that prints a path under a directory mktemp made.
 GENERATED_TMP = re.compile(r"/tmp/tmp\.[0-9A-Za-z]{10}(?![0-9A-Za-z])")
 TEST_DECLARATION = re.compile(r"^[ \t]*func\s+(Test\w*)\s*\(", re.M)
 SHELL_CASE = re.compile(r"(PASS|FAIL): (.+)")

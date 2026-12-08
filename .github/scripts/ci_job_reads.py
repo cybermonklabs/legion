@@ -2235,7 +2235,7 @@ def hold_unit_alone_tests(alone=None, packages=None, module=ENVOY):
     hold_plugin_pack_tests() reads one as (declared_tests), in a file the alone step's runner
     (ubuntu-24.04-arm, arm64) compiles with no -tags (declared_tests): a `//go:build linux` file
     and an `x_linux_test.go` do, and a `//go:build natslive` file and an `x_darwin_test.go` do
-    not. check-ci-filters.test.sh holds the refusals on a fixture module."""
+    not."""
     alone = UNIT_ALONE_TESTS if alone is None else alone
     packages = ENVOY_UNIT_PACKAGES if packages is None else packages
     wanted = {name for names in alone.values() for name in names}
@@ -2525,8 +2525,7 @@ def race_impossible_tests_of(path: Path) -> set:
     # A file the race build compiles and that nowhere writes raceEnabled, in code or in a comment,
     # names no test here and refuses nothing, so it never reaches the blanking pass below. That is
     # almost every file of the lane: 610 of them, 10.9 MB, which this guard takes from 3.0 s to
-    # 0.56 s on each import of this module, one per check-ci-filters.sh run and five more per run
-    # of its test.
+    # 0.56 s on each import of this module.
     if constraint != "!race" and not RACE_ENABLED.search(text):
         return set()
     code = go_code_only(text)

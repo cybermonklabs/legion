@@ -5,9 +5,8 @@
 # predicate quantifier, a workflow's events, the patterns the model refuses to read rather than
 # guess, and the walk of the repository's files.
 #
-# Only what the model does. What each checker makes of it — its verdicts, its reading of a
-# workflow — stays in that checker's own suite: check-ci-filters.test.sh,
-# check-image-trigger-paths.test.sh and check-ci-images.test.sh, each of which symlinks this same
+# Only what the model does. The checker suites check-image-trigger-paths.test.sh and
+# check-ci-images.test.sh test their own verdicts and workflow readings, and symlink this same
 # module rather than reimplementing it.
 #
 # The module is symlinked into a temporary directory and imported the way the checks import it

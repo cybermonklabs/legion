@@ -114,7 +114,7 @@ The rules the legs keep:
   under a job key no matrix job runs would pass every leg and run in none:
   `.github/scripts/ci_job_reads.py#hold_daemon_legs`, which the changes and ci-filters jobs import,
   refuses any key but daemon-go, daemon-go-race, `elsewhere` and `unlisted`, and an `unlisted` that
-  is not daemon-go, and check-ci-filters.test.sh holds that.
+  is not daemon-go.
 - **Each leg runs in its step's mode.** A kind's legs are one matrix job with one step text, so
   -race, -skip and -timeout are the step's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
