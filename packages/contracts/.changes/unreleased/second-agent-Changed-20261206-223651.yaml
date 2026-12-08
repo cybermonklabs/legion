@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The daemon API entry 20261206223543 (`second-agent`) takes repeated steps of a role
+  without one shared key, such as `implementer reviewer implementer`: step 3 runs as
+  `implementer-2`, on its own claim and session. Every other base plan refusal stays.
+  No field is added, removed or retyped.
+time: 2026-12-06T22:36:51Z
+custom:
+    Issue: INFRA-4377

@@ -1633,28 +1633,9 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
+	works := s.workPhase()
 	held, _ := record.RoleEntryRun(entries, issue.Key, role)
 	entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1
-	row, err := e.stepRunRow(ctx, tx, issue, s.walk, rows, record.RoleRowNow(rows, entries, issue.Key, role), role)
-	if err != nil {
-		return 0, "", err
-	}
-	row.Issue, row.Role = issue.Key, role
-	if err := e.store.PutPhase(ctx, tx, row); err != nil {
-		return 0, "", err
-	}
-	works := s.workPhase()
-	sent, err := e.withBaseMergeRun(ctx, tx, issue, works, work)
-	if err != nil {
-		return 0, "", err
-	}
-	// The entry's sentence is named only while the run holds the task of that entry, as the run
-	// this start inserts does: its task is the text the worker is sent, given its sentences once.
-	var named int64
-	if sent != "" {
-		named = entry
-	}
-	sent = namingTheReviewRound(sent, role, works, row.ReviewedHead, named)
 	// The claim the step's run opens on, chosen before that run exists by the start's one rule
 	// (record.StepRunClaim, over the plan step at the place the task stands in, stepOf): a second
 	// agent of a role runs its step on its own numbered claim, and a keyed agent that works a step
@@ -1689,6 +1670,35 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 			return 0, "", err
 		}
 	}
+	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return 0, "", err
+	}
+	row, err := e.stepRunRow(ctx, tx, issue, s.walk, rows, entries, runs, record.RoleRowNow(rows, entries, issue.Key, role), role, token)
+	if err != nil {
+		return 0, "", err
+	}
+	row.Issue, row.Role = issue.Key, role
+	if err := e.store.PutPhase(ctx, tx, row); err != nil {
+		return 0, "", err
+	}
+	sent, err := e.withBaseMergeRun(ctx, tx, issue, works, work)
+	if err != nil {
+		return 0, "", err
+	}
+	// The entry's sentence is named only while the run holds the task of that entry, as the run
+	// this start inserts does: its task is the text the worker is sent, given its sentences once.
+	var named int64
+	if sent != "" {
+		named = entry
+	}
+	if role == claim.RoleReviewer && works == phase.Reviewing {
+		priorRows := record.RowsOfTask(rows, storedTask(w))
+		prior := record.RoleRowNow(priorRows, entries, issue.Key, role)
+		priorRun := record.RowRun(entries, issue.Key, issue.Generation, prior)
+		sent = namingTheReviewBefore(sent, agent, token, row.ReviewedHead, prior, priorRun)
+	}
+	sent = namingTheReviewRound(sent, role, works, row.ReviewedHead, named)
 	if err := e.baselineTold(ctx, tx, issue, w, agent, token); err != nil {
 		return 0, "", err
 	}
@@ -1706,32 +1716,50 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	return entry, sent, nil
 }
 
-// stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
-// run and now the role's row now (record.RoleRowNow): the row every read of role where w's task
-// stands reads (roleRowIn), as it was found. The row the role's step there wrote in its earlier
-// runs (record.RowOfTheStep) takes the record the role named last from now, since a return to an
-// earlier step of the role comes after the role named a record at a later one, and the next
-// completion must name one written anew (HANDOFF_NOT_NEW). The role's row of no step
-// (record.RowOfNoStep), which stands for the step's row until the step's own row stands, is moved
-// to the step (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
-// (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
-// new row carries the record the role named last and the counts of its rounds, and the row of the
-// role's other step keeps its report. The role's row of no step a task that gives the role no
-// place reads (record.RowNow) is kept as it stands.
-func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
-	role claim.Role,
+// stepRunRow raises the row of the entered step. Each agent carries ReviewedHead only from
+// the rows of its own runs (record.AgentRows), on this task. One key at two review steps
+// therefore carries its latest review across both; a second agent's first round carries none.
+// A row of this agent keeps its LastHandoff, including a stopped step's spent record.
+// A new row or a row of another agent takes this agent's latest record instead.
+func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, entries, runs []record.Run, now record.PhaseRow,
+	role claim.Role, worker claim.Token,
 ) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, w, role)
+	if found == record.RowNow {
+		return row, nil
+	}
+	of, err := record.AgentRows(rows, runs, issue, role, worker)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	keeps := found != record.NoRowOfTheStep && slices.ContainsFunc(of, func(own record.PhaseRow) bool {
+		return own.StepTask == row.StepTask && own.StepPlace == row.StepPlace
+	})
 	switch found {
-	case record.RowOfTheStep:
-		row.LastHandoff = now.LastHandoff
 	case record.RowOfNoStep:
 		row.StepTask, row.StepPlace = w.Task, place
-		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place)
+		if err := e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place); err != nil {
+			return record.PhaseRow{}, err
+		}
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place
 	}
+	latest := func(candidates []record.PhaseRow) record.PhaseRow {
+		carried := record.RoleRowNow(candidates, nil, issue.Key, role)
+		highest := record.PhaseRowsEntry(candidates, role)
+		for _, candidate := range candidates {
+			if entry := record.RowRun(entries, issue.Key, issue.Generation, candidate).Entry.Entry; entry > highest {
+				carried, highest = candidate, entry
+			}
+		}
+		return carried
+	}
+	carried := latest(of)
+	if !keeps {
+		row.LastHandoff = carried.LastHandoff
+	}
+	row.ReviewedHead = latest(record.RowsOfTask(of, storedTask(w))).ReviewedHead
 	return row, nil
 }
 

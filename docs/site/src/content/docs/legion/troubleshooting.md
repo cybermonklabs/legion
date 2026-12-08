@@ -2061,8 +2061,15 @@ These arrive as messages on the Dispatch issue:
   promotion entered the reviewer again, decides its round as any other and leaves the commit where
   it stands; so does a person's review. The next round then reads from an older commit, or the
   whole change where none stands, and a new generation clears the commit, so its first round reads
-  the whole change. The footer of the reviewer's newest deciding review on GitHub shows which case
-  holds.
+  the whole change.
+  The commit comes from this reviewer agent's own deciding reviews on this task,
+  across its steps, including two steps of one key.
+  Another reviewer agent never sets its baseline, so `reviewer-2` reads the whole change on its
+  first round.
+  Its task names the preceding review's commit and attributes that review to its
+  agent before the last two round sentences.
+  Later rounds still compare from its own last review.
+  The footer of its newest deciding review on GitHub shows which case holds.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
@@ -2113,15 +2120,19 @@ These arrive as messages on the Dispatch issue:
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
   reviewer had not completed. The daemon ends no turn, so the turn reporting the completion is of
-  an entry behind the one the role's phases row names, and nothing is recorded. The refusal
-  names the issue, the role and the phase, the entry the completion is of and the entry the
-  role's phases row is on, and then what decided it, which is one of four readings: the
+  an entry behind the one its step's run names, and nothing is recorded.
+  The refusal
+  names the issue, role, phase, served entry and current entry, then one or more of five readings:
   completion is at another commit than the head the record holds, or the record holds no pull
   request for the issue; it names no commit at all, so it says nothing about any head; the phase
   ends with no handoff record this role writes — retro and merging — so nothing the completion
-  names says which entry's work it is, and no head it reports on answers for it; or the move
-  that handed the phase out again moved the issue back, which asks for this phase's work to be
-  done again whatever head the completion names. When the task of that entry already waits on
+  names says which entry's work it is, and no head it reports on answers for it; the move
+  that handed the phase out again moved the issue back, asking for the work again at any head;
+  or the served entry is of another step or retro this same claim ran, or a run this step left
+  for one of them, so it cannot report the current step's work.
+  Another agent's entries do not count.
+  A completion can have both the move-back and other-step reasons.
+  When the task of that entry already waits on
   the claim, the refusal says the turn began before it reached the session. It then tells the
   worker what to do in the same words the `legion` tool's description gives for the code
   (`packages/contracts/fixtures/daemon-api/stale-entry.json` holds the two equal): end the turn
@@ -2130,9 +2141,9 @@ These arrive as messages on the Dispatch issue:
   task is work of its own, done at the head it names and completed with a handoff of its own,
   never the refused completion's record, commit or verdict. A testing entry after such a move is
   for the head the fix pushed, and the verdict on the head before it answers for nothing there.
-  A completion at the head the record holds is taken rather than refused, where the phase ends
-  with a handoff record this role writes and no move back raised the entry it is behind: the
-  phase was handed out again at that same head, so the work the new entry's task asks for is the
+  A completion at the head the record holds is taken where the phase ends with the role's handoff,
+  no move back raised the current entry, and the turn is not another step's:
+  the phase was handed out again at that same head, so the work the new entry's task asks for is the
   work that turn did. The same code on a completion of an entry above the one the phases row
   names is one the record never produces, since the daemon raises the row in the transaction
   that composes the entry's task; that refusal tells the worker to end the turn and tell the
@@ -2144,6 +2155,13 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+
+- **A worker's completion refused `HANDOFF_NOT_THE_STEPS_WORKER`.**
+  Another agent of the same role works the current step, such as `implementer-2` at an unkeyed
+  later implementer step.
+  Only that step's claim may report it.
+  The refusal names the sending claim, role, issue and worker claim and says nothing changed.
+  End the turn without completing, as the `legion` tool's description says.
 
 An issue that stays in `testing`, `reviewing`, `accepting`, `retro` or `merging` while its head
 conflicts with its base is waiting on a merge forward or on nothing at all. The daemon

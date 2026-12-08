@@ -74,6 +74,7 @@ type completionPosition struct {
 	pullRequest     *record.PullRequest
 	runs            []record.Run
 	entries         []record.Run
+	rowRuns         []record.Run
 	check           *record.ProductionCheck
 	newestOpenCheck *record.ProductionCheck
 	stepClaim       claim.Token
@@ -187,12 +188,16 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
+		rowRuns, err := s.records.Runs(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
 		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
 		}
 		pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, treeGeneration: root.TreeRun(), lingers: root.Lingers(),
-			branch: claim.IssueBranch(key), rows: rows, entries: entries}
+			branch: claim.IssueBranch(key), rows: rows, entries: entries, rowRuns: rowRuns}
 		counts := record.ImplementerCounts(rows)
 		var task record.PlanTask
 		var completingRun record.Run

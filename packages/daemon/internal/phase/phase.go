@@ -66,10 +66,9 @@ var All = []Phase{
 // MovesBack answers false for it.
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
-// pair of MovePairs (all 42 ordered pairs of the seven, the 14 pairs of step with one of them, and
-// step-step) that some task's line makes as a move back (plan.CanMoveBack, 28 of them), since it
-// reads the file with no plan, and refuses the other 29, which would never fire. plan.CanMoveBack's
-// doc says why. The engine counts the pair of each move back the task's own line reads
+// pair of MovePairs that some task's line makes as a move back (plan.CanMoveBack), since it reads
+// the file with no plan, and refuses the others, which would never fire. The engine counts each
+// move back the task's own line reads
 // (Walk.MovesBack), and a pass. It lives here, not in internal/workflow, because internal/config
 // cannot import internal/workflow.
 // Measured with
@@ -106,27 +105,24 @@ func BackwardPairs() []string {
 
 // MovePairs is every move the daemon counts, each written "<from>-<to>": BackwardPairs first, in
 // their order, then the 21 forward pairs, each phase of Order paired with every phase after it,
-// then the pairs of step: step to each phase of Order, each phase of Order to step, and step-step.
-// A task in another order than today's moves back by its own order (workflow's Walk.MovesBack),
-// so the move back of one task, testing to reviewing, is a forward pair of Order. A step of a role
-// the deployment defines runs as step wherever it stands in its task, so a move back may leave or
-// reach step, and one from such a step to an earlier one is step-step, the one pair of a phase
-// with itself. It is the whole vocabulary the readers of a move share: the engine counts a move
-// back under its pair, the config loader refuses a hook naming a pair outside it, and the outbox
-// refuses a hook prompt of a move outside it (record.HookPrompt). The answer is a fresh slice.
+// then the pairs of step: step to each phase of Order, each phase of Order to step, and step-step,
+// and last the self-pair of each phase of stepPhases. A task moves back by its own step order,
+// which need not be today's. A role at two steps can move back to an earlier step of that role,
+// as implementing-implementing in `implementer:a reviewer implementer:a`.
+// The engine, config loader and outbox share this vocabulary. The answer is a fresh slice.
 func MovePairs() []string {
 	return slices.Clone(movePairs)
 }
 
 // IsMovePair says whether from-to is a pair MovePairs holds: two different phases of Order and
-// step, or step-step.
+// step, step-step, or the self-pair of a phase of stepPhases.
 func IsMovePair(from, to Phase) bool {
 	return movePairSet[Pair(from, to)]
 }
 
 // ParsePair reads one "<from>-<to>" pair and answers ok only for a pair MovePairs holds: two
-// different phases of Order and step, or step-step. Phase words hold "_" and never "-", so the
-// one "-" of a pair in the set splits it.
+// different phases of Order and step, step-step, or a self-pair of stepPhases.
+// Phase words hold "_" and never "-", so the one "-" of a pair splits it.
 func ParsePair(text string) (from, to Phase, ok bool) {
 	if !movePairSet[text] {
 		return "", "", false
@@ -151,8 +147,11 @@ func Pair(from, to Phase) string {
 var backwardPairs = buildBackwardPairs()
 
 // movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
-// it, then step to each phase of Order, each phase of Order to step, and step-step, 57 pairs.
+// it, then step to each phase of Order, each phase of Order to step, step-step and stepPhases' self-pairs.
 var movePairs = buildMovePairs()
+
+// stepPhases are the five phases a plan step runs as. Retro and merging run once at the end.
+var stepPhases = slices.DeleteFunc(slices.Clone(Order), func(p Phase) bool { return p == Retro || p == Merging })
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.
 var movePairSet = buildMovePairSet()
@@ -168,7 +167,7 @@ func buildBackwardPairs() []string {
 }
 
 func buildMovePairs() []string {
-	pairs := make([]string, 0, len(Order)*(len(Order)-1)+2*len(Order)+1)
+	pairs := make([]string, 0, len(Order)*(len(Order)-1)+2*len(Order)+1+len(stepPhases))
 	pairs = append(pairs, backwardPairs...)
 	for fromIndex, from := range Order {
 		for _, to := range Order[fromIndex+1:] {
@@ -181,7 +180,11 @@ func buildMovePairs() []string {
 	for _, from := range Order {
 		pairs = append(pairs, Pair(from, Step))
 	}
-	return append(pairs, Pair(Step, Step))
+	pairs = append(pairs, Pair(Step, Step))
+	for _, self := range stepPhases {
+		pairs = append(pairs, Pair(self, self))
+	}
+	return pairs
 }
 
 func buildMovePairSet() map[string]bool {

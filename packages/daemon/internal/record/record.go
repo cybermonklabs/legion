@@ -1704,10 +1704,10 @@ type PhaseRow struct {
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
-	// LastHandoff is the handoff record the role last named for a file-backed phase (a commit, on a
-	// row a daemon before the records last wrote, which no record id equals). Unlike HandoffRecord
-	// it survives the next phase's start, so a completion naming it again is known to carry no
-	// handoff written since.
+	// LastHandoff is the record this row's agent last named for a file-backed phase (a commit
+	// on a legacy row, which no record id equals). It survives a start. A completion cannot
+	// name a record any row of the agent's runs holds (PriorHandoff); ownership comes from
+	// those runs, and stepRunRow carries only that agent's records to new rows.
 	LastHandoff string
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
 	// reviewer's own review-App session (told from any other review-App session's by its Legion
@@ -1735,8 +1735,9 @@ type PhaseRow struct {
 	// task on the runs until the next start raises an entry, so the first review of a re-admitted
 	// root, of a child run again and of an adopted member reads the whole change, and a review of an
 	// entry before the clear moves nothing, however late it is applied; a carried hand-over keeps its
-	// rows, and the commit with them. Empty until such a review, and on every row the release before
-	// the column wrote.
+	// rows, and the commit with them. Each review entry carries the commit from this agent's
+	// own runs on this task (workflow's stepRunRow), including its other review steps.
+	// Another agent's review never sets it. Empty until this agent has reviewed.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's

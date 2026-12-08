@@ -37,8 +37,8 @@ import (
 // `legion` tool reads out of the record's body and, for the implementer, holds to be its pushed
 // @- on legion/<issue>@origin; the commit the implementer stands on for retro; and the commit the
 // merger's own completion stands on. The entry fence reads it against the head the record holds
-// (intake.BehindEntryClause). The workflow refuses a record the role already named for its previous
-// phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
+// (intake.BehindEntryClause). The workflow refuses a record the completing agent named before,
+// on any row of its runs (HANDOFF_NOT_NEW, record.PriorHandoff). Implementing is also held to an open
 // pull request on its branch at its commit, or a merged one recorded (implementationPullRequest:
 // HANDOFF_NO_PULL_REQUEST). A check report carries no commit and no record (nothing was pushed or
 // written) and a Verdict of pass, pending or fail; a tester's completion a Verdict of pass or fail.
@@ -336,7 +336,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// for one of a phase the task has left the step whose run raised the entry served, so a role at
 	// two steps is held to the step it reports.
 	run := position.run(grant.Role, entry)
-	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, run.entry.Entry.Entry, run.entry.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
+	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, run.entry.Entry.Entry, record.OtherRunEntry(position.entries, run.entry, entry), run.entry.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -444,17 +444,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		returnTo = *req.ReturnTo
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
-	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row of the step the completion
-	// reports keeps it (completionPosition.run); its entry is the run's, read above. A completion
-	// the route could not read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread),
-	// which the workflow holds to the record.
+	// A completion naming a record any row of its agent holds is refused by the workflow
+	// (HANDOFF_NOT_NEW), so reading GitHub cannot change its answer. Compare stored text.
 	githubUnread := false
-	if grant.Role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != run.row.LastHandoff {
-		var goesOn bool
-		if goesOn, githubUnread = s.implementationPullRequest(w, r, issue, position.branch, position.pullRequest, req.Commit, eventID); !goesOn {
+	if grant.Role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers {
+		_, namedBefore, err := record.PriorHandoff(position.rows, position.rowRuns, *issue, grant.Role, grant.Claim, storetext.Text(reported))
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 			return
+		}
+		if !namedBefore {
+			var goesOn bool
+			if goesOn, githubUnread = s.implementationPullRequest(w, r, issue, position.branch, position.pullRequest, req.Commit, eventID); !goesOn {
+				return
+			}
 		}
 	}
 	// The rating rides the fact as the completion named it, beside whether the claim must rate,
@@ -630,8 +633,8 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // keeps such an entry's completion from being the entry before it is the held task's own entry —
 // each entry hands the role a task of its own number, and the entry fence compares the task's
 // against the row's — and, for a phase that ends with a handoff record, the workflow's
-// HANDOFF_NOT_NEW, which refuses a completion naming the record the role wrote for its previous
-// entry. Neither fence is the fallback's doing; they are the ones every completion passes.
+// HANDOFF_NOT_NEW, which refuses a record the agent named before (record.PriorHandoff).
+// Neither fence is the fallback's doing; they are the ones every completion passes.
 //
 // Every other fence of the route reads what it read before. The adopted run is the issue's own
 // generation, so the stale-generation refusal and its two tails never fire for it, and the phase
@@ -747,8 +750,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
-// not linger and whose handoff record is not the one the implementer named for its previous phase
-// (workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
+// not linger and whose handoff record no row of its agent holds (record.PriorHandoff,
+// the workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, commit, eventID string) (goesOn, unread bool) {

@@ -3099,7 +3099,9 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // that entry's task, so no delivery can carry an entry the row does not already name, and a row's
 // entry only rises. An entry behind the row's is refused (StaleEntry) unless BehindEntryClause
 // takes it.
-func EntryFence(issue record.Issue, at phase.Phase, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+// otherSteps is the highest entry another step or retro of the same agent holds
+// (record.OtherRunEntry). An entry at or below it cannot report this step's work.
+func EntryFence(issue record.Issue, at phase.Phase, role claim.Role, entry, current, otherSteps int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
 	if !record.EntriesDiffer(entry, current) {
 		return nil
 	}
@@ -3111,7 +3113,14 @@ func EntryFence(issue record.Issue, at phase.Phase, role claim.Role, entry, curr
 	}
 	// The role works at, so the record at ends with, if any, is this role's (phase.Handoff).
 	_, _, recordBacked := phase.Handoff(at)
-	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
+	var reasons []behindReason
+	if movedBack {
+		reasons = append(reasons, behindMovedBack)
+	}
+	if entry <= otherSteps {
+		reasons = append(reasons, behindOtherStep)
+	}
+	if clause := BehindEntryClause(recordBacked, commit, pr, reasons...); clause != "" {
 		return StaleEntry(issue.Key, role, at, current, entry, pending, clause)
 	}
 	return nil
@@ -3151,8 +3160,8 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // (phase.Handoff), which is what makes the completion readable as this phase's own answer: the
 // record names the phase it is of, and the refusals below the fence hold the completion to it —
 // the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
-// HANDOFF_RECORD_MISMATCH), and is not the one the role named for its previous phase (the
-// workflow's HANDOFF_NOT_NEW). Retro and merging end with no record at all, so a completion of
+// HANDOFF_RECORD_MISMATCH), and is not one its agent named before (the workflow's HANDOFF_NOT_NEW,
+// record.PriorHandoff). Retro and merging end with no record at all, so a completion of
 // theirs carries nothing that says which entry's work it is, whatever its commit reads, and it is
 // refused. Its clause says that and names no head, because no head such a completion reported
 // on could have taken it — a clause naming the two heads would answer a worker refused at the very
@@ -3172,19 +3181,17 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // other commit is a verdict on a head the record has left — the head the entry before this one was
 // for among them.
 //
-// Unless the move that entered the phase again moved it back (movedBack). The architect's move
+// Unless the move that entered the phase again moved it back (behindMovedBack). The architect's move
 // back and the reviewer's request for changes send the work back at the head that is already
 // there, so the two heads read alike and the heads alone would take this completion — over an
 // entry that exists to have the work done again, which the verdict of the entry before it is
 // exactly what must not stand in for. The record says which it was, written onto the entry by the
 // transition that raised it, so the rule reads the move rather than guessing at it from the heads
-// (record.PhaseRow.EntryMovedBack, which says why no count can tell it either).
+// (record.RunEntry.MovedBack, which says why no count can tell it either).
 //
-// Otherwise the clause is the commit the completion gave, or that it gave none, against the head
-// the record holds for the issue, or that it holds no pull request at all; and, where movedBack,
-// that the entry the phase stands on was raised by a move back, which is what refuses this
-// completion whatever those two heads read.
-func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, movedBack bool) string {
+// Otherwise the clause compares the reported head with the record's and adds each reason
+// that refuses the completion regardless of those heads, including another step's entry.
+func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, reasons ...behindReason) string {
 	if !recordBacked {
 		return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
 	}
@@ -3192,7 +3199,7 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 	if pr != nil {
 		head = pr.HeadSHA
 	}
-	if !movedBack && commit != "" && commit == head {
+	if len(reasons) == 0 && commit != "" && commit == head {
 		return ""
 	}
 	gave := "this completion names no commit"
@@ -3204,11 +3211,18 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 		holds = "the pull request the record holds is at head " + head
 	}
 	clause := gave + " while " + holds
-	if movedBack {
-		clause += ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
+	for _, reason := range reasons {
+		clause += string(reason)
 	}
 	return clause
 }
+
+type behindReason string
+
+const (
+	behindMovedBack behindReason = ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
+	behindOtherStep behindReason = ", and the entry this completion serves is of another step or retro this claim ran, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it"
+)
 
 // StaleEntry is the 409 HANDOFF_STALE_ENTRY refusal of a completion of a phase entry the issue's
 // phase has moved past: the role was given this phase's work again — the issue left the phase and

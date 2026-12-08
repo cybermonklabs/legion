@@ -903,16 +903,16 @@ What each part is for:
   to, one or more of `implementer`, `tester`, `reviewer`, `planner` and `merger` (`architect` is
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
-  name `moves`, the moves it counts, each written `<from>-<to>` with two different workflow phases
-  (`testing-implementing`, `reviewing-implementing`, `merging-implementing`, or any other of the
-  28 moves back a task's line can make, such as `testing-reviewing` on a task whose reviewer step
-  comes before its tester step), or the word `any`, which is also what a hook that leaves the
-  key out takes. A pair that no line makes as a move back is refused, since the hook would never
-  fire: a move from `planning`, `implementing`, `testing`, `reviewing` or `accepting` into `retro`
-  or `merging`, or from `retro` into `merging`, since the merge ends every line, with the retro
-  just before it on a run from before the retro moved beside the merge (`merging-retro` is a move
-  back and is taken), and a move from `implementing` to `testing`,
-  `reviewing` or `accepting`, whose steps come after the implementer's.
+  name `moves`, each written `<from>-<to>` of the phases the move leaves and reaches.
+  The 36 moves back a task's line can make include self-pairs of step phases, such as
+  `implementing-implementing` on `implementer:a reviewer implementer:a`, and moves from a later
+  implementer step to an earlier tester, reviewer or acceptance step.
+  They also include `testing-reviewing` when review comes before testing and `merging-retro`
+  on a run from before the retro moved beside the merge.
+  The word `any`, or an absent key, selects all moves.
+  A pair no line makes back is refused, since the hook would never fire:
+  a move into `merging`, or into `retro` from any phase but `merging`.
+  The merge ends every line, with the retro just before it on those earlier runs.
   So is a move into or out of `step`, the phase a role the deployment defines runs as
   (`step-implementing`), which no task of this release makes:
   `register_plan` and `default_steps` take Legion's roles alone.

@@ -1553,7 +1553,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 	}
-	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil {
+	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, record.OtherRunEntry(entries, entry, fact.Entry), entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
@@ -1607,14 +1607,22 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if word, _, ok := phase.Handoff(reported); ok {
 		// A phase with a handoff ends with a Dispatch handoff record, which the route read back
 		// and held to this issue, the phase's word, the reported version and the claim's session:
-		// the record the role named for its previous phase means this phase wrote none.
+		// a record any row of this agent's runs holds is no new report (record.PriorHandoff).
 		if fact.HandoffRecord == "" {
 			return refused("HANDOFF_RECORD_REQUIRED", fmt.Sprintf("the %s's completion of phase %s of %s names no handoff record: write it with `dispatch handoff-write --issue %s --phase %s --body-file <file>`, then complete again; this completion changed nothing",
 				fact.Role, reported, issue.Key, issue.Key, word)), nil
 		}
-		if fact.HandoffRecord == row.LastHandoff {
-			return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s for its previous phase of %s; write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
-				fact.Role, fact.HandoffRecord, issue.Key, issue.Key, word)), nil
+		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return intake.Result{}, err
+		}
+		holder, named, err := record.PriorHandoff(rows, runs, *issue, fact.Role, factClaim(*issue, fact.Role, fact.Claim), fact.HandoffRecord)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if named {
+			return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s in an earlier completion of %s, which %s holds, so it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
+				fact.Role, fact.HandoffRecord, issue.Key, heldOn(holder), issue.Key, word)), nil
 		}
 		row.LastHandoff = fact.HandoffRecord
 	}
@@ -1713,6 +1721,17 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, e.rateRetro(ctx, tx, s, *fact.PlanRating)
 	}
 	return intake.Result{}, nil
+}
+
+// heldOn identifies the row of the agent's runs that already holds a completion's record.
+func heldOn(row record.PhaseRow) string {
+	switch {
+	case row.StepPlace > 0:
+		return fmt.Sprintf("its row of step %d of task %s", row.StepPlace, row.StepTask)
+	case row.StepTask != "":
+		return fmt.Sprintf("its row of task %s's retro", row.StepTask)
+	}
+	return "its row of no step"
 }
 
 // claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and

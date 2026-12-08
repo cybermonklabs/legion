@@ -106,7 +106,6 @@ const (
 	taskPartOf
 	acceptanceNoKey
 	stepKey
-	roleTwice
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
@@ -134,7 +133,6 @@ var causeWords = [causes]string{
 	taskPartOf:             "tasks that are a part of another task",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
-	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer",
 	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
 	implementationAfter:    "steps of the type implementation after the step implementer",
@@ -532,11 +530,12 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // Supported is what this release does not carry out yet: more than one task, more than one
 // task that no task needs (Sinks), more than one task that merges (Merging), a role block, and,
 // for each task, `needs`, `owner`, a task that is a part of another (Places), the key owner on a
-// role but acceptance, acceptance with a key but owner or with none, a role named at two steps,
-// no implementer, each step of a role that reads the implementer's pull request with no
+// role but acceptance, acceptance with a key but owner or with none, no implementer,
+// each step of a role that reads the implementer's pull request with no
 // implementer step before it, and each step after the implementer's whose role d gives the type
 // implementation, since Legion's retro is done by the implementer. Any other key is taken: it
-// names the agent of its steps (AgentOf). Its steps stand in any other order: the planner at any
+// names the agent of its steps (AgentOf). A role can stand at any number of steps: steps of one
+// key are one agent, and each unkeyed step has its own agent. Its steps stand in any other order: the planner at any
 // place, the tester, the reviewer and the acceptance in any order after the implementer, a role
 // of the deployment of the type implementation before the implementer, and a role of the
 // deployment of another type at any place. A task that names no steps runs the project's default
@@ -603,15 +602,12 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer; each step of a role
+// step order; no implementer; each step of a role
 // that reads a pull request with no implementer step before it, in step order, named by its word
 // as the plan writes it; and each step after the implementer's whose role d gives the type
 // implementation, in step order. The owner does the accepting step in this release, so a key on
 // it but owner would name an agent Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
-	firstAt := map[string]int{}
-	var roles []string // each role once, in the order of its first step
-	secondAt := map[string]int{}
 	implementerAt := 0 // the place of the first step of the implementer, 0 before it
 	for i, step := range t.Steps {
 		at := i + 1
@@ -624,21 +620,8 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
 		}
-		if _, seen := firstAt[step.Role]; !seen {
-			firstAt[step.Role] = at
-			roles = append(roles, step.Role)
-		} else if _, seen := secondAt[step.Role]; !seen {
-			secondAt[step.Role] = at
-		}
 		if implementerAt == 0 && step.Role == "implementer" {
 			implementerAt = at
-		}
-	}
-	for _, role := range roles {
-		if second, ok := secondAt[role]; ok {
-			found.yet(roleTwice, t.ID, func() string {
-				return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), firstAt[role], second)
-			})
 		}
 	}
 	if implementerAt == 0 {

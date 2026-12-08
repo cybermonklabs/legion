@@ -98,7 +98,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 		result := apply("round-2", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		want := "the reviewer named handoff record review-1 for its previous phase of LEGION-208; write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase review --body-file <file>` before completing"
+		want := "the reviewer named handoff record review-1 in an earlier completion of LEGION-208, which its row of step 3 of task a holds, so it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase review --body-file <file>` before completing"
 		if result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" || result.Refusal.Message != want {
 			t.Fatalf("round 2's completion naming the taken report's record = %+v, want HANDOFF_NOT_NEW %q", result.Refusal, want)
 		}

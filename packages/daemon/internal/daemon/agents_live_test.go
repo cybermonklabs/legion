@@ -1,0 +1,97 @@
+//go:build e2e
+
+// scripts/e2e/agents.sh drives the real daemon and Dispatch with two owner plans.
+// GitHub and runtime are the driver's fakes; this proves no real pod or model conversation.
+package daemon
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAgentsLive(t *testing.T) {
+	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 2)
+	twice, second := l.issues[0].key, l.issues[1].key
+	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s and %s; daemon at dispatch_url %s",
+		l.dispatch.base, l.cfg.Project, liveRepo, twice, second, l.cfg.DispatchURL)
+	l.check("role-two-times", func() { l.on(twice); l.roleTwiceRead() })
+	l.check("second-agent", func() { l.on(second); l.secondAgentRead() })
+}
+
+func (l *ownerStepsLive) roleTwiceRead() {
+	l.t.Helper()
+	records := l.walkRoleTwice()
+	if err := roleTwiceHolds(l.ownerStepsRig, records); err != nil {
+		l.t.Fatal(err)
+	}
+	first := map[int]stepRecordRead{}
+	for i, run := range roleTwiceRuns {
+		l.note("%s: run %d of step %d names %s in %s", l.key, run.attempt, run.step, records[i].Agent, records[i].Session)
+		if run.attempt == 1 {
+			first[run.step] = records[i]
+		}
+	}
+	l.printedFirstRuns([]stepRecordRead{first[1], first[2], first[3]})
+}
+
+func (l *ownerStepsLive) secondAgentRead() {
+	l.t.Helper()
+	records := l.walkSecondAgent(secondAgentPlan)
+	if err := secondAgentHolds(l.ownerStepsRig, records); err != nil {
+		l.t.Fatal(err)
+	}
+	for place, record := range records {
+		l.note("%s: step %d names %s in %s", l.key, place+1, record.Agent, record.Session)
+	}
+	l.printedFirstRuns(records)
+}
+
+func (l *ownerStepsLive) printedFirstRuns(records []stepRecordRead) {
+	t := l.t
+	t.Helper()
+	var out string
+	var agents [3]string
+	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
+		var code int
+		out, code = l.reads.steps()
+		if code != 0 {
+			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", l.key, code, out)
+		}
+		printed, err := parseSteps(l.key, out)
+		if err == nil {
+			err = printedAgents(printed, &agents)
+		}
+		if err == nil || time.Now().After(deadline) {
+			if err != nil {
+				t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand %v", l.key, out, err)
+			}
+			break
+		}
+	}
+	for place, record := range records {
+		if agents[place] != record.Agent {
+			t.Fatalf("step %d's printed agent %q, want record's %q", place+1, agents[place], record.Agent)
+		}
+	}
+	l.note("`dispatch steps --issue %s` as the person, exit 0:", l.key)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		l.note("  %s", line)
+	}
+}
+
+func printedAgents(printed stepsPrinted, agents *[3]string) error {
+	for place := range agents {
+		agents[place] = ""
+		for _, line := range printed.lines {
+			if line.kind == "step" && line.step == place+1 && line.attempt == 1 {
+				agents[place] = line.agent
+			}
+		}
+		if agents[place] == "" || agents[place] == "-" {
+			return fmt.Errorf("no line of step %d names an agent", place+1)
+		}
+	}
+	return nil
+}

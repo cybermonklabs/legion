@@ -1,9 +1,10 @@
 kind: Changed
 body: |-
-  The `legion` tool's description says that a refusal which says to end the turn is not completed
-  again, that each agent of an update round, two agents of one role included, answers for itself,
-  and that a question for another agent goes to that agent's claim token; the change is in
-  pi-shared, which has no changelog of its own.
+  The `legion` tool's description says that only the claim working the current step may complete
+  it, `HANDOFF_STALE_ENTRY` also refuses another step's turn of the same agent, a refusal which
+  says to end the turn is not completed again, each agent of an update round answers for itself,
+  and a question for another agent goes to its claim token. The change is in pi-shared, which
+  has no changelog of its own.
 time: 2026-12-06T23:15:58Z
 custom:
     Issue: INFRA-4377

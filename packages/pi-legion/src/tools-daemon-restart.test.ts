@@ -50,8 +50,8 @@ const COMMIT = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 const HANDOFF_ID = "0f6d2c1e-7a3b-4e59-9c8d-2b1a6e4f3d70";
 /** The claim's registration secret: random, as the daemon's is, since the pane holds it. */
 const CLAIM_SECRET = fixtureSecret("claim");
-/** The daemon's HANDOFF_NOT_NEW answer to the implementer naming its previous phase's record. */
-const NOT_NEW = `the implementer named handoff record ${HANDOFF_ID} for its previous phase of LEGION-208; write this phase's handoff with \`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\` before completing`;
+/** The daemon's HANDOFF_NOT_NEW answer to an agent naming a record it named before. */
+const NOT_NEW = `the implementer named handoff record ${HANDOFF_ID} in an earlier completion of LEGION-208, which its row of no step holds, so it is no report of this run: write this phase's handoff with \`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\` before completing`;
 const stops: Array<() => void> = [];
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();

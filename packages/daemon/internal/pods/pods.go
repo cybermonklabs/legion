@@ -419,11 +419,11 @@ type IdleView struct {
 	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
 	// reads only whether there is one, so the store reads only that.
 	Waiting bool
-	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits for the issue's pod, built before the deployment defined them or, for a start on
-	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
-	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
-	StartsWaitingForPod []claim.Role
+	// Each waiting start is named by its claim's slot, so two agents of one role are distinct.
+	// StartsWaitingForPod lists starts waiting for a pod that lacks their slot or role, or
+	// whose shim cannot adopt their task branch. Only an update or release lets them start.
+	// Starts are distinct by slot and ordered by when their outbox rows were queued.
+	StartsWaitingForPod []PodWait
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
@@ -729,4 +729,10 @@ func (d IdleDecline) checked() time.Time {
 		return d.At
 	}
 	return d.CheckedAt
+}
+
+// PodWait is a start that waits for its issue's pod, named by its step's role and claim's slot.
+type PodWait struct {
+	Role claim.Role
+	Slot claim.Agent
 }

@@ -3886,6 +3886,53 @@ A deleted row is a hook's words that no worker reads for that move.
 The counts of moves back a task's row holds (`plan_tasks.backward_moves`) can keep a pair in another order; the release before reads the map and lists only its own pairs in a hook's words, so such a count stays and harms nothing.
 The outbox and the plan rows are shared by every project's daemon on the database, and each statement above takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen), so one project can roll back while another stays on this release.
 
+#### Rolling back the release that takes a role at two steps of one key
+
+This release takes repeated steps of a role.
+Steps of one key run as one agent, as in `implementer:a reviewer implementer:a`; unkeyed steps have distinct agents, as in `implementer reviewer implementer`, whose last step runs as `implementer-2`.
+It adds no migration.
+It adds eight moves back to the 28 the earlier public plan checks took: the five step-phase self-pairs (`planning-planning`, `implementing-implementing`, `testing-testing`, `reviewing-reviewing`, `accepting-accepting`) and `implementing-testing`, `implementing-reviewing`, `implementing-accepting` (`plan.CanMoveBack`).
+
+**1. Settle every stored plan the earlier release refuses.**
+An issue reopened under the earlier release reruns its stored plan without revalidation (`CarryPlan`), so reaching `done` alone does not settle it.
+List affected tasks in every generation of the project:
+
+```sql
+select distinct a.issue, a.task, t.state
+from plan_steps a
+join plan_steps b on b.issue = a.issue and b.generation = a.generation and b.task = a.task
+  and b.position > a.position and b.role = a.role
+join plan_tasks t on t.issue = a.issue and t.generation = a.generation and t.task = a.task
+where split_part(a.issue, '-', 1) = '<PROJECT>';
+```
+
+For a task not `done` or `left`, have its architect stop it with `stop_task`, then register a later plan version that names each role once.
+A running task refuses a change to its steps until stopped (`PLAN_REFUSED`, `plan/blocks.go`).
+A `done` or `left` task refuses a new plan (`TASK_DONE`); hold its issue from reopening until the roll forward.
+Roll back only when every listed task is `done` or `left`, and each listed issue is held from reopening.
+Under the earlier release, a self-pair hook prompt makes a move fail `FACT_APPLY_FAILED` on every retry: its outbox cannot encode that pair.
+The three new non-self pairs were already in its `MovePairs`, so its outbox can deliver their prompts.
+
+**2. Give the earlier release a configuration it takes.**
+Remove the eight new moves above from hook `moves` lists.
+A list left empty is refused; remove that hook or write `moves: any`.
+Rewrite every `default_steps` that repeats a role so it names each once.
+Run the earlier image's `legion config check --config <path>` before pinning it.
+The former `legion start --check-config` flag is refused by both releases.
+
+**3. Remove self-pair prompts the earlier outbox cannot decode.**
+With the daemon stopped, before pinning the earlier image:
+
+```sql
+delete from outbox where kind = 'hook_prompt' and split_part(issue, '-', 1) = '<PROJECT>'
+  and payload->>'from' = payload->>'to';
+```
+
+That release retries an undecodable `hook_prompt` on its backoff; it does not discard it permanently (`permanentRefusal` in `internal/daemon/outbox.go`).
+A deleted prompt's words reach no worker.
+The three non-self pairs stay, since the earlier outbox takes them.
+These statements affect only the named project on the shared database, so another project's daemon can stay on this release.
+
 #### Rolling back the release that counts each step's models
 
 This release names, on the end of each step record, the model the step's role was set to (`set_model`) and each model that answered (`answers`).
@@ -7035,7 +7082,7 @@ the image probe refuses the boot at once, naming it, when it does not, for every
 
 A volume of `pod` may not take the name of a volume Legion gives the slot of one of its roles: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles, a role the deployment defines in `roles`, or `controller`.
 The daemon refuses such a name at boot, and `legion config check` refuses it too: `runtime.kubernetes.pod.volumes[<i>].name gh-implementer is a volume Legion puts in every pod`, where `<i>` is the volume's place in the list, from 0 (`CheckPod`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`).
-A later release runs a second agent of one role in a slot of the agent's own name, and that slot's volumes take names of the same form: the agent is named `<role>-<n>`, from `implementer-2` on, the role cut so that the name holds at most 32 bytes.
+A second agent of one role runs in a slot of the agent's own name, and that slot's volumes take names of the same form: the agent is named `<role>-<n>`, from `implementer-2` on, the role cut so that the name holds at most 32 bytes.
 A volume of `pod` named so, `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` and then `<role>-<n>` for one of Legion's roles or a role the deployment defines in `roles`, such as `state-implementer-2`, would collide with that slot's volume wherever a plan names that agent; Kubernetes refuses a pod with two volumes of one name, so that issue's pod could not start.
 The daemon takes such a name, and warns of it: it logs a warning for each such volume at boot, and `legion config check` prints the same warning after its OK line and still exits 0 (`PodVolumeWarnings`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`):
 
@@ -11960,7 +12007,7 @@ Nothing takes a released issue out of the list the pass decides, because this re
 A pass line whose `held` counts are mostly `unowned_sandbox_gone` is the ordinary state of a deployment that has released pods, and the two numbers to read beside it are `decided` and `released`.
 A suspension that holds keeps the pod because it is one that the daemon never ends by itself (`RuleMayResume`).
 Its holder ends that pod, or a resume or a stop that outranks the holder does: resuming the agent starts the role in the pod that is still there where that pod was built with the role, and stopping it retires the agent and leaves the issue to this rule.
-Where a start waits for a pod such a suspension keeps, one that cannot start it (built without the slot of the start's agent, such as `implementer-2`, before the deployment defined the role of the start's step, or, for a start on a task's own branch, by a daemon whose shim cannot adopt that branch), the project's controller is told once for each streak of that hold, with who suspended each claim, each held claim named by the slot of its claim (a `pod-wait-held` notice, `releaseUnownedPod`).
+Where a start waits for a pod such a suspension keeps, one that cannot start it (built without the slot of the start's agent, such as `implementer-2`, before the deployment defined the role of the start's step, or, for a start on a task's own branch, by a daemon whose shim cannot adopt that branch), the project's controller is told once for each streak of that hold, with who suspended each claim, each waiting start and each held claim named by the slot of its claim (a `pod-wait-held` notice, `releaseUnownedPod`).
 The notice is queued in the transaction that records the pass's hold, which opens the streak, so a write the store refuses leaves neither, and the next pass writes both again.
 
 The daemon also closes the pod of a child that has left the workflow while its tree runs on, which neither release takes.

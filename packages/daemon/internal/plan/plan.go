@@ -359,22 +359,10 @@ func Line(steps []Step, merges bool) []phase.Phase {
 	return append(line, phase.Retro, phase.Merging)
 }
 
-// CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task of Legion's own roles that Supported and Validate take,
-// since a task moves back from a phase of its line to any phase before it (workflow's
-// backwardRows). The set is read off those two checks, over every order of every choice of
-// Legion's five roles, so a later release whose checks take another line moves the set with them.
-// In this release it holds 28 of the 57 pairs of phase.MovePairs, each a pair of two different
-// phases of today's line. Of the other 29, 14 are a move back of no line: each step phase to retro
-// or to merging, and retro to merging, since the retro and the merge end every line that holds
-// them; and implementing to testing, reviewing or accepting, since every tester, reviewer and
-// acceptance step comes after the implementer's (stepReasons). The last 15 are the pairs of step,
-// step-step among them, the phase a role the deployment defines runs as: no task this release
-// takes holds such a step, since register_plan and a project's default_steps judge a plan against
-// Legion's roles alone, so they come with the piece that lets register_plan take a role of the
-// deployment. The configuration loader takes a hook's moves from this set alone (config's
-// readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
-// reason MoveBackRefusal gives.
+// CanMoveBack says whether some task Refusals takes moves back from from to to on its Line.
+// It reads all tasks of at most mostEnumeratedSteps, including repeated roles and keys.
+// A later implementer can therefore return to an earlier reviewer or implementer step.
+// The config loader takes a hook's moves from this set and explains other pairs with MoveBackRefusal.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
@@ -392,7 +380,7 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	case (from == phase.Step || to == phase.Step) && !movesBackOfStep():
 		return "step is the phase a role the deployment defines runs as, and no task of this release holds a step of such a role"
 	}
-	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+	return "retro and merging end every line, in that order"
 }
 
 // movesBackOfStep says whether CanMoveBack's set holds a pair of step: whether some task this
@@ -407,35 +395,49 @@ func movesBackOfStep() bool {
 	return false
 }
 
-// movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
-// first read.
-var movesBack = sync.OnceValue(func() map[string]bool {
-	d := Deployment{Roles: BuiltinRoles()}
+// movesBack is CanMoveBack's set, built on its first read.
+var movesBack = sync.OnceValue(func() map[string]bool { return movesBackOf(mostEnumeratedSteps) })
+
+// mostEnumeratedSteps is enough to witness every move: keep the first implementer and the
+// steps the move leaves and reaches, with their keys, in order. Those at most three steps still
+// pass Refusals and make the same move. Two miss implementing-reviewing.
+const mostEnumeratedSteps = 3
+
+func movesBackOf(most int) map[string]bool {
 	found := map[string]bool{}
-	var choose func(steps []Step)
+	eachTakenTask(most, func(steps []Step) {
+		line := Line(steps, true)
+		for at, from := range line {
+			for _, to := range line[:at] {
+				found[phase.Pair(from, to)] = true
+			}
+		}
+	})
+	return found
+}
+
+// stepKeys gives every way three steps can share an agent, including the owner.
+// Keys affect whether Refusals takes a task, not the phase a step runs as.
+var stepKeys = []string{"", "owner", "a"}
+
+// eachTakenTask enumerates tasks the public plan checks take, using Legion's roles:
+// register_plan and default_steps take no deployment role yet.
+func eachTakenTask(most int, take func([]Step)) {
+	d := Deployment{Roles: BuiltinRoles()}
+	var choose func([]Step)
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			// The plan's one task is the one no task needs, so it merges, and its line ends with
-			// the retro and the merge; a task another task needs walks the same line without them.
-			line := Line(steps, true)
-			for at, from := range line {
-				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
-				}
-			}
+			take(steps)
+		}
+		if len(steps) == most {
+			return
 		}
 		for _, role := range builtinRoles {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
-				continue
+			for _, key := range stepKeys {
+				choose(append(slices.Clone(steps), Step{Role: role.Name, Key: key}))
 			}
-			step := Step{Role: role.Name}
-			if role.Name == "acceptance" {
-				step.Key = "owner" // Supported takes acceptance with this key alone
-			}
-			choose(append(slices.Clone(steps), step))
 		}
 	}
 	choose(nil)
-	return found
-})
+}

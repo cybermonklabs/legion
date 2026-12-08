@@ -3723,7 +3723,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         complete: () =>
           Response.json(
             {
-              error: `the implementer named handoff record 11111111-1111-4111-8111-111111111111 for its previous phase of REPO-43; write this phase's handoff with \`dispatch handoff-write --issue REPO-43 --phase implement --body-file <file>\` before completing`,
+              error: `the implementer named handoff record 11111111-1111-4111-8111-111111111111 in an earlier completion of REPO-43, which its row of no step holds, so it is no report of this run: write this phase's handoff with \`dispatch handoff-write --issue REPO-43 --phase implement --body-file <file>\` before completing`,
               code: "HANDOFF_NOT_NEW",
             },
             { status: 409 }

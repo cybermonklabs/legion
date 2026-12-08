@@ -40,7 +40,18 @@ Never run `git fetch --deepen=<n>` for more history: it can mark a commit your c
 
 ## Later rounds
 
-The task of a later round names `Last reviewed commit: <sha>`, the head read by the newest of your own deciding reviews whose footer named the entry of its round; the daemon part below gives the whole rule and where the commit comes from. The last two sentences of each task you are given are always the daemon's: `Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`. `Last reviewed commit: none.` means this task names no commit, so you read the whole change. `Review entry: none.` means this task names no entry, so it does not change the entry of your round. A sentence of the same words earlier in the task, such as one a retry's reason quotes, is not the daemon's. Read from it as *Your job* above says. Each agent of the thermonuclear pair reviews only the diff its task supplies, so name in each task the commit, the head and the diff *Your job* above has you review: `git diff <sha> <head>`, or, for a merge of the base, its resolution and this change's own commits since that commit (*The reviewer* in `skill://legion-worker/references/merge-gate.md`).
+The task of a later round names `Last reviewed commit: <sha>`, the head your agent's own newest deciding review on this task read, including both review steps of one key.
+The daemon part below gives the full rule.
+The last two sentences of each task are always the daemon's: `Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`.
+`Last reviewed commit: none.` means your agent has no comparison baseline, so read the whole change.
+`Review entry: none.` names no entry and does not change your round's entry.
+An earlier quote of those words, such as one in a retry's reason, is not the daemon's.
+When the review before your run was another agent's, a sentence before those last two names its commit and its agent: `The review before this run read commit <sha> and was agent <name>'s.`.
+On your first round it says that your agent reads the whole change in this round; on a later round it says to read since your own last review.
+The other agent's commit is context, never your baseline.
+Read from your baseline as *Your job* above says.
+Each agent of the thermonuclear pair reviews only the diff its task supplies.
+Name in each task the commit, head and diff *Your job* above requires: `git diff <sha> <head>`, or, for a merge of the base, its resolution and this change's own commits since that commit (*The reviewer* in `skill://legion-worker/references/merge-gate.md`).
 
 ## Workspace restrictions
 

@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"fmt"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -11,8 +13,8 @@ import (
 // its phases row holds (record.PhaseRow.ReviewedHead) and entry the entry the task is of. For the
 // reviewer it is task followed by the daemon's two sentences of the review round
 // (reviewround.Sentences), always its last two, in each phase. In reviewing they name the commit
-// the daemon last recorded for the reviewer, or `none` where the row holds none, as in the first
-// round of a generation, and then entry, the entry the reviewer's run stands at while the run holds
+// the daemon last recorded for this review agent on the task, carried from its own runs
+// by stepRunRow, or `none` on its first round, and then entry, the entry its run stands at while it holds
 // the task of that entry (roundEntry, record.RunEntry.Task), or `none` for 0, where it holds no
 // entry's task, as a run a clear emptied (record.Store.ClearGeneration) does until the next entry
 // is raised. Outside reviewing they name `none` for both: a wake queued there is no task of the
@@ -49,6 +51,23 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, reviewed
 		return task + reviewround.Sentences("", 0)
 	}
 	return task + reviewround.Sentences(reviewed, entry)
+}
+
+// namingTheReviewBefore attributes the task's preceding review independently of this agent's
+// comparison baseline. enter reads it before raising the next run, then appends Sentences last.
+func namingTheReviewBefore(task string, agent claim.Agent, worker claim.Token, own string, previous record.PhaseRow, run record.Run) string {
+	if previous.ReviewedHead == "" || run.Claim == "" || run.Claim == worker {
+		return task
+	}
+	prior, ok := run.Claim.Slot()
+	if !ok {
+		return task
+	}
+	task += fmt.Sprintf(" The review before this run read commit %s and was agent %s's.", previous.ReviewedHead, prior)
+	if own == "" {
+		return task + fmt.Sprintf(" %s reads the whole change in this round.", agent)
+	}
+	return task + fmt.Sprintf(" %s reads the change since its own last review in this round.", agent)
 }
 
 // roundEntry is the entry a reviewer's task names of run, the reviewer's run (record.Run.Entry):

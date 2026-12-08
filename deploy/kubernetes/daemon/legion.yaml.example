@@ -261,16 +261,17 @@ projects:
 #     roles: [implementer, tester, reviewer] # hook's own and is named once in the file. on is
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
-#                                      # hook counts, each written <from>-<to> of two different
-#                                      # workflow phases (testing-implementing,
-#                                      # reviewing-implementing, merging-implementing, or any
-#                                      # other of the 28 moves back a task's line can make,
-#                                      # such as testing-reviewing on a task whose review step
-#                                      # comes before its test step; a move into retro or
-#                                      # merging, or from implementing to a later step, is
-#                                      # refused, since it never fires), or
-#                                      # the word any, which a hook that leaves the key out takes
-#                                      # as well. every is a positive whole number: the hook
+#                                      # hook counts, each written <from>-<to> of its two phases.
+#                                      # The 36 moves back include self-pairs of step phases
+#                                      # (implementing-implementing), moves from a later
+#                                      # implementer to an earlier review or test step, and
+#                                      # testing-reviewing where review comes before testing.
+#                                      # merging-retro is taken on a run from before retro
+#                                      # moved beside merging. Other moves into retro, and
+#                                      # every move into merging, are refused, as are pairs
+#                                      # of step, which no public plan of this release takes.
+#                                      # any or an absent moves key selects all moves.
+#                                      # every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
 #                                      # writes to, at least one of implementer, tester,

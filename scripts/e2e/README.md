@@ -592,6 +592,13 @@ Each item below names a script, then what it proves.
   a step write that names another session is refused `403 STEP_WRITER`, and the same body as the daemon's own session is taken.
   No GitHub, no cluster
 
+- `agents.sh`
+
+  one key at two steps keeps one agent and session through a failed review (`implementer:a reviewer implementer:a`).
+  An unkeyed later step runs a second agent of the role, `implementer-2`, in its own session (`implementer reviewer implementer`).
+  The real daemon and Dispatch record each run, and `dispatch steps`, run as a person, prints the same agents.
+  No GitHub, no cluster.
+
 - `step-records-read.sh`
 
   the read, after the merge, of the step records of one issue a deployed Legion ran to done, judged by its plan: `dispatch steps --issue <ISSUE>` and `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z`, each run once in the operator's own shell with the operator's own credential.
@@ -4353,6 +4360,31 @@ the broker is a native `nats-server`; GitHub's REST API is the driver's stand-in
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions its own workspace, and played by the driver over its pane's connection.
 `STEP_RECORDS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
+
+## agents.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/agents.sh
+```
+
+This pre-merge proof drives two owner plans through the whole daemon and the real Dispatch server this checkout builds.
+It needs Linux, `go`, `git`, `jj` 0.38 or later, `bun` after `bun install`, `awk` and `python3`.
+The caller supplies loopback PostgreSQL with `pgvector` and a role that can create and drop Dispatch's private database.
+The script starts no database and reaches no GitHub or deployed service.
+It uses `lib/live-daemon-proof.sh` for the `prerequisites`, `broker`, `driver` and `proof` checks, a private JetStream NATS server, and an e2e driver of `TestAgentsLive` in `internal/daemon/agents_live_test.go`.
+`require_dispatch_cli` checks `bun` and `node_modules` and sets `LEGION_E2E_REPO_ROOT`.
+
+| check | driven and read back |
+| :--- | :--- |
+| `role-two-times` | The owner gives `implementer:a reviewer implementer:a`; a failed review returns to step 1 in the implementer's session, approval reaches step 3 in that same session, and its task names steps 1 and 2's latest reports; after retro and merge, all runs of steps 1 and 3 name one claim and session, and step 2 names the reviewer in another session. |
+| `second-agent` | The owner gives `implementer reviewer implementer`; approval reaches step 3 as `implementer-2`, launched once as implementer with no resumed session, its task naming steps 1 and 2's reports; it also runs retro; the three step records name three claims and distinct sessions. |
+
+Both walks run `dispatch steps --issue <KEY>` as the person who set up the project, with their real personal token, and compare the printed first-run agents to the records.
+The driver uses the package's fake GitHub REST API, placeholder App tokens, `noticeListener` and fake runtime panes.
+It proves neither real pod slots nor model conversations.
+`AGENTS_EVIDENCE_DIR` defaults to a fresh directory under `TMPDIR`, kept and printed, and holds the transcript, NATS, daemon and Dispatch logs, and driver output.
+A successful script prints `agents e2e: PASS in <n>s` and exits 0.
 
 ## step-records-read.sh
 

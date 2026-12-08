@@ -1765,7 +1765,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	// of the phase is still the first pass's.
 	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
 	if message := refused(t, complete("fixed", first, 1), http.StatusConflict, "HANDOFF_NOT_NEW"); !strings.Contains(message,
-		"named handoff record "+first+" for its previous phase of LEGION-208; write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase implement") {
+		"named handoff record "+first+" in an earlier completion of LEGION-208, which its row of step 2 of task default holds, so it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase implement") {
 		t.Fatalf("the completion with no new handoff says %q, want it to name the record and the handoff to write", message)
 	}
 	if got := phaseNow(); got != phase.Implementing {

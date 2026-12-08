@@ -3,9 +3,13 @@ body: |-
     Where a task names one role at two steps, each step's facts are read by that step. A completion's
     key names its step's place (`:p<place>`) there, and only there, so the completion of an issue that
     ran before keeps its key; the entry fences judge a role that works the issue's phase on its run
-    where the task stands, while a late completion of its later step is held to that step's run. A
-    move back to a phase that runs at two places of the task reaches the nearest earlier one, and a
-    failed step returns the task by place.
+    where the task stands and refuse another step's turn `HANDOFF_STALE_ENTRY`, even at the same
+    head. Another agent's entries do not make this agent's turn stale. A late completion of a later
+    step is held to that step's run. A move back reaches the nearest earlier step of the phase;
+    a failed step returns by place. Each reviewer agent carries its own last reviewed commit across
+    its steps. A task attributes the preceding review's commit and agent when it was another
+    agent's, and says to read the whole change on this agent's first round; later rounds name
+    this agent's own last reviewed commit as their baseline.
 time: 2026-12-03T06:00:29Z
 custom:
     Issue: INFRA-4377

@@ -374,6 +374,17 @@
       "jj": true
     },
     {
+      "script": "agents.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "evidence_variable": "AGENTS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a Linux checkout with go, git, jj 0.38 or later, bun after bun install, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/agents.sh; it builds the real daemon and Dispatch and uses a loopback pgvector server and its own NATS; no outside service is reached",
+      "jj": true,
+      "omp": false
+    },
+    {
       "script": "sub-architect.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

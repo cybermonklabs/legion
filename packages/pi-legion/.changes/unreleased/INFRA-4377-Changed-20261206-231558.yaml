@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  The `legion` tool's description says that a refusal which says to end the turn is not completed
-  again, that each agent of an update round, two agents of one role included, answers for itself,
-  and that a question for another agent goes to that agent's claim token. The legion-worker skill
+  The `legion` tool's description says that only the claim working the current step may complete
+  it, `HANDOFF_STALE_ENTRY` also refuses another step's turn of the same agent, a refusal which
+  says to end the turn is not completed again, each agent of an update round answers for itself,
+  and a question for another agent goes to its claim token. The legion-worker skill
   reads the report of every earlier step at the version its task names, writes a finding and an
   action on an agent with the claim token, and sends accepted review threads to the implementer
   agent whose step runs next, such as `implementer-2`; the legion-retro skill reads the handoff of

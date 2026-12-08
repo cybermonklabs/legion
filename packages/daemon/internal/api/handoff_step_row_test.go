@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -86,6 +87,15 @@ func seedEndedRun(t *testing.T, h *harness, key string, place int, token claim.T
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
+		latest, found, err := records.LatestRun(ctx, tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place})
+		if err != nil {
+			return err
+		}
+		if found && latest.Mark == record.RunOpen {
+			if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+				return err
+			}
+		}
 		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: place},
 			record.RunStart{Claim: token, StartedAt: at, Entry: record.RunEntry{Entry: entry, Task: "work step " + string(rune('0'+place))},
 				Record: func(record.StepRef) record.StepRecord {
@@ -143,6 +153,56 @@ func TestALateCompletionOfARolesLaterStepIsHeldToThatStep(t *testing.T) {
 			}
 			if keys := completionKeys(t, h, key); len(keys) != 1 || !strings.HasSuffix(keys[0], ":p4") {
 				t.Fatalf("the completion keys of %s = %q, want one, naming step 4 (:p4)", key, keys)
+			}
+		})
+	}
+}
+
+// A same-head old turn belongs to another step, except when the role has only one step.
+func TestTheRouteRefusesATurnOfARolesOtherStep(t *testing.T) {
+	for _, other := range []bool{true, false} {
+		name := "the turn of step 2 completing while step 4 runs"
+		if !other {
+			name = "the control: a role at one step handed again at the same head"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			words := []string{"implementer", "tester:a", "reviewer"}
+			if other {
+				words = append(words, "tester:a")
+			}
+			seedStepsOf(t, h, "LEGION-208", words...)
+			seedIssueAt(t, h, "LEGION-208", phase.Testing)
+			seedPullRequest(t, h, "LEGION-208", headSHA)
+			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+			if other {
+				seedEndedRun(t, h, "LEGION-208", 2, tester.token, 1)
+			}
+			place := 2
+			if other {
+				place = 4
+			}
+			seedEndedRun(t, h, "LEGION-208", place, tester.token, 3)
+			runTaskAt(t, h, "LEGION-208", place)
+			takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
+			answer := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+				Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1})
+			if !other {
+				completion(t, answer)
+				if got := facts.recorded(); len(got) != 1 {
+					t.Fatalf("facts = %#v, want one", got)
+				}
+				return
+			}
+			message := refused(t, answer, http.StatusConflict, intake.StaleEntryCode)
+			for _, want := range []string{"this completion is at commit " + headSHA + " while the pull request the record holds is at head " + headSHA,
+				"the entry this completion serves is of another step or retro this claim ran, or of a run of this step that the task left for one of them", "nothing was recorded"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("refusal = %q, want %q", message, want)
+				}
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("facts = %#v, want none", got)
 			}
 		})
 	}

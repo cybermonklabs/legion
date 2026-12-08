@@ -3009,7 +3009,7 @@ test("a report that gives check_opened_at and no look_id reaches the daemon, and
 test("a refused completion surfaces the daemon's code", async () => {
   const refusal = Object.assign(
     new Error(
-      `POST /legion/v1/handoff/complete failed with 409 HANDOFF_NOT_NEW: the implementer named handoff record ${RECORD.id} for its previous phase of LEGION-208; write this phase's handoff with \`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\` before completing`
+      `POST /legion/v1/handoff/complete failed with 409 HANDOFF_NOT_NEW: the implementer named handoff record ${RECORD.id} in an earlier completion of LEGION-208, which its row of no step holds, so it is no report of this run: write this phase's handoff with \`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\` before completing`
     ),
     { code: "HANDOFF_NOT_NEW" }
   );

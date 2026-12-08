@@ -2,8 +2,9 @@ kind: Changed
 body: |-
     The texts an agent and an operator read say what a second agent of a role does. A worker's
     prompt says that its task names the report of every earlier step, its own agent's earlier
-    step included; that each agent, two agents of one role included, answers an update round for
-    itself; and that the agent of another step is reached on its own claim token, which
+    step included; that only the claim working the step may complete it (`HANDOFF_NOT_THE_STEPS_WORKER`);
+    that each agent, two agents of one role included, answers an update round for itself; and that
+    the agent of another step is reached on its own claim token, which
     `dispatch steps` names, never a topic built from its role; the architect's prompt says the
     same of the agents of its issue, and that every agent an update round asks answers it. The
     `Legion addressing` line of every launch says the same in place of "your topic with the
@@ -17,6 +18,11 @@ body: |-
     log lines of an update round name each agent by the slot of its claim (`implementer`,
     `implementer-2`) where they named its role, which named two agents of one role alike, and call
     the claims they list agents.
+    A `pod-wait-held` notice names waiting starts by their claim slots as well, and explains that
+    a pod can lack the agent's slot or step's role, or use a shim that cannot adopt its task branch.
+    Reviewer prompts describe per-agent reviewed-commit carry and attribute the preceding review
+    when it was another agent's, distinguishing that context from the agent's own review baseline.
+    Only the reviewer agent of the current step is told of a merge forward.
 time: 2026-12-06T23:15:58Z
 custom:
     Issue: INFRA-4377

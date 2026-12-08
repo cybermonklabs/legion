@@ -69,3 +69,85 @@ func TestARoleATaskGivesNoPlaceIsReadOnNoOtherTasksRow(t *testing.T) {
 			got.StepTask, got.StepPlace, got.Claim)
 	}
 }
+
+// Entry numbers count per role, but another claim's higher entry makes no turn stale.
+func TestOtherRunEntryCountsOnlyTheSameWorkersOtherSteps(t *testing.T) {
+	t.Parallel()
+	own, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(task, kind string, place int, worker claim.Token, entry int64) Run {
+		return Run{Ref: StepRef{task: TaskID{issue: "LEGION-208", generation: 1, id: task}, kind: kind, place: place},
+			Role: claim.RoleImplementer, Claim: worker, Entry: RunEntry{Entry: entry}}
+	}
+	current := run("a", PlaceStep, 3, own, 4)
+	earlier := run("a", PlaceStep, 1, own, 2)
+	sibling := run("b", PlaceStep, 1, second, 100)
+	retro := run("a", PlaceRetro, 0, own, 5)
+	anotherTask := run("c", PlaceStep, 1, own, 6)
+	for _, tc := range []struct {
+		name        string
+		current     Run
+		runs        []Run
+		entry, want int64
+	}{
+		{"no other step", current, []Run{current}, 4, 0},
+		{"own earlier step", current, []Run{current, earlier}, 4, 2},
+		{"another agent alone", current, []Run{current, sibling}, 4, 0},
+		{"another agent cannot hide own entry", current, []Run{current, sibling, earlier}, 4, 2},
+		{"own retro", current, []Run{current, earlier, retro, sibling}, 4, 5},
+		{"own other task", current, []Run{current, sibling, anotherTask, retro}, 4, 6},
+		{"numbered agent ignores role own claim", sibling, []Run{sibling, earlier, retro, anotherTask}, 100, 0},
+		{"no served entry", current, []Run{current, earlier, retro}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := OtherRunEntry(tc.runs, tc.current, tc.entry); got != tc.want {
+				t.Fatalf("other run entry = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// Reusing only the completing row misses another step's record. Reading every role row
+// instead wrongly refuses records belonging to the role's second agent.
+func TestPriorHandoffReadsOnlyTheAgentsRuns(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Key: "LEGION-208", Project: "LEGION", Generation: 1}
+	own, err := claim.NewToken("legion", issue.Key, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := claim.AgentToken("legion", issue.Key, "reviewer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []PhaseRow{
+		{Issue: issue.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2, LastHandoff: "review-1"},
+		{Issue: issue.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 4, LastHandoff: "review-2"},
+	}
+	runs := []Run{
+		{Ref: StepRef{task: TaskID{issue: issue.Key, generation: 1, id: "a"}, kind: PlaceStep, place: 2}, Role: claim.RoleReviewer, Claim: own, Entry: RunEntry{Entry: 1}},
+		{Ref: StepRef{task: TaskID{issue: issue.Key, generation: 1, id: "a"}, kind: PlaceStep, place: 4}, Role: claim.RoleReviewer, Claim: second, Entry: RunEntry{Entry: 2}},
+	}
+	for _, tc := range []struct {
+		record string
+		worker claim.Token
+		want   bool
+	}{
+		{"review-1", own, true}, {"review-2", own, false}, {"review-2", second, true}, {"review-new", own, false},
+	} {
+		holder, got, err := PriorHandoff(rows, runs, issue, claim.RoleReviewer, tc.worker, tc.record)
+		if err != nil || got != tc.want || got && holder.LastHandoff != tc.record {
+			t.Fatalf("record %q of %s: holder %+v, %t, %v; want %t", tc.record, tc.worker, holder, got, err, tc.want)
+		}
+	}
+	runs[0].Entry = RunEntry{}
+	if _, held, err := PriorHandoff(rows, runs, issue, claim.RoleReviewer, own, "review-1"); err != nil || !held {
+		t.Fatalf("record of a run that raised no entry: held %t, %v; want it held by the run's claim", held, err)
+	}
+}

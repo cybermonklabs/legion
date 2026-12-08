@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -242,5 +243,125 @@ func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
 	if runs[rowStep{"a", 1}].Claim != implementer || first.HandoffRecord != "" || runs[rowStep{"a", 1}].Entry.Entry <= runs[rowStep{"a", 3}].Entry.Entry {
 		t.Fatalf("step 1's run %+v with the record %q, want %q's run with none, above step 3's entry %d",
 			runs[rowStep{"a", 1}], first.HandoffRecord, implementer, runs[rowStep{"a", 3}].Entry.Entry)
+	}
+}
+
+// An old turn at the same head is still another step's work, not the later step's report.
+func TestATurnOfARolesEarlierStepDoesNotCompleteItsLaterStep(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), textEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a")
+	worker := agentToken(t, "implementer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	served := roleEntryRuns(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}].Entry.Entry
+	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	result := applyFacts(t, pool, engine)("implementer-step-1-turn", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
+		Claim: worker, Entry: served, Summary: "done", Commit: "head", HandoffRecord: "implement-9", HandoffVersion: 9})
+	third := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 3}]
+	if result.Refusal == nil || result.Refusal.Code != intake.StaleEntryCode || third.HandoffRecord != "" || third.Completed() {
+		t.Fatalf("old turn's completion = %+v, step 3 = %+v; want HANDOFF_STALE_ENTRY with no report", result.Refusal, third)
+	}
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(3))
+}
+
+func TestAReturnToARolesEarlierStepRefusesTheRecordOfItsLaterStep(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a", "tester")
+	worker := agentToken(t, "implementer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 3, "head")
+	apply := applyFacts(t, pool, engine)
+	if result := apply("tester-fails-to-step-1", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleTester, Claim: agentToken(t, "tester"),
+		Summary: "fails", Commit: "head", Verdict: "fail", ReturnTo: 1, HandoffRecord: "test-1", HandoffVersion: 1}); result.Refusal != nil {
+		t.Fatalf("tester's return refused: %+v", result.Refusal)
+	}
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+	stale := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: worker, Summary: "done", Commit: "head", HandoffRecord: "implement-3", HandoffVersion: 3}
+	if result := apply("step-1-names-step-3", stale); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" {
+		t.Fatalf("step 1 naming step 3's record = %+v, want HANDOFF_NOT_NEW", result.Refusal)
+	}
+	stale.HandoffRecord, stale.HandoffVersion = "implement-4", 4
+	if result := apply("step-1-anew", stale); result.Refusal != nil {
+		t.Fatalf("new record refused: %+v", result.Refusal)
+	}
+	if row := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]; row.HandoffRecord != "implement-4" {
+		t.Fatalf("step 1 = %+v, want implement-4", row)
+	}
+}
+
+// Restoring the role-wide LastHandoff carry erases reviewer's own review-1 and fails this test.
+func TestAnAgentIsRefusedARecordItNamedThoughAnotherAgentOfItsRoleNamedOneSince(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedAgentLine(t, pool, "implementer", "reviewer", "implementer", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer-2"), "implement", 3, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer-2"), "review", 2, "head")
+	move(t, pool, engine, root.Key, TriggerReviewRejected, stepPlace(1), record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 4, "head")
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+	apply := applyFacts(t, pool, engine)
+	again := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: agentToken(t, "reviewer"),
+		Summary: "done", Commit: "head", HandoffRecord: "review-1", HandoffVersion: 1}
+	if result := apply("review-1-again", again); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" {
+		t.Fatalf("reviewer's old record = %+v, want HANDOFF_NOT_NEW", result.Refusal)
+	}
+	again.HandoffRecord, again.HandoffVersion = "review-3", 3
+	if result := apply("review-anew", again); result.Refusal != nil {
+		t.Fatalf("new record refused: %+v", result.Refusal)
+	}
+	if two := rolesRows(t, pool, root.Key, claim.RoleReviewer)[rowStep{"a", 2}]; two.HandoffRecord != "review-3" {
+		t.Fatalf("step 2 = %+v, want review-3", two)
+	}
+}
+
+// Omitting the five self-pairs makes the outbox refuse this hook and roll back the move.
+func TestAMoveBackBetweenTwoStepsOfOnePhaseFiresTheHookThatWatchesIt(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), textEngine()
+	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, Prompt: "Say what is in your way."}}
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a")
+	worker := agentToken(t, "implementer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	if prompts := hookPrompts(t, pool); len(prompts) != 0 {
+		t.Fatalf("hook prompts before a move back = %+v", prompts)
+	}
+	bootBefore(t, pool, engine)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "implementer-back", intake.BackwardMove{Issue: root.Key,
+		Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "step 1's schema needs changing", By: worker}, engine, admissionStub{})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("same-phase move back = %+v, %v", result.Refusal, err)
+	}
+	factLeft(t, pool)
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+	if counts := taskOf(t, pool, engine, root.Key).Counts.BackwardMoves; len(counts) != 1 || counts["implementing-implementing"] != 1 {
+		t.Fatalf("moves back = %v, want one implementing-implementing", counts)
+	}
+	prompts := hookPrompts(t, pool)
+	if want := []string{"implementer", "reviewer"}; !slices.Equal(promptRoles(prompts), want) {
+		t.Fatalf("hook roles = %v, want %v", promptRoles(prompts), want)
+	}
+	for _, prompt := range prompts {
+		if prompt.Hook != "work-back" || prompt.From != phase.Implementing || prompt.To != phase.Implementing || prompt.Count != 1 ||
+			len(prompt.Counts) != 1 || prompt.Counts["implementing-implementing"] != 1 {
+			t.Fatalf("hook prompt = %+v, want implementing-implementing at 1", prompt)
+		}
 	}
 }

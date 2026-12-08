@@ -67,6 +67,96 @@ func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
 	return slices.DeleteFunc(slices.Clone(rows), func(row PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
 }
 
+// AgentRows are the rows of role whose latest runs (Store.Runs) name worker, including
+// runs that raised no entry. Ownership comes from Run.Claim, not from the entry's number.
+// A row of no step with no run is the legacy role's own row; a record key with no claim
+// (worker == "") has one worker of each role.
+func AgentRows(rows []PhaseRow, runs []Run, issue Issue, role claim.Role, worker claim.Token) ([]PhaseRow, error) {
+	var of []PhaseRow
+	for _, row := range rows {
+		ours, err := agentHasRow(row, runs, issue, role, worker)
+		if err != nil {
+			return nil, err
+		}
+		if ours {
+			of = append(of, row)
+		}
+	}
+	return of, nil
+}
+
+// PriorHandoff finds a record held by any row of this completing agent's runs. Such a
+// record reports an earlier run, including a stopped run whose late completion spent it.
+// Dispatch's write time is not read: a refused completion leaves its record unused.
+func PriorHandoff(rows []PhaseRow, runs []Run, issue Issue, role claim.Role, worker claim.Token, handoff string) (PhaseRow, bool, error) {
+	for _, row := range rows {
+		if row.LastHandoff != handoff {
+			continue
+		}
+		ours, err := agentHasRow(row, runs, issue, role, worker)
+		if err != nil {
+			return PhaseRow{}, false, err
+		}
+		if ours {
+			return row, true, nil
+		}
+	}
+	return PhaseRow{}, false, nil
+}
+
+// agentHasRow shares the ownership rule without allocating a filtered slice for a handoff read.
+func agentHasRow(row PhaseRow, runs []Run, issue Issue, role claim.Role, worker claim.Token) (bool, error) {
+	if row.Role != role {
+		return false, nil
+	}
+	if worker == "" {
+		return true, nil
+	}
+	var run Run
+	if row.StepTask == "" {
+		run, _ = RoleLastRun(runs, issue.Generation, role)
+	} else {
+		kind := PlaceStep
+		if row.StepPlace == 0 {
+			kind = PlaceRetro
+			if role == claim.RoleMerger {
+				kind = PlaceMerge
+			}
+		}
+		run, _ = RunOfStep(runs, issue.Key, RunningStep{Task: row.StepTask, Place: TaskPlace{Kind: kind, Position: row.StepPlace}})
+	}
+	if run.Role == role && run.Claim != "" {
+		return run.Claim == worker, nil
+	}
+	if row.StepTask != "" {
+		return false, nil
+	}
+	if row.Claim != "" {
+		return row.Claim == worker, nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return false, err
+	}
+	own, err := claim.NewToken(project, issue.Key, role)
+	return own == worker, err
+}
+
+// OtherRunEntry is the highest entry this run's claim raised on another step or retro
+// of the same role. Another agent's entries do not make this agent's turn stale.
+func OtherRunEntry(runs []Run, current Run, entry int64) int64 {
+	if entry <= 0 || current.Claim == "" {
+		return 0
+	}
+	var highest int64
+	for _, run := range runs {
+		if run.Ref.Issue() == current.Ref.Issue() && run.Role == current.Role && run.Claim == current.Claim && run.Ref.Place() != current.Ref.Place() {
+			highest = max(highest, run.Entry.Entry)
+		}
+	}
+	return highest
+}
+
 // RunPlace is the place of the step whose run row holds, on a task whose steps are steps standing
 // at at: the step row ran (PhaseRow.StepPlace), and for a row of no step, one a new generation
 // cleared or the release before wrote, its role's place nearest at (rolePlace): the place a

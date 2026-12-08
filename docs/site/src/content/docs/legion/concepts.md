@@ -565,7 +565,8 @@ and `plan.md` with its plan checks and its departures from the spec.
 
 A worker's completion names its record, and the daemon reads that record back from Dispatch before
 it moves the issue: it refuses a record another session wrote, one of another issue, phase or
-version, and the record the role named for its previous phase. No handoff is a commit, so the
+version, and a record the completing agent named before, at any step.
+No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
 last step passed — the head the reviewer approved, where its plan has a review step — and nothing
@@ -671,8 +672,14 @@ Legion uses GitHub's own review mechanisms rather than labels:
   are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
   refuses the report of the step its stop ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
-  while the issue stands in that phase. A completion of another entry than the role's phases row
-  names, from a role whose phase the issue is no longer in, is answered
+  while the issue stands in that phase.
+  It also refuses another step's turn of the same agent,
+  even at the same head: its served entry is at or below the highest entry another step or retro
+  of that claim raised (`record.OtherRunEntry`, over the step runs).
+  Another agent of the role cannot report the current step: the step-worker fence refuses it
+  `HANDOFF_NOT_THE_STEPS_WORKER`, naming both claims.
+  A completion of another entry than the run of the role's step names,
+  from a role whose phase the issue is no longer in, is answered
   `HANDOFF_NOT_CURRENT_PHASE` as well, before anything is recorded: the task of that entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim none.
   One completion behind its entry goes on all the same: a verdict on the head the record holds,
@@ -714,7 +721,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   rounds left out.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 28 moves back a task's line can make, such as `testing-reviewing` on a
+  or any other of the 36 moves back a task's line can make, including a step phase's self-pair,
+  such as `implementing-implementing`, and `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
   beside the round count.
   The move back from `step`, the phase a role the deployment defines runs as
