@@ -66,8 +66,9 @@ const (
 	// reads from then on as the server's confirmation.
 	sessionPullFlushBound = 10 * time.Second
 	// sessionPullDrainPoll is how often Detach reads whether the pull's inbox subscription has
-	// gone invalid. On an open connection that means nats.go handed over every message it held
-	// unread. It is the 10 ms the connection's own drain waits at (Client.drainDeliveries):
+	// gone invalid. Completion requires timely confirmation and no close or reconnect;
+	// invalidation alone does not prove nats.go handed over every unread message.
+	// It is the 10 ms the connection's own drain waits at (Client.drainDeliveries):
 	// nats.go runs a subscription's drain on a goroutine that flushes once and then re-checks on
 	// a 100 ms sleep, so a finer poll observes nothing sooner and only takes its mutex oftener.
 	sessionPullDrainPoll = 10 * time.Millisecond
@@ -562,17 +563,14 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	// UNSUB confirms it took the UNSUB. nats.go's drain flushes too but ends the drain whether or
 	// not the server answered, so Detach asks for itself, until the server has answered once.
 	//
-	// That answer proves nats.go dropped nothing the server delivered only if nats.go read it
-	// while the subscription was still registered. nats.go removes a draining subscription once
-	// its own flush (checkDrained) returns: when the server answered it, after every MSG the
-	// server sent before the UNSUB, which nats.go then waits to hand to receive; on a close or a
-	// reconnect, which the end of Detach reports; or at its timeout, which starts after began and
-	// so passes no sooner than bound. readLoop handles MSGs and PONGs in order, so an answer read
-	// before bound came while the subscription was still registered, after every MSG the server
-	// sent before the UNSUB was queued on it; none comes after the UNSUB. From bound on, nats.go
-	// may have removed the subscription without the server's answer and dropped what the server
-	// delivered into the inbox since, so Detach sends no flush then and counts no answer it reads
-	// then.
+	// Before bound, a subscription already removed by checkDrained followed its own
+	// answered flush and delivery of all queued MSGs, or a close/reconnect rejected below.
+	// Otherwise our PONG precedes any timeout removal: nats.go starts its flush no earlier
+	// than began, and readLoop queues all preceding MSGs before reading that PONG.
+	// With no close/reconnect, UNSUB prevents further deliveries in either safe case.
+	// From bound on neither case is established: nats.go may have removed the subscription
+	// after an unanswered flush and dropped later MSGs. Detach sends no flush then and
+	// counts no late answer as confirmation.
 	bound := began.Add(sessionPullFlushBound)
 	var flushErr error
 	if !confirmed && (begins || ctx.Err() == nil) {
