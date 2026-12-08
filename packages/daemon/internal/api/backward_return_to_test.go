@@ -31,7 +31,7 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the checker's move = %d %s, want 200", answer.Code, answer.Body)
 		}
-		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: "checker", To: phase.Implementing, Reason: "the build is broken", ReturnTo: 1}}
+		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: "checker", To: phase.Implementing, Reason: "the build is broken", ReturnTo: 1, By: checker.token}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("facts = %#v, want %#v", got, want)
 		}
@@ -48,7 +48,7 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the checker's move = %d %s, want 200", answer.Code, answer.Body)
 		}
-		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: "checker", To: phase.Implementing, Reason: "the build is broken", PhaseEntry: 2}}
+		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: "checker", To: phase.Implementing, Reason: "the build is broken", By: checker.token, PhaseEntry: 2}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("facts = %#v, want %#v", got, want)
 		}
