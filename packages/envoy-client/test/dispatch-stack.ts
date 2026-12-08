@@ -158,7 +158,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       "DISPATCH_LISTEN_FD",
       options.portChosen,
       (port) => {
-        const settings = dispatchServerEnvironment({
+        const headerIdentity = dispatchServerEnvironment({
           path: SHELL_PATH,
           home,
           databaseUrl: database.url,
@@ -166,12 +166,19 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           port,
           webDist: WEB_DIST,
         });
-        if (cookieIdentity) {
-          delete settings.DISPATCH_IDENTITY_HEADER_TRUSTED;
-          settings.DISPATCH_IDENTITY = "cookie";
-          settings.DISPATCH_DEV_SIGNIN = "1";
-          settings.DISPATCH_INSECURE_COOKIE = "1";
-        }
+        // Cookie identity takes the trusted header's place: the dev sign-in route mints the cookies.
+        const settings: Record<string, string> = cookieIdentity
+          ? {
+              ...Object.fromEntries(
+                Object.entries(headerIdentity).filter(
+                  ([name]) => name !== "DISPATCH_IDENTITY_HEADER_TRUSTED"
+                )
+              ),
+              DISPATCH_IDENTITY: "cookie",
+              DISPATCH_DEV_SIGNIN: "1",
+              DISPATCH_INSECURE_COOKIE: "1",
+            }
+          : headerIdentity;
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
             throw new Error(
