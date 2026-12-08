@@ -60,7 +60,7 @@ import {
 } from "./api";
 import { evaluateWithBoxClip } from "./box-clip";
 import { expectTimeout } from "./expect-timeout";
-import { COVER_RECHECK_MS, readFocusCover } from "./focus-obscured";
+import { COVER_RECHECK_MS, sampleFocusCover } from "./focus-obscured";
 import {
   discardPending,
   dismissBanner,
@@ -653,7 +653,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
       await page.keyboard.press("Tab");
       await expect(reply).toBeFocused();
       const focus = await settledValue("native nested reply focus", () =>
-        evaluateWithBoxClip(page, readFocusCover, { recheckMs: COVER_RECHECK_MS })
+        sampleFocusCover(page, { recheckMs: COVER_RECHECK_MS })
       );
       console.log(
         `NATIVE-NESTED agents ${size.width}x${size.height} ${JSON.stringify({ ...geometry, reading: focus.reading })}`
