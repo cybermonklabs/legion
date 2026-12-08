@@ -281,6 +281,7 @@ func TestALoadNamesItsGroupsAndARereadDoesNot(t *testing.T) {
 	if got := cur.Get().Secrets["A_KEY"].Owner; got != record.GroupPrefix+b {
 		t.Fatalf("after the reread A_KEY's owner is %q, want %s", got, record.GroupPrefix+b)
 	}
+	policytest.WaitEffects(t, cur)
 	if got := fake.Wants(); len(got) != 1 {
 		t.Fatalf("the reread named groups to the reader: %v", got)
 	}
@@ -290,6 +291,7 @@ func TestALoadNamesItsGroupsAndARereadDoesNot(t *testing.T) {
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
+	policytest.WaitEffects(t, cur)
 	if got := fake.Wants(); !slices.EqualFunc(got, [][]string{{a}, {b}}, slices.Equal) {
 		t.Fatalf("the next load named %v to the reader, want [[%s] [%s]]", got, a, b)
 	}
@@ -321,6 +323,8 @@ func groupCurrent(t *testing.T, store *memory.Store, fake *groupstest.Directory)
 	if err != nil {
 		t.Fatalf("NewCurrent: %v", err)
 	}
+	policytest.WaitEffects(t, cur)
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	return cur
 }
 

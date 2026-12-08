@@ -8,9 +8,7 @@ import (
 
 // SetNow makes now the clock c dates its rereads by and expires them against.
 func SetNow(c *Current, now func() time.Time) {
-	c.mu <- struct{}{}
-	defer c.unlock()
-	c.now = now
+	c.nowFn.Store(&now)
 }
 
 // ForgetLegacyTypeTagLines forgets every secret id this process has written LegacyTypeTagMessage
@@ -29,4 +27,10 @@ func NewSetWithGroups(secrets map[string]Secret, groups record.Directory) *Set {
 // tags, for a test of the reader itself.
 func GrantAndType(s *Secret, tags map[string]string, typeOf func() string) (secretType, reason string) {
 	return grantAndType(s, tags, typeOf)
+}
+
+// ObservationCounts exposes only the bounded-flight bookkeeping to regression tests.
+func ObservationCounts(c *Current) (flights, observations int) {
+	p := c.state.Load()
+	return len(p.flights), len(p.observations)
 }

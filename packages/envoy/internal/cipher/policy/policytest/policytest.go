@@ -3,6 +3,7 @@
 package policytest
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -362,7 +363,19 @@ func current(t testing.TB, loader policy.Loader) *policy.Current {
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
 	}
+	WaitEffects(t, cur)
+	t.Cleanup(func() { WaitEffects(t, cur) })
 	return cur
+}
+
+// WaitEffects crosses Current's event-driven generation barrier before an effect assertion.
+func WaitEffects(t testing.TB, cur *policy.Current) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cur.WaitEffects(ctx); err != nil {
+		t.Fatalf("policy effects: %v", err)
+	}
 }
 
 // CaptureLog points the default slog handler, which the broker logs through, at a buffer with no

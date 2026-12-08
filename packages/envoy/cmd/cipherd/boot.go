@@ -167,10 +167,9 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 		// nothing logged: B starts and begins its first load; A serves a reread of a narrowing
 		// retag and commits its notification, which no session of B's is listening for; B's
 		// LISTEN succeeds. With this load, B then reads the namespace again here and binds with
-		// the retag in force. A notification committed after the LISTEN is delivered instead; the
-		// RefreshOne it drives and this Refresh take the policy's one writer lock, and Refresh
-		// re-describes every name a reread changed within the store's ListLag (Current's recent
-		// anchors), so a reread that lands first is not undone by this load's listing. What this
+		// the retag. A notification committed after LISTEN drives an independent reread;
+		// its observation fences prevent an overlapping listing from undoing it.
+		// Changed answers also retain ListLag anchors for subsequent full loads. What this
 		// load reads is the store's listing, as every whole-namespace load does, so a store whose
 		// listing lags a write by up to its ListLag (Store.ListLag) can still show it the tags
 		// from before the retag. That exposure is the store's rather than this ordering's - the
@@ -190,6 +189,11 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 		// that never answers holds the boot until a second signal or the kubelet's SIGKILL.
 		if err := b.Catchup(serving, current); err != nil {
 			b.Log.Warn("broker: serving without the boot's catch-up policy load, so a retag another pod served while this one was starting may not be in force here until its five-minute reload", "error", err)
+		}
+		// Group registration is an ordered effect of the catch-up publication. Cross it
+		// outside Refresh before binding, but stop this wait if shutdown arrives during boot.
+		if current != nil {
+			_ = current.WaitEffects(ctx)
 		}
 		// The same check as the one after the first load, for the same reason: a process
 		// signalled before it has bound anything has nothing to drain.

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -70,9 +71,10 @@ func valueReads(t *testing.T, registry *metrics.Registry) int {
 }
 
 // logChecker answers, each time it is called, what logged gained since the call before.
-func logChecker(logged fmt.Stringer) func() string {
+func logChecker(t testing.TB, cur *policy.Current, logged fmt.Stringer) func() string {
 	seen := 0
 	return func() string {
+		policytest.WaitEffects(t, cur)
 		all := logged.String()
 		gained := all[seen:]
 		seen = len(all)
@@ -86,6 +88,7 @@ func refresh(t *testing.T, cur *policy.Current) {
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
+	policytest.WaitEffects(t, cur)
 }
 
 // TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest: NewCurrent reads each type
@@ -104,7 +107,7 @@ func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testi
 		policytest.Secret("PLAIN_KEY", typeOwner, policy.TierAgent, undecodable),
 	)}
 	cur, registry, logged := valueCurrent(t, store)
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	bad := policytest.ID("BAD_APP")
 
 	set := cur.Get()
@@ -212,7 +215,7 @@ func TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain(t *testing.T) {
 	login := typeSecret("RETAGGED_KEY", policy.TypeGoogleLogin, value)
 	store := &refusingReads{Store: memory.New(login)}
 	cur, registry, logged := valueCurrent(t, store)
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	if got := gained(); got != noProfilesLine {
 		t.Fatalf("the first load logged:\n%s", got)
 	}
@@ -261,7 +264,7 @@ func TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain(t *testing.T) {
 func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))}
 	cur, registry, logged := valueCurrent(t, store)
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	id := policytest.ID("APP_KEY")
 	if n := valueReads(t, registry); n != 1 {
 		t.Fatalf("the first load read %d values; want 1", n)
@@ -316,7 +319,7 @@ func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable)), refusing: true}
 	cur, registry, logged := valueCurrent(t, store)
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	id := policytest.ID("APP_KEY")
 	if got, boot := strings.CutPrefix(gained(), noProfilesLine); !boot || strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "WARN "+policy.ValueReadFailedMessage+" name="+id) {
 		t.Fatalf("the first load, whose read was refused, logged:\n%s\nwant the profiles line and one %q line", got, policy.ValueReadFailedMessage)
@@ -373,7 +376,7 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))}
 	cur, registry, logged := valueCurrent(t, store)
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	id := policytest.ID("APP_KEY")
 	gained() // the first load's refusal, which TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest pins
 
@@ -417,6 +420,8 @@ func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metri
 	if err != nil {
 		t.Fatalf("NewCurrent: %v", err)
 	}
+	policytest.WaitEffects(t, cur)
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	policy.NewUnservableSecrets(registry, cur)
 	return cur, registry, logged
 }
@@ -441,7 +446,7 @@ func (n notText) Read(ctx context.Context, source string, _ secretstore.ReadOpti
 func TestAValueThatIsNotTextIsRefusedAndReadOnce(t *testing.T) {
 	local := memory.New(typeSecret("BINARY_APP", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 	cur, registry, logged := bootThrough(t, notText{local})
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	id := policytest.ID("BINARY_APP")
 
 	refusedAs(t, cur.Get(), "BINARY_APP", policy.ReasonValueMalformed)
@@ -495,7 +500,7 @@ func (s *stalledRead) Read(ctx context.Context, source string, _ secretstore.Rea
 }
 
 // TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing: a reload and a reread
-// read a new value outside the writer lock, so both can read it at once. When the reread's read
+// read a new value independently. When the reread's read
 // succeeds and is recorded first, the reload's failed read of the same value is stale: it writes
 // no ValueReadFailedMessage, and the next load, which reads nothing since that value is decoded,
 // writes nothing either.
@@ -503,7 +508,7 @@ func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *
 	local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 	store := &stalledRead{Store: local}
 	cur, registry, logged := bootThrough(t, store)
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	if got := gained(); got != noProfilesLine {
 		t.Fatalf("the first load logged:\n%s", got)
 	}
@@ -539,8 +544,8 @@ func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *
 
 // lockedOutRead is a memory store whose next Read, once armRead arms it, waits until released and
 // then answers the store's own value, and whose next List, once holdList arms it, waits until let
-// go and then answers the store's listing as it stands then: a reread's value read
-// that returns while a reload, stuck on a slow listing, holds the writer lock.
+// go and then answers the store's listing as it stands then: the two store calls overlap
+// without sharing any publication lock.
 type lockedOutRead struct {
 	*memory.Store
 	mu                       sync.Mutex
@@ -589,23 +594,15 @@ func (s *lockedOutRead) List(ctx context.Context, prefix string, opts secretstor
 	return s.Store.List(ctx, prefix, opts)
 }
 
-// TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes: a reread's value read records its
-// outcome under the writer lock, and its wait for that lock ends with the reread's own context, as
-// the reread's first wait for it does. So a reread whose deadline passes while a reload stuck on
-// its listing holds the lock returns by that deadline and records nothing: the secret's state
-// stays as the reread left it, and the reload, once its listing answers, reads that version again
-// and records it itself. It runs in a synctest bubble, whose clock moves only once every goroutine
-// of it is blocked, so the deadline passes while the reread waits for the lock and at no other
-// step.
-//
-// The named revert: take the lock in readValues with a bare send on the writer lock, deaf to ctx;
-// the reread then waits for the reload to let go, past its deadline, and this test fails.
-func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
+// TestAValueReadRecordsNothingAfterItsCallerEnds holds a completed store value until its
+// caller's deadline has passed, with a full listing concurrently blocked. The reread must
+// report ErrValueUnchecked, publish no outcome and leave that version for the next load.
+func TestAValueReadRecordsNothingAfterItsCallerEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 		store := &lockedOutRead{Store: local}
 		cur, registry, logged := bootThrough(t, store)
-		gained := logChecker(logged)
+		gained := logChecker(t, cur, logged)
 		if got := gained(); got != noProfilesLine {
 			t.Fatalf("the first load logged:\n%s", got)
 		}
@@ -619,13 +616,14 @@ func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), deadline)
 		defer cancel()
 		rereadDone := make(chan struct{})
+		var rereadErr error
 		go func() {
 			defer close(rereadDone)
-			_, _ = cur.RefreshOne(ctx, "APP_KEY")
+			_, rereadErr = cur.RefreshOne(ctx, "APP_KEY")
 		}()
 		<-readEntered
 
-		// A reload whose listing hangs takes the writer lock while the reread's value read is out.
+		// A listing overlaps the reread, but owns no publication lock.
 		listEntered, listRelease := store.holdList()
 		reloadDone := make(chan struct{})
 		var reloadErr error
@@ -643,17 +641,20 @@ func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 		}
 		t.Cleanup(func() { letGo(); <-reloadDone; <-rereadDone })
 
-		// The reread's value read answers and it waits for the writer lock the reload holds:
-		// synctest.Wait returns once every other goroutine of the bubble is durably blocked, so
-		// the deadline passes while it waits there, and the second Wait lets it answer.
-		close(readRelease)
+		// End the caller before returning the completed value, even though the store
+		// ignores cancellation. No outcome may be recorded after that deadline.
 		synctest.Wait()
 		time.Sleep(deadline)
+		synctest.Wait()
+		close(readRelease)
 		synctest.Wait()
 		select {
 		case <-rereadDone:
 		default:
-			t.Fatalf("RefreshOne(APP_KEY) with a %s deadline still waits on the writer lock a reload holds once that deadline has passed", deadline)
+			t.Fatalf("RefreshOne(APP_KEY) did not finish after its canceled value read returned")
+		}
+		if !errors.Is(rereadErr, policy.ErrValueUnchecked) || !errors.Is(rereadErr, context.DeadlineExceeded) {
+			t.Fatalf("canceled reread = %v; want ErrValueUnchecked wrapping context.DeadlineExceeded", rereadErr)
 		}
 		if got := gained(); got != "" {
 			t.Fatalf("a reread whose deadline passed before it could record its value read logged:\n%s", got)
@@ -691,7 +692,7 @@ func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 	secret := typeSecret("LOGIN_KEY", policy.TypeGoogleLogin, value)
 	store := &refusingReads{Store: memory.New(secret)}
 	cur, _, logged := valueCurrent(t, store)
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 	id, version := policytest.ID("LOGIN_KEY"), cur.Get().ValueVersion("LOGIN_KEY")
 	store.Put(typeSecret("LOGIN_KEY", policy.TypeAzureLogin, value))
 	refresh(t, cur)
@@ -815,4 +816,109 @@ func detailOf(t *testing.T, line string) string {
 		t.Fatalf("the detail of %q is no quoted string: %v", line, err)
 	}
 	return unquoted
+}
+
+func TestAnOlderSuccessfulValueReadCannotClearALaterMintRefusal(t *testing.T) {
+	local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
+	initial := &refusingReads{Store: local, refusing: true}
+	store := &capturedValueStore{Store: initial}
+	cur, _, _ := bootThrough(t, store)
+	initial.refuse(false)
+	g := store.hold()
+	done := make(chan error, 1)
+	t.Cleanup(g.open)
+	go func() { done <- cur.Refresh(t.Context()) }()
+	<-g.entered
+	cur.RefuseValue(t.Context(), "APP_KEY", cur.Get().ValueVersion("APP_KEY"), policy.TypeGoogleLogin, errors.New("mint refused this value"))
+	g.open()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	refusedAs(t, cur.Get(), "APP_KEY", policy.ReasonValueMalformed)
+	// A genuinely newer read of that same identity can recover the failed first read.
+	if lk, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil || !lk.Served {
+		t.Fatalf("newer same-key recovery = %+v, %v; want served", lk, err)
+	}
+	policytest.WaitEffects(t, cur)
+}
+
+type capturedValueStore struct {
+	secretstore.Store
+	mu   sync.Mutex
+	gate *readGate
+}
+
+func (s *capturedValueStore) hold() *readGate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gate = &readGate{entered: make(chan struct{}), release: make(chan struct{})}
+	return s.gate
+}
+
+func (s *capturedValueStore) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	value, err := s.Store.Read(ctx, source, opts)
+	s.mu.Lock()
+	g := s.gate
+	s.gate = nil
+	s.mu.Unlock()
+	if g != nil {
+		close(g.entered)
+		<-g.release
+	}
+	return value, err
+}
+
+// sourceMovingStore gives the same provider version a new read handle. Provider versions
+// alone cannot identify an outcome, even when the type did not change.
+type sourceMovingStore struct {
+	*memory.Store
+	moved atomic.Bool
+}
+
+func (s *sourceMovingStore) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	ls, err := s.Store.Describe(ctx, id, opts)
+	if s.moved.Load() {
+		ls.Source = "moved:" + ls.Source
+	}
+	return ls, err
+}
+
+func (s *sourceMovingStore) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	if strings.HasPrefix(source, "moved:") {
+		return undecodable, nil
+	}
+	return s.Store.Read(ctx, source, opts)
+}
+
+func TestLateValueOutcomesRevalidateSourceVersionAndType(t *testing.T) {
+	for _, changed := range []string{"source", "version", "type"} {
+		t.Run(changed, func(t *testing.T) {
+			local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
+			moving := &sourceMovingStore{Store: local}
+			store := &capturedValueStore{Store: moving}
+			cur, _, _ := bootThrough(t, store)
+			local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)+"\n"))
+			g := store.hold()
+			t.Cleanup(g.open)
+			done := make(chan error, 1)
+			go func() { done <- cur.Refresh(t.Context()) }()
+			<-g.entered
+			switch changed {
+			case "source":
+				moving.moved.Store(true)
+			case "version":
+				local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))
+			case "type":
+				local.Put(typeSecret("APP_KEY", policy.TypeAzureLogin, policytest.TypeValue(policy.TypeGoogleLogin)+"\n"))
+			}
+			if lk, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil || lk.Reason != policy.ReasonValueMalformed {
+				t.Fatalf("new %s refusal = %+v, %v", changed, lk, err)
+			}
+			g.open()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			refusedAs(t, cur.Get(), "APP_KEY", policy.ReasonValueMalformed)
+		})
+	}
 }

@@ -291,7 +291,7 @@ func (s *server) refreshAndTell(ctx context.Context, name string, beforeNotify f
 // What it bounds is no more than the buckets admit: refuseReread spent a token before this was
 // started, so the rereads in flight are at most what those buckets let through in one timeout.
 //
-// No caller waits on it, so a store or writer lock failure is the broker's and logs
+// No caller waits on it, so a store failure is the broker's and logs
 // "broker: reread secret failed". A reread whose value read alone the bound cuts has merged its
 // tags, so it tells the peers all the same (refreshAndTell); one cut before that merge tells none.
 // It runs outside net/http's handler goroutine, so it recovers a panic and logs the step that

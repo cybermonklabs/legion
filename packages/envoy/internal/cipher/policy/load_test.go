@@ -103,9 +103,12 @@ func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 		t.Fatalf("Load logged; the state-change lines are Current's:\n%s", logged)
 	}
 
-	if _, err := policy.NewCurrent(t.Context(), loader, time.Hour); err != nil {
+	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
 		t.Fatalf("NewCurrent: %v", err)
 	}
+	policytest.WaitEffects(t, cur)
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	var lines strings.Builder
 	for _, id := range slices.Sorted(maps.Keys(want)) {
 		lines.WriteString(refusedLine(id, want[id].Reason, want[id].Owner, true, ""))
@@ -136,6 +139,7 @@ func TestReloadServesASecretOnceItIsGivenAValue(t *testing.T) {
 		refused := refusedLine(policytest.ID("SEEDED_LATER"), policy.ReasonNoCurrentValue, owner, true, "") + noProfilesLine
 		time.Sleep(time.Second) // a hundred reloads that find it as the first load did
 		synctest.Wait()
+		policytest.WaitEffects(t, cur)
 		if logged.String() != refused {
 			t.Fatalf("logged:\n%s\nwant the first load's lines alone:\n%s", logged, refused)
 		}
@@ -145,6 +149,7 @@ func TestReloadServesASecretOnceItIsGivenAValue(t *testing.T) {
 			name := cur.Get().Secrets["SEEDED_LATER"].Name
 			return name, name == "SEEDED_LATER"
 		})
+		policytest.WaitEffects(t, cur)
 		if want := refused + servableLine(policytest.ID("SEEDED_LATER"), policy.ReasonNoCurrentValue, owner, "servable"); logged.String() != want {
 			t.Fatalf("logged:\n%s\nwant:\n%s", logged, want)
 		}

@@ -20,7 +20,7 @@ import (
 // its own tags leaves only that secret out. Refresh re-describes each name it holds an anchor for
 // (recent) for as long as the store's metadata may lag a write (Store.ListLag), so a lagging
 // listing neither undoes what a single-name read settled nor undoes a change that reload's own
-// re-describe caught. Each set it makes live is compared with the live one before it (publish),
+// re-describe caught. Each set's effects compare it with its predecessor (writeChanges),
 // and only a change of a secret's state writes a line: a load that finds what the one before
 // found writes nothing, however often it runs. Every set it makes live has the deployment's
 // profiles applied to what the store holds (withhold, Profiles.apply), and its first writes
@@ -35,33 +35,49 @@ import (
 // by value or kept.
 type Current struct {
 	loader Loader
-	set    atomic.Pointer[Set]
-	// mu is the writer lock, held by every writer, Refresh and RefreshOne, from its read of the
-	// store's metadata to its Store, so neither stores a set built on one the other has since
-	// replaced; the value reads a load or reread makes once it has stored its set are made without
-	// it, and their outcomes recorded and published under it again (readValues), so no reread
-	// waits on a value read. RefuseValue takes it too. It guards recent, base and values, and
-	// orders the state-change lines as the sets they describe are ordered. It is a one-slot
-	// channel so a writer waiting for it gives up when the context it waits on ends (lock), which
-	// for a reload recording its value reads is one that does not end (readValues).
-	mu chan struct{}
-	// recent is, for each name a reread or a reload's own re-describe last changed the live answer
-	// for, when it did: RefreshOne's reread and Refresh's own re-describe each record one only when
-	// the answer differed from what the live set held, so a reread that confirms the live answer
-	// leaves any earlier anchor in place and adds none. Each anchor lives until the store's ListLag
-	// has passed.
-	recent map[string]time.Time
-	// base is the policy as the loads and rereads read it from the store's metadata, before any
-	// value is refused: every set Current makes live is base with the secrets whose values are
-	// refused taken out (withhold), and a reread's answer is compared with base, not with that.
-	base *Set
-	// values is, for each type secret base serves, by Name, what this pod knows of its stored
-	// value: the version and type a read now decodes under, the ones it last decoded under,
-	// whether that value is refused, and whether its reads are failing (valueState). A secret base
-	// stops serving as a type secret leaves it, with whatever refusal it held.
-	values map[string]*valueState
-	now    func() time.Time
+	state  atomic.Pointer[publication]
+	// Only full metadata loads serialize. Rereads, value outcomes and mint refusals never
+	// acquire this channel, nor do they wait for the effect drainer.
+	full     chan struct{}
+	nowFn    atomic.Pointer[func() time.Time]
+	draining atomic.Bool
 }
+
+// publication and everything reachable from it are immutable. seq orders registrations,
+// not provider versions or policy authority. observations fence overlapping reads independently
+// of recent, whose times only bound the extra describes a changed answer needs.
+type publication struct {
+	seq          uint64
+	fullStarted  observationFence
+	base, live   *Set
+	recent       map[string]time.Time
+	values       map[string]valueState
+	flights      map[uint64]string // "" is a full listing; otherwise one name
+	observations map[string]observationFence
+	generation   uint64
+	drained      uint64
+	effects      []policyEffect
+	lastEffect   <-chan struct{}
+}
+
+// observationFence orders single-name reads by registration and dates their completed
+// metadata result. A listing's registration and start time use the same pair, but a listing
+// is not a per-name observation: its age against the Describe result decides whether it wins.
+type observationFence struct {
+	ticket uint64
+	at     time.Time
+}
+
+type policyEffect struct {
+	generation   uint64
+	before, next *Set
+	first, full  bool
+	groups       []string
+	values       []valueOutcome
+	done         chan struct{}
+}
+
+func (c *Current) now() time.Time { return (*c.nowFn.Load())() }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
 // names (secretstore.Listing.Version), and the type tag that says how it is read, which a
@@ -73,6 +89,7 @@ type valueState struct {
 	// listed is the key the latest load or reread listed: what a read of the value decodes under
 	// now.
 	listed valueKey
+	source string
 	// decoded is the key the value was last read and decoded under, the zero key before any read
 	// succeeded. A secret whose listed key is not its decoded one is read at the next load or
 	// reread of it; one whose keys agree is read by none.
@@ -88,6 +105,8 @@ type valueState struct {
 	// failing is whether the last read of the value failed: ValueReadFailedMessage was written for
 	// it, and ValueReadRecoveredMessage is owed at the next read that succeeds.
 	failing bool
+	// A value read that began before a mint refusal cannot clear it.
+	refusalTicket uint64
 }
 
 // valueRead is one value read a load or reread hands readValues: the secret's Name, its store
@@ -96,6 +115,7 @@ type valueState struct {
 type valueRead struct {
 	name, source string
 	key          valueKey
+	ticket       uint64
 }
 
 // valueOutcome is what one valueRead came to: the read's error, or whether the decoder refused the
@@ -110,10 +130,10 @@ type valueOutcome struct {
 // NewCurrent loads the policy once, failing when that load fails, reads and decodes the value of
 // each type secret it serves (readValues), on ctx like the load, so a value the decoder refuses
 // is refused before NewCurrent answers and so before the first request, and then reloads it
-// every interval until ctx ends, each reload given that interval before it fails, so one stuck
-// on a Secrets Manager that does not answer holds the writer lock no longer. The first load
-// writes a RefusedMessage line for each secret it refuses, a value refused by its reads included,
-// marked first_load. A run of reloads that fail while ctx is live writes one LoadFailedMessage
+// every interval until ctx ends, each reload given that interval before it fails.
+// Publication never waits for a listing, value read, group reader or log sink.
+// The first load writes each refusal with first_load. A run of reloads that fail while ctx
+// is live writes one LoadFailedMessage
 // line, at its first failure, and the reload that ends it one LoadRecoveredMessage line, as
 // enroll.ServingClock.Run does for its beats, so an outage of any length is two lines and not one
 // for each interval. A reload that fails once ctx has ended, the broker shutting down, is no
@@ -130,11 +150,15 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: time.Now}
-	// The loader weighs a secret waiting for its value by c's clock, which PendingValue reads too,
-	// so the two never answer differently. Load and LoadOne run under the writer lock, which SetNow
-	// holds while it changes the clock.
-	c.loader.now = func() time.Time { return c.now() }
+	c := &Current{loader: loader, full: make(chan struct{}, 1)}
+	now := time.Now
+	c.nowFn.Store(&now)
+	c.state.Store(&publication{
+		recent: map[string]time.Time{}, values: map[string]valueState{},
+		flights: map[uint64]string{}, observations: map[string]observationFence{},
+	})
+	// Loads and pending lookups read the same atomically replaceable clock.
+	c.loader.now = c.now
 	if err := c.Refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -167,35 +191,74 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	return c, nil
 }
 
-// lock takes the writer lock, or answers ctx's error, holding nothing, once ctx has ended first.
-func (c *Current) lock(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	select {
-	case c.mu <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+// register assigns a read's ticket in the CAS that makes its flight visible, before I/O.
+// The successful registration, not an independent counter, defines observation order.
+func (c *Current) register(ctx context.Context, name string) (uint64, *publication, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, nil, err
+		}
+		before := c.state.Load()
+		next := *before
+		next.seq++
+		next.flights = maps.Clone(before.flights)
+		next.flights[next.seq] = name
+		if c.state.CompareAndSwap(before, &next) {
+			return next.seq, &next, nil
+		}
 	}
 }
 
-// unlock releases the writer lock lock took.
-func (c *Current) unlock() { <-c.mu }
+// finish removes flights on every exit, including failed reads and panics. A confirmation's
+// fence survives every overlapping listing and every older same-name metadata read.
+func (c *Current) finish(tickets []uint64) {
+	for {
+		before := c.state.Load()
+		next := *before
+		next.flights = maps.Clone(before.flights)
+		for _, ticket := range tickets {
+			delete(next.flights, ticket)
+		}
+		next.pruneObservations()
+		if c.state.CompareAndSwap(before, &next) {
+			return
+		}
+	}
+}
 
-// Refresh loads the policy now and, when the load succeeds, makes it the live one (publish, which
-// writes the lines its changes call for); a load that fails leaves the live set as it was and
-// writes nothing. A name recent anchors within the store's ListLag of the moment this reload
+func (p *publication) pruneObservations() {
+	var kept map[string]observationFence
+	for name, observed := range p.observations {
+		protect := false
+		for ticket, flight := range p.flights {
+			if flight == "" || (flight == name && ticket < observed.ticket) {
+				protect = true
+				break
+			}
+		}
+		if !protect {
+			if kept == nil {
+				kept = maps.Clone(p.observations)
+			}
+			delete(kept, name)
+		}
+	}
+	if kept != nil {
+		p.observations = kept
+	}
+}
+
+// Refresh loads the policy now and, when the load succeeds, makes it the live one and queues
+// its ordered effects; a failed metadata load keeps the live set and writes nothing.
+// A name recent anchors within the store's ListLag of the moment this reload
 // began - before its listing was fetched - is read again alone and kept as that read finds it,
 // since the full listing may not show the change yet. recent anchors a name a reread settled, and
 // one an earlier reload's own re-describe caught a change to. Any failed metadata read fails the
 // refresh. Then it reads the value of each type secret the load lists at a version or type
 // this pod has not decoded (readValues), on ctx, and makes live what those decodes leave; a value
-// read that fails fails no refresh. No caller waits on a reload's value reads, so it records the
-// ones it finished however ctx ends, waiting for the writer lock on ctx without its cancellation:
-// a reload whose ctx ends during them - the background reload's interval passing, or the broker
-// shutting down - fails no refresh either, and the read ctx cut short, and the reads after it,
-// are made again at the next load.
+// read that fails fails no refresh. It records completed outcomes on context.WithoutCancel,
+// even when the interval or shutdown ends ctx. The interrupted read and those after it
+// remain unchecked and are retried by the next load.
 func (c *Current) Refresh(ctx context.Context) error {
 	reads, first, err := c.reload(ctx)
 	if err != nil {
@@ -205,65 +268,176 @@ func (c *Current) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// reload is Refresh up to its value reads, under the writer lock: the load, the rereads of what
-// recent anchors, and the publish of the set they leave. It answers the value reads that set calls
-// for (list), and whether it was the pod's first load.
+// reload reads metadata once, then rebases that candidate in memory until its CAS wins.
 func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, err error) {
-	if err := c.lock(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	defer c.unlock()
-	// The window is measured from before the listing is fetched: a listing read inside it may lag
-	// a reread however long Load takes to return.
-	now := c.now()
-	lag := c.loader.Store.ListLag()
-	set, err := c.loader.Load(ctx)
+	select {
+	case c.full <- struct{}{}:
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+	defer func() { <-c.full }()
+	ticket, start, err := c.register(ctx, "")
 	if err != nil {
 		return nil, false, err
 	}
-	if len(c.recent) > 0 {
-		for name, at := range c.recent {
-			if now.Sub(at) > lag {
-				delete(c.recent, name)
+	tickets := []uint64{ticket}
+	defer func() { c.finish(tickets) }()
+	// Anchor expiry is measured at listing start, even if List outlives ListLag.
+	now, lag := c.now(), c.loader.Store.ListLag()
+	listed, err := c.loader.Load(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	type observation struct {
+		fence  observationFence
+		lookup Lookup
+	}
+	described := make(map[string]observation)
+	for name, at := range start.recent {
+		if now.Sub(at) > lag {
+			continue
+		}
+		order, _, err := c.register(ctx, name)
+		if err != nil {
+			return nil, false, err
+		}
+		tickets = append(tickets, order)
+		lk, err := c.loader.LoadOne(ctx, name)
+		if err != nil {
+			return nil, false, err
+		}
+		described[name] = observation{fence: observationFence{ticket: order, at: c.now()}, lookup: lk}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		before := c.state.Load()
+		next := *before
+		next.base = listed
+		recentOwned, observationsOwned := false, false
+		// The builder copies each metadata map at most once, and only when it changes.
+		merged := metadataMerge{set: *listed}
+		put := func(name string, lk Lookup) { merged.put(name, c.storeID(name), lk) }
+		for name, read := range described {
+			if before.observations[name].ticket > read.fence.ticket {
 				continue
 			}
-			lk, err := c.loader.LoadOne(ctx, name)
-			if err != nil {
-				return nil, false, err
-			}
-			id := c.storeID(name)
-			merge(set, name, id, lk)
-			// A change this read catches that no reread did - a console delete, a tag that now
-			// refuses the secret - is as new to the listing as a reread's answer, so it is kept for
-			// the store's ListLag from now; the policy before, not this listing, is what it changed.
-			if !answers(c.base, name, id, lk) {
-				c.recent[name] = c.now()
+			put(name, read.lookup)
+			ownMap(&next.observations, &observationsOwned)
+			next.observations[name] = read.fence
+			if !answers(before.base, name, c.storeID(name), read.lookup) {
+				ownMap(&next.recent, &recentOwned)
+				next.recent[name] = read.fence.at
 			}
 		}
-		set = setOf(c.loader.Profiles, set.Secrets, set.Refused, set.Pending, set.versions)
+		// Merge overlap protection before expiring anchors. A Describe that registered before
+		// this listing still wins while its completed observation is inside ListLag of the
+		// listing's start; a newer registration wins even if the listing outlives that window.
+		for name, observed := range before.observations {
+			if observed.ticket > described[name].fence.ticket &&
+				(observed.ticket > ticket || now.Sub(observed.at) <= lag) {
+				put(name, lookupIn(before.base, name, c.storeID(name)))
+			}
+		}
+		for name, at := range next.recent {
+			if now.Sub(at) > lag {
+				ownMap(&next.recent, &recentOwned)
+				delete(next.recent, name)
+			}
+		}
+		if merged.changed {
+			next.base = setOf(c.loader.Profiles, merged.set.Secrets, merged.set.Refused, merged.set.Pending, merged.set.versions)
+		}
+		next.fullStarted = observationFence{ticket: ticket, at: now}
+		first = before.base == nil
+		reads = c.list(&next)
+		next.live = c.withhold(&next)
+		effect := policyEffect{before: before.live, next: next.live, first: first, full: true}
+		if c.loader.Groups != nil {
+			effect.groups = c.loader.Profiles.apply(next.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames()
+		}
+		next.enqueue(effect)
+		if c.state.CompareAndSwap(before, &next) {
+			c.startEffects()
+			return reads, first, nil
+		}
 	}
-	first = c.base == nil
-	c.base = set
-	reads = c.list()
-	c.publish(c.withhold(), first)
-	// Each profile the live set serves behind its own proxy string whose source's proxy tag names
-	// the same kind is a string the file can drop now: one line for each, at each full load, so
-	// it stands out until the file drops it, and no reread repeats it. The loop goes with the
-	// proxy string, once every source a profile names carries its own proxy tag.
-	live := c.Get()
-	for _, name := range live.redundantProxy {
-		served := live.Secrets[name]
-		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
+}
+
+// metadataMerge owns just the maps it edits; input maps and Set headers stay immutable.
+type metadataMerge struct {
+	set                                          Set
+	secrets, refused, pending, versions, changed bool
+}
+
+func ownMap[K comparable, V any](m *map[K]V, owned *bool) {
+	if !*owned {
+		*m = maps.Clone(*m)
+		if *m == nil {
+			*m = make(map[K]V)
+		}
+		*owned = true
 	}
-	// A full load, and only a full load, names its groups to the reader: a group it names for
-	// the first time is read at once, and a reread's new group (RefreshOne) waits for the next
-	// load, admitting nobody until then. The groups are those of the stored secrets with the
-	// profiles applied, before any value refusal: a profile's requesters may name a group its
-	// source's do not, and a secret whose value is refused now still names its groups.
-	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
+}
+
+func (m *metadataMerge) put(name, id string, lk Lookup) {
+	secret, served := m.set.Secrets[name]
+	if served != lk.Served || secret != lk.Secret {
+		ownMap(&m.set.Secrets, &m.secrets)
+		if lk.Served {
+			m.set.Secrets[name] = lk.Secret
+		} else {
+			delete(m.set.Secrets, name)
+		}
+		m.changed = true
 	}
-	return reads, first, nil
+	if m.set.versions[name] != lk.version {
+		ownMap(&m.set.versions, &m.versions)
+		if lk.version != "" {
+			m.set.versions[name] = lk.version
+		} else {
+			delete(m.set.versions, name)
+		}
+		m.changed = true
+	}
+	if refusal := lk.refusal(); m.set.Refused[id] != refusal {
+		ownMap(&m.set.Refused, &m.refused)
+		if refusal.Reason != "" {
+			m.set.Refused[id] = refusal
+		} else {
+			delete(m.set.Refused, id)
+		}
+		m.changed = true
+	}
+	if pending := lk.pending(); m.set.Pending[id] != pending {
+		ownMap(&m.set.Pending, &m.pending)
+		if lk.Reason == ReasonPendingValue {
+			m.set.Pending[id] = pending
+		} else {
+			delete(m.set.Pending, id)
+		}
+		m.changed = true
+	}
+}
+
+func lookupIn(set *Set, name, id string) Lookup {
+	if set == nil {
+		return Lookup{Reason: ReasonAbsent}
+	}
+	if secret, served := set.Secrets[name]; served {
+		return Lookup{Secret: secret, Served: true, version: set.versions[name]}
+	}
+	if pending, waiting := set.Pending[id]; waiting {
+		return Lookup{Reason: ReasonPendingValue, Owner: pending.Owner, created: pending.Created, supersededBy: pending.SupersededBy}
+	}
+	if refused, held := set.Refused[id]; held {
+		return Lookup{Reason: refused.Reason, Owner: refused.Owner, detail: refused.Detail, supersededBy: refused.SupersededBy}
+	}
+	return Lookup{Reason: ReasonAbsent}
 }
 
 // ErrValueUnchecked is a reread (RefreshOne) that merged what it read of the secret's metadata
@@ -275,8 +449,8 @@ var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its
 // ErrWordNameUnread is a reread (RefreshOne) of a name of an access word's shape that merged the
 // word's App into the live policy and whose own read of that name then failed. ErrValueUnchecked
 // does not say it, since it says that a context ended during a value read, and this is a store
-// call for the name that failed, or a wait for the writer lock that ended, after the App's
-// reread had published. It wraps that failure, so errors.Is matches it too. A caller that tells
+// call for the name that failed after the App's reread had published.
+// It wraps that failure, so errors.Is matches it too. A caller that tells
 // the other pods of a reread that merged (the reread route) tells them of this one, since the
 // App's new state is live here.
 var ErrWordNameUnread = errors.New("the reread merged the word's App, and its read of the word's own name then failed")
@@ -286,20 +460,11 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // its refusal, and an absent one takes it out of both. Every other name stays as the live policy
 // had it. A failed read leaves the live policy as it was and writes nothing, but for a word's
 // App that the reread merged before the read of the word's own name failed (ErrWordNameUnread,
-// below), and a name no secret can carry is ErrNameInvalid before the writer lock (CheckName). A
-// reread that finds what the
-// live policy already held - the same secret served at the same value version, the same refusal,
-// or neither - changes nothing and writes nothing; one that changes it is published (publish) and
-// writes the lines that change calls for. Refresh keeps a reread for the store's ListLag only when
-// it changed the live answer, as Refresh does for its own re-describes: a reread that confirms
-// what the live policy already held settled nothing a lagging listing could undo, and anyone may
-// ask for a reread, so anchoring it would let each one cost every reload in the next ListLag a
-// describe under the writer lock (on Secret Manager, two metadata reads from a quota the whole
-// project shares). A served name found absent is a change and is kept, so a lagging listing
-// cannot bring back a deleted secret; a secret created and deleted before any read served it can
-// still show from a lagging listing until ListLag has passed. A refusal the reread changed is kept
-// the same way, so a lagging listing does not undo a reason the reread settled and write the line
-// back.
+// below), and a name no secret can carry is ErrNameInvalid before I/O (CheckName).
+// A confirming reread writes nothing and adds no changed-answer anchor. Its observation still
+// protects every older overlapping metadata read until those flights finish, including a
+// listing that takes longer than ListLag. A changed answer is additionally re-described by
+// subsequent full loads for the store's ListLag, measured from each listing's start.
 //
 // A type secret whose value this pod has not decoded at the version and type the reread
 // lists is then read and decoded (readValues), on ctx, and the answer is the policy's after that:
@@ -313,12 +478,9 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // shape that the live policy neither serves nor refuses, because its App gets no words, is then
 // reread itself as a stored secret, and answers as its reread does, merged and recorded as every
 // reread records it: the refusal of a stored secret of it, which the live policy now holds, or
-// absent, and never the App's own lookup. The value read waits for
-// the writer lock to record that read only while ctx lives, and records nothing once ctx has
-// ended: a caller may be waiting on it, and a reread nobody waits on is bounded by ctx's own
-// deadline. When ctx ends before that read is recorded - its Store.Read cut
-// short, or its wait for the writer lock - the reread has merged what it read, and its value read
-// did not finish: RefreshOne answers ErrValueUnchecked wrapping ctx's error, with a Lookup that
+// absent, and never the App's own lookup. Value outcomes are published only while ctx lives.
+// When ctx ends before the outcome is recorded, the metadata remains merged but the value
+// is unchecked: RefreshOne answers ErrValueUnchecked wrapping ctx's error, with a Lookup that
 // holds Moved alone rather than one the value read never checked. What the reread merged stays
 // live, and the value is read at the next load or reread. Each of its callers tells that apart
 // from a reread that merged nothing: the reread route answers a session's 503 REQUEST_ENDED, and
@@ -490,39 +652,64 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 	return names
 }
 
-// reread is RefreshOne up to its value read, under the writer lock: the reread, its merge into
-// base and the publish of a change, answering the reread's Lookup and the value read it calls for
-// (listOne), if any.
+// reread registers before metadata I/O and rebases its answer without repeating that I/O.
 func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, error) {
-	if err := c.lock(ctx); err != nil {
+	ticket, start, err := c.register(ctx, name)
+	if err != nil {
 		return Lookup{}, nil, err
 	}
-	defer c.unlock()
+	defer c.finish([]uint64{ticket})
+	fullBefore := start.fullStarted.ticket
 	lk, err := c.loader.LoadOne(ctx, name)
 	if err != nil {
 		return Lookup{}, nil, err
 	}
-	id := c.storeID(name)
-	changed := !answers(c.base, name, id, lk)
-	if changed {
-		merged := &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions)}
-		merge(merged, name, id, lk)
-		c.base = setOf(c.loader.Profiles, merged.Secrets, merged.Refused, merged.Pending, merged.versions)
-		c.recent[name] = c.now()
+	at, id := c.now(), c.storeID(name)
+	lag := c.loader.Store.ListLag()
+	for {
+		if err := ctx.Err(); err != nil {
+			return Lookup{}, nil, err
+		}
+		before := c.state.Load()
+		next := *before
+		answer := lk
+		// A full publication is not a per-name fence. Only one published since this read
+		// registered can supersede it, and only when its listing started beyond ListLag
+		// after this Describe returned. This also keeps clock replacement independent of
+		// full loads completed before the reread began.
+		listingSuperseded := before.fullStarted.ticket != fullBefore &&
+			before.fullStarted.at.Sub(at) > lag
+		if before.observations[name].ticket > ticket || listingSuperseded {
+			answer = lookupIn(before.base, name, id)
+		} else {
+			next.observations = maps.Clone(before.observations)
+			next.observations[name] = observationFence{ticket: ticket, at: at}
+			if !answers(before.base, name, id, lk) {
+				merged := metadataMerge{set: *before.base}
+				merged.put(name, id, lk)
+				next.base = setOf(c.loader.Profiles, merged.set.Secrets, merged.set.Refused, merged.set.Pending, merged.set.versions)
+				next.recent = maps.Clone(before.recent)
+				next.recent[name] = at
+			}
+		}
+		read, unread := c.listOne(&next, name)
+		if next.base != before.base {
+			next.live = c.withhold(&next)
+			next.enqueue(policyEffect{before: before.live, next: next.live})
+		}
+		if c.state.CompareAndSwap(before, &next) {
+			c.startEffects()
+			if unread {
+				return answer, []valueRead{read}, nil
+			}
+			return answer, nil, nil
+		}
 	}
-	read, unread := c.listOne(name)
-	if changed {
-		c.publish(c.withhold(), false)
-	}
-	if !unread {
-		return lk, nil, nil
-	}
-	return lk, []valueRead{read}, nil
 }
 
 // CheckName answers ErrNameInvalid for a name no secret under the prefix can carry (free text, or
 // one whose Secrets Manager name would pass its length limit) and nil for any other, by the rule
-// LoadOne applies, so a caller refuses such a name before it waits on mu or spends a reread.
+// LoadOne applies, before it spends a reread.
 func (c *Current) CheckName(name string) error {
 	_, _, err := c.loader.secretName(name)
 	return err
@@ -546,57 +733,30 @@ func (c *Current) PendingValue(set *Set, name string) bool {
 	return ok && pendingAt(waiting.Created, c.now())
 }
 
-// merge sets name, whose whole name in the store is id, in set's maps as lk found it: the served
-// secret or no entry in Secrets, its value's version or no entry in versions, its refusal or no
-// entry in Refused, and its wait for a value or no entry in Pending. set's Version is not
-// recomputed.
-func merge(set *Set, name, id string, lk Lookup) {
-	if lk.Served {
-		set.Secrets[name] = lk.Secret
-	} else {
-		delete(set.Secrets, name)
-	}
-	if lk.version != "" {
-		set.versions[name] = lk.version
-	} else {
-		delete(set.versions, name)
-	}
-	if refusal := lk.refusal(); refusal.Reason != "" {
-		set.Refused[id] = refusal
-	} else {
-		delete(set.Refused, id)
-	}
-	if lk.Reason == ReasonPendingValue {
-		if set.Pending == nil {
-			set.Pending = map[string]Pending{}
-		}
-		set.Pending[id] = lk.pending()
-	} else {
-		delete(set.Pending, id)
-	}
-}
-
 // answers reports whether set already answers name, whose whole name in the store is id, as lk
 // does: the same secret served at the same value version, the same refusal, the same wait for a
 // value, or none of them.
 func answers(set *Set, name, id string, lk Lookup) bool {
+	if set == nil {
+		return !lk.Served && lk.Reason == ReasonAbsent
+	}
 	secret, served := set.Secrets[name]
 	return served == lk.Served && secret == lk.Secret && set.versions[name] == lk.version && set.Refused[id] == lk.refusal() && set.Pending[id] == lk.pending()
 }
 
-// list records, for each type secret base serves, the key a read of its value decodes under now
-// (listOne), forgets every name base does not serve, with any refusal of its value, and answers
-// a read for each secret whose value this pod has not decoded under that key, in name order. The
-// caller holds mu.
-func (c *Current) list() []valueRead {
-	for name := range c.values {
-		if _, served := c.base.Secrets[name]; !served {
-			delete(c.values, name)
+// list synchronizes value identities with the candidate's base and returns unchecked reads.
+// listOne clones only entries it changes; published valueState objects are never mutated.
+func (c *Current) list(p *publication) []valueRead {
+	cloned := false
+	for name := range p.values {
+		if _, served := p.base.Secrets[name]; !served {
+			ownMap(&p.values, &cloned)
+			delete(p.values, name)
 		}
 	}
 	var reads []valueRead
-	for name := range c.base.Secrets {
-		if read, unread := c.listOne(name); unread {
+	for name := range p.base.Secrets {
+		if read, unread := c.listValue(p, name, &cloned); unread {
 			reads = append(reads, read)
 		}
 	}
@@ -604,58 +764,40 @@ func (c *Current) list() []valueRead {
 	return reads
 }
 
-// listOne is list for name alone: it records the version and type base lists for it as
-// the key a read of its value decodes under, or forgets it when base serves it as no type secret
-// or not at all, and answers the read of its value, with true, when this pod has not decoded the
-// value under that key. The caller holds mu.
-func (c *Current) listOne(name string) (valueRead, bool) {
-	secret, served := c.base.Secrets[name]
+func (c *Current) listOne(p *publication, name string) (valueRead, bool) {
+	cloned := false
+	return c.listValue(p, name, &cloned)
+}
+
+func (c *Current) listValue(p *publication, name string, cloned *bool) (valueRead, bool) {
+	secret, served := p.base.Secrets[name]
 	secretType, source, minted, err := ParseTypeSource(secret.Source)
+	state, known := p.values[name]
 	if !served || !minted || err != nil {
-		delete(c.values, name)
+		if known {
+			ownMap(&p.values, cloned)
+			delete(p.values, name)
+		}
 		return valueRead{}, false
 	}
-	key := valueKey{version: c.base.versions[name], secretType: secretType}
-	state, known := c.values[name]
-	if !known {
-		state = &valueState{}
-		c.values[name] = state
+	key := valueKey{version: p.base.versions[name], secretType: secretType}
+	if known && state.source != source {
+		state = valueState{}
 	}
-	state.listed = key
+	if !known || state.listed != key || state.source != source {
+		state.listed, state.source = key, source
+		ownMap(&p.values, cloned)
+		p.values[name] = state
+	}
 	if state.decoded == key {
 		return valueRead{}, false
 	}
 	return valueRead{name: name, source: source, key: key}, true
 }
 
-// readValues reads each value reads names through the loader's store (Store.Read, counted as
-// read=value), on ctx, and decodes it under its type (DecodeValue), dropping the value at
-// once; the reads are made without the writer lock. A read that fails once ctx has ended stops
-// them: it and the reads after it record nothing, and the next load or reread makes them again.
-// It then takes the writer lock for as long as wait lives (lock) to record the reads it finished.
-// Refresh waits on ctx without its cancellation, so a reload records what it read however ctx
-// ends; RefreshOne waits on ctx itself, as the reread before it did and as RefuseValue does, so a
-// reread whose caller has gone does not wait out a reload stuck on a store that does not answer,
-// and once ctx has ended it records nothing (lock answers an ended ctx at once): each secret keeps
-// the state it had, and the version it read, still not decoded, is read again at the next load or
-// reread. It answers ctx's error when ctx cut a read short, and wait's when wait ended before it
-// took the lock, and nil once it has recorded every read it was handed. Holding the lock, it
-// records each outcome whose key is still the one listed (a load or reread since that lists
-// another reads that itself):
-//
-//   - the decoder refuses the value, or the store answers a value that is not text
-//     (secretstore.ErrValueNotText), which no mint could use either: the secret's value is refused at
-//     that version, and the set made live leaves the secret out under ReasonValueMalformed
-//     (withhold), which publish writes as one RefusedMessage line, marked first_load when first;
-//   - the value decodes: any refusal of the value ends, which publish writes as one
-//     ServableMessage line;
-//   - the read fails (a permission, a timeout, the store's own failure): nothing is decoded, and
-//     the secret keeps the state it had, but for a refusal of another version than the one read,
-//     which ends, since a new version was listed. The first failure of a run writes
-//     ValueReadFailedMessage, and the read that succeeds after it ValueReadRecoveredMessage. A
-//     failure recorded after a read of the same key succeeded - a reload and a reread that read
-//     it at once - is stale and records nothing: that key is decoded, so no later read would come
-//     to end the failure it would start.
+// readValues performs I/O once and publishes only outcomes whose source/version/type identity
+// remains current on every CAS retry. Full loads record completed outcomes even after ctx ends;
+// rereads use ctx as wait too, and record nothing after their caller ends.
 func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool) error {
 	if len(reads) == 0 {
 		return nil
@@ -663,6 +805,17 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 	var cut error
 	outcomes := make([]valueOutcome, 0, len(reads))
 	for _, read := range reads {
+		// This read's start precedes any refusal it must not clear. Registration uses the
+		// same CAS sequence as metadata and mint refusal publication, without a shared lock.
+		for {
+			before := c.state.Load()
+			next := *before
+			next.seq++
+			if c.state.CompareAndSwap(before, &next) {
+				read.ticket = next.seq
+				break
+			}
+		}
 		c.loader.StoreReads.Inc(readValue)
 		value, err := c.loader.Store.Read(ctx, read.source, secretstore.ReadOptions{})
 		if err != nil && ctx.Err() != nil {
@@ -687,41 +840,60 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 	if len(outcomes) == 0 {
 		return cut
 	}
-	if err := c.lock(wait); err != nil {
-		return err
-	}
-	defer c.unlock()
-	changed := false
-	for _, o := range outcomes {
-		state, known := c.values[o.name]
-		if !known || state.listed != o.key || (o.err != nil && state.decoded == o.key) {
-			continue
+	for {
+		if err := wait.Err(); err != nil {
+			return err
 		}
-		id := c.storeID(o.name)
-		if o.err != nil {
-			if !state.failing {
-				slog.Warn(ValueReadFailedMessage, "name", id, "version", o.key.version, "error", o.err)
-				state.failing = true
+		before := c.state.Load()
+		next := *before
+		var events []valueOutcome
+		changed := false
+		cloned := false
+		for _, o := range outcomes {
+			state, known := next.values[o.name]
+			if !known || state.listed != o.key || state.source != o.source ||
+				state.refusalTicket > o.ticket || (o.err != nil && state.decoded == o.key) {
+				continue
 			}
-			if state.refused && state.refusedAt != o.key.version {
-				state.refused, state.why, changed = false, "", true
+			old := state
+			if o.err != nil {
+				if !state.failing {
+					events = append(events, o)
+					state.failing = true
+				}
+				if state.refused && state.refusedAt != o.key.version {
+					state.refused, state.why, changed = false, "", true
+				}
+			} else {
+				if state.failing {
+					events = append(events, o)
+					state.failing = false
+				}
+				state.decoded = o.key
+				if state.refused != o.refused || state.why != o.why {
+					changed = true
+				}
+				state.refused, state.refusedAt, state.why = o.refused, o.key.version, o.why
 			}
-			continue
+			if old != state {
+				ownMap(&next.values, &cloned)
+				next.values[o.name] = state
+			}
 		}
-		if state.failing {
-			slog.Info(ValueReadRecoveredMessage, "name", id, "version", o.key.version)
-			state.failing = false
+		if !cloned {
+			return cut
 		}
-		state.decoded = o.key
-		if state.refused != o.refused || state.why != o.why {
-			changed = true
+		if changed {
+			next.live = c.withhold(&next)
 		}
-		state.refused, state.refusedAt, state.why = o.refused, o.key.version, o.why
+		if changed || len(events) != 0 {
+			next.enqueue(policyEffect{before: before.live, next: next.live, first: first, values: events})
+		}
+		if c.state.CompareAndSwap(before, &next) {
+			c.startEffects()
+			return cut
+		}
 	}
-	if changed {
-		c.publish(c.withhold(), first)
-	}
-	return cut
 }
 
 // RefuseValue refuses the value of the type secret name at version, read as type, as
@@ -732,86 +904,89 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 // load could not read the value refuses the secret from its first mint. A key that is no longer
 // the one listed - a load or reread has listed a new value since, or a retag a new type for the
 // same value - is not refused, since that key is decoded afresh; nor is a name Current holds no
-// type secret for. A secret it newly refuses, or refuses for other words, is published, writing
-// one RefusedMessage line. It waits on the writer lock for as long as ctx lives: the release
-// gives it its request's bound without its caller's cancellation, so a release whose caller has
-// gone still marks the value, and one past its bound marks nothing, leaving the next mint of the
-// secret, or the next load that reads a new version, to mark it then.
+// type secret for. It publishes only while ctx lives, revalidating identity after every CAS
+// conflict. A release supplies its request's bound without its caller's cancellation.
 func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
 	// A profile or access word has no value of its own: what a release of it decoded is its
 	// source's, so the refusal is the source's, as a load's would be, and every profile or word
 	// of the source is refused or withdrawn with it (withhold).
-	name, _ = c.Get().profiles.SourceOf(name)
-	if c.lock(ctx) != nil {
-		return
-	}
-	defer c.unlock()
-	state, known := c.values[name]
-	if !known || state.listed != (valueKey{version: version, secretType: secretType}) {
+	initial := c.state.Load()
+	name, _ = initial.live.profiles.SourceOf(name)
+	identity, held := initial.values[name]
+	key := valueKey{version: version, secretType: secretType}
+	if !held || identity.listed != key {
 		return
 	}
 	why := ""
 	if cause != nil {
 		why = cause.Error()
 	}
-	was, wasWhy := state.refused, state.why
-	state.refused, state.refusedAt, state.why = true, version, why
-	if !was || wasWhy != why {
-		c.publish(c.withhold(), false)
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		before := c.state.Load()
+		state, known := before.values[name]
+		if !known || state.listed != key || state.source != identity.source {
+			return
+		}
+		next := *before
+		next.seq++
+		changed := !state.refused || state.why != why
+		state.refused, state.refusedAt, state.why, state.refusalTicket = true, version, why, next.seq
+		next.values = maps.Clone(before.values)
+		next.values[name] = state
+		if changed {
+			next.live = c.withhold(&next)
+			next.enqueue(policyEffect{before: before.live, next: next.live})
+		}
+		if c.state.CompareAndSwap(before, &next) {
+			c.startEffects()
+			return
+		}
 	}
 }
 
 // withhold is base as Current serves it: each type secret whose value is refused
 // (valueState.refused) taken out of Secrets and put in Refused under ReasonValueMalformed, with
 // its owner tag, and then the profiles applied (Profiles.apply), with none refused too, so every
-// set the four publishes make live (reload, reread, readValues and RefuseValue) holds them, and a
-// profile of a source whose value is refused is refused with that source's reason. The caller
-// holds mu.
-func (c *Current) withhold() *Set {
-	set := c.base
+// set published by metadata, value outcomes and mint refusals holds the same profiles.
+func (c *Current) withhold(p *publication) *Set {
+	set := p.base
 	var served map[string]Secret
 	var refused map[string]Refusal
-	for name, state := range c.values {
-		secret, held := c.base.Secrets[name]
+	for name, state := range p.values {
+		secret, held := p.base.Secrets[name]
 		if !state.refused || !held {
 			continue
 		}
 		if served == nil {
-			served = maps.Clone(c.base.Secrets)
-			refused = make(map[string]Refusal, len(c.base.Refused)+1)
-			maps.Copy(refused, c.base.Refused)
+			served = maps.Clone(p.base.Secrets)
+			refused = make(map[string]Refusal, len(p.base.Refused)+1)
+			maps.Copy(refused, p.base.Refused)
 		}
 		delete(served, name)
 		refused[c.storeID(name)] = Refusal{Reason: ReasonValueMalformed, Owner: secret.Owner, Detail: state.why, SupersededBy: secret.SupersededBy}
 	}
 	if served != nil {
-		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
+		set = setOf(c.loader.Profiles, served, refused, p.base.Pending, p.base.versions)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
+	applied := c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
+	// apply and withhold can return their input. Attach the directory to a fresh Set header,
+	// never to an alias that an earlier publication already exposed.
+	live := *applied
+	live.groups = c.loader.Groups
+	return &live
 }
 
-// publish makes next the live policy, first writing a line for each secret whose state next
-// changes from the live one's, in the order of the secrets' whole names in the store, so whoever
-// reads next has had its lines written already; the writer lock is held, so the lines of two sets
-// come in the order the sets do. first is the pod's first load, every line of which says so
-// (first_load). A secret next refuses and live did not writes RefusedMessage, and one next
-// refuses for another reason than live did writes it with was. One live refused and next does not
-// writes ServableMessage, with now=servable when next serves it, now=pending when next holds it
-// waiting for its value, and now=absent when next neither serves, refuses nor holds it, which is a
-// secret gone from the store. A secret next holds waiting for its value (Set.Pending) that live
-// neither held so nor refused writes PendingMessage, once: the loads that find it still waiting
-// write nothing, nor does its value landing, since a secret coming to be served writes no line,
-// nor its leaving the store. A secret refused for the reason live held writes nothing, whatever its
-// owner tag now says: next carries the new tag, and broker_unservable_secrets with it. A publish
-// that changes no refusal and no wait allocates nothing here. A refused profile is named by its
-// key (profileKey), and a refusal with a Detail writes it as detail.
+// writeChanges emits the immutable publication's refusal, servable and pending transitions
+// in store-name order. Only the on-demand effect worker calls it, after publication.
 //
 // The first publish of c, the one with no live set before it, writes ProfilesAppliedMessage after
 // those lines, once: c is the process's one policy, so that is once per process.
-func (c *Current) publish(next *Set, first bool) {
+func (c *Current) writeChanges(live, next *Set, first bool) {
 	var before map[string]Refusal
 	var waited map[string]Pending
-	live := c.set.Load()
 	if live != nil {
 		before, waited = live.Refused, live.Pending
 	}
@@ -856,10 +1031,6 @@ func (c *Current) publish(next *Set, first bool) {
 	if live == nil {
 		c.profilesApplied(next)
 	}
-	// Every set made live carries the loader's group reader, the reread's as much as the load's,
-	// so no decision reads another; publish names no group to it (reload does, for a full load).
-	next.groups = c.loader.Groups
-	c.set.Store(next)
 }
 
 // refusedAttrs are RefusedMessage's fields for the refusal of id: name, reason, owner, first_load,
@@ -911,5 +1082,5 @@ func (c *Current) serves(set *Set, id string) bool {
 	return served
 }
 
-// Get answers the live policy.
-func (c *Current) Get() *Set { return c.set.Load() }
+// Get answers the live policy from one coherent publication.
+func (c *Current) Get() *Set { return c.state.Load().live }

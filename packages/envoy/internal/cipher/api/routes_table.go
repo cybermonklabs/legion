@@ -690,8 +690,10 @@ func routes() []apiRoute {
 		// Reread one secret from the secret store now, as whoever just wrote it may ask: the change
 		// is served, or gone, within seconds instead of at the next five-minute reload, on every pod.
 		// Open to any caller, and rate-limited both per source address and over every caller at
-		// once, since each reread holds the policy's writer lock while it reads; a reread only moves
-		// the broker toward the store's own truth. A caller that sends no proof is answered 202 at
+		// once, to bound independent store reads and their fan-out; a reread only moves
+		// the broker toward the store's own truth. It shares no lock with a full refresh,
+		// including publication, and never waits for the refresh's store work or ordered effects.
+		// A caller that sends no proof is answered 202 at
 		// once, the same for every name, and the reread runs after that answer; a session that
 		// signs the call is answered once the reread is done, with whether the broker now serves
 		// the name, why not, and as which type; a proof the broker does not accept as a session's

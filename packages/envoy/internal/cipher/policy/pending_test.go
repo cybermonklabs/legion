@@ -52,6 +52,7 @@ func TestASecretWithoutAValueIsPendingForItsFirstTenMinutes(t *testing.T) {
 		want := pendingLine(id, owner, true) + noProfilesLine
 		requirePending := func(when string) {
 			t.Helper()
+			policytest.WaitEffects(t, cur)
 			set := cur.Get()
 			_, served := set.Secrets["WAITING_KEY"]
 			_, refused := set.Refused[id]
@@ -80,6 +81,7 @@ func TestASecretWithoutAValueIsPendingForItsFirstTenMinutes(t *testing.T) {
 		if err := cur.Refresh(ctx); err != nil {
 			t.Fatal(err)
 		}
+		policytest.WaitEffects(t, cur)
 		set := cur.Get()
 		if refusal := set.Refused[id]; refusal != (policy.Refusal{Reason: policy.ReasonNoCurrentValue, Owner: owner}) || len(set.Pending) != 0 {
 			t.Fatalf("at the window's end: refused %+v, pending %+v; want WAITING_KEY refused no-current-value and nothing pending", set.Refused, set.Pending)
@@ -150,6 +152,7 @@ func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 		if _, served := set.Secrets["FILLED_KEY"]; !served || len(set.Pending) != 0 || len(set.Refused) != 0 {
 			t.Fatalf("served %+v, pending %+v, refused %+v; want FILLED_KEY served and nothing pending or refused", set.Secrets, set.Pending, set.Refused)
 		}
+		policytest.WaitEffects(t, cur)
 		if logged.String() != want {
 			t.Fatalf("logged\n%s\nwant nothing beyond the pending lines\n%s", logged, want)
 		}

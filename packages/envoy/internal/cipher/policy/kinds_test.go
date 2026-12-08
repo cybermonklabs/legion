@@ -253,6 +253,7 @@ func TestAProxyStringServesAProfileUntilItsSourceIsTagged(t *testing.T) {
 		if _, err := cur.RefreshOne(context.Background(), "PLAIN_KEY"); err != nil {
 			t.Fatal(err)
 		}
+		policytest.WaitEffects(t, cur)
 		lines := strings.Count(logged.String(), policy.ProxyKindRedundantMessage)
 		if lines != 2 || !strings.Contains(logged.String(), "profile=PLAIN_READ") || !strings.Contains(logged.String(), "kind=github") {
 			t.Errorf("two loads and a reread wrote %d %q lines, want 2, one per load, naming the profile and the kind:\n%s", lines, policy.ProxyKindRedundantMessage, logged)

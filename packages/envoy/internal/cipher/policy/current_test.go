@@ -194,7 +194,7 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 // TestARereadOfANameThatExistsNowhereCostsNoReload pins that a reread finding absent a name the
 // live policy did not serve is not kept for the next reload: anyone may ask for a reread, so
 // otherwise every name a caller invents would cost each reload in the next listLag one more
-// DescribeSecret under the writer lock. TestRefreshKeepsWhatARecentRereadSettled pins the other
+// DescribeSecret call. TestRefreshKeepsWhatARecentRereadSettled pins the other
 // side: a served name a reread finds gone is still kept, so a lagging listing cannot bring it back.
 func TestARereadOfANameThatExistsNowhereCostsNoReload(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
@@ -268,9 +268,7 @@ func TestARereadThatConfirmsAMaxGrantSecretCostsNoReload(t *testing.T) {
 	}
 }
 
-// heldCurrent loads an empty namespace's policy and starts a reload whose listing waits until the
-// test ends, returning once that reload holds the writer lock: a reload stuck on a slow Secrets
-// Manager.
+// heldCurrent starts a full listing that waits until cleanup releases it.
 func heldCurrent(t *testing.T) *policy.Current {
 	t.Helper()
 	store := memory.New()
@@ -289,9 +287,7 @@ func heldCurrent(t *testing.T) *policy.Current {
 	return cur
 }
 
-// reread runs RefreshOne(ctx, name) on a goroutine of its own and answers its error, so a
-// RefreshOne that waits on the writer lock a reload holds fails the test naming that wait rather
-// than returning an answer the caller reads as prompt.
+// reread requires a reread to finish before the unrelated full listing is released.
 func reread(t *testing.T, cur *policy.Current, ctx context.Context, name string) error {
 	t.Helper()
 	done := make(chan error, 1)
@@ -299,12 +295,11 @@ func reread(t *testing.T, cur *policy.Current, ctx context.Context, name string)
 		_, err := cur.RefreshOne(ctx, name)
 		done <- err
 	}()
-	return testwait.Receive(t, "RefreshOne("+name+") to answer rather than wait on the writer lock a reload holds", done)
+	return testwait.Receive(t, "RefreshOne("+name+") while a full listing is blocked", done)
 }
 
 // TestARereadOfANameNoSecretCanCarryWaitsOnNoReload pins that RefreshOne refuses such a name
-// before it takes the writer lock: free text, or a name past Secrets Manager's name limit, is
-// answered ErrNameInvalid at once while a reload holds the lock.
+// before any store read: free text and overlong store ids are refused during a blocked listing.
 func TestARereadOfANameNoSecretCanCarryWaitsOnNoReload(t *testing.T) {
 	cur := heldCurrent(t)
 	for _, name := range []string{"not a secret name", "A" + strings.Repeat("B", 512-len(policytest.Prefix))} {
@@ -314,36 +309,34 @@ func TestARereadOfANameNoSecretCanCarryWaitsOnNoReload(t *testing.T) {
 	}
 }
 
-// TestARereadWaitsForTheWriterLockOnlyWhileItsCallerDoes pins that RefreshOne's wait for the lock
-// a reload holds ends with its caller's context: one already done returns its error without
-// waiting, and one whose deadline passes while it waits returns then.
-func TestARereadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
+// A reread's own metadata deadline still ends it while an unrelated full listing is blocked.
+func TestARereadMetadataReadEndsWithItsCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cur := heldCurrent(t)
-		// A context already done is answered by lock's own first check, before it waits at
-		// all, so this call returns on this goroutine: one that waited would leave every
-		// goroutine of the bubble blocked, which synctest reports as the deadlock it is.
+		store := &capturedRead{Store: memory.New()}
+		cur := policytest.Current(t, store)
+		g := store.hold(t, "list")
+		full := make(chan error, 1)
+		go func() { full <- cur.Refresh(t.Context()) }()
+		<-g.entered
 		done, cancel := context.WithCancel(context.Background())
 		cancel()
 		if _, err := cur.RefreshOne(done, "NEW_KEY"); !errors.Is(err, context.Canceled) {
-			t.Fatalf("RefreshOne with its context done = %v, want context.Canceled", err)
+			t.Fatalf("already canceled reread = %v; want context.Canceled", err)
 		}
-
+		metadata := store.hold(t, "describe")
 		expiring, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		answered := make(chan error, 1)
-		go func() {
-			_, err := cur.RefreshOne(expiring, "NEW_KEY")
-			answered <- err
-		}()
-		// Waiting on the writer lock the held reload owns: synctest.Wait returns once every
-		// other goroutine of the bubble is durably blocked, so the deadline below passes
-		// while this call waits, which is the path this half is about rather than lock's
-		// check of a context already done.
+		go func() { _, err := cur.RefreshOne(expiring, "NEW_KEY"); answered <- err }()
+		<-metadata.entered
 		synctest.Wait()
 		time.Sleep(time.Minute)
 		if err := <-answered; !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("RefreshOne whose deadline passed while it waited = %v, want context.DeadlineExceeded", err)
+			t.Fatalf("metadata deadline = %v; want context.DeadlineExceeded", err)
+		}
+		g.open()
+		if err := <-full; err != nil {
+			t.Fatal(err)
 		}
 	})
 }
@@ -388,15 +381,15 @@ func (s *abandonedRead) Read(ctx context.Context, source string, _ secretstore.R
 
 // TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished: a reload whose context
 // ends while it reads values - the background reload's interval passing, or the broker shutting
-// down - records the reads it finished before then, waiting for the writer lock however that
-// context ends, since no caller waits on a reload: here a value the decoder refuses, with its one
+// down - records the reads it finished before then, publishing without the read context's
+// cancellation: here a value the decoder refuses, with its one
 // RefusedMessage line. The read the context cut short records nothing, and the next load reads
 // that version alone again, since the version the reload finished reading is decoded. It runs in
 // a synctest bubble, whose clock moves only once every goroutine of it is blocked, so the reload's
 // deadline passes while its second read waits for it and never during its first.
 //
 // The named revert: record nothing once the reload's context has ended (answer at the first read
-// ctx cut short, or wait for the writer lock on ctx); FIRST_KEY is then still served after the
+// ctx cut short, or record completed outcomes on that ctx); FIRST_KEY is then still served after the
 // reload and this test fails.
 func TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -406,7 +399,7 @@ func TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished(t *
 		)
 		store := &abandonedRead{Store: local}
 		cur, registry, logged := bootThrough(t, store)
-		gained := logChecker(logged)
+		gained := logChecker(t, cur, logged)
 		if got := gained(); got != noProfilesLine {
 			t.Fatalf("the first load logged:\n%s", got)
 		}
@@ -448,8 +441,8 @@ func TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished(t *
 
 // TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError: a reread that lists a
 // version of a type secret this pod has not decoded, and whose context ends before it records that
-// version's value read - while the read is out, or while it waits for the writer lock a reload
-// stuck on its listing holds - has merged what it read and has not finished. It answers
+// version's value read, including a store that returns completed bytes after cancellation
+// while an unrelated full listing is blocked, has merged metadata but has not finished. It answers
 // ErrValueUnchecked wrapping its context's error, not the Lookup of a reread that did, so the
 // reread route answers 503 REQUEST_ENDED rather than a 200 for a value nobody checked, and can
 // tell it from a reread that merged nothing. It records nothing: it writes no line, the secret is
@@ -491,7 +484,7 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 			local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 			store := &abandonedRead{Store: local}
 			cur, registry, logged := bootThrough(t, store)
-			gained := logChecker(logged)
+			gained := logChecker(t, cur, logged)
 			if got := gained(); got != noProfilesLine {
 				t.Fatalf("the first load logged:\n%s", got)
 			}
@@ -505,12 +498,12 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 		})
 	})
 
-	t.Run("while it waits for the writer lock", func(t *testing.T) {
+	t.Run("after a completed read returns past its deadline", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 			store := &lockedOutRead{Store: local}
 			cur, registry, logged := bootThrough(t, store)
-			gained := logChecker(logged)
+			gained := logChecker(t, cur, logged)
 			if got := gained(); got != noProfilesLine {
 				t.Fatalf("the first load logged:\n%s", got)
 			}
@@ -526,8 +519,7 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 			}()
 			<-readEntered
 
-			// A reload whose listing hangs takes the writer lock while the reread's value read
-			// is out.
+			// A full listing can overlap without holding any reread publication lock.
 			listEntered, listRelease := store.holdList()
 			reloadDone := make(chan struct{})
 			var reloadErr error
@@ -545,17 +537,17 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 			}
 			t.Cleanup(func() { letGo(); <-reloadDone; <-rereadDone })
 
-			// The reread's value read answers and it waits for the writer lock the reload holds:
-			// synctest.Wait returns once every other goroutine of the bubble is durably blocked,
-			// so the deadline passes while it waits there, and the second Wait lets it answer.
-			close(readRelease)
+			// Let the caller's deadline pass before the store returns completed bytes,
+			// then verify the canceled outcome is not recorded.
 			synctest.Wait()
 			time.Sleep(deadline)
+			synctest.Wait()
+			close(readRelease)
 			synctest.Wait()
 			select {
 			case <-rereadDone:
 			default:
-				t.Fatalf("RefreshOne(APP_KEY) with a %s deadline still waits on the writer lock a reload holds once that deadline has passed", deadline)
+				t.Fatalf("RefreshOne(APP_KEY) did not answer after the canceled value read returned")
 			}
 			endedUnrecorded(t, cur, registry, gained, rereadErr, func() {
 				letGo()
@@ -628,8 +620,8 @@ func hangingLoader(t testing.TB) (*hangingLister, policy.Loader) {
 }
 
 // TestAReloadGivesUpWithinItsInterval pins that a periodic reload whose Secrets Manager stops
-// answering fails once its interval has passed, logging LoadFailedMessage, rather than holding the
-// writer lock every reread waits on for as long as the process lives. It runs in a synctest
+// answering fails once its interval has passed and logs LoadFailedMessage rather than
+// leaving that full-load attempt running indefinitely. It runs in a synctest
 // bubble (testwait.Bubble), which waits for the reload goroutine to return, so none of its lines
 // reach a later test's capture.
 func TestAReloadGivesUpWithinItsInterval(t *testing.T) {
@@ -647,8 +639,7 @@ func TestAReloadGivesUpWithinItsInterval(t *testing.T) {
 			return log, strings.Contains(log, failed)
 		})
 		lister.unhang()
-		// On this goroutine: a RefreshOne still waiting on the writer lock the hung reload
-		// held would leave every goroutine of the bubble blocked, which synctest reports.
+		// The explicit reread remains usable after a full-load failure.
 		if _, err := cur.RefreshOne(context.Background(), "NEW_KEY"); err != nil {
 			t.Fatalf("RefreshOne after the hung reload gave up = %v", err)
 		}
@@ -663,7 +654,8 @@ func TestAReloadItsShutdownEndsLogsNothing(t *testing.T) {
 		lister, loader := hangingLoader(t)
 		logged := policytest.CaptureLog(t)
 		ctx, shutdown := context.WithCancel(t.Context())
-		if _, err := policy.NewCurrent(ctx, loader, time.Minute); err != nil {
+		cur, err := policy.NewCurrent(ctx, loader, time.Minute)
+		if err != nil {
 			t.Fatal(err)
 		}
 		lister.hang()
@@ -674,6 +666,7 @@ func TestAReloadItsShutdownEndsLogsNothing(t *testing.T) {
 		}
 		shutdown()
 		synctest.Wait() // the reload has returned, and its goroutine with it
+		policytest.WaitEffects(t, cur)
 		if logged.String() != noProfilesLine {
 			t.Fatalf("a reload the shutdown ended logged:\n%s", logged)
 		}
@@ -808,7 +801,7 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 		}
 		badOwner, going, noOwnerID, noValue, newKey := policytest.ID("BAD_OWNER_KEY"), policytest.ID("GOING_KEY"), policytest.ID("NO_OWNER_KEY"), policytest.ID("NO_VALUE_KEY"), policytest.ID("NEW_KEY")
 
-		gained, version := logChecker(logged), cur.Get().Version
+		gained, version := logChecker(t, cur, logged), cur.Get().Version
 		for _, step := range []struct {
 			name string
 			// act is the step; nil for the first load, which NewCurrent took above.
@@ -945,7 +938,8 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 		registry := metrics.New()
 		loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
 		logged := policytest.CaptureLog(t)
-		if _, err := policy.NewCurrent(t.Context(), loader, time.Minute); err != nil {
+		cur, err := policy.NewCurrent(t.Context(), loader, time.Minute)
+		if err != nil {
 			t.Fatal(err)
 		}
 		setFailing := func(failing bool) {
@@ -973,6 +967,7 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 			setFailing(step.failing)
 			time.Sleep(step.wait)
 			synctest.Wait()
+			policytest.WaitEffects(t, cur)
 			if got, want := samplesOf(t, registry, "broker_policy_store_reads_total"), `broker_policy_store_reads_total{read="list"} `+strconv.Itoa(step.lists)+"\n"; got != want {
 				t.Fatalf("after %s the store reads are\n%s\nwant\n%s", step.name, got, want)
 			}
@@ -1002,7 +997,7 @@ func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	logged := policytest.CaptureLog(t)
 	registry := metrics.New()
 	cur := policytest.MeteredProfiledCurrent(t, store, registry, policytest.Declaring(policytest.KindsFile(), "legion"))
-	gained := logChecker(logged)
+	gained := logChecker(t, cur, logged)
 
 	refused := strings.TrimSuffix(refusedLine(id, policy.ReasonNameKindMismatch, policy.OwnerShared, true, ""), "\n") +
 		" detail=" + strconv.Quote("the first label is slack, and the proxy tag names github") + "\n"
@@ -1023,4 +1018,668 @@ func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	if got := samplesOf(t, registry, "broker_unservable_secrets"); got != "" {
 		t.Fatalf("after the reread broker_unservable_secrets reads\n%s\nwant no series", got)
 	}
+}
+
+// capturedRead holds one real store result after it was read, not before it is fetched.
+// Each gate is consumed once, so a concurrent reread reaches the same store independently.
+type capturedRead struct {
+	*memory.Store
+	mu    sync.Mutex
+	gates map[string]*readGate
+}
+
+type readGate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *capturedRead) hold(t *testing.T, call string) *readGate {
+	t.Helper()
+	g := &readGate{entered: make(chan struct{}), release: make(chan struct{})}
+	s.mu.Lock()
+	if s.gates == nil {
+		s.gates = map[string]*readGate{}
+	}
+	s.gates[call] = g
+	s.mu.Unlock()
+	t.Cleanup(func() { g.open() })
+	return g
+}
+
+func (g *readGate) open() {
+	select {
+	case <-g.release:
+	default:
+		close(g.release)
+	}
+}
+
+func (s *capturedRead) pause(ctx context.Context, call string) error {
+	s.mu.Lock()
+	g := s.gates[call]
+	delete(s.gates, call)
+	s.mu.Unlock()
+	if g == nil {
+		return nil
+	}
+	close(g.entered)
+	select {
+	case <-g.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *capturedRead) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	listed, err := s.Store.List(ctx, prefix, opts)
+	if cut := s.pause(ctx, "list"); cut != nil {
+		return nil, cut
+	}
+	return listed, err
+}
+
+func (s *capturedRead) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	listed, err := s.Store.Describe(ctx, id, opts)
+	if cut := s.pause(ctx, "describe"); cut != nil {
+		return secretstore.Listing{}, cut
+	}
+	return listed, err
+}
+
+func (s *capturedRead) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	value, err := s.Store.Read(ctx, source, opts)
+	if cut := s.pause(ctx, "value"); cut != nil {
+		return "", cut
+	}
+	return value, err
+}
+
+func independentReread(t *testing.T, call, result string) {
+	t.Helper()
+	key := func(tier, value string) memory.Secret {
+		if call == "value" {
+			return typeSecret("APP_KEY", policy.TypeGoogleLogin, value)
+		}
+		return policytest.Secret("APP_KEY", typeOwner, tier, value)
+	}
+	valid := policytest.TypeValue(policy.TypeGoogleLogin)
+	store := &capturedRead{Store: memory.New(key(policy.TierAgent, valid))}
+	cur := policytest.Current(t, store)
+	if call == "describe" {
+		store.Put(key(policy.TierHuman, valid))
+		if _, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if call == "value" {
+		store.Put(key(policy.TierAgent, valid+"\n"))
+	}
+	g := store.hold(t, call)
+	full := make(chan error, 1)
+	go func() { full <- cur.Refresh(t.Context()) }()
+	testwait.Receive(t, "the full refresh's captured "+call, g.entered)
+	switch result {
+	case "absent":
+		store.Delete(policytest.ID("APP_KEY"))
+	case "refused":
+		store.Put(key("invalid", undecodable))
+	default:
+		store.Put(key(policy.TierAgent, valid+"\n\n"))
+	}
+	type answer struct {
+		lk  policy.Lookup
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		lk, err := cur.RefreshOne(t.Context(), "APP_KEY")
+		done <- answer{lk, err}
+	}()
+	got := testwait.Receive(t, "the reread to publish before the full "+call+" is released", done)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	check := func() {
+		t.Helper()
+		_, served := cur.Get().Secrets["APP_KEY"]
+		switch result {
+		case "absent":
+			if served || len(cur.Get().Refused) != 0 {
+				t.Fatalf("deleted key restored: %+v", cur.Get())
+			}
+		case "refused":
+			reason := policy.ReasonTierTagMalformed
+			if call == "value" {
+				reason = policy.ReasonValueMalformed
+			}
+			refusedAs(t, cur.Get(), "APP_KEY", reason)
+		default:
+			if !served || cur.Get().Secrets["APP_KEY"].Tier != policy.TierAgent {
+				t.Fatalf("new served answer lost: %+v", cur.Get())
+			}
+		}
+	}
+	check()
+	g.open()
+	if err := testwait.Receive(t, "the released full refresh", full); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestARereadAnswersDuringAFullListing(t *testing.T) {
+	independentReread(t, "list", "served")
+}
+
+func TestARereadAnswersDuringARefreshLoadOne(t *testing.T) {
+	independentReread(t, "describe", "served")
+}
+
+func TestARereadAnswersDuringARefreshValueRead(t *testing.T) {
+	independentReread(t, "value", "refused")
+}
+
+func TestALateListingCannotUndoAReread(t *testing.T) {
+	for _, result := range []string{"served", "absent", "refused"} {
+		t.Run(result, func(t *testing.T) { independentReread(t, "list", result) })
+	}
+}
+
+func TestALateRefreshLoadOneCannotUndoAReread(t *testing.T) {
+	for _, result := range []string{"served", "absent", "refused"} {
+		t.Run(result, func(t *testing.T) { independentReread(t, "describe", result) })
+	}
+}
+
+func (s *capturedRead) ListLag() time.Duration { return listLag }
+
+func TestConfirmingAndAbsentObservationsProtectAnOverlappingListing(t *testing.T) {
+	for _, absent := range []bool{false, true} {
+		t.Run(strconv.FormatBool(absent), func(t *testing.T) {
+			base := policytest.Secret("APP_KEY", typeOwner, policy.TierHuman, "v")
+			store := &capturedRead{Store: memory.New()}
+			if !absent {
+				store.Put(base)
+			}
+			cur := policytest.Current(t, store)
+			store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierAgent, "v"))
+			g := store.hold(t, "list")
+			full := make(chan error, 1)
+			go func() { full <- cur.Refresh(t.Context()) }()
+			<-g.entered
+			if absent {
+				store.Delete(policytest.ID("APP_KEY"))
+			} else {
+				store.Put(base)
+			}
+			lk, err := cur.RefreshOne(t.Context(), "APP_KEY")
+			if err != nil || lk.Served == absent {
+				t.Fatalf("confirming reread = %+v, %v", lk, err)
+			}
+			g.open()
+			if err := <-full; err != nil {
+				t.Fatal(err)
+			}
+			if absent {
+				if _, served := cur.Get().Secrets["APP_KEY"]; served {
+					t.Fatal("listing undid an unserved-absent observation")
+				}
+			} else if cur.Get().Secrets["APP_KEY"].Tier != policy.TierHuman {
+				t.Fatal("listing undid a confirming observation")
+			}
+			before := store.Calls("describe")
+			refresh(t, cur)
+			if got := store.Calls("describe") - before; got != 0 {
+				t.Fatalf("confirmation added %d future describes", got)
+			}
+		})
+	}
+}
+
+func TestAnExpiredConfirmedAnchorSurvivesAListingSlowerThanListLag(t *testing.T) {
+	store := &capturedRead{Store: memory.New()}
+	cur := policytest.Current(t, store)
+	var nanos atomic.Int64
+	nanos.Store(time.Now().UnixNano())
+	policy.SetNow(cur, func() time.Time { return time.Unix(0, nanos.Load()) })
+	secret := policytest.Secret("APP_KEY", typeOwner, policy.TierHuman, "v")
+	store.Put(secret)
+	if _, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	nanos.Add(int64(listLag + time.Second))
+	store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierAgent, "v"))
+	g := store.hold(t, "list")
+	full := make(chan error, 1)
+	go func() { full <- cur.Refresh(t.Context()) }()
+	<-g.entered
+	store.Put(secret)
+	if _, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	nanos.Add(int64(2 * listLag))
+	g.open()
+	if err := <-full; err != nil {
+		t.Fatal(err)
+	}
+	if cur.Get().Secrets["APP_KEY"].Tier != policy.TierHuman {
+		t.Fatal("slow listing undid an expired anchor's confirmation")
+	}
+	before := store.Calls("describe")
+	refresh(t, cur)
+	if got := store.Calls("describe") - before; got != 0 {
+		t.Fatalf("expired confirmation caused %d future describes", got)
+	}
+}
+
+func TestTwoRereadsKeepTheNewerObservationInEitherCompletionOrder(t *testing.T) {
+	for _, olderFirst := range []bool{false, true} {
+		t.Run(strconv.FormatBool(olderFirst), func(t *testing.T) {
+			store := &capturedRead{Store: memory.New(policytest.Secret("APP_KEY", typeOwner, policy.TierAgent, "v"))}
+			cur := policytest.Current(t, store)
+			store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierHuman, "v"))
+			old := store.hold(t, "describe")
+			older := make(chan error, 1)
+			go func() { _, err := cur.RefreshOne(t.Context(), "APP_KEY"); older <- err }()
+			<-old.entered
+			store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierAgent, "v"))
+			new := store.hold(t, "describe")
+			newer := make(chan error, 1)
+			go func() { _, err := cur.RefreshOne(t.Context(), "APP_KEY"); newer <- err }()
+			<-new.entered
+			first, second, a, b := old, new, older, newer
+			if !olderFirst {
+				first, second, a, b = new, old, newer, older
+			}
+			first.open()
+			if err := <-a; err != nil {
+				t.Fatal(err)
+			}
+			second.open()
+			if err := <-b; err != nil {
+				t.Fatal(err)
+			}
+			if cur.Get().Secrets["APP_KEY"].Tier != policy.TierAgent {
+				t.Fatal("older changed reread replaced newer confirming observation")
+			}
+		})
+	}
+}
+
+func TestARefreshRedescribeUsesItsOwnObservationTicket(t *testing.T) {
+	store := &capturedRead{Store: memory.New(policytest.Secret("APP_KEY", typeOwner, policy.TierAgent, "v"))}
+	cur := policytest.Current(t, store)
+	store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierHuman, "v"))
+	if _, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	g := store.hold(t, "list")
+	full := make(chan error, 1)
+	go func() { full <- cur.Refresh(t.Context()) }()
+	<-g.entered
+	store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierAgent, "v"))
+	if _, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierHuman, "v"))
+	g.open()
+	if err := <-full; err != nil {
+		t.Fatal(err)
+	}
+	if cur.Get().Secrets["APP_KEY"].Tier != policy.TierHuman {
+		t.Fatal("a newer re-describe was ordered by its old full-listing ticket")
+	}
+}
+
+func TestContendingRereadsNeverRepeatStoreIO(t *testing.T) {
+	store := &capturedRead{Store: memory.New()}
+	cur := policytest.Current(t, store)
+	const names = 24
+	for i := range names {
+		store.Put(policytest.Secret(fmt.Sprintf("KEY_%d", i), typeOwner, policy.TierAgent, "v"))
+	}
+	start := make(chan struct{})
+	done := make(chan error, names)
+	before := store.Calls("describe")
+	for i := range names {
+		go func() { <-start; _, err := cur.RefreshOne(t.Context(), fmt.Sprintf("KEY_%d", i)); done <- err }()
+	}
+	close(start)
+	for range names {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := store.Calls("describe") - before; got != names {
+		t.Fatalf("contending rereads made %d describes; want exactly %d", got, names)
+	}
+	if len(cur.Get().Secrets) != names {
+		t.Fatalf("concurrent publications retained %d names; want %d", len(cur.Get().Secrets), names)
+	}
+}
+
+type panickingMetadata struct {
+	secretstore.Store
+	call  string
+	armed atomic.Bool
+}
+
+func (s *panickingMetadata) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	if s.call == "list" && s.armed.CompareAndSwap(true, false) {
+		panic("metadata panic")
+	}
+	return s.Store.List(ctx, prefix, opts)
+}
+
+func (s *panickingMetadata) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	if s.call == "describe" && s.armed.CompareAndSwap(true, false) {
+		panic("metadata panic")
+	}
+	return s.Store.Describe(ctx, id, opts)
+}
+
+func TestMetadataFlightsAreRemovedOnFailureCancellationAndPanic(t *testing.T) {
+	for _, call := range []string{"list", "describe"} {
+		t.Run(call, func(t *testing.T) {
+			store := &panickingMetadata{Store: memory.New(), call: call}
+			cur := policytest.Current(t, store)
+			store.armed.Store(true)
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("store panic was not propagated")
+					}
+				}()
+				if call == "list" {
+					_ = cur.Refresh(t.Context())
+				} else {
+					_, _ = cur.RefreshOne(t.Context(), "APP_KEY")
+				}
+			}()
+			if flights, observations := policy.ObservationCounts(cur); flights != 0 || observations != 0 {
+				t.Fatalf("panic retained %d flights and %d observations", flights, observations)
+			}
+			if _, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, ended := range []bool{false, true} {
+		t.Run("failed-"+strconv.FormatBool(ended), func(t *testing.T) {
+			local := memory.New()
+			store := secretstoretest.Failing{Store: local, DescribeErr: errors.New("metadata failed")}
+			cur := policytest.Current(t, store)
+			ctx, cancel := context.WithCancel(t.Context())
+			if ended {
+				cancel()
+			}
+			_, err := cur.RefreshOne(ctx, "APP_KEY")
+			cancel()
+			if err == nil {
+				t.Fatal("failed reread returned nil")
+			}
+			if flights, observations := policy.ObservationCounts(cur); flights != 0 || observations != 0 {
+				t.Fatalf("failed reread retained %d flights and %d observations", flights, observations)
+			}
+		})
+	}
+}
+
+func TestPublishedSnapshotsRemainImmutableAcrossRereadsAndRefusals(t *testing.T) {
+	store := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
+	cur := policytest.Current(t, store)
+	before := cur.Get()
+	secret, version := before.Secrets["APP_KEY"], before.ValueVersion("APP_KEY")
+	cur.RefuseValue(t.Context(), "APP_KEY", version, policy.TypeGoogleLogin, nil)
+	refused := cur.Get()
+	store.Delete(policytest.ID("APP_KEY"))
+	if _, err := cur.RefreshOne(t.Context(), "APP_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	if before.Secrets["APP_KEY"] != secret || before.ValueVersion("APP_KEY") != version || len(before.Refused) != 0 {
+		t.Fatal("a later publication mutated the earlier served snapshot")
+	}
+	if refused.Refused[policytest.ID("APP_KEY")].Reason != policy.ReasonValueMalformed {
+		t.Fatal("a later publication mutated the earlier refused snapshot")
+	}
+}
+
+func TestClockReplacementDoesNotShareARefreshLock(t *testing.T) {
+	store := &capturedRead{Store: memory.New()}
+	cur := policytest.Current(t, store)
+	g := store.hold(t, "list")
+	full := make(chan error, 1)
+	go func() { full <- cur.Refresh(t.Context()) }()
+	<-g.entered
+	done := make(chan struct{})
+	go func() {
+		for i := range 50 {
+			now := time.Unix(int64(i), 0)
+			policy.SetNow(cur, func() time.Time { return now })
+			cur.PendingValue(cur.Get(), "APP_KEY")
+		}
+		close(done)
+	}()
+	testwait.Receive(t, "clock replacement while List is blocked", done)
+	g.open()
+	if err := <-full; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompletedFullOutcomesPublishAfterTickerCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local := memory.New(
+			typeSecret("FIRST_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			typeSecret("SECOND_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+		)
+		store := &abandonedRead{Store: local}
+		registry := metrics.New()
+		loader := policytest.Loader(store)
+		loader.StoreReads = policy.NewStoreReads(registry)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cur, err := policy.NewCurrent(ctx, loader, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policytest.WaitEffects(t, cur)
+		local.Put(typeSecret("FIRST_KEY", policy.TypeGoogleLogin, undecodable))
+		local.Put(typeSecret("SECOND_KEY", policy.TypeGoogleLogin, undecodable))
+		store.hold(1)
+		done := make(chan error, 1)
+		go func() { done <- cur.Refresh(ctx) }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		policytest.WaitEffects(t, cur)
+		refusedAs(t, cur.Get(), "FIRST_KEY", policy.ReasonValueMalformed)
+		if _, served := cur.Get().Secrets["SECOND_KEY"]; !served {
+			t.Fatal("interrupted outcome was recorded")
+		}
+		if n := valueReads(t, registry); n != 4 {
+			t.Fatalf("completed refresh read %d values; want 4", n)
+		}
+		store.release()
+		refresh(t, cur)
+		refusedAs(t, cur.Get(), "SECOND_KEY", policy.ReasonValueMalformed)
+		if n := valueReads(t, registry); n != 5 {
+			t.Fatalf("next refresh read %d values; want 5", n)
+		}
+	})
+}
+
+// listingLag makes the same real captured store exercise both lagged and immediately
+// consistent listings, without changing when either metadata result is fetched.
+type listingLag struct {
+	secretstore.Store
+	lag time.Duration
+}
+
+func (s listingLag) ListLag() time.Duration { return s.lag }
+
+func reverseListingOverlap(t *testing.T, confirming bool) {
+	t.Helper()
+	for _, lag := range []time.Duration{listLag, 0} {
+		mode := "lagging"
+		if lag == 0 {
+			mode = "zero_lag_after_describe_returned"
+		}
+		for _, rereadFirst := range []bool{false, true} {
+			for _, result := range []string{"served", "absent", "refused"} {
+				t.Run(fmt.Sprintf("%s/reread_first_%t/%s", mode, rereadFirst, result), func(t *testing.T) {
+					listed := policytest.Secret("APP_KEY", typeOwner, policy.TierAgent, "v")
+					store := &capturedRead{Store: memory.New(listed)}
+					readAnswer := func() {
+						switch result {
+						case "absent":
+							store.Delete(policytest.ID("APP_KEY"))
+						case "refused":
+							store.Put(policytest.Secret("APP_KEY", typeOwner, "invalid", "v"))
+						default:
+							store.Put(policytest.Secret("APP_KEY", typeOwner, policy.TierHuman, "v"))
+						}
+					}
+					if confirming {
+						readAnswer()
+					}
+					cur := policytest.Current(t, listingLag{Store: store, lag: lag})
+					readAnswer()
+					readAt := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+					var nanos, clockCalls atomic.Int64
+					nanos.Store(readAt.UnixNano())
+					returned := &readGate{entered: make(chan struct{}), release: make(chan struct{})}
+					t.Cleanup(returned.open)
+					responseClock := int64(2)
+					if result == "absent" {
+						responseClock = 1
+					} // LoadOne returns ErrNotFound before reading its clock.
+					policy.SetNow(cur, func() time.Time {
+						at := time.Unix(0, nanos.Load())
+						// Hold reread's completed-observation clock after LoadOne has returned.
+						// An absent result skips LoadOne's own clock; other results read it first.
+						if lag == 0 && clockCalls.Add(1) == responseClock {
+							close(returned.entered)
+							<-returned.release
+						}
+						return at
+					})
+					describe := store.hold(t, "describe")
+					type answer struct {
+						lookup policy.Lookup
+						err    error
+					}
+					reread := make(chan answer, 1)
+					go func() {
+						lk, err := cur.RefreshOne(t.Context(), "APP_KEY")
+						reread <- answer{lk, err}
+					}()
+					testwait.Receive(t, "the earlier reread's captured Describe", describe.entered)
+					if lag == 0 {
+						describe.open()
+						testwait.Receive(t, "LoadOne to return before the zero-lag listing starts", returned.entered)
+					}
+					store.Put(listed)
+					nanos.Store(readAt.Add(time.Second).UnixNano())
+					list := store.hold(t, "list")
+					full := make(chan error, 1)
+					go func() { full <- cur.Refresh(t.Context()) }()
+					testwait.Receive(t, "the later full listing's captured old answer", list.entered)
+					// Under lag, Describe is still in flight when the full starts. Under zero
+					// lag its result has already returned, but has not yet attempted publication.
+					releaseReread := describe.open
+					if lag == 0 {
+						releaseReread = returned.open
+					}
+					var got answer
+					var fullErr error
+					if rereadFirst {
+						releaseReread()
+						got = testwait.Receive(t, "the earlier reread to publish during List", reread)
+						list.open()
+						fullErr = testwait.Receive(t, "the later listing to finish last", full)
+					} else {
+						list.open()
+						fullErr = testwait.Receive(t, "the later listing to publish first", full)
+						releaseReread()
+						got = testwait.Receive(t, "the earlier reread to finish last", reread)
+					}
+					if got.err != nil || fullErr != nil {
+						t.Fatalf("reread: %v; full: %v", got.err, fullErr)
+					}
+					wantListedLookup := lag == 0 && !rereadFirst
+					if wantListedLookup {
+						if !got.lookup.Served || got.lookup.Secret.Tier != policy.TierAgent {
+							t.Errorf("obsolete zero-lag reread answered %+v; want the later listing", got.lookup)
+						}
+					} else {
+						switch result {
+						case "served":
+							if !got.lookup.Served || got.lookup.Secret.Tier != policy.TierHuman {
+								t.Errorf("reread lost its served answer: %+v", got.lookup)
+							}
+						case "absent":
+							if got.lookup.Served || got.lookup.Reason != policy.ReasonAbsent {
+								t.Errorf("reread lost its absent answer: %+v", got.lookup)
+							}
+						case "refused":
+							if got.lookup.Served || got.lookup.Reason != policy.ReasonTierTagMalformed {
+								t.Errorf("reread lost its refusal: %+v", got.lookup)
+							}
+						}
+					}
+					live := cur.Get()
+					if lag == 0 {
+						if live.Secrets["APP_KEY"].Tier != policy.TierAgent || len(live.Refused) != 0 {
+							t.Errorf("a zero-lag listing started after Describe returned must win: %+v", live)
+						}
+					} else {
+						switch result {
+						case "served":
+							if live.Secrets["APP_KEY"].Tier != policy.TierHuman {
+								t.Error("lagging listing undid the earlier registered reread's served answer")
+							}
+						case "absent":
+							if _, served := live.Secrets["APP_KEY"]; served || len(live.Refused) != 0 {
+								t.Error("lagging listing restored the secret the earlier registered reread deleted")
+							}
+						case "refused":
+							if live.Refused[policytest.ID("APP_KEY")].Reason != policy.ReasonTierTagMalformed {
+								t.Error("lagging listing undid the earlier registered reread's refusal")
+							}
+						}
+					}
+					if confirming && rereadFirst {
+						before := store.Calls("describe")
+						refresh(t, cur)
+						if got := store.Calls("describe") - before; got != 0 {
+							t.Errorf("a confirming reread added %d future describes", got)
+						}
+					}
+					if !confirming && lag > 0 {
+						readAnswer()
+						before := store.Calls("describe")
+						refresh(t, cur)
+						if got := store.Calls("describe") - before; got != 1 {
+							t.Errorf("changed observation retained %d future describes; want one", got)
+						}
+					}
+					if flights, observations := policy.ObservationCounts(cur); flights != 0 || observations != 0 {
+						t.Errorf("completed overlaps retained %d flights and %d observations", flights, observations)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestARereadRegisteredBeforeAListingHonorsObservationAge(t *testing.T) {
+	reverseListingOverlap(t, false)
+}
+
+func TestAConfirmingRereadRegisteredBeforeAListingProtectsItsAnswer(t *testing.T) {
+	reverseListingOverlap(t, true)
 }

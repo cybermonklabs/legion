@@ -841,6 +841,7 @@ func TestTheFirstPublishWritesTheProfilesLine(t *testing.T) {
 	if _, err := cur.RefreshOne(t.Context(), "PLAIN_KEY"); err != nil {
 		t.Fatal(err)
 	}
+	policytest.WaitEffects(t, cur)
 	if got := strings.Count(logged.String(), policy.ProfilesAppliedMessage); got != 1 {
 		t.Errorf("the publishes after the first wrote the profiles line %d times in all; want once", got)
 	}

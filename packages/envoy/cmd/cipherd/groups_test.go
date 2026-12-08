@@ -2,16 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -106,5 +109,58 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 				t.Errorf("%s admits %s: %v, want %v", site, c.login, got, c.want)
 			}
 		}
+	}
+}
+
+type heldStartupGroups struct {
+	*groups.Reader
+	entered, release chan struct{}
+}
+
+func (g *heldStartupGroups) Want(names []string) {
+	close(g.entered)
+	<-g.release
+	g.Reader.Want(names)
+}
+
+func TestTheFirstGroupReadBudgetIncludesPublicationEffects(t *testing.T) {
+	for _, expires := range []bool{false, true} {
+		t.Run(fmt.Sprint(expires), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader := newGroupReader(config.Config{}, "", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
+				g := &heldStartupGroups{Reader: reader, entered: make(chan struct{}), release: make(chan struct{})}
+				loader := policytest.Loader(memory.New())
+				loader.Groups = g
+				type result struct {
+					current *policy.Current
+					err     error
+				}
+				done := make(chan result, 1)
+				go func() {
+					current, err := loadFirstPolicy(t.Context(), loader, reader, metrics.New(), time.Second)
+					done <- result{current, err}
+				}()
+				<-g.entered
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("initial group wait returned before Want registered the groups")
+				default:
+				}
+				if expires {
+					time.Sleep(time.Second)
+				} else {
+					close(g.release)
+				}
+				got := <-done
+				if got.err != nil || got.current == nil {
+					t.Fatalf("initial load = %+v", got)
+				}
+				if expires {
+					close(g.release)
+				}
+				policytest.WaitEffects(t, got.current)
+			})
+		})
 	}
 }

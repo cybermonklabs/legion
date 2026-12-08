@@ -1924,7 +1924,7 @@ gets one until the broker is rolled forward again.
     budget, before it ends its reread listener and closes its database pools, so a reread it
     answered `202` for still reaches the other pods. The reread run after a `202` writes these
     lines:
-    - `broker: reread secret failed`, at ERROR, when the store or the writer lock fails it: the
+    - `broker: reread secret failed`, at ERROR, when the store fails it: the
       line that reports that failure to whoever reads the broker's ERROR lines;
     - `broker: reread panicked` and `broker: peer notice panicked`, at ERROR with the panic and
       its stack, when the reread or its notice to the other pods panics, which the broker
@@ -1943,12 +1943,24 @@ gets one until the broker is rolled forward again.
     accept is `401` `PROOF_INVALID`, whatever the name.
   A name no secret can carry is `400` `SECRET_NAME_INVALID` to every caller, a check of its shape
   alone. Neither route releases a value.
+  A reread shares no lock with a full policy refresh, including publication.
+  It can publish while the refresh waits for a listing, a recent name's metadata or a value.
+  Single-name observations are protected from overlapping listings in either registration order.
+  A listing supersedes an earlier Describe result only when it starts more than the store's
+  listing lag after that result returned; newer single-name registrations remain protected
+  even when the listing outlives that lag.
+  Only changed answers add future re-describes within that window.
+  Policy changes publish as coherent immutable snapshots.
+  One on-demand worker writes state-change lines and registers full-load group interest in
+  publication order, without blocking either publisher on a log sink or group reader.
+  Startup crosses that effect barrier before its bounded first-group-read wait and again
+  after the LISTEN catch-up before binding.
   Rereads are limited twice, by limits each pod derives rather than by settings
   (`RereadOverallFor` and `RereadLimitFor` in
   `packages/envoy/internal/cipher/api/limits.go`): the broker as a whole takes one reread every
   `N² × 250 ms` on the default store, burst 10, however many addresses the rereads come from —
-  each one takes the policy's writer lock while it reads the secret, so that lock, not the
-  caller, is what this limit bounds — and each source address gets a burst of 30, refilled one
+  each reread performs independent store reads and fans out to the other pods, so the limit
+  bounds that work across callers — and each source address gets a burst of 30, refilled one
   every twice that. `N` is how many broker pods the pod serving the call counted at its last
   beat, never fewer than two, so a two-pod fleet allows one reread a second and an address one
   every 2 seconds, a three-pod fleet one every 2.25 seconds and an address one every 4.5, and a
@@ -3177,8 +3189,8 @@ pod whose count changed logs `broker reread rate` and moves both of its buckets 
 emptying or refilling either ([Health and logs](#health-and-logs)).
 Their **burst** is not divided at all and stays at ten, because a burst is a
 depth and what it admits is one person's write burst, which the replica count does not change,
-while what it guards is a transient on each pod's own writer lock — latency, spent once, and
-re-bounded by the rate. A burst momentarily lets the fleet accept `replicas × burst` rereads and
+while its cost is a transient burst of independent store reads and publication work, bounded
+in frequency by the rate. A burst momentarily lets the fleet accept `replicas × burst` rereads and
 each costs a read on every pod, so the store sees `replicas² × burst`: 40, 90 and 160 reads at
 two, three and four pods, twice that in metadata reads under Secret Manager (80, 180, 320), which
 is 8, 18 and 32 seconds of its 600 a minute — transients, re-bounded immediately by the rate.

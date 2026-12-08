@@ -195,10 +195,8 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // pods: the bucket a process of that fleet mounts to bound POST /v1/secrets/{name}/reread
 // across every caller at once, whatever address each comes from. A process that counts more
 // pods runs at RereadOverallFor(secretstore.DefaultRereadBudget, n) instead, which RereadRate
-// moves it to at each count the serving clock gives. Every reread takes the policy's writer lock
-// for one DescribeSecret, so a per-address limit alone bounds nothing a flood spread over
-// addresses cannot pass: with no cap of its own it could keep that lock busy and hold up the
-// five-minute reload and the miss-path rereads a session's own request waits on.
+// moves it to at each count the serving clock gives. Each reread performs independent metadata
+// and value work, so a per-address limit alone cannot bound work spread across many addresses.
 //
 // This bucket is per process, and every reread it accepts costs the fleet one read of the secret
 // store per pod rather than one in total: the pod that served the call reads the store, and the
@@ -208,11 +206,9 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // secretstore.DefaultRereadBudget, four rereads a second. It is not the provider's quota: AWS
 // Secrets Manager serves DescribeSecret at 40,000 requests a second per Region
 // (docs.aws.amazon.com/general/latest/gr/asm.html), which nothing this route could do would
-// approach. What four a second is, is the policy writer lock above - one pod's worth of reread
-// traffic that still leaves that lock free for the five-minute reload and the miss-path
-// rereads - so the budget is the broker's own contention and not an external cap, and a
-// deployment that wants more of it is changing a local trade rather than asking a provider for
-// quota. At two pods each pod gets a quarter of it:
+// approach. Four a second is the broker's fleet-wide work budget, not an external cap.
+// A deployment that wants more changes that local budget rather than requesting provider quota.
+// At two pods each pod gets a quarter of it:
 // 2 pods × 1 reread/s × 2 store reads = 4 store reads a second, the budget. Read that as the
 // arithmetic rather than as the number two - three pods get a ninth each, one reread every
 // 2.25 s, and four a sixteenth, one every 4 s.
@@ -224,11 +220,8 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // is the thing a provider's quota counts. The burst does not divide at all - it stays at the
 // budget's ten however many pods run - because what a burst has to admit is one person's write
 // burst, which is fixed in the replica count (a person writing four secrets at once writes four
-// whatever the fleet's size), while what it guards is a transient on each pod's own policy
-// writer lock, which costs latency against the reload and the miss-path rereads rather than
-// anyone's quota. One side is a hard floor and the other is a soft cost, and sizing by the soft
-// one is the error this corrects: the burst was 10 / N, which made a floor that cannot depend on
-// the replica count depend on it.
+// whatever the fleet's size), while its cost is a transient burst of independent store reads
+// and publication work on each pod. The sustained rate bounds how often that cost repeats.
 //
 // That floor is four, and it is measured rather than argued.
 // cmd/cipher/secret_e2e_test.go's TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce

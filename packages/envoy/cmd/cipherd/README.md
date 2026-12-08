@@ -264,6 +264,13 @@ line, `group members read`, with
 `ok` at INFO, or the cause at WARN, with Google's reason where Google gave one, and a failed call
 named by its class alone. The Directory and IAM calls follow no redirect.
 
+Policy snapshots publish without a lock shared by full loads and single-name rereads.
+An ordered on-demand worker registers full-load group interest after publication; rereads
+never register groups.
+Startup waits for that registration within the same 15-second first-read budget, and crosses
+the catch-up load's effect barrier before binding.
+The catch-up barrier stops waiting if shutdown arrives before the bind.
+
 The broker reads the members as a reader account, which `BROKER_DIRECTORY_ACCOUNT` names: a
 user-managed Google service account that holds Workspace's Groups Reader role and no other, and on
 which the broker's own credential holds `roles/iam.serviceAccountTokenCreator`. The broker mints

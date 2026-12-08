@@ -1748,6 +1748,9 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 		return nil, err
 	}
 	firstReads, cancel := context.WithTimeout(serving, wait)
+	// Want is an ordered post-publication effect. Cross its generation before WaitReads,
+	// within the same startup budget, so WaitReads cannot mistake an unregistered group for idle.
+	_ = current.WaitEffects(firstReads)
 	groupReader.WaitReads(firstReads)
 	cancel()
 	policy.NewUnservableSecrets(registry, current)

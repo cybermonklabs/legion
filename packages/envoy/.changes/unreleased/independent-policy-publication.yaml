@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Single-secret rereads publish independently of full policy loads, including while a listing,
+  recent-name describe or value read is blocked. Immutable CAS publications keep metadata,
+  profiles, value outcomes and refusals coherent. Registered observations protect confirmations
+  and absent answers across overlapping listings in either registration order, without extending
+  changed-answer anchors. Listing age and the store's ListLag decide when a later listing can
+  supersede a Describe result.
+  Late value outcomes recheck source, version and type, and an older successful read cannot
+  clear a later mint refusal. One on-demand worker emits state-change logs and full-load group
+  interest in publication order without blocking publishers. Startup waits for group registration
+  within its existing first-read budget and after the LISTEN catch-up before binding.
