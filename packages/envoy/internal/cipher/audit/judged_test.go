@@ -154,3 +154,49 @@ func jsonTypeOf(v any) string {
 	}
 	return "unknown"
 }
+
+// TestEveryCallVerdictProjects holds each word a request.judged row's call carries as its verdict
+// to the row's projection (ProjectDetail): the call's key and verdict, which the broker wrote, are
+// answered as stored, and its reason, raw answer and error, which the model or its provider wrote,
+// have their credential replaced. The key holds a credential's shape too, so only answering it as
+// stored keeps it.
+func TestEveryCallVerdictProjects(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		verdict CallVerdict
+		word    string // the verdict as the projection answers it
+	}{
+		{CallGranted, "granted"},
+		{CallDenied, "denied"},
+		{CallFailed, "failed"},
+		{CallPerson, "person"},
+	} {
+		t.Run(c.word, func(t *testing.T) {
+			t.Parallel()
+			raw, err := json.Marshal(Judged{Calls: []JudgedCall{{
+				Error: new("error xoxb-fixture!"), Key: "xoxb-fixture!", RawAnswer: "raw_answer xoxb-fixture!",
+				Reason: "reason xoxb-fixture!", Verdict: c.verdict,
+			}}})
+			if err != nil {
+				t.Fatalf("marshal a row whose call's verdict is %s: %v", c.word, err)
+			}
+			projected, err := ProjectDetail(KindRequestJudged, raw)
+			if err != nil {
+				t.Fatalf("project the row %s: %v", raw, err)
+			}
+			var row struct {
+				Calls []map[string]string `json:"calls"`
+			}
+			if err := json.Unmarshal(projected, &row); err != nil {
+				t.Fatalf("read the projection %s: %v", projected, err)
+			}
+			want := []map[string]string{{
+				"error": "error [redacted]!", "key": "xoxb-fixture!", "raw_answer": "raw_answer [redacted]!",
+				"reason": "reason [redacted]!", "verdict": c.word,
+			}}
+			if !reflect.DeepEqual(row.Calls, want) {
+				t.Errorf("the row %s projects as %s; want its calls %q", raw, projected, want)
+			}
+		})
+	}
+}
