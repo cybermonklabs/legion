@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { access, mkdir, readFile, symlink } from "node:fs/promises";
+import { access, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type BuildEnd, DispatchBlocks, ENVOY_MODULE, ParserBuildFailed } from "./dispatch-blocks";
@@ -211,7 +211,7 @@ test("a build a signal killed or whose module download failed throws with no par
   ] as const) {
     const { result, rows } = stage(ended, stderr);
     await expect(result).rejects.toThrow(
-      `the parser's build at ${commit} failed for a cause other than Dispatch's code refusing it`
+      `the parser's build at ${commit} failed for a cause other than Go's compiler refusing it`
     );
     await expect(result).rejects.toThrow(cause);
     expect((await rows()).map((row) => JSON.parse(row).event)).not.toContain("parser");
@@ -234,5 +234,77 @@ test("a build a signal killed or whose module download failed throws with no par
     expect((await rows()).map((row) => JSON.parse(row))).toEqual([
       { case: input.id, event: "parser", result: "refused", commit, reason: firstError },
     ]);
+  }
+});
+
+// A selector that cannot call the checkout's declaration proves nothing about whether Go would
+// compile the parser. Both an unsupported signature and ambiguous declarations stop before build.
+test("unsupported or ambiguous glue declarations stop staging as rig errors without a parser refusal or upload", async () => {
+  const commit = "f".repeat(40);
+  const input = RebuildCase.parse({
+    id: "parser-selector-error",
+    issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
+    commit,
+    at: "2026-01-01T00:00:00Z",
+    session: { path: "/sessions/example.jsonl", entry: "task" },
+    world: {
+      role: "architect",
+      moment: "planning",
+      steps: ["implementer", "reviewer"],
+      github: [],
+      writes: "answered",
+    },
+  });
+  for (const declarations of [
+    "func (s *server) writeHandlerError(w http.ResponseWriter, err error, code int) {}",
+    [
+      "func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {}",
+      "func (s *server) writeHandlerError(w http.ResponseWriter, err error) {}",
+    ].join("\n"),
+  ]) {
+    const directory = fresh();
+    let builds = 0;
+    let uploads = 0;
+    const unreachable = async (): Promise<never> => {
+      throw new Error("the stage continued past unsupported parser declarations");
+    };
+    const result = rebuild(input, directory, {}, {
+      parser: (builtAt) =>
+        checkParserBuild(builtAt, {
+          checkout: async (_commit, destination) => {
+            const api = path.join(destination, "packages/envoy/internal/dispatch/api");
+            await mkdir(api, { recursive: true });
+            await writeFile(path.join(api, "handler.go"), `package api\n${declarations}\n`);
+          },
+          build() {
+            builds++;
+            throw new Error("the builder ran after selection should have failed");
+          },
+        }),
+      fetchCommits: unreachable,
+      blockSchema: unreachable,
+      dispatch: unreachable,
+      transcript(): AsyncIterable<string> {
+        throw new Error("the stage read the transcript");
+      },
+      repositoryId: unreachable,
+      scan: unreachable,
+      scanCredentials: unreachable,
+      staging: {
+        put: async () => {
+          uploads++;
+          throw new Error("the stage uploaded a case whose glue selection failed");
+        },
+        delete: unreachable,
+      },
+      runJobs: unreachable,
+    });
+    await expect(result).rejects.toThrow(
+      `the parser's build at ${commit} failed for a cause other than Go's compiler refusing it`
+    );
+    await expect(result).rejects.toThrow("no one form of its glue");
+    expect(builds).toBe(0);
+    expect(uploads).toBe(0);
+    await expect(access(path.join(directory, "rebuild.jsonl"))).rejects.toThrow();
   }
 });

@@ -18,7 +18,7 @@ import {
   openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
-import { type ParserBuildForms, SOURCE_FILES } from "./dispatch-blocks-glue";
+import { type ParserBuildForms, selectParserBuild, SOURCE_FILES } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";
@@ -72,28 +72,21 @@ export function parserFor(commit: string): DispatchBlocks {
   return new DispatchBlocks(binary, commit, glue, docsGlue, declares);
 }
 
-/** A check of `commit`'s parser that built (parser-build.ts checkParserBuild), naming the forms
- *  `forms` gives and null for each other: what a test's stage takes in place of a build at the
- *  commit its case's run would build at. */
+/** The complete forms selected from the repository checkout, shared by parser-check stubs. */
+let fixtureForms: ParserBuildForms | undefined;
+
+/** A successful check of `commit`'s parser (parser-build.ts checkParserBuild): the repository's
+ *  memoized fixture forms with any supplied overrides, in place of a build at the commit its
+ *  case's run would build at. */
 export function builtParserCheck(
   commit: string,
   forms: Partial<ParserBuildForms> = {}
 ): ParserBuildCheck {
+  fixtureForms ??= selectParserBuild(ENVOY_MODULE, commit).forms;
   return {
     commit,
     built: true,
-    glue: null,
-    docsGlue: null,
-    versionBlocksGlue: null,
-    roleNameGlue: null,
-    askGlue: null,
-    writtenAskGlue: null,
-    layoutGlue: null,
-    readBackGlue: null,
-    schemaGlue: null,
-    inputGlue: null,
-    jsonBodyGlue: null,
-    blankUploadGlue: null,
+    ...fixtureForms,
     ...forms,
     firstError: null,
   };

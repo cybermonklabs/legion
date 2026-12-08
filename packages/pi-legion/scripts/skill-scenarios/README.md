@@ -316,9 +316,9 @@ bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records
 Before fetching the case's commits or reading Dispatch and the transcript, a case whose writes are answered must pass `checkParserBuild` (`parser-build.ts`).
 That check builds the parser program in a fresh checkout of `servedCommit(world) ?? commit`, with the one selector of the glue forms and the builder the run uses, so the forms it records are the forms its build used.
 It keeps no binary: the run builds its own parser independently.
-It refuses the case only where Dispatch's code at that commit refuses the program: a checkout whose declarations no one form of a glue fits, or a build Go completed and its compiler refused, whose output gives a compiler diagnostic (`<file>.go:<line>:<col>: …`) under a `# <package>` heading.
+It refuses the case only when Go completes the build and its compiler rejects the parser program, with a diagnostic (`<file>.go:<line>:<col>: …`) under a `# <package>` heading.
 Such a refusal comes before any staging upload and records `{"event":"parser","result":"refused","commit":"<commit>","reason":"<first error line>"}` in `rebuild.jsonl`, and the error names that commit and that first diagnostic, past Go's package headings and download progress.
-Any other failure stops the stage with an error that names the commit and what failed, and records no `parser` row: a checkout or fetch that fails, a build a signal killed (a pod's memory guard among them), a module download, network or toolchain failure of the go command, or an error reading the checkout.
+Every other failure stops the stage with an error that names the commit and what failed, and records no `parser` row: unsupported or ambiguous glue declarations, a checkout or fetch that fails, a build a signal killed (a pod's memory guard among them), a module download, network or toolchain failure of the go command, or an error reading the checkout.
 None of these is evidence that the parser does not build, so each is a rig error, and a rerun of the stage builds the parser again.
 No check refuses a case for an empty task list.
 
@@ -329,8 +329,8 @@ bun scripts/skill-scenarios/rebuild.ts parser <40-hex-commit>
 ```
 
 The result names `commit`, `built`, the selected `glue`, `docsGlue`, `versionBlocksGlue`, `roleNameGlue`, `askGlue`, `writtenAskGlue`, `layoutGlue`, `readBackGlue`, `schemaGlue`, `inputGlue`, `jsonBodyGlue` and `blankUploadGlue`, and `firstError` (`null` on success).
-A form not chosen before a selector refused is `null`.
-A completed check exits 0 whether the build succeeds or Dispatch's code refuses it; an invalid commit, and every failure the stage stops on as an error (above), exits nonzero, an error to build again and never a refusal.
+Every completed check names all selected forms; none is `null`.
+A completed check exits 0 whether the build succeeds or Go's compiler rejects the parser program; an invalid commit, unsupported or ambiguous glue declarations, and every other failure the stage stops on as an error (above) exit nonzero, remain census errors, and are built again rather than counted as refusals.
 This entry runs the stage's own check, `checkParserBuild`, for a commit no case names, so it tells whether a case served by that commit would pass the stage's parser check before any case is staged.
 
 The staging command checks that both session-store file variables are set before fetching the case commit and, for a case with a pull request, the base branch's tip at the case's time (`world.pull.baseCommit`).

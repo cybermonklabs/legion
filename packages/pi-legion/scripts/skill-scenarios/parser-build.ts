@@ -5,36 +5,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Checkout, checkoutFrom } from "./case-patch";
 import { buildDispatchBlocks, ParserBuildFailed } from "./dispatch-blocks";
-import { NoGlueForm, type ParserBuildForms, selectParserBuild } from "./dispatch-blocks-glue";
+import { type ParserBuildForms, selectParserBuild } from "./dispatch-blocks-glue";
 import { commitId } from "./record-values";
 
-/** The forms of the parser's glues a check chose (ParserBuildForms), each null where it chose none
- *  before a selector refused. */
-type CheckedForms = { [K in keyof ParserBuildForms]: ParserBuildForms[K] | null };
-
-/** A check's forms before it chose any. */
-const NO_FORMS: CheckedForms = {
-  glue: null,
-  docsGlue: null,
-  versionBlocksGlue: null,
-  roleNameGlue: null,
-  askGlue: null,
-  writtenAskGlue: null,
-  layoutGlue: null,
-  readBackGlue: null,
-  schemaGlue: null,
-  inputGlue: null,
-  jsonBodyGlue: null,
-  blankUploadGlue: null,
-};
-
-/** Whether a check's build succeeded, with the first diagnostic of Dispatch's code's refusal
- *  where it did not. */
+/** Whether a check's build succeeded, with the first diagnostic where Go's compiler rejected
+ *  the parser program. */
 type CheckedBuild = { built: true; firstError: null } | { built: false; firstError: string };
 
 /** A check of the parser's build at `commit`: the forms it chose, and whether the build
  *  succeeded (CheckedBuild). */
-export type ParserBuildCheck = { commit: string } & CheckedForms & CheckedBuild;
+export type ParserBuildCheck = { commit: string } & ParserBuildForms & CheckedBuild;
 
 /** A line of the Go compiler's output that names a file, a line and a column. */
 const COMPILER_DIAGNOSTIC = /^\S+\.go:\d+:\d+: /;
@@ -74,13 +54,12 @@ function compilerRefusal(error: unknown): string | undefined {
  * buildDispatchBlocks, handed the forms it chose), so the forms the check records are the forms its
  * build used. No binary is kept or handed to a run.
  *
- * It answers `built: false`, with the forms chosen before it and its first diagnostic, only where
- * Dispatch's code at `commit` refuses the program: a module that matches no one form of a glue
- * (NoGlueForm), or a build Go completed and its compiler refused (compilerRefusal). Any other
- * failure throws, naming the commit and what failed, and records nothing: a checkout or fetch that
- * fails, a build a signal killed, a module, network or toolchain failure of the go command, an
- * error reading the checkout. Such a failure is no evidence that the parser does not build at
- * `commit`, so it is a rig error, and a rerun builds the parser again.
+ * Only a completed build that Go's compiler rejects answers `built: false`, with every selected
+ * form and its first diagnostic (compilerRefusal). Every other failure throws, naming the commit
+ * and what failed, and records nothing: unsupported or ambiguous glue declarations, a checkout or
+ * fetch that fails, a build a signal killed, a module, network or toolchain failure of the go
+ * command, or an error reading the checkout. None proves that the parser program does not build at
+ * `commit`, so each is a rig error, and a rerun builds the parser again.
  */
 export async function checkParserBuild(
   commit: string,
@@ -95,20 +74,21 @@ export async function checkParserBuild(
     const directory = path.join(scratch, "checkout");
     await checkout(commit, directory);
     const module = path.join(directory, "packages", "envoy");
-    const chosen: Partial<ParserBuildForms> = {};
     try {
-      const selection = selectParserBuild(module, commit, chosen);
-      build(module, commit, path.join(scratch, "dispatch-blocks"), selection);
+      const selection = selectParserBuild(module, commit);
+      try {
+        build(module, commit, path.join(scratch, "dispatch-blocks"), selection);
+      } catch (error) {
+        const refusal = compilerRefusal(error);
+        if (refusal === undefined) throw error;
+        return { commit, built: false, ...selection.forms, firstError: refusal };
+      }
       return { commit, built: true, ...selection.forms, firstError: null };
     } catch (error) {
-      const refusal = error instanceof NoGlueForm ? error.message : compilerRefusal(error);
-      if (refusal === undefined) {
-        throw new Error(
-          `the parser's build at ${commit} failed for a cause other than Dispatch's code refusing it, a rig error that a rerun builds again: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error }
-        );
-      }
-      return { commit, built: false, ...NO_FORMS, ...chosen, firstError: refusal };
+      throw new Error(
+        `the parser's build at ${commit} failed for a cause other than Go's compiler refusing it, a rig error that a rerun builds again: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
+      );
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });

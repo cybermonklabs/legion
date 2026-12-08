@@ -672,41 +672,31 @@ type GlueCode = Readonly<Record<GluePackage, readonly string[]>>;
 /**
  * The one selector of the parser's glues: what `module`, a checkout's envoy module at `commit`,
  * takes for a build (ParserBuildSelection), reading its api, docs, pmdoc and model packages' code
- * once each. Each form it chooses it also writes into `chosen` as it chooses it, in the order
- * ParserBuildForms lists them, so a caller holds the forms chosen before a selector refused: a
- * module that matches no one form of a glue throws as that glue's selector does (glueForm,
- * docsGlueForm, versionBlocksGlue, askGlue and each declared glue's), NoGlueForm, naming what the
- * module declares: a rig error, never a form chosen otherwise.
+ * once each. It returns every selected form, or throws NoGlueForm when unsupported or ambiguous
+ * declarations match no one form (glueForm, docsGlueForm, versionBlocksGlue, askGlue and each
+ * declared glue's selector). That is a rig error, never a form chosen otherwise.
  */
-export function selectParserBuild(
-  module: string,
-  commit: string,
-  chosen: Partial<ParserBuildForms> = {}
-): ParserBuildSelection {
+export function selectParserBuild(module: string, commit: string): ParserBuildSelection {
   const code: GlueCode = {
     api: goSources(apiPackage(module)),
     docs: goSources(docsPackage(module)),
     pmdoc: goSources(pmdocPackage(module)),
   };
   const declares = declarationsOf(module, code.api);
-  const choose = <K extends keyof ParserBuildForms>(key: K, form: ParserBuildForms[K]) => {
-    chosen[key] = form;
-    return form;
-  };
   return {
     forms: {
-      glue: choose("glue", glueForm(module, commit, code.api)),
-      docsGlue: choose("docsGlue", docsGlueForm(module, commit, code.docs)),
-      versionBlocksGlue: choose("versionBlocksGlue", versionBlocksGlue(module, commit, code.docs)),
-      roleNameGlue: choose("roleNameGlue", roleNameGlue(declares)),
-      askGlue: choose("askGlue", askGlue(module, commit, code.docs)),
-      writtenAskGlue: choose("writtenAskGlue", writtenAskGlue(module, commit, code.docs)),
-      layoutGlue: choose("layoutGlue", layoutGlue(module, commit, code.docs)),
-      readBackGlue: choose("readBackGlue", readBackGlue(module, commit, code.docs)),
-      schemaGlue: choose("schemaGlue", schemaGlue(module, commit, code.pmdoc)),
-      inputGlue: choose("inputGlue", inputGlue(module, commit, code.api)),
-      jsonBodyGlue: choose("jsonBodyGlue", jsonBodyGlue(module, commit, code.api)),
-      blankUploadGlue: choose("blankUploadGlue", blankUploadGlue(module, commit, code.api)),
+      glue: glueForm(module, commit, code.api),
+      docsGlue: docsGlueForm(module, commit, code.docs),
+      versionBlocksGlue: versionBlocksGlue(module, commit, code.docs),
+      roleNameGlue: roleNameGlue(declares),
+      askGlue: askGlue(module, commit, code.docs),
+      writtenAskGlue: writtenAskGlue(module, commit, code.docs),
+      layoutGlue: layoutGlue(module, commit, code.docs),
+      readBackGlue: readBackGlue(module, commit, code.docs),
+      schemaGlue: schemaGlue(module, commit, code.pmdoc),
+      inputGlue: inputGlue(module, commit, code.api),
+      jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
+      blankUploadGlue: blankUploadGlue(module, commit, code.api),
     },
     declares,
   };
