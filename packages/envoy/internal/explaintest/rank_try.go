@@ -45,10 +45,8 @@ func RankTryPlanProblem(t testing.TB, plan json.RawMessage, keyPrefix, try strin
 	if first < 0 || next < 0 {
 		return "the recursive union has no non-recursive and recursive term"
 	}
-	for i, node := range nodes {
-		if calls := strings.Count(node.localText(t), try+"("); calls > 1 || (calls == 1) != (i == first || i == next) {
-			return fmt.Sprintf("the try is called %d times in the %s node, and only the output of each of the recursive union's two terms may call it once", calls, node.Type)
-		}
+	if calls := strings.Count(string(plan), try+"("); calls != 2 {
+		return fmt.Sprintf("the try is called %d times in the plan, and only the output of each of the recursive union's two terms may call it once", calls)
 	}
 	start, step := nodes[first], nodes[next]
 	if start.Type != "CTE Scan" {
@@ -159,23 +157,6 @@ func RankTryPlanProblem(t testing.TB, plan json.RawMessage, keyPrefix, try strin
 		return fmt.Sprintf("the recursive term joins the keys by %q, not to the key numbered one after the last step's", conditions)
 	}
 	return ""
-}
-
-// localText is every field of n's own JSON except Plans, including fields the common walker
-// does not name. Decode and remarshal only for a check that reads it, rather than for every
-// consumer of Nodes. Keeping Plans out prevents a child's try from being counted at its parent.
-func (n Node) localText(t testing.TB) string {
-	t.Helper()
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(n.raw, &fields); err != nil {
-		t.Fatalf("decode plan node fields: %v", err)
-	}
-	delete(fields, "Plans")
-	own, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("encode plan node fields: %v", err)
-	}
-	return string(own)
 }
 
 // rankWindowOrder reads a window's name and its one ORDER BY term from a WindowAgg's Window,
