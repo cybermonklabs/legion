@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -297,6 +300,77 @@ func TestTheHeadRecordsMatchTheDatabaseAfterTheLastFile(t *testing.T) {
 			t.Fatalf("records = %v, want %q", got, want)
 		}
 	})
+	t.Run("extension overloads", func(t *testing.T) {
+		vectorBase := loadTestMigrations(t, map[string]string{"0001_vector.up.sql": `
+			create extension if not exists vector;
+			create table issues (id int);`})
+		withCosineIssues := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues"})
+		withCosineIssues.FunctionOwners["cosine_distance"] = "issues"
+		withCosineDeploys := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues"})
+		withCosineDeploys.FunctionOwners["cosine_distance"] = "deploys"
+
+		t.Run("issues overload alongside vector passes", func(t *testing.T) {
+			result := fixture{
+				base:        vectorBase,
+				baseRecords: records,
+				headRecords: withCosineIssues,
+				files: map[string]string{
+					testFile: "-- owner: issues\ncreate function cosine_distance(int, int) returns int language sql as $$ select $1 + $2 $$;",
+				},
+			}.check(t)
+			if len(result.refusals) != 0 || len(result.records) != 0 {
+				t.Fatalf("refusals = %v, records = %v, want none", result.refusals, result.records)
+			}
+		})
+
+		t.Run("foreign or incorrectly marked user overload still fails", func(t *testing.T) {
+			ctx := context.Background()
+			overloadBase := loadTestMigrations(t, map[string]string{"0001_vector_overload.up.sql": `
+				create extension if not exists vector;
+				create table issues (id int);
+				create function cosine_distance(int, int) returns int language sql as $$ select $1 + $2 $$;`})
+			template, err := scratch.template(ctx, overloadBase)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(all.Owners)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := run.close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			if err := run.markBase(ctx, withCosineIssues, withCosineIssues); err != nil {
+				t.Fatal(err)
+			}
+			got, err := run.checkRecords(ctx, withCosineDeploys, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `function "cosine_distance" is marked "issues", and its entry names "deploys"`; len(got) != 1 || got[0].Error() != want {
+				t.Fatalf("misowned user overload: records = %v, want %q", got, want)
+			}
+			// Add a second user overload owned by graph alongside issues' overload and vector's.
+			conn, err := pgx.Connect(ctx, run.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(ctx)
+			if _, err := conn.Exec(ctx, `create function public.cosine_distance(text, text) returns text language sql as $$ select $1 || $2 $$;
+				alter function public.cosine_distance(text, text) owner to `+pgx.Identifier{run.roles["graph"]}.Sanitize()); err != nil {
+				t.Fatal(err)
+			}
+			got, err = run.checkRecords(ctx, withCosineIssues, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `function "cosine_distance" is marked "graph", and its entry names "issues"`; len(got) != 1 || got[0].Error() != want {
+				t.Fatalf("foreign user overload: records = %v, want %q", got, want)
+			}
+		})
+	})
 }
 
 // An owner change does not run, so the mark stays the record's; one among other subcommands runs
@@ -363,8 +437,33 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 		{"statements that swap the owner's table's name with another owner's", swap, all, all,
 			"-- owner: issues\nalter table issues rename to swap; alter table events rename to issues; alter table swap rename to events; delete from issues;",
 			`owner "issues" cannot write or alter table "events", owned by "platform"`},
+		{"a block that creates if not exists and writes an existing table", history, records, records,
+			"-- owner: issues\ndo $$ begin create table if not exists issues (id int); insert into issues values (1); end $$;", ""},
+		{"statements that create and write a table", history, records, records,
+			"-- owner: issues\ncreate table scratch (id int); insert into scratch values (1);", ""},
 	})
 
+	t.Run("a block that creates and writes a table", func(t *testing.T) {
+		result := fixture{
+			base:        history,
+			baseRecords: records,
+			headRecords: records,
+			files: map[string]string{
+				testFile: "-- owner: issues\ndo $$ begin create table scratch (id int); insert into scratch values (1); end $$;",
+			},
+		}.check(t)
+		if len(result.refusals) != 1 {
+			t.Fatalf("refusals = %v, want 1 refusal", result.refusals)
+		}
+		got := result.refusals[0].Error()
+		want := `table "scratch" does not exist when the check reads the body: it reads each name of a body before the body's statements run`
+		if !strings.Contains(got, want) {
+			t.Errorf("refusal = %q, want it to contain %q", got, want)
+		}
+		if strings.Contains(got, "not created by this migration") {
+			t.Errorf("refusal = %q, must not falsely claim the migration does not create the table", got)
+		}
+	})
 	// Use the existing scratchRun.judge seam so the run stays open for a read after refusal.
 	// Non-transactional files make the sentinel proof independent of transaction rollback.
 	ctx := context.Background()
@@ -430,29 +529,15 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 					if err := run.markBase(ctx, records, records); err != nil {
 						t.Fatal(err)
 					}
-					judge := func(name, sql string) error {
-						migration := pgmigrate.Migration{Name: name, SQL: "-- pgmigrate:non-transactional\n" + sql, NonTransactional: true}
-						parsed, err := pgquery.Parse(migration.SQL)
-						if err != nil {
-							t.Fatal(err)
-						}
-						owner, err := ownerLine(migration, records)
-						if err != nil {
-							t.Fatal(err)
-						}
-						return run.judge(ctx, addedFile{path: testDir + "/" + name, migration: migration, owner: owner, parsed: parsed}, func(s *session) fileRules {
-							return &writeReader{owner: owner, baseSet: records, headSet: records, catalog: s, report: ruleError}
-						})
-					}
 					var want []int32
 					if sentinel {
 						// This earlier added file is judged and admitted under events' owner.
-						if err := judge("20000000000000_sentinels.up.sql", "-- owner: platform\ninsert into public.events values (41), (42);"); err != nil {
+						if err := judgeNonTransactional(t, ctx, run, records, "20000000000000_sentinels.up.sql", "-- owner: platform\ninsert into public.events values (41), (42);"); err != nil {
 							t.Fatalf("earlier platform file: %v", err)
 						}
 						want = []int32{41, 42}
 					}
-					err = judge(testFile, "-- owner: issues\ncreate temp table events (id int);\n"+row.sql)
+					err = judgeNonTransactional(t, ctx, run, records, testFile, "-- owner: issues\ncreate temp table events (id int);\n"+row.sql)
 					if row.refused {
 						if err == nil || !strings.Contains(err.Error(), pathRefusal) {
 							t.Errorf("refusal = %v, want %q", err, pathRefusal)
@@ -473,6 +558,151 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 						t.Errorf("public.events after the check = %v, want unchanged sentinel rows %v", got, want)
 					}
 				})
+			}
+		})
+	}
+}
+
+// judgeNonTransactional runs sql as a non-transactional added file through scratchRun.judge so the
+// caller can inspect the private scratch database or host marker files before run.close().
+func judgeNonTransactional(t *testing.T, ctx context.Context, run *scratchRun, records *tables.Set, name, sql string) error {
+	t.Helper()
+	migration := pgmigrate.Migration{Name: name, SQL: "-- pgmigrate:non-transactional\n" + sql, NonTransactional: true}
+	parsed, err := pgquery.Parse(migration.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := ownerLine(migration, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run.judge(ctx, addedFile{path: testDir + "/" + name, migration: migration, owner: owner, parsed: parsed}, func(s *session) fileRules {
+		return &writeReader{owner: owner, baseSet: records, headSet: records, catalog: s, report: ruleError}
+	})
+}
+
+// COPY ... PROGRAM must fail before the program executes, in either direction, in constant EXECUTE,
+// and through called-function bodies, while non-PROGRAM COPY keeps its existing rules.
+func TestCopyProgramIsRefusedBeforeExecution(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	base := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `
+		create table issues (id int);
+		create table events (id int);`})
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform"})
+	ctx := context.Background()
+	template, err := scratch.template(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markerDir := t.TempDir()
+	for i, row := range []struct {
+		name     string
+		admitted string
+		sql      func(marker string) string
+		refusal  string
+	}{
+		{
+			name:    "COPY TO PROGRAM",
+			sql:     func(m string) string { return fmt.Sprintf(`copy issues to program 'touch %s';`, m) },
+			refusal: "COPY PROGRAM is not allowed",
+		},
+		{
+			name:    "COPY FROM PROGRAM",
+			sql:     func(m string) string { return fmt.Sprintf(`copy issues from program 'touch %s';`, m) },
+			refusal: "COPY PROGRAM is not allowed",
+		},
+		{
+			name:    "COPY query TO PROGRAM",
+			sql:     func(m string) string { return fmt.Sprintf(`copy (select 1) to program 'touch %s';`, m) },
+			refusal: "COPY PROGRAM is not allowed",
+		},
+		{
+			name:    "DO block COPY TO PROGRAM",
+			sql:     func(m string) string { return fmt.Sprintf(`do $$ begin copy issues to program 'touch %s'; end $$;`, m) },
+			refusal: "COPY PROGRAM is not allowed",
+		},
+		{
+			name: "DO block constant EXECUTE COPY TO PROGRAM",
+			sql: func(m string) string {
+				return fmt.Sprintf(`do $$ begin execute 'copy issues to program ''touch %s'''; end $$;`, m)
+			},
+			refusal: "COPY PROGRAM is not allowed",
+		},
+		{
+			name: "DO block constant EXECUTE COPY FROM PROGRAM",
+			sql: func(m string) string {
+				return fmt.Sprintf(`do $$ begin execute 'copy issues from program ''touch %s'''; end $$;`, m)
+			},
+			refusal: "COPY PROGRAM is not allowed",
+		},
+		{
+			name:     "called function COPY TO PROGRAM",
+			admitted: `create function run_copy() returns void language plpgsql as $$ begin copy issues to program 'touch %s'; end $$;`,
+			sql:      func(string) string { return `select run_copy();` },
+			refusal:  "COPY PROGRAM is not allowed",
+		},
+		{
+			name:     "called function constant EXECUTE COPY FROM PROGRAM",
+			admitted: `create function run_copy() returns void language plpgsql as $$ begin execute 'copy issues from program ''touch %s'''; end $$;`,
+			sql:      func(string) string { return `do $$ begin perform run_copy(); end $$;` },
+			refusal:  "COPY PROGRAM is not allowed",
+		},
+		{
+			name: "stored function COPY TO PROGRAM",
+			sql: func(m string) string {
+				return fmt.Sprintf(`create function run_copy() returns void language plpgsql as $$ begin copy issues to program 'touch %s'; end $$;`, m)
+			},
+			refusal: "COPY PROGRAM is not allowed",
+		},
+		{
+			name:    "non-PROGRAM COPY TO positive control",
+			sql:     func(string) string { return `copy issues to '/dev/null';` },
+			refusal: "",
+		},
+		{
+			name:    "non-PROGRAM COPY FROM positive control",
+			sql:     func(string) string { return `copy issues from '/dev/null';` },
+			refusal: "",
+		},
+		{
+			name:    "non-PROGRAM COPY FROM foreign table keeps ownership refusal",
+			sql:     func(string) string { return `copy events from '/dev/null';` },
+			refusal: `owner "issues" cannot write or alter table "events", owned by "platform"`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := run.close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			if err := run.markBase(ctx, records, records); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(markerDir, fmt.Sprintf("marker-%d", i))
+			if row.admitted != "" {
+				admittedMigration := pgmigrate.Migration{
+					Name: "20000000000000_admitted.up.sql",
+					SQL:  fmt.Sprintf(row.admitted, marker),
+				}
+				if err := run.runAdmitted(ctx, admittedMigration, records, map[[2]string]bool{}); err != nil {
+					t.Fatalf("admitted setup failed: %v", err)
+				}
+			}
+			err = judgeNonTransactional(t, ctx, run, records, testFile, "-- owner: issues\n"+row.sql(marker))
+			switch {
+			case row.refusal == "" && err != nil:
+				t.Errorf("valid COPY refused: %v", err)
+			case row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal)):
+				t.Errorf("refusal = %v, want %q", err, row.refusal)
+			}
+			if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("marker file %s stat = %v, want os.ErrNotExist (program must never run)", marker, statErr)
 			}
 		})
 	}

@@ -114,7 +114,9 @@ type writeReader struct {
 	deferredCalls []deferredCall
 	// bodyPath is the search_path the function of the stored body being read sets, which its
 	// deferred calls resolve under.
-	bodyPath   string
+	bodyPath string
+	// mode is the SQL context of the node being checked (migrationFile, migrationBlock, storedBody, calledBody).
+	mode       sqlMode
 	attributed map[string]bool
 	// read holds each function whose body a call of the statement has read.
 	read   map[uint32]bool
@@ -152,6 +154,9 @@ func (w *writeReader) check(rel relation) error {
 		// A write to a view runs rules and INSTEAD OF triggers whose writes the check does not read,
 		// and a statement that renames or drops a table cannot name a view or a sequence.
 		return fmt.Errorf("cannot attribute write or alter %s %q to one owner: it is not a table", objectKind(o.kind), rel)
+	}
+	if w.mode != migrationFile {
+		return fmt.Errorf("table %q does not exist when the check reads the body: it reads each name of a body before the body's statements run", rel)
 	}
 	return fmt.Errorf("table %q has no owner record and is not created by this migration", rel)
 }
@@ -532,6 +537,9 @@ func (w *writeReader) visit(node protoreflect.ProtoMessage, mode sqlMode) error 
 }
 
 func (w *writeReader) checkNode(node protoreflect.ProtoMessage, mode sqlMode) error {
+	prev := w.mode
+	w.mode = mode
+	defer func() { w.mode = prev }()
 	switch n := node.(type) {
 	case *pg.DropOwnedStmt, *pg.ReassignOwnedStmt:
 		return fmt.Errorf("DROP OWNED and REASSIGN OWNED have no statically readable targets")
@@ -627,6 +635,11 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage, mode sqlMode) er
 		return w.namedChange("comment on", n.Objtype, n.Object)
 	case *pg.SecLabelStmt:
 		return w.namedChange("set security label on", n.Objtype, n.Object)
+	case *pg.CopyStmt:
+		if n.IsProgram {
+			return fmt.Errorf("COPY PROGRAM is not allowed")
+		}
+		return w.writeTargets(n)
 	case *pg.FuncCall:
 		return w.call(n, mode)
 	case *pg.ExecuteStmt, *pg.CallStmt, *pg.DoStmt:

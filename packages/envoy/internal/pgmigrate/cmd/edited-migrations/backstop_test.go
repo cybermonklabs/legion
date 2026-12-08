@@ -91,16 +91,18 @@ func catalogsRecords(all *tables.Set) *tables.Set {
 	return records
 }
 
-// Each catalog that the backstop reads holds a row of another owner's object that a statement of
-// issues changes, and the backstop, which alone judges the file here (admitAll), refuses it, naming
-// the object and both owners. A schema, an extension and its members, an event trigger, a
-// publication's own row and its schemas, and a default privilege are platform's, so a catalog whose
-// rows are only those (an access method's, an operator's, a text search object's, a cast's, a
-// transform's, a language's, a collation's, a conversion's, a foreign-data wrapper's, a server's) is
-// changed under issues by a change that only platform may make. A user mapping and a large object
-// are no extension's member and no owner's, so the backstop refuses a change to them under every
-// owner. No statement changes pg_seclabel on a server that loads no label provider: PostgreSQL
-// refuses SECURITY LABEL there.
+// Each catalog that the backstop reads, other than pg_seclabel, holds a row of another owner's
+// object that a statement of issues changes, and the backstop, which alone judges the file here
+// (admitAll), refuses it, naming the object and both owners. A schema, an extension and its
+// members, an event trigger, a publication's own row and its schemas, and a default privilege are
+// platform's, so a catalog whose rows are only those (an access method's, an operator's, a text
+// search object's, a cast's, a transform's, a language's, a collation's, a conversion's, a
+// foreign-data wrapper's, a server's) is changed under issues by a change that only platform may
+// make. A user mapping and a large object are no extension's member and no owner's, so the
+// backstop refuses a change to them under every owner. On a server with no loaded security label
+// provider, PostgreSQL itself refuses SECURITY LABEL before the post-statement snapshot runs, so
+// the pg_seclabel row proves only that PostgreSQL's refusal stops the statement, not a
+// catalog-comparison refusal.
 func TestTheBackstopRefusesAChangeToEachCatalogsRowOfAnotherOwner(t *testing.T) {
 	t.Parallel()
 	records := catalogsRecords(loadTestRecords(t))
@@ -131,6 +133,8 @@ func TestTheBackstopRefusesAChangeToEachCatalogsRowOfAnotherOwner(t *testing.T) 
 		{"pg_range", "drop type items_range;", []string{"a row of pg_range ", graph}},
 		{"pg_sequence", "alter sequence items_seq increment by 2;", []string{"sequence items_seq (pg_sequence ", graph}},
 		{"pg_description", "comment on table items is 'changed';", []string{"table items (pg_description ", graph}},
+		// PostgreSQL rejects SECURITY LABEL when no label provider is loaded, before the
+		// post-statement snapshot runs, so this row does not prove a catalog-comparison refusal.
 		{"pg_seclabel", "security label on table items is 'x';", []string{"PostgreSQL refused statement 1: no security label providers have been loaded"}},
 		{"pg_extension", "alter extension btree_gin set schema scratch_ns;", []string{"extension btree_gin (pg_extension ", platform}},
 		{"pg_event_trigger", "alter event trigger items_evt disable;", []string{"event trigger items_evt (pg_event_trigger ", platform}},
@@ -252,5 +256,82 @@ func TestTheBackstopAdmitsWhatARuleAttributes(t *testing.T) {
 		{"the trigger exception's trigger", base, records, records,
 			"-- owner: issues\ncreate trigger issues_trg after insert on items for each row execute function issues_fn();", ""},
 		{"a publication of the owner's own table", base, records, records, "-- owner: issues\ncreate publication issues_pub for table issues;", ""},
+	})
+}
+
+// Changing search_path does not alter any catalog row's hash, even with pgvector and every
+// regproc-bearing catalog populated, and snapshot reads leave the session's effective settings
+// unchanged. A real foreign-object mutation in the same environment is still refused.
+func TestTheBackstopIgnoresSearchPathChanges(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	base := loadTestMigrations(t, map[string]string{"0001_vector.up.sql": `
+		create extension if not exists vector;
+		create schema archive;
+		create table issues (id int);
+		create table events (id int);`})
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform"})
+	checkRows(t, []fileRow{
+		{"set local search_path to archive", base, records, records,
+			"-- owner: issues\nset local search_path = archive; select 1;", ""},
+		{"set local search_path to pg_catalog and pg_temp", base, records, records,
+			"-- owner: issues\nset local search_path = pg_catalog, pg_temp; select 1;", ""},
+		{"own qualified write after search_path change", base, records, records,
+			"-- owner: issues\nset local search_path = archive; insert into public.issues values (1);", ""},
+		{"foreign qualified write after search_path change", base, records, records,
+			"-- owner: issues\nset local search_path = archive; insert into public.events values (1);",
+			`owner "issues" cannot write or alter table "events", owned by "platform"`},
+	})
+	t.Run("snapshot hashes stay identical and preserve session settings", func(t *testing.T) {
+		ctx := context.Background()
+		catRecords := catalogsRecords(all)
+		catBase := loadTestMigrations(t, map[string]string{"0001_catalogs.up.sql": catalogsBase})
+		template, err := scratch.template(ctx, catBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(catRecords.Owners)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := run.close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := run.markBase(ctx, catRecords, catRecords); err != nil {
+			t.Fatal(err)
+		}
+		s, err := run.openSession(ctx, false, run.roles["issues"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.finish(false) }()
+		before, err := s.snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pathSetting := range []string{"scratch_ns", "pg_catalog, pg_temp"} {
+			if err := s.exec("set local search_path = " + pathSetting); err != nil {
+				t.Fatal(err)
+			}
+			var settingBefore, settingAfter string
+			if err := s.q().QueryRow(ctx, "show search_path").Scan(&settingBefore); err != nil {
+				t.Fatal(err)
+			}
+			after, err := s.snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.q().QueryRow(ctx, "show search_path").Scan(&settingAfter); err != nil {
+				t.Fatal(err)
+			}
+			if settingAfter != settingBefore {
+				t.Errorf("search_path after snapshot = %q, want %q", settingAfter, settingBefore)
+			}
+			if diff := changes(before, after); len(diff) != 0 {
+				t.Errorf("changes under search_path = %s: %+v", pathSetting, diff)
+			}
+		}
 	})
 }

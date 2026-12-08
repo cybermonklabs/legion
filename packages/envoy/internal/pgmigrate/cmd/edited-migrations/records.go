@@ -66,13 +66,16 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 			live["function"] = append(live["function"], fn.Name)
 		}
 	}
-	marks, err := r.publicMarks(ctx, conn)
-	if err != nil {
-		return nil, err
-	}
 	objects, err := readMarkable(ctx, conn, nil)
 	if err != nil {
 		return nil, err
+	}
+	marks := map[[2]string][]string{}
+	for _, o := range objects {
+		if o.schema == "public" {
+			key := [2]string{o.registry(), o.name}
+			marks[key] = append(marks[key], r.owner(o.owner))
+		}
 	}
 	shared := sharedNames(objects)
 	var refusals []error
@@ -171,36 +174,4 @@ func headEntries(head *tables.Set, kind string) map[string]string {
 		return maps.Clone(head.TypeOwners)
 	}
 	return maps.Clone(head.FunctionOwners)
-}
-
-// publicMarks reads the owner of each object of public that the records and owner files name, by
-// kind and name: each overload of a function's name has an owner of its own.
-func (r *scratchRun) publicMarks(ctx context.Context, conn *pgx.Conn) (map[[2]string][]string, error) {
-	rows, err := conn.Query(ctx, `
-		select case when c.relkind in ('r', 'p') then 'table' when c.relkind in ('v', 'm') then 'view' else 'sequence' end, c.relname::text, c.relowner
-		from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'S')
-		union all
-		select 'function', p.proname::text, p.proowner
-		from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = 'public'
-		union all
-		select 'type', t.typname::text, t.typowner
-		from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
-		where n.nspname = 'public'`)
-	if err != nil {
-		return nil, fmt.Errorf("read the marks: %w", err)
-	}
-	marks := map[[2]string][]string{}
-	var kind, name string
-	var owner uint32
-	_, err = pgx.ForEachRow(rows, []any{&kind, &name, &owner}, func() error {
-		key := [2]string{kind, name}
-		marks[key] = append(marks[key], r.owner(owner))
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the marks: %w", err)
-	}
-	return marks, nil
 }

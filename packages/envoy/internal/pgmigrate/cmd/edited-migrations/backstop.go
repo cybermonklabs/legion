@@ -24,127 +24,154 @@ import (
 // pg_shdepend, pg_init_privs); no statistics (pg_statistic, pg_statistic_ext_data); and no data
 // (pg_largeobject, pg_subscription_rel). $1 is the role of platform, the owner of a schema, an
 // extension, an extension's member, an event trigger, a publication and a default privilege.
+// Every regproc column is cast to oid so row hashes do not vary with search_path.
 var definitionCatalogs = []struct{ name, query string }{
-	{"pg_namespace", `select n.oid::text, $1::oid, 'pg_catalog.pg_namespace'::regclass, n.oid, 0, md5(row(n.nspname, n.nspowner, n.nspacl)::text)
+	{"pg_namespace", `select n.oid::text, $1::oid, 'pg_catalog.pg_namespace'::regclass, n.oid, 0, pg_catalog.md5(row(n.nspname, n.nspowner, n.nspacl)::text)
 		from pg_catalog.pg_namespace n where n.oid in (select oid from ns) and n.nspname !~ '^pg_temp_'`},
-	{"pg_class", `select c.oid::text, r.owner, 'pg_catalog.pg_class'::regclass, c.oid, 0, md5(row(c.relname, c.relnamespace, c.reltype, c.reloftype,
+	{"pg_class", `select c.oid::text, r.owner, 'pg_catalog.pg_class'::regclass, c.oid, 0, pg_catalog.md5(row(c.relname, c.relnamespace, c.reltype, c.reloftype,
 		c.relowner, c.relam, c.reltablespace, c.relpersistence, c.relkind, c.relrowsecurity, c.relforcerowsecurity, c.relreplident,
 		c.relispartition, c.relacl, c.reloptions, c.relpartbound::text)::text)
 		from pg_catalog.pg_class c join rel r on r.oid = c.oid`},
-	{"pg_attribute", `select a.attrelid || '/' || a.attnum, r.owner, 'pg_catalog.pg_class'::regclass, a.attrelid, a.attnum, md5(row(a.attname,
+	{"pg_attribute", `select a.attrelid || '/' || a.attnum, r.owner, 'pg_catalog.pg_class'::regclass, a.attrelid, a.attnum, pg_catalog.md5(row(a.attname,
 		a.atttypid, a.atttypmod, a.attndims, a.attnotnull, a.attidentity, a.attgenerated, a.attisdropped, a.attislocal, a.attinhcount,
 		a.attcollation, a.attstattarget, a.attstorage, a.attcompression, a.attacl, a.attoptions, a.attfdwoptions)::text)
 		from pg_catalog.pg_attribute a join rel r on r.oid = a.attrelid where a.attnum > 0`},
-	{"pg_attrdef", `select d.adrelid || '/' || d.adnum, r.owner, 'pg_catalog.pg_attrdef'::regclass, d.oid, 0, md5(d.adbin::text)
+	{"pg_attrdef", `select d.adrelid || '/' || d.adnum, r.owner, 'pg_catalog.pg_attrdef'::regclass, d.oid, 0, pg_catalog.md5(d.adbin::text)
 		from pg_catalog.pg_attrdef d join rel r on r.oid = d.adrelid`},
-	{"pg_constraint", `select k.oid::text, c.owner, 'pg_catalog.pg_constraint'::regclass, k.oid, 0, md5(row(k.conname, k.connamespace,
+	{"pg_constraint", `select k.oid::text, c.owner, 'pg_catalog.pg_constraint'::regclass, k.oid, 0, pg_catalog.md5(row(k.conname, k.connamespace,
 		k.contype, k.condeferrable, k.condeferred, k.convalidated, k.conenforced, k.conrelid, k.contypid, k.conindid, k.conparentid,
 		k.confrelid, k.confupdtype, k.confdeltype, k.confmatchtype, k.conislocal, k.coninhcount, k.connoinherit, k.conperiod, k.conkey,
 		k.confkey, k.conpfeqop, k.conppeqop, k.conffeqop, k.confdelsetcols, k.conexclop, k.conbin::text)::text)
 		from pg_catalog.pg_constraint k join con c on c.oid = k.oid`},
-	{"pg_index", `select i.indexrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, i.indexrelid, 0, md5(row(i.indrelid, i.indnatts,
+	{"pg_index", `select i.indexrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, i.indexrelid, 0, pg_catalog.md5(row(i.indrelid, i.indnatts,
 		i.indnkeyatts, i.indisunique, i.indnullsnotdistinct, i.indisprimary, i.indisexclusion, i.indimmediate, i.indisclustered,
 		i.indisreplident, i.indkey, i.indcollation, i.indclass, i.indoption, i.indexprs::text, i.indpred::text)::text)
 		from pg_catalog.pg_index i join rel r on r.oid = i.indexrelid`},
 	// An inheritance row is the child's and the parent's: one row for each.
 	{"pg_inherits", `select i.inhrelid || '/' || i.inhparent || '/child', r.owner, 'pg_catalog.pg_class'::regclass, i.inhrelid, 0,
-			md5(row(i.inhseqno, i.inhdetachpending)::text)
+			pg_catalog.md5(row(i.inhseqno, i.inhdetachpending)::text)
 		from pg_catalog.pg_inherits i join rel r on r.oid = i.inhrelid
 		union all
 		select i.inhrelid || '/' || i.inhparent || '/parent', r.owner, 'pg_catalog.pg_class'::regclass, i.inhparent, 0,
-			md5(row(i.inhseqno, i.inhdetachpending)::text)
+			pg_catalog.md5(row(i.inhseqno, i.inhdetachpending)::text)
 		from pg_catalog.pg_inherits i join rel r on r.oid = i.inhparent`},
-	{"pg_partitioned_table", `select p.partrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, p.partrelid, 0, md5(row(p.partstrat,
+	{"pg_partitioned_table", `select p.partrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, p.partrelid, 0, pg_catalog.md5(row(p.partstrat,
 		p.partnatts, p.partdefid, p.partattrs, p.partclass, p.partcollation, p.partexprs::text)::text)
 		from pg_catalog.pg_partitioned_table p join rel r on r.oid = p.partrelid`},
 	// A trigger PostgreSQL makes for a constraint is the constraint's.
 	{"pg_trigger", `select t.tgrelid || '/' || t.tgname, coalesce(c.owner, r.owner), 'pg_catalog.pg_trigger'::regclass, t.oid, 0,
-			md5(row(t.tgparentid, t.tgfoid, t.tgtype, t.tgenabled, t.tgisinternal, t.tgconstrrelid, t.tgconstrindid, t.tgconstraint,
+			pg_catalog.md5(row(t.tgparentid, t.tgfoid, t.tgtype, t.tgenabled, t.tgisinternal, t.tgconstrrelid, t.tgconstrindid, t.tgconstraint,
 			t.tgdeferrable, t.tginitdeferred, t.tgnargs, t.tgattr, t.tgargs, t.tgqual::text, t.tgoldtable, t.tgnewtable)::text)
 		from pg_catalog.pg_trigger t join rel r on r.oid = t.tgrelid left join con c on t.tgisinternal and c.oid = t.tgconstraint`},
-	{"pg_policy", `select p.polrelid || '/' || p.polname, r.owner, 'pg_catalog.pg_policy'::regclass, p.oid, 0, md5(row(p.polcmd,
+	{"pg_policy", `select p.polrelid || '/' || p.polname, r.owner, 'pg_catalog.pg_policy'::regclass, p.oid, 0, pg_catalog.md5(row(p.polcmd,
 		p.polpermissive, p.polroles, p.polqual::text, p.polwithcheck::text)::text)
 		from pg_catalog.pg_policy p join rel r on r.oid = p.polrelid`},
-	{"pg_rewrite", `select w.ev_class || '/' || w.rulename, r.owner, 'pg_catalog.pg_rewrite'::regclass, w.oid, 0, md5(row(w.ev_type,
+	{"pg_rewrite", `select w.ev_class || '/' || w.rulename, r.owner, 'pg_catalog.pg_rewrite'::regclass, w.oid, 0, pg_catalog.md5(row(w.ev_type,
 		w.ev_enabled, w.is_instead, w.ev_qual::text, w.ev_action::text)::text)
 		from pg_catalog.pg_rewrite w join rel r on r.oid = w.ev_class`},
-	{"pg_statistic_ext", `select s.oid::text, r.owner, 'pg_catalog.pg_statistic_ext'::regclass, s.oid, 0, md5(row(s.stxname,
+	{"pg_statistic_ext", `select s.oid::text, r.owner, 'pg_catalog.pg_statistic_ext'::regclass, s.oid, 0, pg_catalog.md5(row(s.stxname,
 		s.stxnamespace, s.stxowner, s.stxstattarget, s.stxkeys, s.stxkind, s.stxexprs::text)::text)
 		from pg_catalog.pg_statistic_ext s join rel r on r.oid = s.stxrelid`},
-	{"pg_proc", `select p.oid::text, o.owner, 'pg_catalog.pg_proc'::regclass, p.oid, 0, md5(p::text)
+	{"pg_proc", `select p.oid::text, o.owner, 'pg_catalog.pg_proc'::regclass, p.oid, 0, pg_catalog.md5(row(p.oid, p.proname, p.pronamespace,
+		p.proowner, p.prolang, p.procost, p.prorows, p.provariadic, p.prosupport::oid, p.prokind, p.prosecdef, p.proleakproof, p.proisstrict,
+		p.proretset, p.provolatile, p.proparallel, p.pronargs, p.pronargdefaults, p.prorettype, p.proargtypes, p.proallargtypes, p.proargmodes,
+		p.proargnames, p.proargdefaults::text, p.protrftypes, p.prosrc, p.probin, p.prosqlbody::text, p.proconfig, p.proacl)::text)
 		from pg_catalog.pg_proc p join pro o on o.oid = p.oid`},
-	{"pg_type", `select t.oid::text, y.owner, 'pg_catalog.pg_type'::regclass, t.oid, 0, md5(t::text)
+	{"pg_type", `select t.oid::text, y.owner, 'pg_catalog.pg_type'::regclass, t.oid, 0, pg_catalog.md5(row(t.oid, t.typname, t.typnamespace,
+		t.typowner, t.typlen, t.typbyval, t.typtype, t.typcategory, t.typispreferred, t.typisdefined, t.typdelim, t.typrelid, t.typsubscript::oid,
+		t.typelem, t.typarray, t.typinput::oid, t.typoutput::oid, t.typreceive::oid, t.typsend::oid, t.typmodin::oid, t.typmodout::oid,
+		t.typanalyze::oid, t.typalign, t.typstorage, t.typnotnull, t.typbasetype, t.typtypmod, t.typndims, t.typcollation, t.typdefaultbin::text,
+		t.typdefault, t.typacl)::text)
 		from pg_catalog.pg_type t join typ y on y.oid = t.oid`},
-	{"pg_enum", `select e.oid::text, y.owner, 'pg_catalog.pg_type'::regclass, e.enumtypid, 0, md5(e::text)
+	{"pg_enum", `select e.oid::text, y.owner, 'pg_catalog.pg_type'::regclass, e.enumtypid, 0, pg_catalog.md5(e::text)
 		from pg_catalog.pg_enum e join typ y on y.oid = e.enumtypid`},
-	{"pg_range", `select g.rngtypid::text, y.owner, 'pg_catalog.pg_type'::regclass, g.rngtypid, 0, md5(g::text)
+	{"pg_range", `select g.rngtypid::text, y.owner, 'pg_catalog.pg_type'::regclass, g.rngtypid, 0, pg_catalog.md5(row(g.rngtypid, g.rngsubtype,
+		g.rngmultitypid, g.rngcollation, g.rngsubopc, g.rngcanonical::oid, g.rngsubdiff::oid)::text)
 		from pg_catalog.pg_range g join typ y on y.oid = g.rngtypid`},
 	// A sequence's definition holds the column that owns it, which pg_depend alone records.
-	{"pg_sequence", `select s.seqrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, s.seqrelid, 0, md5(row(s.seqtypid, s.seqstart,
+	{"pg_sequence", `select s.seqrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, s.seqrelid, 0, pg_catalog.md5(row(s.seqtypid, s.seqstart,
 			s.seqincrement, s.seqmax, s.seqmin, s.seqcache, s.seqcycle, o.tab, o.col)::text)
 		from pg_catalog.pg_sequence s join rel r on r.oid = s.seqrelid left join owned o on o.seq = s.seqrelid`},
 	{"pg_description", `select d.classoid || '/' || d.objoid || '/' || d.objsubid, ` + describedOwner + `, d.classoid, d.objoid, d.objsubid,
-			md5(d.description)
+			pg_catalog.md5(d.description)
 		from pg_catalog.pg_description d where d.objoid >= 16384`},
 	{"pg_seclabel", `select d.classoid || '/' || d.objoid || '/' || d.objsubid || '/' || d.provider, ` + describedOwner + `, d.classoid,
-			d.objoid, d.objsubid, md5(d.label)
+			d.objoid, d.objsubid, pg_catalog.md5(d.label)
 		from pg_catalog.pg_seclabel d where d.objoid >= 16384`},
-	{"pg_extension", `select e.extname::text, $1::oid, 'pg_catalog.pg_extension'::regclass, e.oid, 0, md5(e::text)
+	{"pg_extension", `select e.extname::text, $1::oid, 'pg_catalog.pg_extension'::regclass, e.oid, 0, pg_catalog.md5(e::text)
 		from pg_catalog.pg_extension e`},
-	{"pg_event_trigger", `select e.evtname::text, $1::oid, 'pg_catalog.pg_event_trigger'::regclass, e.oid, 0, md5(e::text)
+	{"pg_event_trigger", `select e.evtname::text, $1::oid, 'pg_catalog.pg_event_trigger'::regclass, e.oid, 0, pg_catalog.md5(e::text)
 		from pg_catalog.pg_event_trigger e`},
-	{"pg_publication", `select p.pubname::text, $1::oid, 'pg_catalog.pg_publication'::regclass, p.oid, 0, md5(p::text)
+	{"pg_publication", `select p.pubname::text, $1::oid, 'pg_catalog.pg_publication'::regclass, p.oid, 0, pg_catalog.md5(p::text)
 		from pg_catalog.pg_publication p`},
 	{"pg_publication_rel", `select p.pubname || '/' || pr.prrelid, r.owner, 'pg_catalog.pg_publication_rel'::regclass, pr.oid, 0,
-			md5(row(pr.prqual::text, pr.prattrs)::text)
+			pg_catalog.md5(row(pr.prqual::text, pr.prattrs)::text)
 		from pg_catalog.pg_publication_rel pr join pg_catalog.pg_publication p on p.oid = pr.prpubid join rel r on r.oid = pr.prrelid`},
 	{"pg_publication_namespace", `select p.pubname || '/' || pn.pnnspid, $1::oid, 'pg_catalog.pg_publication_namespace'::regclass, pn.oid, 0,
-			md5(pn::text)
+			pg_catalog.md5(pn::text)
 		from pg_catalog.pg_publication_namespace pn join pg_catalog.pg_publication p on p.oid = pn.pnpubid`},
-	{"pg_default_acl", `select a.oid::text, $1::oid, 'pg_catalog.pg_default_acl'::regclass, a.oid, 0, md5(a::text)
+	{"pg_default_acl", `select a.oid::text, $1::oid, 'pg_catalog.pg_default_acl'::regclass, a.oid, 0, pg_catalog.md5(a::text)
 		from pg_catalog.pg_default_acl a`},
-	{"pg_foreign_table", `select f.ftrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, f.ftrelid, 0, md5(f::text)
+	{"pg_foreign_table", `select f.ftrelid::text, r.owner, 'pg_catalog.pg_class'::regclass, f.ftrelid, 0, pg_catalog.md5(f::text)
 		from pg_catalog.pg_foreign_table f join rel r on r.oid = f.ftrelid`},
 	{"pg_foreign_data_wrapper", memberRows("pg_foreign_data_wrapper", "x", "x.oid >= 16384")},
 	{"pg_foreign_server", memberRows("pg_foreign_server", "x", "x.oid >= 16384")},
 	{"pg_user_mapping", memberRows("pg_user_mapping", "x", "x.oid >= 16384")},
 	{"pg_collation", memberRows("pg_collation", "x", "x.collnamespace in (select oid from ns)")},
-	{"pg_conversion", memberRows("pg_conversion", "x", "x.connamespace in (select oid from ns)")},
-	{"pg_operator", memberRows("pg_operator", "x", "x.oprnamespace in (select oid from ns)")},
+	{"pg_conversion", memberRows("pg_conversion", "x", "x.connamespace in (select oid from ns)",
+		"oid", "conname", "connamespace", "conowner", "conforencoding", "contoencoding", "conproc::oid", "condefault")},
+	{"pg_operator", memberRows("pg_operator", "x", "x.oprnamespace in (select oid from ns)",
+		"oid", "oprname", "oprnamespace", "oprowner", "oprkind", "oprcanmerge", "oprcanhash", "oprleft", "oprright", "oprresult",
+		"oprcom", "oprnegate", "oprcode::oid", "oprrest::oid", "oprjoin::oid")},
 	{"pg_opclass", memberRows("pg_opclass", "x", "x.opcnamespace in (select oid from ns)")},
 	{"pg_opfamily", memberRows("pg_opfamily", "x", "x.opfnamespace in (select oid from ns)")},
 	{"pg_ts_config", memberRows("pg_ts_config", "x", "x.cfgnamespace in (select oid from ns)")},
 	{"pg_ts_dict", memberRows("pg_ts_dict", "x", "x.dictnamespace in (select oid from ns)")},
-	{"pg_ts_parser", memberRows("pg_ts_parser", "x", "x.prsnamespace in (select oid from ns)")},
-	{"pg_ts_template", memberRows("pg_ts_template", "x", "x.tmplnamespace in (select oid from ns)")},
+	{"pg_ts_parser", memberRows("pg_ts_parser", "x", "x.prsnamespace in (select oid from ns)",
+		"oid", "prsname", "prsnamespace", "prsstart::oid", "prstoken::oid", "prsend::oid", "prsheadline::oid", "prslextype::oid")},
+	{"pg_ts_template", memberRows("pg_ts_template", "x", "x.tmplnamespace in (select oid from ns)",
+		"oid", "tmplname", "tmplnamespace", "tmplinit::oid", "tmpllexize::oid")},
 	{"pg_cast", memberRows("pg_cast", "x", "x.oid >= 16384")},
-	{"pg_transform", memberRows("pg_transform", "x", "x.oid >= 16384")},
+	{"pg_transform", memberRows("pg_transform", "x", "x.oid >= 16384",
+		"oid", "trftype", "trflang", "trffromsql::oid", "trftosql::oid")},
 	{"pg_language", memberRows("pg_language", "x", "x.oid >= 16384")},
-	{"pg_am", memberRows("pg_am", "x", "x.oid >= 16384")},
+	{"pg_am", memberRows("pg_am", "x", "x.oid >= 16384",
+		"oid", "amname", "amhandler::oid", "amtype")},
 	// pg_depend and pg_describe_object name a large object by pg_largeobject, not by its metadata's catalog.
 	{"pg_largeobject_metadata", `select x.oid::text, case when exists (select from member m where m.classid = 'pg_catalog.pg_largeobject'::regclass
-			and m.objid = x.oid) then $1::oid else 0::oid end, 'pg_catalog.pg_largeobject'::regclass, x.oid, 0, md5(x::text)
+			and m.objid = x.oid) then $1::oid else 0::oid end, 'pg_catalog.pg_largeobject'::regclass, x.oid, 0, pg_catalog.md5(x::text)
 		from pg_catalog.pg_largeobject_metadata x`},
 	// An operator family's operators and support functions, and a text search configuration's
 	// mappings, are their parent's.
 	{"pg_amop", `select x.oid::text, case when exists (select from member m where m.classid = 'pg_catalog.pg_opfamily'::regclass
-			and m.objid = x.amopfamily) then $1::oid else 0::oid end, 'pg_catalog.pg_amop'::regclass, x.oid, 0, md5(x::text)
+			and m.objid = x.amopfamily) then $1::oid else 0::oid end, 'pg_catalog.pg_amop'::regclass, x.oid, 0, pg_catalog.md5(x::text)
 		from pg_catalog.pg_amop x where x.oid >= 16384`},
 	{"pg_amproc", `select x.oid::text, case when exists (select from member m where m.classid = 'pg_catalog.pg_opfamily'::regclass
-			and m.objid = x.amprocfamily) then $1::oid else 0::oid end, 'pg_catalog.pg_amproc'::regclass, x.oid, 0, md5(x::text)
+			and m.objid = x.amprocfamily) then $1::oid else 0::oid end, 'pg_catalog.pg_amproc'::regclass, x.oid, 0,
+			pg_catalog.md5(row(x.oid, x.amprocfamily, x.amproclefttype, x.amprocrighttype, x.amprocnum, x.amproc::oid)::text)
 		from pg_catalog.pg_amproc x where x.oid >= 16384`},
 	{"pg_ts_config_map", `select x.mapcfg || '/' || x.maptokentype || '/' || x.mapseqno, case when exists (select from member m
 			where m.classid = 'pg_catalog.pg_ts_config'::regclass and m.objid = x.mapcfg) then $1::oid else 0::oid end,
-			'pg_catalog.pg_ts_config'::regclass, x.mapcfg, 0, md5(x::text)
+			'pg_catalog.pg_ts_config'::regclass, x.mapcfg, 0, pg_catalog.md5(x::text)
 		from pg_catalog.pg_ts_config_map x where x.mapcfg >= 16384`},
 }
 
 // memberRows reads the rows of catalog that where selects, as alias: each an extension's member,
-// and so platform's, or an object of no owner.
-func memberRows(catalog, alias, where string) string {
+// and so platform's, or an object of no owner. Where columns is given, it hashes those column
+// expressions instead of the whole row text so regproc references are cast to numeric OIDs and do
+// not vary with search_path.
+func memberRows(catalog, alias, where string, columns ...string) string {
+	value := alias + `::text`
+	if len(columns) > 0 {
+		exprs := make([]string, len(columns))
+		for i, col := range columns {
+			exprs[i] = alias + `.` + col
+		}
+		value = `row(` + strings.Join(exprs, `, `) + `)::text`
+	}
 	return `select ` + alias + `.oid::text, case when exists (select from member m where m.classid = 'pg_catalog.` + catalog + `'::regclass
 			and m.objid = ` + alias + `.oid) then $1::oid else 0::oid end, 'pg_catalog.` + catalog + `'::regclass, ` + alias + `.oid, 0,
-			md5(` + alias + `::text)
+			pg_catalog.md5(` + value + `)
 		from pg_catalog.` + catalog + ` ` + alias + ` where ` + where
 }
 
