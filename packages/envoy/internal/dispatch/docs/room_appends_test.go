@@ -19,7 +19,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1331,33 +1331,21 @@ func (p *blockingProxy) forward(dst, src net.Conn, blocked <-chan struct{}) {
 	}
 }
 
-// leaseCallBound is how long duty.LeaseCall gives one statement on a session lock's own
-// connection, read from a call of its own rather than written down twice.
-func leaseCallBound(t *testing.T) time.Duration {
-	t.Helper()
-	ctx, cancel := duty.LeaseCall()
-	defer cancel()
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
-		t.Fatal("duty.LeaseCall gives its statement no deadline")
-	}
-	return time.Until(deadline)
-}
-
 // A room's append that returns before its commit rolls its transaction back on its own connection
-// before it gives the document's session lock back, and that rollback runs under the bound the
-// unlock runs under (duty.LeaseCall). Unbounded, on a half-open connection it waits for the
-// kernel's retransmission limit - about fifteen minutes - and it waits holding the room's
-// in-process lock, a connection of the room-appends pool and the document's session lock, so the
-// room's next writer waits all of that out at holdRoom. Every path that returns before its commit
-// sends it: an empty run, a gate refusal, a gate read error, a failed writes batch.
+// before it gives the document's session lock back, and that rollback runs under duty.LeaseCallOn
+// with the store's clock. Unbounded, on a half-open connection it waits for the kernel's
+// retransmission limit - about fifteen minutes - and it waits holding the room's in-process lock,
+// a connection of the room-appends pool and the document's session lock, so the room's next writer
+// waits all of that out at holdRoom. Every path that returns before its commit sends it: an empty
+// run, a gate refusal, a gate read error, a failed writes batch.
 //
 // Here the gate refuses a browser's update on an issue closed longer ago than closeMargin
 // (ErrIssueClosed), and the link under the append's connection stops forwarding just before the
 // rollback (beforeAppendRollback), so the rollback meets a connection whose sends draw neither an
-// answer nor an error. The call must end at about the bound, its connection must leave the
-// room-appends pool rather than go back into it, and the room's next writer must get past
-// holdRoom - the room's in-process lock, then a connection of that pool - within the same bound.
+// answer nor an error. The test holds the rollback's bound on the store's clock, reads the held
+// room lock, then moves that clock to the armed deadline. The append must return, its connection
+// must leave the room-appends pool rather than go back into it, and the room's next writer must
+// get past holdRoom - the room's in-process lock, then a connection of that pool.
 func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1395,6 +1383,8 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 		t.Fatalf("open the room-appends pool: %v", err)
 	}
 	versioned := NewPgVersioned(proxied)
+	fake := clocktest.New(databaseClock(t, database))
+	versioned.clock = fake
 	var stopped atomic.Bool
 	rollingBack := make(chan struct{})
 	versioned.beforeAppendRollback = func(room string, _ *pgxpool.Conn) {
@@ -1410,18 +1400,17 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	update := newProofHistory(t, 405).write("one\n")
 	gated := withRoomCursor(ctx, &roomCursor{through: storedHead(t, database, artifactID)})
 	refused := make(chan error, 1)
-	start := time.Now()
 	go func() {
 		_, err := versioned.AppendUpdatesWithCredit(gated, artifactID,
-			[]BrowserUpdate{{Update: update, ContentChanged: true, Observed: time.Now()}})
+			[]BrowserUpdate{{Update: update, ContentChanged: true, Observed: fake.Now()}})
 		refused <- err
 	}()
+	testwait.Receive(t, "the refused append to start rolling back on the half-open link", rollingBack)
 	// The room's next writer waits on the room's in-process lock the stuck call holds, and takes
 	// its connection of the room-appends pool only once the test has read that pool. It starts
 	// once that call is rolling back, so the lock it waits on is that call's.
 	lockTaken, reading, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		<-rollingBack
 		_, _, release, err := versioned.holdRoom(context.Background(), artifactID, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 			close(lockTaken)
 			<-reading
@@ -1435,24 +1424,34 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 		held <- nil
 	}()
 
-	bound := leaseCallBound(t)
-	select {
-	case err := <-refused:
-		if !errors.Is(err, ErrIssueClosed) {
-			t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
+	due := fake.AwaitArmed(t, "the refused append's rollback bound", 1)[0]
+	// The pending bound cannot fire until the fake moves, and the blocked proxy cannot answer
+	// the rollback. Count both lock users before reading either absence, so the next writer has
+	// reached holdRoom rather than merely waiting to be scheduled.
+	testwait.Until(t, "the next writer to wait on the room's in-process lock", func() (int, bool) {
+		versioned.locksMu.Lock()
+		users := 0
+		if lock := versioned.locks[artifactID]; lock != nil {
+			users = lock.users
 		}
-	case <-time.After(3 * bound):
-		t.Fatalf("the append had not returned %v after it began, three times the rollback's %v bound: it is waiting on a half-open connection, holding the room's lock, its connection and the session lock",
-			time.Since(start), bound)
+		versioned.locksMu.Unlock()
+		select {
+		case err := <-refused:
+			t.Fatalf("the append returned (%v) while its rollback was blocked before its bound", err)
+		case <-lockTaken:
+			t.Fatal("the next writer passed holdRoom while the rollback was blocked before its bound")
+		default:
+		}
+		return users, users == 2
+	})
+	fake.Set(due)
+	if err := testwait.Receive(t, "the refused append to return at its rollback bound", refused); !errors.Is(err, ErrIssueClosed) {
+		t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
 	}
 	if !stopped.Load() {
 		t.Fatal("the append returned without rolling a transaction back, so nothing here met the half-open connection")
 	}
-	select {
-	case <-lockTaken:
-	case <-time.After(3 * bound):
-		t.Fatalf("the room's next writer was still waiting at holdRoom %v after the append began, three times the rollback's %v bound", time.Since(start), bound)
-	}
+	testwait.Receive(t, "the room's next writer to take its in-process lock after the rollback bound", lockTaken)
 	// Only now let the proxy forward again. The timed-out connection's drain can then finish,
 	// letting the pool destroy the connection. No new writer has acquired a connection yet.
 	proxy.release()

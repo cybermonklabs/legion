@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,6 +29,10 @@ const misreadWarning = "dispatch: a document's stored updates do not fold into a
 // PgVersioned persists a room's Yjs V1 updates in Dispatch's Postgres store.
 type PgVersioned struct {
 	store *store.Store
+	// clock runs the bound of the rollback a room append sends before giving the document's lock
+	// back (appendRoomTx). New sets the service's clock; nil, as NewPgVersioned leaves it, means
+	// the real clock.
+	clock clock.Clock
 	// locksMu guards locks: each room's in-process lock (lockRoom), kept while a caller holds it
 	// or waits for it and dropped with the last, so it holds only the rooms being written.
 	locksMu sync.Mutex

@@ -148,8 +148,9 @@ type Deps struct {
 	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
 	// that is set, clock.Real() included, puts them on that clock.
 	// The task progress reconciliation's retries (RunTaskProgressReconciliation,
-	// ReconcileTaskProgress), the edit notice loop's timer (RunEditNotices), and the settlement
-	// resumption's ticks (RunSettlementResumption) wait on it too.
+	// ReconcileTaskProgress), the edit notice loop's timer (RunEditNotices), the settlement
+	// resumption's ticks (RunSettlementResumption), and the rollback bound of a room append on the
+	// store New builds (PgVersioned.clock, appendRoomTx) wait on it too.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor
@@ -1142,6 +1143,7 @@ func New(deps Deps) *Service {
 		pg.processID = processID
 		pg.closeMargin = cmp.Or(deps.CloseMargin, closeMargin)
 		pg.logger = deps.Logger
+		pg.clock = serviceClock
 		persist = pg
 	}
 	service := &Service{
