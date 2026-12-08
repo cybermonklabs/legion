@@ -103,7 +103,7 @@ bun_test(
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-    ],
+    ] + glob(["e2e/docs/**/*.md"]),
     directory = "",
     script = None,
 )

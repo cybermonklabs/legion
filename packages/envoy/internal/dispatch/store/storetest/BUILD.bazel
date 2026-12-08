@@ -9,6 +9,7 @@ go_library(
         "large_arguments.go",
         "leases.go",
         "locks.go",
+        "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
         "plans.go",
@@ -17,6 +18,7 @@ go_library(
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "statement_timeout.go",
         "storetest.go",
         "traced.go",
         "xidwindow.go",
@@ -65,6 +67,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "admin_late_test.go",
+        "built_test.go",
         "clones_test.go",
         "filled_test.go",
         "jit_test.go",

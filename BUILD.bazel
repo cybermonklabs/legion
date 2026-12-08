@@ -145,7 +145,10 @@ filegroup(
         # stands.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+    ] + glob([
+        "docs/rollbacks/*.md",
+        "docs/rollbacks/sections/*.md",
+    ]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
@@ -191,6 +194,7 @@ filegroup(
         "docs/testing.md",
     ] + glob([
         "docs/rollbacks/*.md",
+        "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],
