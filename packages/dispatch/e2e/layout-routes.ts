@@ -126,11 +126,19 @@ export async function openCappedGroups(
 
 /** What the page draws once the reader has acted on it: a drawer open, rows selected, a group
  *  expanded. `act` runs on the settled page, with the seed the row read it from, and returns once
- *  what it opened is drawn. */
+ *  what it opened is drawn.
+ *
+ *  A state may continue the state just before it in its route's list (`after`): `checkLayout`
+ *  (`e2e/layout-check.ts`) then runs its `act` on the page the earlier state's reading has just
+ *  read, in place of a fresh load. A route's first state acts on the page its plain reading has
+ *  just read, and every other state acts on a page loaded fresh. */
 export interface LayoutState {
   /** The state's own name, which a failing reading names it by. */
   readonly name: string;
   readonly act: (page: Page, seed: LayoutSeed) => Promise<void>;
+  /** The name of the state just before this one in its route's list, whose reading left the page
+   *  this state's `act` runs on. `checkLayout` refuses a state whose `after` names any other. */
+  readonly after?: string;
   /** The `data-layout-group` names the page must mark in this state beyond its route's own: a
    *  state draws on the page its route loads, so a state reading requires the route's groups
    *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
@@ -261,13 +269,13 @@ const sessionGroupsEdited: LayoutState = {
 
 /** That editor with every group's sessions opened by its "+N". */
 const sessionGroupsOpened: LayoutState = {
-  act: async (page, seed) => {
-    await sessionGroupsEdited.act(page, seed);
+  act: async (page) => {
     await openCappedGroups(page.getByRole("dialog", { name: "Session groups" }), {
       atLeast: 1,
       group: "group-sessions",
     });
   },
+  after: sessionGroupsEdited.name,
   name: "session-groups-opened",
   requiredGroups: ["group-sessions"],
 };
@@ -336,8 +344,7 @@ const inboxApprovalOpened: LayoutState = {
  *  list back at the row: below the wide layout alone, where the list gave way to the view; from
  *  it up the list never left, so this reads the opened row beside it. */
 const inboxBackToList: LayoutState = {
-  act: async (page, seed) => {
-    await inboxItemOpened.act(page, seed);
+  act: async (page) => {
     if (hasReadingPane(page)) return;
     await page
       .getByTestId("inbox-reading-view")
@@ -346,6 +353,7 @@ const inboxBackToList: LayoutState = {
     await page.getByTestId("inbox-reading-view").waitFor({ state: "detached" });
     await page.getByTestId("inbox-list").waitFor();
   },
+  after: inboxItemOpened.name,
   name: "back-to-list",
 };
 
@@ -384,9 +392,9 @@ const issueDetailsOpen: LayoutState = {
  *  entry by the reader's own choice (`data-layout-open`). */
 const issueGroupsExpanded: LayoutState = {
   act: async (page) => {
-    await openIssueHeaderDetails(page);
     await openCappedGroups(page, { atLeast: 1 });
   },
+  after: issueDetailsOpen.name,
   name: "groups-expanded",
   requiredGroups: ISSUE_DETAILS_GROUPS,
 };

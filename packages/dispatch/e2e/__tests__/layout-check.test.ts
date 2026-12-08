@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
-import { layoutRowTimeoutMs, loadRetryingNetworkChange, requiredGroupsOf } from "../layout-check";
-import { layoutRoutes } from "../layout-routes";
+import {
+  expectedDocumentLoads,
+  judgeDocumentLoads,
+  layoutRowTimeoutMs,
+  loadRetryingNetworkChange,
+  type ReadingStep,
+  refuseMisplacedContinuation,
+  requiredGroupsOf,
+} from "../layout-check";
+import { type LayoutState, layoutRoutes } from "../layout-routes";
 
 /** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */
 function scriptedLoad(failures: readonly string[]): {
@@ -104,5 +112,66 @@ describe("the layout rows' budget and required groups", () => {
     expect(groupsIn("agents", "all-agents-selected")).toEqual(["roles", "chosen-agents"]);
     expect(groupsIn("project-issues", "two-rows-selected")).toEqual([]);
     expect(groupsIn("project-issues", "stress-row-searched")).toEqual(["labels"]);
+  });
+});
+
+describe("the layout rows' continuing states", () => {
+  const act = async () => undefined;
+  const opened = { act, name: "opened" };
+  const left = { act, after: "opened", name: "left" };
+  const other = { act, name: "other" };
+
+  test("refuses a state whose after names any state but the one just before it, naming the route and the state", () => {
+    expect(() => refuseMisplacedContinuation({ name: "control", states: [left, opened] })).toThrow(
+      "control's state left continues opened, and it is the route's first state"
+    );
+    for (const states of [
+      // One further back.
+      [opened, other, left],
+      // One later in the list.
+      [other, left, opened],
+      // One the route does not hold.
+      [other, left],
+    ]) {
+      expect(() => refuseMisplacedContinuation({ name: "control", states })).toThrow(
+        "control's state left continues opened, and the state before it in the route's list is other"
+      );
+    }
+  });
+});
+
+// Each reading of a layout row is held to the documents the page loaded before it, which
+// Chromium counts as it commits them whatever branch of `checkLayout` read the page, against what
+// the reading's place in the row's order makes: a fresh load, one document or more, or none. That
+// count is what holds, in every layout row, where each state is read: a continuing state read on
+// a page loaded fresh, or a later state read on a page an earlier state changed, fails its row.
+describe("the layout rows' document loads", () => {
+  const act = async () => undefined;
+  const opened: LayoutState = { act, name: "opened" };
+  const left: LayoutState = { act, after: "opened", name: "left" };
+  const other: LayoutState = { act, name: "other" };
+  const failsAfter = (step: ReadingStep, seen: number) =>
+    judgeDocumentLoads({ route: "inbox", state: "a-state", width: 900 }, step, seen).length > 0;
+
+  test("a width's plain reading and a state that does not continue the state before it take a fresh load, one document or more, and fail after none", () => {
+    for (const step of [
+      { resized: false },
+      { index: 1, state: other },
+      { index: 2, state: other },
+    ]) {
+      expect(expectedDocumentLoads(step).fresh).toBe(true);
+      expect([0, 1, 2].map((seen) => failsAfter(step, seen))).toEqual([true, false, false]);
+    }
+  });
+
+  test("a width read by resizing, a route's first state and a state that continues the state before it take no load, and fail after one", () => {
+    for (const step of [
+      { resized: true },
+      { index: 0, state: opened },
+      { index: 1, state: left },
+    ]) {
+      expect(expectedDocumentLoads(step).fresh).toBe(false);
+      expect([0, 1, 2].map((seen) => failsAfter(step, seen))).toEqual([false, true, true]);
+    }
   });
 });

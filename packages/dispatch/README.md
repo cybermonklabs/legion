@@ -248,6 +248,13 @@ case, and holds the instrument to reporting the one and not the other. It holds
 `waitForInboxCountQuiet` after a resize too: on a page whose size observer redraws 250 ms after a
 resize, `checkLayout` must report what it drew at 1440 and at 1920 px, which a reading taken
 without it misses.
+Every row of `e2e/layout-rule.stub.e2e.ts` holds where a state is read: `checkLayout` counts the
+documents the page's main frame commits before each reading, and a reading fails after a count
+its place does not make. A width's plain reading follows a fresh load, one document or more (the
+app may reload its own document after a network change), and none at a width a `reuseWide` route
+reads by resizing; a route's first state follows none, and so does a state that continues the
+state just before it in its route's list (`after` in `e2e/layout-routes.ts`), read on
+the page that state's reading left; every other state follows a fresh load.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
@@ -257,8 +264,9 @@ window and the reading column, fails where either step changed no height of the 
 any `error` event the window takes, as a `ResizeObserver` that resizes what it watches can raise.
 A row fails on every breach a reading finds, each named by the locator the row prints (for a page
 that scrolls sideways, that of the deepest element past the viewport), on a group the route must
-mark and the page does not, and on a page whose own region drew fewer than 100 elements (or the
-route's own `minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in
+mark and the page does not, on a page whose own region drew fewer than 100 elements (or the
+route's own `minElements`), and on a reading after another count of document loads than its place
+makes. Nothing lets a breach through: a page that breaks the rule is fixed in
 the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
 page.
 
