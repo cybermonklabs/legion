@@ -18,11 +18,15 @@ body: |-
   and a run keeps the mark it was first written with. A writer of an earlier release drops the
   mark, after which that run counts as an ordinary run, which costs at most one more verify round
   for each run that loses its mark, so neither Dispatch nor the listener has to be deployed first.
-  A verify claim that runs out keeps its request. The listener writes one verify request for each
-  settlement episode of a head, the record's generation: after a stall longer than the claim's
-  life it takes its claim again and waits on the same request, and a restarted listener takes the
-  claim over and waits on the request the bucket holds, writing none. A takeover refuses the
-  earlier holder's publication.
+  A verify claim that runs out keeps its request while its random ID survives. The listener writes
+  one verify request for each claim ID and generation: refresh and takeover preserve the ID, and a
+  restarted listener adopts only a request naming that ID and generation. A new incarnation gets a
+  fresh ID even with the same generation, snapshot and clock, so its earlier holder can neither
+  publish nor change its claim. The holder timestamp still fences out a listener after takeover.
+  A legacy claim, or one whose ID an older writer dropped, gets a new ID at takeover and asks again.
+  Strict ID checks refuse unidentified ownership; while an older Dispatch keeps dropping IDs,
+  answered waits can refuse and ask again until Dispatch upgrades. Production verification follows
+  both deploys, with no schema prerequisite.
   Dispatch's verify loop answers the requests of current heads of open pull requests before those
   of heads whose pull request merged, closed or moved on, oldest first within each group; a head
   with no pull request row, or one whose row cannot be read, counts as open. Every request still

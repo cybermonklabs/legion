@@ -20,7 +20,7 @@ import (
 // answers GitHub 503 for a webhook it could not write, it misses every delivery made while it was
 // down, and GitHub does not redeliver on its own. So with verify on, the summary loop does not
 // publish a settlement the moment it holds the claim. It gives the claim's episode one verify
-// request (verifyKey), written for the claim or found in the bucket for its episode (ask), and
+// request (verifyKey), written for the claim or found for its ID and generation (ask), and
 // keeps that request's revision (verifyWait.requested). Dispatch's CI reconcile lists the requests
 // (Writer.VerifyRequests), and for each one, after reading the request's revision, reads the head
 // from GitHub whole, writes what it read into the record by the record's own rules, and then writes
@@ -46,27 +46,26 @@ import (
 // An episode has that one request, however long Dispatch takes to answer it: the loop never writes
 // it again, so no answer is left below a newer request of the same episode. The listener adds no
 // GitHub reads by rewriting a waiting request; Dispatch keeps its own retries after failures and
-// while check suites run. Generation, never the snapshot, says the episode still stands: rearm
-// moves it at the first change of the record but a merge window run while a claim of that
-// generation is held, and it never returns to an earlier value, so a record whose runs or statuses
-// change and come back, even within one millisecond, carries the claim no more, though its snapshot
-// and LastEventAt are what they were.
+// while check suites run. Within a surviving claim ID, Generation, never the snapshot, says the
+// episode still stands: rearm moves it at the first change of the record but a merge window run
+// while a claim of that generation is held. A record whose runs or statuses change and come back,
+// even within one millisecond, carries the claim no more, though its snapshot and LastEventAt are
+// what they were. A recreated record can repeat those fields and Generation, but gets a new claim ID.
 //
 // A claim that runs out keeps its request. A claim is taken on a record, by ClaimSettlement or by
-// a takeover (TakeOverClaim), and where its generation is the episode of the verify request the
-// bucket holds for the head (verifyRequest.Generation), it waits on that request and writes none
-// (ask). Every write that moves the record's snapshot moves its Generation (sealRecord, and rearm
-// while a claim is held), and so does a give-up (stopVerify), so an equal Generation means no
-// observation has changed the record since the request was written. A listener with verify on takes
-// over a claim waiting for a GitHub read once the claim has run out its window (claimWindow), on a
-// record still at the claim's generation and snapshot: a compare-and-swap that keeps the record's
-// Generation and writes a ClaimedAt of its own, which the earlier holder's reads then refuse
-// (ClaimStillHeld), so only one listener publishes the episode. That covers a restarted listener,
-// which holds no wait of its own, and another listener that finds the claim of one whose loop
-// stalled. A wait whose claim ran out while the record still carries the claim as the wait last
-// wrote it, as after its own loop's stall with no takeover, takes the claim again itself and keeps
-// its request (checkVerify). Where the episode differs, or the bucket holds no request, the claim
-// writes one.
+// a takeover (TakeOverClaim), and waits on the bucket's request only where that request names the
+// surviving claim's nonempty ID and generation (verifyRequest.ClaimID, verifyRequest.Generation).
+// Refresh and takeover preserve that ID. A listener with verify on takes over a claim waiting for
+// a GitHub read once the claim has run out its window (claimWindow), on a record still at the
+// claim's generation and snapshot: a compare-and-swap that keeps its ID and Generation and writes a
+// ClaimedAt of its own. That timestamp fences out the earlier holder (ClaimStillHeld), so only one
+// listener publishes the episode. That covers a restarted listener, which holds no wait of its
+// own, and another listener that finds the claim of one whose loop stalled. A wait whose claim ran
+// out with no takeover takes the claim again itself and keeps its request (checkVerify).
+// A new incarnation, or a claim whose ID an older writer dropped, cannot adopt the old request:
+// a takeover gives the unidentified claim a new ID and asks again. Strict ID equality also refuses
+// an old wait if an answer drops the claim's ID. While an older writer keeps dropping IDs, waits
+// may refuse answers and ask again until that writer upgrades. No schema prerequisite is needed.
 //
 // Revisions order everything, never clocks: within one stream of the bucket a KV revision only
 // grows, an expired or deleted key never gets an old one back, and a revision read before the
@@ -190,9 +189,9 @@ func verifyBackoffAfter(stops int) time.Duration {
 
 // verifyRequest is the value of a verify request: the head to read, under the owner and name
 // GitHub gives the repository, which is what the record is keyed by, and the settlement episode it
-// asks for, the generation of the claim it was written for. A claim taken on a record still at
-// that generation waits on the request rather than writing another (ask). Kind names it, so a
-// value read alone says what it is; a listener of an earlier release decodes it as a record stored
+// asks for, the generation and ID of the claim it was written for. Only the surviving claim with
+// that same nonempty ID and generation waits on it rather than writing another (ask). Kind names
+// it, so a value read alone says what it is; an earlier listener decodes it as a record stored
 // under another key than its own, and keeps none of it (decodeState).
 type verifyRequest struct {
 	Kind       string `json:"kind"`
@@ -201,14 +200,15 @@ type verifyRequest struct {
 	Number     string `json:"number"`
 	SHA        string `json:"sha"`
 	Generation uint64 `json:"generation"`
+	ClaimID    string `json:"claim_id"`
 }
 
-// requestVerify writes the verify request of head for the episode of generation and answers the
+// requestVerify writes the verify request of head for generation and claimID and answers the
 // revision the write got. It is a put, never a compare-and-swap: every write gets a revision past
 // every earlier one, which is all a request needs, and a request another listener wrote for the
 // head is served by the same read.
-func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64) (uint64, error) {
-	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation})
+func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64, claimID string) (uint64, error) {
+	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation, ClaimID: claimID})
 	if err != nil {
 		return 0, err
 	}
@@ -259,9 +259,9 @@ func (s *Store) requestHeld(key string) (bool, error) {
 
 // episodeRequest is the revision of the verify request the bucket holds for the record under key,
 // as the stream's leader answers (leaderRequest), where that request asks for the episode of
-// generation (verifyRequest.Generation), and zero where the bucket holds no request, or one of
-// another episode or one it cannot read as a request, which the next request written replaces.
-func (s *Store) episodeRequest(ctx context.Context, key string, generation uint64) (uint64, error) {
+// generation and claimID, and zero where the bucket holds no request, or one of another claim or
+// episode, or one it cannot read as a request, which the next request written replaces.
+func (s *Store) episodeRequest(ctx context.Context, key string, generation uint64, claimID string) (uint64, error) {
 	entry, err := s.leaderRequest(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, nil
@@ -270,21 +270,22 @@ func (s *Store) episodeRequest(ctx context.Context, key string, generation uint6
 		return 0, err
 	}
 	var request verifyRequest
-	if json.Unmarshal(entry.Value(), &request) != nil || request.Kind != verifyKeyPrefix || request.Generation != generation {
+	if json.Unmarshal(entry.Value(), &request) != nil || request.Kind != verifyKeyPrefix ||
+		request.Generation != generation || claimID == "" || request.ClaimID != claimID {
 		return 0, nil
 	}
 	return entry.Revision(), nil
 }
 
-// refreshClaim moves to now the claim of generation and hash that its holder last wrote at
+// refreshClaim moves to now the claim of generation, hash and claimID that its holder last wrote at
 // claimedAt (SettlementClaim.ClaimedAt), so no replica reclaims or takes over a claim whose holder
 // is alive and still waiting for its answer (claimWindow), and so a holder takes its claim again
 // once it has run out (checkVerify). It answers the ClaimedAt it wrote, and false when the record
 // no longer carries that claim as the holder wrote it: none, another generation's, or one another
 // listener took over (TakeOverClaim), whose ClaimedAt is that listener's own.
-func (s *Store) refreshClaim(key string, generation uint64, hash string, claimedAt int64) (int64, bool, error) {
+func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string, claimedAt int64) (int64, bool, error) {
 	state, refreshed, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt != claimedAt || state.Generation != generation {
+		if state.Claim == nil || state.Claim.ID != claimID || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt != claimedAt || state.Generation != generation {
 			return false, nil
 		}
 		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
@@ -296,8 +297,8 @@ func (s *Store) refreshClaim(key string, generation uint64, hash string, claimed
 	return state.Claim.ClaimedAt, true, nil
 }
 
-// stopVerify gives up, at now, the settlement episode of the claim of generation and hash that its
-// holder last wrote at claimedAt: it lets the claim go and marks the record with the snapshot given
+// stopVerify gives up, at now, the settlement episode of the claim of generation, hash and claimID
+// that its holder last wrote at claimedAt: it lets the claim go and marks the record with the snapshot given
 // up (VerifyStopped), how many episodes of that snapshot have been given up in a row
 // (VerifyStops), and when its backoff runs out (VerifyRetryAt, verifyBackoffAfter), so no replica
 // claims the head again before then unless an observation changes it (verifyStopped). Where the
@@ -305,9 +306,9 @@ func (s *Store) refreshClaim(key string, generation uint64, hash string, claimed
 // zero): restarts would keep writing a record no one observes, which the bucket would otherwise
 // have expired. It answers the record as written, and false when the record no longer carries that
 // claim as the holder wrote it, as after another listener took it over (TakeOverClaim).
-func (s *Store) stopVerify(key string, generation uint64, hash string, claimedAt, now int64) (State, bool, error) {
+func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, claimedAt, now int64) (State, bool, error) {
 	return s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt != claimedAt || state.Generation != generation {
+		if state.Claim == nil || state.Claim.ID != claimID || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt != claimedAt || state.Generation != generation {
 			return false, nil
 		}
 		state.Claim = nil
@@ -412,7 +413,7 @@ func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revis
 }
 
 // verifyWait is a settlement the summary loop has claimed and asked Dispatch to verify: the claim's
-// generation and snapshot, which must still be the record's claim at the authorization point; the
+// ID, generation and snapshot, which must still be the record's claim at the authorization point; the
 // claim's ClaimedAt as this loop last wrote it, at its claim, its takeover (TakeOverClaim) or its
 // last refresh (refreshClaim), which names this loop as the claim's holder, so a claim another
 // listener took over is no longer this wait's; the revision of the episode's one request, written
@@ -425,6 +426,7 @@ func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revis
 type verifyWait struct {
 	generation uint64
 	hash       string
+	claimID    string
 	claimedAt  int64
 	requested  uint64
 	askedAt    int64
@@ -434,10 +436,10 @@ type verifyWait struct {
 }
 
 // waitFor is the wait for the claim state carries, which this loop took or took over at now
-// (ClaimSettlement, TakeOverClaim): the claim's generation, snapshot and ClaimedAt, with no request
-// yet (ask).
+// (ClaimSettlement, TakeOverClaim): the claim's ID, generation, snapshot and ClaimedAt, with no
+// request yet (ask).
 func waitFor(state State, now int64) verifyWait {
-	return verifyWait{generation: state.Generation, hash: state.Claim.Hash, claimedAt: state.Claim.ClaimedAt, since: now}
+	return verifyWait{generation: state.Generation, hash: state.Claim.Hash, claimID: state.Claim.ID, claimedAt: state.Claim.ClaimedAt, since: now}
 }
 
 // due reports whether the summary loop has to look at the wait at now with nothing changed: its
@@ -465,6 +467,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 	return !r.SettledEmitted &&
 		r.Generation == wait.generation &&
 		r.Claim != nil &&
+		r.Claim.ID == wait.claimID &&
 		r.Claim.Generation == wait.generation &&
 		r.Claim.Hash == wait.hash &&
 		r.Claim.ClaimedAt == wait.claimedAt &&
@@ -473,25 +476,23 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 
 // ask gives the claim wait stands for, of head, the one verify request of its episode, and keeps
 // the wait with the revision an answer must reach. It first reads the head's request, as the
-// stream's leader holds it (episodeRequest). Where that request asks for the claim's episode
-// (verifyRequest.Generation is the claim's generation), the wait waits on it and writes none. That
-// is a claim taken over (TakeOverClaim) from a listener that restarted or whose loop stalled, or a
-// claim whose own write landed though its answer was lost: every write that moves the record's
-// snapshot moves its Generation (sealRecord, and rearm while a claim is held), and so does a
-// give-up (stopVerify), so the request was written for this episode, after its claim was first
-// taken, and no observation has changed the record since. Otherwise ask writes the request, and it
-// is the one place that writes one. A read or a write that fails keeps the wait without a request,
-// and the next pass asks again; the claim holds the head meanwhile. A request written or found is
-// never written again under its claim (checkVerify).
+// stream's leader holds it (episodeRequest). Only a request with the surviving claim's nonempty ID
+// and generation is adopted. This covers a takeover after a restart or stall, and recovery when a
+// request's Put landed but its reply was lost. Generation alone proves no incarnation: a recreated
+// record can repeat it. A claim whose ID an older writer dropped gets a new ID at takeover and asks
+// again, never an authorization fallback. Otherwise ask writes the request, and it is the one place
+// that writes one. A read or a write that fails keeps the wait without a request, and the next pass
+// asks again; the claim holds the head meanwhile. A request written or found is never written again
+// under its claim (checkVerify).
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	revision, err := z.store.episodeRequest(ctx, key, wait.generation)
+	revision, err := z.store.episodeRequest(ctx, key, wait.generation, wait.claimID)
 	if err != nil {
 		logger.Warn("checks verify request not read",
 			slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
 	} else if revision == 0 {
-		revision, err = z.store.requestVerify(ctx, head, wait.generation)
+		revision, err = z.store.requestVerify(ctx, head, wait.generation, wait.claimID)
 		if err != nil {
 			logger.Warn("checks verify request not written",
 				slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
@@ -535,7 +536,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	}
 	retaken := false
 	if !claimLive(st.Claim, now, z.debounce) {
-		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimedAt)
+		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
 		if err != nil {
 			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.SHA), slog.String("error", err.Error()))
 			wait.retryAt = now + authorizationRetry.Milliseconds()
@@ -556,7 +557,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		// The record overflowed under the claim, which moves no snapshot: it never settles, so
 		// the claim is let go rather than asked about for ever.
 		z.dropWait(key, wait)
-		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimedAt); err != nil {
+		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
 			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
 		}
 		return
@@ -601,7 +602,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		logger.Error("checks verify still unanswered; the listener keeps the head's claim until Dispatch answers", fields...)
 	}
 	if !retaken {
-		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimedAt)
+		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
 		if err != nil {
 			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.SHA), slog.String("error", err.Error()))
 		} else if !refreshed {
@@ -617,7 +618,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 
 // authorize publishes the settlement of wait's claim at now (publish): the record as the stream
 // leader holds it, read once, and only while it carries the claim waited on, its generation and
-// hash as this loop last wrote it (verifyWait.claimedAt), and an answer at or past the episode's
+// ID and hash as this loop last wrote it (verifyWait.claimedAt), and an answer at or past the episode's
 // request (ClaimStillHeld). It answers whether that ended the look at the wait: a publication
 // made, or one that failed and let the claim go or marked the record overflowed, drops the wait
 // (dropWait), and a read of the record that failed keeps it, due again after authorizationRetry
@@ -646,7 +647,7 @@ func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha s
 // observation. A mark that did not land is tried again after authorizationRetry, with the claim
 // held.
 func (z *summarizer) giveUp(logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
-	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimedAt, now)
+	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
 		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
 		wait.retryAt = now + authorizationRetry.Milliseconds()
@@ -684,22 +685,21 @@ func (z *summarizer) keepWait(key string, wait verifyWait) {
 // dropWait forgets key's wait, unless a wait of another claim has taken its place, and deletes the
 // wait's own request where the bucket still holds it at that revision (dropRequest), unless a claim
 // can still wait on it: a request left behind would be read for nothing until its TTL. A claim can
-// wait on it while the cached record is at the wait's generation, unsettled and ready to settle,
-// since a claim taken on that record takes the request as its own (ask): the record carries a claim
-// another listener took over, or one whose holder lost it in a way that left the episode standing.
-// A record gone, of another generation, settled or never to settle drops the request: no claim of
-// its episode is taken again, and the next episode's request replaces it in any case, since a head
+// wait on it while the cached record carries a claim with the wait's ID and generation, unsettled
+// and ready to settle: another listener took that claim over and can adopt its request (ask).
+// A record gone, of another claim ID or generation, settled or never to settle drops the request:
+// no claim can adopt it again, and the next claim's request replaces it in any case, since a head
 // has one verify key.
 func (z *summarizer) dropWait(key string, wait verifyWait) {
 	z.mu.Lock()
-	if current, held := z.verifying[key]; held && current.generation == wait.generation && current.hash == wait.hash {
+	if current, held := z.verifying[key]; held && current.claimID == wait.claimID && current.generation == wait.generation && current.hash == wait.hash {
 		delete(z.verifying, key)
 	}
 	z.mu.Unlock()
 	if wait.requested == 0 {
 		return
 	}
-	if st, cached := z.store.cached(key); cached && st.Generation == wait.generation && !st.SettledEmitted && st.ready {
+	if st, cached := z.store.cached(key); cached && st.Claim != nil && st.Claim.ID == wait.claimID && st.Generation == wait.generation && !st.SettledEmitted && st.ready {
 		return
 	}
 	z.store.dropRequest(key, wait.requested)

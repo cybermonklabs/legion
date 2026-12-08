@@ -702,9 +702,9 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // waiting for Dispatch's answer (ask, checkVerify), which publishes it. A stale claim waiting for a
 // GitHub read on a record still at the claim's generation and snapshot is not reclaimed but taken
 // over (TakeOverClaim): no observation has changed the record since its holder, a listener that
-// restarted or whose loop stalled, took it, so the claim waits on the episode's request where the
-// bucket still holds it, rather than asking Dispatch for another read. The one claim it publishes
-// at once with verify on is one that settles the head again whose only change since its last
+// restarted or whose loop stalled, took it, so the claim waits on a request with its surviving ID
+// and generation rather than asking Dispatch for another read. A claim missing its ID asks again.
+// The one claim it publishes at once with verify on is one that settles the head again whose only change since its last
 // published settlement is a merge window run (resettles): that settlement has no answer of its
 // own, since the CI runs the earlier answer verified have not changed, and it names the window's
 // new run, so a merger the window held wakes on it.
@@ -769,10 +769,11 @@ const (
 // marks it, releasing the claim when the publication fails, and answers how it ended. requested is
 // the revision of the episode's one verify request (verifyWait.requested), which an answer must
 // reach however late it comes, and zero where verify is off or the claim settles the head again
-// with no request (resettles). The settlement is built from the record the authorization point
-// (ClaimStillHeld) read fresh from the stream's leader and authorized, which refuses unless that
-// record still holds the claim as this loop wrote it and, for a request, an answer at or past it;
-// sha names the head in the line a failed read logs. A publication that succeeded logs
+// with no request (resettles). A requested publication also needs a matching local wait, whose
+// immutable claim ID supplies its incarnation fence. The settlement is built from the record the
+// authorization point (ClaimStillHeld) read fresh from the stream's leader: every publication needs
+// readiness and the exact claim as this loop wrote it, and a requested one needs an answer at or
+// past its request. sha names the head in the line a failed read logs. A publication that succeeded logs
 // `checks settlement published`, one INFO line naming the head, the generation and snapshot it
 // settled, whether it superseded an earlier settlement of the record, and requested as
 // `verify_request`, the revision of the claim's verify request, so a settlement that never became
@@ -782,7 +783,17 @@ const (
 // publish the head again.
 func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
 	store := z.store
-	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimedAt, requested, now, z.debounce)
+	var claimID string
+	if requested != 0 {
+		z.mu.Lock()
+		wait, waiting := z.verifying[key]
+		z.mu.Unlock()
+		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID == "" {
+			return publishRefused
+		}
+		claimID = wait.claimID
+	}
+	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
 	if err != nil {
 		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
 		return publishUnread
@@ -797,7 +808,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	}
 	if err := env.Validate(); err != nil {
 		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
 		return publishEnded
@@ -821,7 +832,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.String("topic", env.Topic),
 			slog.String("sha", state.SHA),
 		)
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
 		return publishEnded

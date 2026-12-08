@@ -58,13 +58,13 @@ func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, w
 	t.Helper()
 	wait, held := waiting(z)
 	stored := storedRequest(t, s)
-	if !held || wait.generation != h.claimed.Generation || wait.requested != h.request || stored != h.request {
+	if !held || wait.claimID != h.claimed.Claim.ID || wait.generation != h.claimed.Generation || wait.requested != h.request || stored != h.request {
 		t.Fatalf("after %s the loop holds wait %+v (held %v) and the bucket the head's request at %d; want the claim of generation %d waiting on its one request at %d, none written",
 			who, wait, held, stored, h.claimed.Generation, h.request)
 	}
 	st, _ := recordRunsStored(t, s)
 	if st.Generation != h.claimed.Generation || st.Claim == nil || st.Claim.Generation != h.claimed.Generation ||
-		st.Claim.ClaimedAt != h.lapse.UnixMilli() || wait.claimedAt != st.Claim.ClaimedAt {
+		st.Claim.ID != h.claimed.Claim.ID || st.Claim.ClaimedAt != h.lapse.UnixMilli() || wait.claimedAt != st.Claim.ClaimedAt {
 		t.Fatalf("after %s the record holds generation %d and claim %+v, and the wait names ClaimedAt %d; want the claim of generation %d taken at %d",
 			who, st.Generation, st.Claim, wait.claimedAt, h.claimed.Generation, h.lapse.UnixMilli())
 	}
@@ -122,6 +122,78 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 		}
 	})
 
+	t.Run("refresh-then-restart", func(t *testing.T) {
+		h := claimThatRunsOut(t)
+		h.fake.Advance(verifyTimeout)
+		h.z.pass(h.pub, logging.New("test"), h.fake.Now().UnixMilli())
+		refreshed, _ := recordRunsStored(t, h.s)
+		wait, held := waiting(h.z)
+		if !held || refreshed.Claim == nil || refreshed.Claim.ID != h.claimed.Claim.ID ||
+			refreshed.Claim.ClaimedAt == h.claimed.Claim.ClaimedAt || wait.claimedAt != refreshed.Claim.ClaimedAt ||
+			wait.requested != h.request || storedRequest(t, h.s) != h.request || h.pub.count() != 0 {
+			t.Fatalf("the refresh left claim %+v and wait %+v (held %v), with %d publications; want the same ID and request under a refreshed holder",
+				refreshed.Claim, wait, held, h.pub.count())
+		}
+		h.claimed = refreshed
+		h.lapse = time.UnixMilli(refreshed.Claim.ClaimedAt).Add(verifyClaimWindow + claimMargin + time.Minute)
+
+		restarted := openVerifyingStore(t, h.conn, h.fake)
+		waitHeadCached(t, func(st State) bool {
+			return st.Claim != nil && st.Claim.ClaimedAt == refreshed.Claim.ClaimedAt
+		}, restarted)
+		z, pub := testSummarizer(restarted, 0), &recPub{}
+		h.fake.Set(h.lapse)
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		h.requireTakenAgain(t, z, restarted, "the restart after a refresh")
+		if pub.count() != 0 {
+			t.Fatalf("the restarted listener published %d settlements before any answer", pub.count())
+		}
+
+		answer(t, h.writer, h.request, restarted)
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		if pub.count() != 1 {
+			t.Fatalf("the original request %d's answer after refresh and restart published %d settlements, want 1", h.request, pub.count())
+		}
+	})
+
+	t.Run("dropped-ID", func(t *testing.T) {
+		h := claimThatRunsOut(t)
+		if _, changed, err := h.s.casState(verifyRecordKey, func(st *State) (bool, error) {
+			st.Claim.ID = ""
+			return true, nil
+		}); err != nil || !changed {
+			t.Fatalf("drop the claim ID as an older writer does: changed %v, error %v", changed, err)
+		}
+		restarted := openVerifyingStore(t, h.conn, h.fake)
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.Claim.ID == "" }, restarted)
+		if stored := storedRequest(t, restarted); stored != h.request {
+			t.Fatalf("dropping the claim ID changed its old request from %d to %d", h.request, stored)
+		}
+
+		z, pub := testSummarizer(restarted, 0), &recPub{}
+		h.fake.Set(h.lapse)
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		renewed := asked(t, z)
+		st, _ := recordRunsStored(t, restarted)
+		if st.Generation != h.claimed.Generation || st.Claim == nil || st.Claim.ID == "" ||
+			st.Claim.ID == h.claimed.Claim.ID || st.Claim.ClaimedAt != h.lapse.UnixMilli() ||
+			renewed <= h.request || storedRequest(t, restarted) != renewed {
+			t.Fatalf("the takeover of an unidentified claim left claim %+v at generation %d and request %d; want a fresh ID and request past %d in generation %d",
+				st.Claim, st.Generation, renewed, h.request, h.claimed.Generation)
+		}
+
+		answer(t, h.writer, h.request, restarted)
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		if pub.count() != 0 {
+			t.Fatalf("the unidentified claim adopted the old request %d's answer and published %d settlements", h.request, pub.count())
+		}
+		answer(t, h.writer, renewed, restarted)
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		if pub.count() != 1 {
+			t.Fatalf("the new request %d's answer published %d settlements, want 1", renewed, pub.count())
+		}
+	})
+
 	t.Run("changed", func(t *testing.T) {
 		h := claimThatRunsOut(t)
 		// The listener that claimed the head stops for good, and its request stays in the bucket.
@@ -171,11 +243,11 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 
 		answer(t, h.writer, h.request, h.s, b)
 		now := h.lapse.UnixMilli()
-		if _, held, err := h.s.ClaimStillHeld(verifyRecordKey, waitA.generation, waitA.hash, waitA.claimedAt, waitA.requested, now, 0); err != nil || held {
+		if _, held, err := h.s.ClaimStillHeld(verifyRecordKey, waitA.generation, waitA.hash, waitA.claimID, waitA.claimedAt, waitA.requested, now, 0); err != nil || held {
 			t.Fatalf("the first listener's authorization read, of its claim as it wrote it at %d, after the second listener took the claim over at %d = %v, %v; want refused",
 				waitA.claimedAt, waitB.claimedAt, held, err)
 		}
-		if _, held, err := b.ClaimStillHeld(verifyRecordKey, waitB.generation, waitB.hash, waitB.claimedAt, waitB.requested, now, 0); err != nil || !held {
+		if _, held, err := b.ClaimStillHeld(verifyRecordKey, waitB.generation, waitB.hash, waitB.claimID, waitB.claimedAt, waitB.requested, now, 0); err != nil || !held {
 			t.Fatalf("the second listener's authorization read of the claim it took over = %v, %v; want held", held, err)
 		}
 		h.z.pass(h.pub, logging.New("a"), now)
@@ -210,7 +282,7 @@ func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 			var err error
 			switch completion {
 			case "release":
-				changed, err = h.s.ReleaseClaim(verifyRecordKey, h.claimed.Generation, h.claimed.Claim.ClaimedAt)
+				changed, err = h.s.ReleaseClaim(verifyRecordKey, h.claimed.Generation, h.claimed.Claim.ID, h.claimed.Claim.ClaimedAt)
 			case "mark":
 				withoutClaim := h.claimed
 				withoutClaim.Claim = nil
@@ -292,5 +364,125 @@ func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testi
 		if pub.count() != 1 {
 			t.Errorf("the answer to the recreated record's own request %d published %d settlements, want 1", wait.requested, pub.count())
 		}
+	}
+}
+
+// Two incarnations can have the same generation, snapshot and holder timestamp. The earlier
+// holder must not publish or mutate the later claim, even when an older writer drops its ID.
+// Its late wait cleanup must also leave the new wait and request in place. Only the new claim's
+// own answer may publish the head.
+func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) {
+	for _, droppedID := range []bool{false, true} {
+		name := "another ID"
+		if droppedID {
+			name = "dropped ID"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := claimThatRunsOut(t)
+			oldWait, _ := waiting(h.z)
+			// Hold the earlier holder's cached claim while its record is deleted and recreated.
+			h.s.StopWatch()
+			if err := h.s.watcher.KV().WatchHandle().Delete(testnats.Context(t), verifyRecordKey); err != nil {
+				t.Fatalf("delete the earlier incarnation: %v", err)
+			}
+			b := openVerifyingStore(t, h.conn, h.fake)
+			readyHead(t, b)
+			waitHeadCached(t, func(st State) bool { return st.Claim == nil }, b)
+			zb, pubB := testSummarizer(b, 0), &recPub{}
+			now := h.fake.Now().UnixMilli()
+			zb.pass(pubB, logging.New("b"), now)
+			newWait, held := waiting(zb)
+			claimed, _ := recordRunsStored(t, b)
+			if !held || claimed.Claim == nil || claimed.Claim.ID == "" || claimed.Claim.ID == h.claimed.Claim.ID ||
+				claimed.Generation != h.claimed.Generation || claimed.Hash() != h.claimed.Hash() ||
+				claimed.Claim.ClaimedAt != h.claimed.Claim.ClaimedAt || newWait.requested <= h.request {
+				t.Fatalf("the recreated record carries claim %+v and wait %+v (held %v); want only its ID and request to differ from %+v and request %d",
+					claimed.Claim, newWait, held, h.claimed.Claim, h.request)
+			}
+			if droppedID {
+				if _, changed, err := b.casState(verifyRecordKey, func(st *State) (bool, error) {
+					st.Claim.ID = ""
+					return true, nil
+				}); err != nil || !changed {
+					t.Fatalf("drop the current claim's ID: changed %v, error %v", changed, err)
+				}
+				waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.Claim.ID == "" }, b)
+			}
+			// The earlier answer reaches the earlier request but not the current claim's request.
+			answer(t, h.writer, h.request, b)
+			before, beforeRevision := recordRunsStored(t, b)
+			logger := logging.New("earlier")
+			if h.z.authorize(h.pub, logger, verifyRecordKey, recordRunsSHA, oldWait, now) || h.pub.count() != 0 {
+				t.Fatalf("the earlier holder published on a different incarnation's claim: %d settlements", h.pub.count())
+			}
+			if _, refreshed, err := h.s.refreshClaim(verifyRecordKey, oldWait.generation, oldWait.hash, oldWait.claimID, oldWait.claimedAt); err != nil || refreshed {
+				t.Fatalf("the earlier holder refreshed the current claim: %v, %v", refreshed, err)
+			}
+			if released, err := h.s.ReleaseClaim(verifyRecordKey, oldWait.generation, oldWait.claimID, oldWait.claimedAt); err != nil || released {
+				t.Fatalf("the earlier holder released the current claim: %v, %v", released, err)
+			}
+			if marked, err := h.s.MarkSettled(verifyRecordKey, h.claimed); err != nil || marked {
+				t.Fatalf("the earlier holder marked the current claim: %v, %v", marked, err)
+			}
+			cached, ok := h.s.cached(verifyRecordKey)
+			if !ok {
+				t.Fatal("the stopped watcher lost the earlier holder's cached claim")
+			}
+			h.z.giveUp(logger, verifyRecordKey, cached, oldWait, now, "the earlier request was abandoned")
+			after, afterRevision := recordRunsStored(t, b)
+			if afterRevision != beforeRevision || !reflect.DeepEqual(after, before) {
+				t.Fatalf("the earlier holder changed the current record from revision %d to %d: before %+v, after %+v",
+					beforeRevision, afterRevision, before, after)
+			}
+			// A late look at the old wait must neither act on the cached new claim nor forget
+			// the new incarnation's local wait when it drops the old one.
+			zb.checkVerify(pubB, logging.New("b"), verifyRecordKey, oldWait, now)
+			if current, ok := waiting(zb); !ok || current != newWait || storedRequest(t, b) != newWait.requested || pubB.count() != 0 {
+				t.Fatalf("the earlier wait displaced the current wait or request: wait %+v (held %v), want %+v; published %d",
+					current, ok, newWait, pubB.count())
+			}
+			if droppedID {
+				// An unidentified claim cannot use either existing wait. Once it lapses, the
+				// listener takes it over with a fresh ID and writes its own request.
+				h.fake.Set(h.lapse)
+				now = h.lapse.UnixMilli()
+				zb.pass(pubB, logging.New("b"), now)
+				zb.pass(pubB, logging.New("b"), now)
+				current, ok := waiting(zb)
+				if !ok || current.claimID == "" || current.claimID == newWait.claimID || current.requested <= newWait.requested {
+					t.Fatalf("the unidentified claim did not ask under a fresh ID: %+v (held %v), earlier %+v", current, ok, newWait)
+				}
+				newWait = current
+			}
+
+			answer(t, h.writer, newWait.requested, b)
+			zb.pass(pubB, logging.New("b"), now)
+			if h.pub.count() != 0 || pubB.count() != 1 {
+				t.Fatalf("the current request %d's answer published %d settlements from the earlier holder and %d from the current holder; want the current holder alone, once",
+					newWait.requested, h.pub.count(), pubB.count())
+			}
+			settled, _ := recordRunsStored(t, b)
+			if !settled.SettledEmitted || settled.Claim != nil || settled.EmittedCount != before.EmittedCount+1 {
+				t.Fatalf("the current holder's publication left record %+v; want one marked settlement and no claim", settled)
+			}
+		})
+	}
+}
+
+// A request whose Put succeeded but whose reply was lost is found by its own claim ID and
+// generation, without another write. Its answer still publishes under that live claim.
+func TestARequestWhoseReplyWasLostIsAdoptedByItsClaim(t *testing.T) {
+	h := claimThatRunsOut(t)
+	wait, _ := waiting(h.z)
+	wait.requested = 0
+	now := h.fake.Now().UnixMilli()
+	h.z.ask(logging.New("test"), verifyRecordKey, verifyHead, now, wait)
+	if requested, stored := asked(t, h.z), storedRequest(t, h.s); requested != h.request || stored != h.request {
+		t.Fatalf("recovery waits at %d and stores request %d, want the original request %d without another write", requested, stored, h.request)
+	}
+	answer(t, h.writer, h.request, h.s)
+	h.z.pass(h.pub, logging.New("test"), now)
+	if h.pub.count() != 1 {
+		t.Fatalf("the recovered request %d's answer published %d settlements, want 1", h.request, h.pub.count())
 	}
 }
