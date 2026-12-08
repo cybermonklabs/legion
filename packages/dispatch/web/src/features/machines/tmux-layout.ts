@@ -1,8 +1,8 @@
 import { TMUX_LAYOUT_MAX } from "@legion/contracts/dispatch-api-constants";
 
 /**
- * tmux's `window_layout` string, read into the boxes it names. tmux writes it in one of two forms,
- * and both read to the same `TmuxLayout`.
+ * tmux's tiled `window_layout` string, read into the boxes it names. tmux writes it in one of two
+ * forms, and both read to the same `TmuxLayout`.
  *
  * The checksum form, measured from tmux 3.5a: four hex digits of checksum, a comma, then the root
  * cell as `<width>x<height>,<x>,<y>`. A cell followed by `[` is split top to bottom and one
@@ -15,9 +15,10 @@ import { TMUX_LAYOUT_MAX } from "@legion/contracts/dispatch-api-constants";
  * cell is an object whose `t` says what it is, `"h"` a split left to right, `"v"` one top to
  * bottom (as Debian's tmux 3.8-1 package writes it: the release capture splits with `-h` only)
  * and `"p"` a pane, with its box in `w`, `h`, `x` and `y`. A split holds its children in the
- * array `c`, and a pane names its id, `%` and all, in `I`. A pane's other keys (`i`, `a`, `l`)
- * say nothing of where it is and are not read. A `V` other than 2 is not read either: this reader
- * knows only what that version's keys mean.
+ * array `c`, and a pane names its id, `%` and all, in `I`. A cell with a `z` key is floating,
+ * including `z: 0`; it makes the whole layout unreadable so the window falls back to its list of
+ * panes. A pane's other keys (`i`, `a`, `l`) say nothing of where it is and are not read. A `V`
+ * other than 2 is not read either: this reader knows only what that version's keys mean.
  *
  * Every number is in terminal cells, as tmux states them. tmux spends one cell on the divider
  * between two panes and gives it to neither, so two panes beside each other in an 80-cell window
@@ -180,7 +181,7 @@ function isCellCount(value: unknown): value is number {
 }
 
 function readJsonCell(value: unknown): TmuxLayoutCell | undefined {
-  if (typeof value !== "object" || value === null) {
+  if (typeof value !== "object" || value === null || "z" in value) {
     return undefined;
   }
   const {
@@ -249,11 +250,11 @@ function collectPanes(cell: TmuxLayoutCell, into: TmuxLayoutPane[]): void {
 }
 
 /**
- * Reads a `window_layout` string of either form into its root cell and its panes, or answers
+ * Reads a tiled `window_layout` string of either form into its root cell and its panes, or answers
  * undefined for a string neither form covers whole — a truncated or unbalanced one, a cell that
- * is neither a pane nor a split, anything after the root cell, a JSON form of another version —
- * and for one longer than `TMUX_LAYOUT_MAX`, whatever it holds. A caller then has a window it
- * cannot draw rather than one it would draw wrongly.
+ * is neither a pane nor a split, anything after the root cell, a floating JSON cell or another
+ * JSON version — and for one longer than `TMUX_LAYOUT_MAX`, whatever it holds. The caller can
+ * list every reported pane of the window instead of drawing an unsupported layout.
  */
 export function parseTmuxLayout(layout: string): TmuxLayout | undefined {
   // The cap is read here and not taken on trust from the sender. A session's client drops a

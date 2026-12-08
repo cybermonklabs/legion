@@ -5,20 +5,13 @@ import tmux35a from "./fixtures/tmux-3.5a-layout.json";
 import tmux38 from "./fixtures/tmux-3.8-layout.json";
 import { parseTmuxLayout, type TmuxLayoutPane, type TmuxLayoutSplit } from "./tmux-layout";
 
-// Recorded from tmux 3.5a: `window_layout`, except ZOOMED's `window_visible_layout`.
+// Recorded from tmux 3.5a: `window_layout`.
 /** One pane filling an 80x24 window. */
 const ONE_PANE = "b262,80x24,0,0,5";
 /** `%0` over `%1` beside `%2`, in an 80x24 window. */
 const THREE_PANES_SMALL = "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]";
 /** The same three panes in a 200x50 window. */
 const THREE_PANES_LARGE = "81f0,200x50,0,0[200x25,0,0,0,200x24,0,26{100x24,0,26,1,99x24,101,26,2}]";
-/**
- * What that window reports as `#{window_visible_layout}` while `%1` is zoomed: the one pane that
- * is on the screen. Its `#{window_layout}`, which `readTmuxPlace` reads, stays the whole layout,
- * `THREE_PANES_LARGE`, while zoomed: tmux 3.5a writes it so for this window, and Debian's tmux
- * 3.8-1 does the same for a window split once.
- */
-const ZOOMED = "ac9e,200x50,0,0,1";
 
 /**
  * One window captured twice, each time from a tmux server of its own (each fixture's `binary`,
@@ -197,12 +190,6 @@ test("the same window at another size reads as the same shape", () => {
   expect([small[1].width, large[1].width]).toEqual([0.5, 0.5]);
 });
 
-test("a zoomed window's window_visible_layout parses as its visible pane", () => {
-  expect(parseTmuxLayout(ZOOMED)?.panes).toEqual([
-    { height: 50, kind: "pane", paneId: "%1", width: 200, x: 0, y: 0 },
-  ]);
-});
-
 test("an unbalanced bracket is no layout", () => {
   expect(parseTmuxLayout("b05b,80x24,0,0[80x12,0,0,0,80x11,0,13")).toBeUndefined();
   expect(parseTmuxLayout("b05b,80x24,0,0[80x12,0,0,0,80x11,0,13}")).toBeUndefined();
@@ -258,6 +245,24 @@ test("a JSON size that is not a whole number of cells is no layout", () => {
   expect(parseTmuxLayout(brokenJson('"w":99', '"w":-99'))).toBeUndefined();
   expect(parseTmuxLayout(brokenJson('"w":99', '"w":99.5'))).toBeUndefined();
   expect(parseTmuxLayout(brokenJson('"x":101,', ""))).toBeUndefined();
+});
+
+test("a JSON root pane with z is refused, including z zero", () => {
+  for (const z of [0, 1]) {
+    expect(
+      parseTmuxLayout(`{"V":2,"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"z":${z},"I":"%5"}}`)
+    ).toBeUndefined();
+  }
+});
+
+test("a floating JSON child refuses the whole layout, not just that pane", () => {
+  expect(parseTmuxLayout(brokenJson('"I":"%0"', '"I":"%0","z":0'))).toBeUndefined();
+  expect(parseTmuxLayout(brokenJson('"I":"%1"', '"I":"%1","z":1'))).toBeUndefined();
+});
+
+test("signed offsets do not leave a partially parsed floating layout", () => {
+  expect(parseTmuxLayout(brokenJson('"x":101', '"x":-1,"z":0'))).toBeUndefined();
+  expect(parseTmuxLayout(JSON_ROWS.replace('"y":31', '"y":-1,"z":0'))).toBeUndefined();
 });
 
 /** A layout of `levels` splits, each holding the next, with one pane at the bottom: eleven
