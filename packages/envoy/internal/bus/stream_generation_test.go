@@ -279,15 +279,12 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 // A client follows a subject a newer build adds while the client runs: it reads the deployed
 // subjects again every streamSubjectsRefresh, whether it owns the stream or not, and then publishes
 // a topic under the new subject through JetStream with its MsgId. The read's period runs on the
-// client's clock (WithClock), which the row makes a clocktest.Fake: once the newer build has added
-// its subject, the row waits for the client's first period, streamSubjectsRefresh after it
-// connected, to be armed on the fake, finds the topic still sent over core NATS, since no read
-// comes before its period's tick, and then moves the fake to that period and waits for the topic
-// to take JetStream. A read whose period ran on the wall clock would arm nothing on the fake, and
-// the wait for the period fails naming it. The start's hang guard runs on the same fake, which only
-// the row moves before the test's give-up; at the give-up movedAtTheGiveUp fails a row still
-// running and moves the fake past every bound armed on it, so a start that never ends ends with
-// the guard's error and not at the test binary's -timeout.
+// refresh's clock (WithStreamSubjectsRefreshClock), which the row makes a clocktest.Fake of its
+// own: once the newer build has added its subject, the row waits for the client's first period,
+// streamSubjectsRefresh after it connected, to be armed on that fake, finds the topic still sent
+// over core NATS, since no read comes before its period's tick, and then moves the fake to that
+// period and waits for the topic to take JetStream. A read whose period ran on the wall clock
+// would arm nothing on the fake, so the wait for the period fails naming it.
 func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.y"
@@ -309,8 +306,8 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 				t.Fatalf("create the stream: %v", err)
 			}
 			start := time.Now()
-			fake := movedAtTheGiveUp(t, clocktest.New(start))
-			client, err := tc.connect([]string{uri}, answered(t, WithClock(fake))...)
+			refresh := clocktest.New(start)
+			client, err := tc.connect([]string{uri}, answered(t, WithStreamSubjectsRefreshClock(refresh))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -321,12 +318,12 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 
 			addNewerSubject(t, js)
 			period := start.Add(streamSubjectsRefresh)
-			fake.AwaitArmedAt(t, "the client's first read of the deployed subjects since it connected", period)
+			refresh.AwaitArmedAt(t, "the client's first read of the deployed subjects since it connected", period)
 			if !client.UsesCoreTransport(topic) {
-				t.Fatalf("%s takes JetStream before the client's clock reached its first read of the deployed subjects", topic)
+				t.Fatalf("%s takes JetStream before the refresh's clock reached the client's first read of the deployed subjects", topic)
 			}
-			fake.Set(period)
-			testwait.Until(t, "the client to send "+topic+" through JetStream once its clock reached its read of the deployed subjects (the last read is whether it still sent it over core NATS)", func() (bool, bool) {
+			refresh.Set(period)
+			testwait.Until(t, "the client to send "+topic+" through JetStream once its refresh's clock reached its read of the deployed subjects (the last read is whether it still sent it over core NATS)", func() (bool, bool) {
 				core := client.UsesCoreTransport(topic)
 				return core, !core
 			})
@@ -340,7 +337,7 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 				TraceID:        "trace-followed-subject",
 			}
 			for attempt, want := range []bool{false, true} {
-				duplicate, err := client.PublishReportingDuplicate(envelope)
+				duplicate, err := client.PublishReportingDuplicateWithin(testwait.Context(t), envelope)
 				if err != nil {
 					t.Fatalf("publish %d: %v", attempt+1, err)
 				}

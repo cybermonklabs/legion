@@ -24,15 +24,18 @@ import (
 )
 
 // The rows of this file hold the per-client options a test sets on a client of this package
-// (WithClock, WithDialClock, WithReconnectWait, WithRequestWait, withConnectedVersion) to what each
-// option says: a client built without the option, or with its zero value, reads the bus's own
-// clock, duration or read, and one built with it reads what it set. Then, for each timer WithClock
-// moves, a client given a clocktest.Fake arms that timer on the fake, and the wait the timer ends is
-// still pending, read off the fake (requireArmed) and off what the wait would do next, while the
-// fake stands just before the timer's deadline; it ends once the fake reaches it. Each wait for a
-// fact is testwait's or the fake's (AwaitArmedAt), so a timer that is not on the fake fails its row
-// naming the deadline the row waited to see armed. WithDialClock's one timer, the wait between a
-// connect's tries, is held so in connect_trailing_wait_test.go.
+// (WithClock, WithDialClock, WithStreamSubjectsRefreshClock, WithReconnectWait, WithRequestWait,
+// withConnectedVersion) to what each option says: a client built without the option, or with its
+// zero value, reads the bus's own clock, duration or read, and one built with it reads what it set.
+// Then, for each timer WithClock moves, a client given a clocktest.Fake arms that timer on the
+// fake, and the wait the timer ends is still pending, read off the fake (requireArmed) and off what
+// the wait would do next, while the fake stands just before the timer's deadline; it ends once the
+// fake reaches it. Each wait for a fact is testwait's or the fake's (AwaitArmedAt), so a timer that
+// is not on the fake fails its row naming the deadline the row waited to see armed. WithDialClock's
+// one timer, the wait between a connect's tries, is held so in connect_trailing_wait_test.go, and
+// WithStreamSubjectsRefreshClock's, the period of the client's reads of the deployed subjects,
+// armed on the fake with no read before the fake reaches it, in
+// TestAClientFollowsASubjectANewerBuildAddsWhileItRuns.
 
 // WithClock sets the clock a client's own timers run on: a client built without it, or with nil,
 // runs them on the real clock, and one built with a fake on that fake. The row reads the clock the
@@ -67,6 +70,46 @@ func TestWithClockSetsTheClockOfAClientsTimers(t *testing.T) {
 	}
 	if got := clientOwning(nil).ownClock(); got != clock.Real() {
 		t.Fatalf("the clock of a connection no client owns = %T, want the real clock", got)
+	}
+}
+
+// WithStreamSubjectsRefreshClock sets the clock a client arms each period of its reads of the
+// deployed subjects on: a client built without it, or with nil, arms them on the real clock, as
+// does one given a fake as its own clock alone (WithClock), since the refresh does not take the
+// client's clock, and one built with a fake arms them on that fake. The row reads the refresh's
+// clock the constructor left on the client and its nil-safe read (ownSubjectsRefreshClock). A
+// zero-value client and a nil one read the real clock.
+func TestWithStreamSubjectsRefreshClockSetsTheClockOfTheSubjectsRefresh(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	fake := clocktest.New(time.Now())
+	for _, row := range []struct {
+		name    string
+		options []ConnectOption
+		want    clock.Clock
+	}{
+		{name: "without the option", want: clock.Real()},
+		{name: "with nil", options: []ConnectOption{WithStreamSubjectsRefreshClock(nil)}, want: clock.Real()},
+		{name: "with a fake client clock alone", options: []ConnectOption{WithClock(fake)}, want: clock.Real()},
+		{name: "with a fake", options: []ConnectOption{WithStreamSubjectsRefreshClock(fake)}, want: fake},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := Connect([]string{uri}, append(answered(t, WithName(t.Name())), row.options...)...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			if client.subjectsRefreshClock != row.want || client.ownSubjectsRefreshClock() != row.want {
+				t.Fatalf("the client's refresh clock = %T %v (ownSubjectsRefreshClock %T), want %T %v", client.subjectsRefreshClock, client.subjectsRefreshClock, client.ownSubjectsRefreshClock(), row.want, row.want)
+			}
+		})
+	}
+	if got := (&Client{}).ownSubjectsRefreshClock(); got != clock.Real() {
+		t.Fatalf("a zero-value client's refresh clock = %T, want the real clock", got)
+	}
+	if got := (*Client)(nil).ownSubjectsRefreshClock(); got != clock.Real() {
+		t.Fatalf("a nil client's refresh clock = %T, want the real clock", got)
 	}
 }
 
@@ -502,8 +545,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 					client *Client
 					server *testnats.Server
 				)
-				// Hourly: a streamSubjectsRefresh tick would be due at the 1m bound's end too.
-				options := append([]ConnectOption{WithClock(fake), WithStreamSubjectsRefresh(time.Hour)}, bound.options...)
+				options := append([]ConnectOption{WithClock(fake)}, bound.options...)
 				if row.freezes {
 					client, server = ownServerClient(t, options...)
 				} else {

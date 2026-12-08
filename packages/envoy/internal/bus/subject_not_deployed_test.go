@@ -72,11 +72,12 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 // the request of a JetStream publish too. The first message it receives must be a control sent
 // after the refusals.
 //
-// The client's clock (WithClock) is a clocktest.Fake the row moves. Its read of the deployed
-// subjects every streamSubjectsRefresh runs there (followDeployedSubjects), so the row reads the
-// narrowed list, and later the restored one, at a refresh it brings itself: once the narrowing or
-// the restore has landed, it waits until the next period is armed on the fake and moves the fake
-// there (refreshDeployedSubjects). The same fake holds the bound of each core publish
+// The client's clock (WithClock) and its refresh's clock (WithStreamSubjectsRefreshClock) are one
+// clocktest.Fake the row moves. The period of its read of the deployed subjects every
+// streamSubjectsRefresh is armed there (followDeployedSubjects), so the row reads the narrowed
+// list, and later the restored one, at a refresh it brings itself: once the narrowing or the
+// restore has landed, it waits until the next period is armed on the fake and moves the fake there
+// (refreshDeployedSubjects). The same fake holds the bound of each core publish
 // (publishBound, PublishCoreContext), the step-3 controls' on notifications.lxspec.probe.all and
 // on a role lane among them, which the row wants: nothing moves the fake while a control publish
 // waits, so a control a loaded machine answers late still passes, and one never answered ends at
@@ -86,7 +87,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	uri := testnats.URL(t)
 	start := time.Now()
 	fake := movedAtTheGiveUp(t, clocktest.New(start))
-	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(fake))...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(fake), WithStreamSubjectsRefreshClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -170,8 +171,8 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	// subjectsReadSince), and refusals asked before a read started share that read, as judgements
 	// under SubjectsAsk.Uncaptured do. One after another, each would wait out
 	// streamSubjectsRereadGap on the wall clock behind the last one's read: the periodic read
-	// (followDeployedSubjects), which would serve them too, runs on the fake, and step 1 does not
-	// move it.
+	// (followDeployedSubjects), which would serve them too, arms its period on the fake
+	// (WithStreamSubjectsRefreshClock), and step 1 does not move it.
 	var refusals sync.WaitGroup
 	for _, publish := range publishes {
 		for _, topic := range []string{agentTopic, "notifications.team.t", ExceptionTopicPrefix + agentTopic, handoffTopic, keptLane} {

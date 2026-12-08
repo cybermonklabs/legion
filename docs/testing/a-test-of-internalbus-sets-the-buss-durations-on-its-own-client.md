@@ -3,7 +3,7 @@
 A test of `packages/envoy/internal/bus` waits out no duration of the bus.
 
 A timer of the bus's own code runs on a clock that the test gives its client (`clock.Clock`, which `clocktest` fakes), and the test moves that clock after the code has armed the timer.
-The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithWindowClock`, `WithPublishAcknowledgementClock` and `WithReconnectErrClock`.
+The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock`, `WithPublishAcknowledgementClock` and `WithReconnectErrClock`.
 
 No clock reaches a timer that nats.go runs itself.
 The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
