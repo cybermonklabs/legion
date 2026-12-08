@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -348,10 +350,10 @@ func answerWhileCallsAreHeld(
 func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	t.Parallel()
 	listener := startTakeOverListener(t)
-	clock := clocktest.New(time.Now())
-	listener.calls.on(clock)
+	fake := clocktest.New(time.Now())
+	listener.calls.on(fake)
 	handler, database, deps := newTestServer(t, testServerOptions{
-		envoyURL: listener.server.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
+		envoyURL: listener.server.URL, clock: fake, takeoverWindow: listenerTakeoverWindow,
 	})
 
 	lateAnswer := func(l *takeOverListener, w http.ResponseWriter, r *http.Request, send resumeSend) {
@@ -371,7 +373,8 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 		failure       string
 		wantDuplicate bool
 		// triesRoute is the route a refusal answers on, which it asks exactly once.
-		triesRoute takeOverRoute
+		triesRoute    takeOverRoute
+		clientOptions []envoy.Option
 	}{
 		{name: "the listener refuses the connection", script: []takeOverAnswer{{takeOverAny, refuseConnection}}},
 		{name: "the listener is starting", script: []takeOverAnswer{
@@ -401,16 +404,31 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 		}, failure: "message is required", triesRoute: takeOverSend},
 		{name: "the listener refuses an oversized send", script: []takeOverAnswer{
 			{takeOverSend, answerJSON(http.StatusRequestEntityTooLarge, `{"error":"`+listenerSizeRefusal+`"}`)},
-		}, failure: listenerSizeRefusal, triesRoute: takeOverSend},
+		}, failure: listenerSizeRefusal, triesRoute: takeOverSend,
+			clientOptions: []envoy.Option{envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			listener, fake, handler, database, deps := listener, fake, handler, database, deps
+			if len(tc.clientOptions) != 0 {
+				listener = startTakeOverListener(t)
+				fake = clocktest.New(time.Now())
+				listener.calls.on(fake)
+				options := []envoy.Option{
+					envoy.WithClock(fake),
+					envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.server.URL)),
+				}
+				client := envoy.New(listener.server.URL, append(options, tc.clientOptions...)...)
+				handler, database, deps = newTestServer(t, testServerOptions{
+					clock: fake, takeoverWindow: listenerTakeoverWindow, envoyClient: client,
+				})
+			}
 			listener.play(tc.script...)
 			sent := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				sent <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
 					map[string]any{"body": tc.name, "delivery": "steer"}, "alice")
 			}()
-			response := answerWhileCallsAreHeld(t, clock, &listener.calls, sent)
+			response := answerWhileCallsAreHeld(t, fake, &listener.calls, sent)
 			if response.Code != http.StatusCreated {
 				t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 			}

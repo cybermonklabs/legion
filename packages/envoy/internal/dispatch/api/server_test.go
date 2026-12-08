@@ -207,6 +207,9 @@ type testServerOptions struct {
 	// envoyTimeout shortens that client's window, so a test can exercise a receipt timeout
 	// without holding a stand-in listener for the production five seconds.
 	envoyTimeout time.Duration
+	// envoyClient replaces the listener client before register mounts it. A row can construct
+	// one with its own call deadline and identity without changing a client already in use.
+	envoyClient *envoy.Client
 	// persistence is an optional document-store seam for API handlers that need the document
 	// service to observe a persistence boundary condition.
 	persistence func(*store.Store) docs.VersionedStore
@@ -621,6 +624,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
+	}
+	if options.envoyClient != nil {
+		deps.Envoy = options.envoyClient
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.LiveSocketClock = options.liveSocketClock

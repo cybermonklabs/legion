@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -182,7 +183,11 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 			}))
 			defer listener.Close()
 			recorder := NewAgentPublishRecorder()
-			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL))), AgentPublisher: recorder}}
+			options := []envoy.Option{envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL))}
+			if tc.status == http.StatusRequestEntityTooLarge {
+				options = append(options, envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
+			}
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, options...), AgentPublisher: recorder}}
 			outcome := s.sendResolvedDelivery(
 				context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, []byte(`{}`), false)
 			if outcome.failure == "" || outcome.envelopeID != nil {
