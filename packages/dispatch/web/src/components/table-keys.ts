@@ -2,6 +2,7 @@ import type { Row } from "@tanstack/react-table";
 import { type RefObject, useLayoutEffect, useRef } from "react";
 import { type KeymapScope, useKeymap } from "../features/shell/keymap";
 import { closestMatching } from "../features/shell/roving";
+import { abortOnReaderAct, claimUnacted } from "../lib/reader-acts";
 import { CONTROL } from "./control-names";
 
 /** The attribute a page puts on the element that holds one table's control row, its box and its
@@ -93,12 +94,14 @@ export function useRowKeymap<TData>({
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollToIndex: (index: number) => void;
 }): FocusRow {
-  /** The row and control that take the focus once drawn, with the origin of a nearest-edge hand-off. */
+  /** The row and control that take the focus once drawn, with the origin of a nearest-edge
+   *  hand-off, and the watch of the reader's acts a key's move rides on (`moveFocus`). */
   const pendingFocus = useRef<{
     key: string;
     selector?: string;
     from?: number;
     onLand?: (element: HTMLElement) => void;
+    acted?: AbortController;
   } | null>(null);
   // The row in hand: the row of this table that holds the focus, or one of its controls does. A
   // row of another table on the page, under the same attribute, is none of this table's.
@@ -143,7 +146,15 @@ export function useRowKeymap<TData>({
             : leaves.length - 1
           : Math.max(0, Math.min(leaves.length - 1, current + direction))
       ];
-    if (target) focusRow(target.row.id);
+    if (target === undefined) return;
+    focusRow(target.row.id);
+    // A row the virtualizer has not drawn yet takes the focus once it lands, a render or more on.
+    // A reader who acts before then (`READER_ACTS`) - a key, or a press in another field and words
+    // typed there - has put the focus where they want it, so the row that lands takes none of it.
+    // The watch rides on this key's pending focus alone: the selection bar's landing, which waits
+    // on the same pending focus (`FocusRow`), keeps its own rule (`SelectionBar.tsx`).
+    const pending = pendingFocus.current;
+    if (pending !== null) pending.acted = abortOnReaderAct();
   };
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
@@ -151,6 +162,7 @@ export function useRowKeymap<TData>({
     const row = rowElement(pending.key);
     if (!row) return;
     pendingFocus.current = null;
+    if (pending.acted !== undefined && !claimUnacted(pending.acted)) return;
     const element =
       pending.selector === undefined ? row : row.querySelector<HTMLElement>(pending.selector);
     if (element === null) return;

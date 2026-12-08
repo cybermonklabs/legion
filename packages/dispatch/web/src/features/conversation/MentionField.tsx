@@ -19,6 +19,7 @@ import {
 
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { abortOnReaderAct, claimUnacted } from "../../lib/reader-acts";
 import {
   focusBorder,
   pageHairBorder,
@@ -266,30 +267,40 @@ export function MentionField({
   useEffect(() => {
     onPickerOpenChange?.(open);
   }, [onPickerOpenChange, open]);
-  const pendingPick = useRef<{ readonly text: string; readonly caret: number } | undefined>(
+  /** The caret a pick owes the box, held from the pick to the commit that draws the pick's text
+   *  into the box, with the watch that tells whether the reader acted in between. */
+  const owedCaret = useRef<{ acted: AbortController; caret: number; text: string } | undefined>(
     undefined
   );
-  // Restore the caret after React writes the new value, before the reader can type again.
-  useLayoutEffect(() => {
-    const after = pendingPick.current;
-    const node = element.current;
-    if (after === undefined || node === null || body !== after.text) return;
-    pendingPick.current = undefined;
-    node.focus();
-    node.setSelectionRange(after.caret, after.caret);
-  }, [body]);
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
    *  the field writes it. A party's pick writes the link that names it, which is what the body
    *  is read for; nothing is recorded beside the words. */
   const takePick = (insertion: RefPickerInsertion) => {
     const current = element.current?.value ?? body;
     const after = applyInsertion(current, insertion);
-    pendingPick.current = after;
     setCaret(after.caret);
+    // The host's write of the pick's text into the box moves the box's caret to the end of that
+    // text, so the caret this pick owes is set by the layout effect below, in the commit that
+    // draws the text, before the browser handles another event: a key typed straight after the
+    // pick lands right after it. A host that draws the text in a later commit leaves the reader
+    // time to act first (`READER_ACTS`): a reader who pressed elsewhere, or typed, meanwhile has
+    // put the focus and the caret where they want them, and keeps them there. A newer pick owes
+    // its own caret in place of an older one's.
+    owedCaret.current?.acted.abort();
+    owedCaret.current = { acted: abortOnReaderAct(), caret: after.caret, text: after.text };
     onChange({ body: after.text });
   };
+  useLayoutEffect(() => {
+    const owed = owedCaret.current;
+    if (owed === undefined || owed.text !== body) return;
+    owedCaret.current = undefined;
+    if (!claimUnacted(owed.acted)) return;
+    element.current?.focus();
+    element.current?.setSelectionRange(owed.caret, owed.caret);
+  }, [body]);
   const changed = (value: string, selectionStart: number | null) => {
-    pendingPick.current = undefined;
+    owedCaret.current?.acted.abort();
+    owedCaret.current = undefined;
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
     onChange({ body: value, inputType: pending?.inputType, range: pending?.range });

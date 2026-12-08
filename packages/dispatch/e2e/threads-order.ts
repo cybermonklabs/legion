@@ -1,13 +1,12 @@
-/** One thread order everywhere (INFRA-450): the three threads the rows are read over, the parts
- *  of a collapsing thread, and the control that picks the order. Shared by
- *  `threads-order.e2e.ts` and the rows of that family which run against a recording
- *  (`threads-order.stub.e2e.ts`).
+/** One thread order everywhere: the three threads the rows are read over, the parts
+ *  of a collapsing thread, and the control that picks the order. The browser rows share them.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host
  *  or project.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow } from "../web/src/api/types";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -63,8 +62,8 @@ export interface Seeded {
 
 /**
  * Three threads of a root and six replies: a comment thread the reader wrote in, an answered
- * ask's thread, and the thread of an answered decision block in an issue's spec. Each comment
- * thread is read through its fourth reply, so replies 5 and 6 are the unread ones.
+ * ask's thread, and the thread of an answered decision block in an issue's spec. It writes no
+ * read mark: the caller chooses where each thread's read stops (`readThrough`, `readAskThrough`).
  */
 export async function seedThreads(replies: readonly string[] = REPLIES): Promise<Seeded> {
   await setLiveSessions([THREAD_SESSION]);
@@ -97,9 +96,9 @@ export async function seedThreads(replies: readonly string[] = REPLIES): Promise
 
   // force, because this fixture files a near copy on purpose: "Replay window" shares its only
   // meaning sentence, "The mirror replays the ledger on a cold start.", with "Replay budget"
-  // above, which the near-copy gate refuses as a copy of an open issue
-  // (dispatch://INFRA-1160/spec#b-r2). The threads this spec reads are what it is about, so the
-  // create goes in forced rather than the two texts being pulled apart.
+  // above, which the near-copy gate refuses as a copy of an open issue. The threads this spec
+  // reads are what it is about, so the create goes in forced rather than the two texts being
+  // pulled apart.
   const blockIssue = await createIssue({
     force: true,
     project: "CORE",
@@ -126,7 +125,7 @@ export async function seedThreads(replies: readonly string[] = REPLIES): Promise
 export async function readThrough(issueKey: string, root: string, through: number): Promise<void> {
   const replies = (await listComments(issueKey))
     .filter((comment) => comment.reply_to === root)
-    .sort((left, right) => (left.created_at < right.created_at ? -1 : 1));
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   await markThreadRead(root, replies[through - 1]?.created_at ?? "");
 }
 
@@ -142,22 +141,64 @@ export async function readAskThrough(
   through: number
 ): Promise<void> {
   const replies = (await listComments(issueKey)).sort((left, right) =>
-    left.created_at < right.created_at ? -1 : 1
+    compareTimestamps(left.created_at, right.created_at)
   );
   await markThreadRead(askId, replies[through - 1]?.created_at ?? "");
 }
 
-/** The names of `items`, in the order the page draws them down the screen. */
+/** The names of `items`, in the order the page draws them down the screen. Every part's top is
+ *  read in one call, so all of them come from one layout: read one at a time, a relayout the page
+ *  corrects before it paints (the margin's card hold, `useCardHold.ts`) can fall between two
+ *  reads and put two parts of one card in two places. */
 export async function verticalOrder(items: Record<string, Locator>): Promise<string[]> {
-  const placed: [string, number][] = [];
-  for (const [name, locator] of Object.entries(items)) {
+  const parts = Object.entries(items);
+  for (const [, locator] of parts) {
     await expect(locator.first()).toBeVisible();
-    // The wait above drew the part, and a drawn element has a box, so the box is there.
-    const box = await locator.first().boundingBox();
-    if (box === null) throw new Error(`${name} is not on the page`);
-    placed.push([name, box.y]);
   }
-  return placed.sort((left, right) => left[1] - right[1]).map(([name]) => name);
+  const page = parts[0]?.[1].page();
+  if (page === undefined) return [];
+  const failure = "a part never stood on the page for one read";
+  let read: number[] | null | undefined;
+  const readTops = async (): Promise<number[] | null> => {
+    // Every handle is let go only once all have settled, so none taken after another fails
+    // outlives the cleanup.
+    const taken = await Promise.allSettled(
+      parts.map(([, locator]) => locator.first().elementHandle())
+    );
+    try {
+      const nodes = taken.map((result) => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      });
+      // A node the page replaced after its handle was taken has left the page or lost its box:
+      // take the handles again.
+      read = await page.evaluate(
+        (elements) =>
+          elements.every((element) => element.getClientRects().length > 0)
+            ? elements.map((element) => element.getBoundingClientRect().y)
+            : null,
+        nodes
+      );
+      return read;
+    } finally {
+      await Promise.all(
+        taken.map((result) => (result.status === "fulfilled" ? result.value.dispose() : undefined))
+      );
+    }
+  };
+  await expect.poll(readTops, { message: failure }).not.toBeNull();
+  // A poll whose row has already ended passes without reading, and leaves no tops behind.
+  const tops = read;
+  if (tops === undefined || tops === null) throw new Error(failure);
+  return parts
+    .map(([name], index): [string, number] => {
+      // A reading without one part's top is no reading of this layout: no top is made up for it.
+      const top = tops[index];
+      if (typeof top !== "number") throw new Error(`${failure}: no top for ${name}`);
+      return [name, top];
+    })
+    .sort((left, right) => left[1] - right[1])
+    .map(([name]) => name);
 }
 
 /** The parts of a collapsing thread, named: the root, the fold, the two newest replies, and the

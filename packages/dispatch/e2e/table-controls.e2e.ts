@@ -94,7 +94,7 @@ import {
   shutDisplayMenu,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, resizeSettled, settledScrollTop } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -167,6 +167,7 @@ import {
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 // SLOW(>=2s): two pages at each of this project's widths over two seeded fixtures, each read with
@@ -3067,7 +3068,11 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "true"
   );
   const size = page.viewportSize();
+  // For up to three frames after a resize the drawer's bar can still draw its old layout, and a
+  // control taken from it can leave the line under the read. `resizeSettled` waits until the page
+  // draws the new width and four frames more, so each resize reads the bar's new layout.
   await page.setViewportSize({ height: 900, width: 720 });
+  await resizeSettled(page, 720);
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -3090,7 +3095,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await shutDisplay(peek);
   await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
-  if (size !== null) await page.setViewportSize(size);
+  if (size !== null) {
+    await page.setViewportSize(size);
+    await resizeSettled(page, size.width);
+  }
   const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
@@ -5734,10 +5742,12 @@ test("a Move with only closed issues marked keeps no press live: a live update t
       throw new Error("the seed holds four projects");
 
     // The control: a Move every write of which is refused. The action is answered and lets its
-    // controls go, and Move stays held with no epic staged.
+    // controls go, and Move stays held with no epic staged. Routed before the List loads: a route
+    // first added to a page already loaded can miss the writes Enter sends straight after it
+    // (README, "The rules a row follows").
+    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await openIssuesTab(page, refused.key, "List");
     await markAndPick(refused);
-    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await page.keyboard.press("Enter");
     await expect(page.getByText(/Retry each failed change/).first()).toBeVisible();
     await expect(
@@ -7718,7 +7728,7 @@ test("with the agent list refilling from the start, the project List still says 
 // moves after the landing does.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read for a second after it lands.
+// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read until its box stands still after it lands.
 test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
   page,
 }) => {
@@ -7732,6 +7742,8 @@ test("after Take out of epic with the rows marked last far above the view lands,
   }
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
+  // The watch of the page's requests, which says when nothing the press starts is out.
+  const traffic = watchApiRequests(page);
   await page.goto(`/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`);
   await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(12);
   // The box's top 60 px below the window's top, scrolled to its own top, where it draws the first rows.
@@ -7809,11 +7821,31 @@ test("after Take out of epic with the rows marked last far above the view lands,
   await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
-  // A second after the bar has gone, past the foot's pass and the box's next measure, so the page's
-  // record holds every frame the box could still move in after the landing.
-  await page.waitForTimeout(1000);
-  // One read is the answer: the bar has gone a second ago and nothing the press started is out, so
-  // the record's first and last frames after the landing are final.
+  // Then the record is read until nothing the press started is out, it holds the landing, and its
+  // last frame is the same two frames on: past the foot's pass and the box's next measure, so the
+  // page's record holds every frame the box could still move in after the landing.
+  const lastFrame = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __afterLanding?: { last: number[] | null } };
+      return JSON.stringify(w.__afterLanding?.last ?? null);
+    });
+  await expect
+    .poll(
+      async () => {
+        if (!traffic.quietFor(0)) return false;
+        const last = await lastFrame();
+        if (last === "null") return false;
+        await nextFrames(page);
+        return traffic.quietFor(0) && (await lastFrame()) === last;
+      },
+      {
+        message:
+          "the focus never stood on a checkbox of the table once the bar had gone, or the box never stood still after it",
+      }
+    )
+    .toBe(true);
+  // One read is the answer: nothing the press started is out and the box has stood still since
+  // the landing, so the record's first and last frames after the landing are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -7827,7 +7859,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
   const text =
     seen.first === null
       ? "the focus never stood on a checkbox of the table once the bar had gone"
-      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, a second later at ` +
+      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, once still at ` +
         `${Math.round(topNow)} to ${Math.round(bottomNow)}, and the landed checkbox moved ${Math.round(markNow - markAt)} px`;
   expect(seen.first, text).not.toBeNull();
   expect(

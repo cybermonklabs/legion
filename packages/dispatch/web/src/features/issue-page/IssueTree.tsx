@@ -12,6 +12,7 @@ import { useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
+import { abortOnReaderAct } from "../../lib/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -48,7 +49,6 @@ import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
-import { abortOnReaderAct } from "./reader-acts";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -1192,9 +1192,13 @@ export function IssueTree({
   // read draws it. A read that never draws one where it was looked for - a filter's view that holds
   // no such row - leaves the reader on their newest node there, or on the row they wrote under,
   // unless they have acted since the landing (`READER_ACTS`): the focus is then where they put
-  // it, and the fallback only ends the landing. A landing the writer already holds as the tree
-  // mounts was asked for while no outline was drawn - under a view drawn in its place, or before
-  // a reload - so the reader has been elsewhere since, and it ends with the focus where it is.
+  // it, and the fallback only ends the landing. So does the read that draws their new row: one
+  // watch of the reader's acts starts as the landing is set (`landingActs`), the fallback's, and a
+  // key, a press, a wheel or a touch since then - a press in another field and words typed there -
+  // ends the landing with the focus where the reader put it (`reachWritten`). A landing the
+  // writer already holds as the tree mounts was asked for while no outline was drawn - under a
+  // view drawn in its place, or before a reload - so the reader has been elsewhere since, and it
+  // ends with the focus where it is.
   // Each landing goes to its node as `reach` does and notes that node (`landedOn`): a read that
   // drops its row before the reader's next key or press is their write's (`heldRow`). A write
   // that answered a turn of a thread the panel's history holds, of which the tree draws no row,
@@ -1211,8 +1215,12 @@ export function IssueTree({
   const landing = writer?.landing?.in === "outline" ? writer.landing : undefined;
   const heldAtMount = useRef(landing);
   const landedFrom = useRef<LandingSight | undefined>(undefined);
+  // The watch of the reader's acts that the late fallback below starts as the landing is set and
+  // ends with it; none while no landing waits.
+  const landingActs = useRef<AbortController | undefined>(undefined);
   const reachWritten = useCallback(
     (id: string) => {
+      if (landingActs.current?.signal.aborted === true) return;
       landedOn.current = { node: id, presses: presses.current };
       reach(id);
     },
@@ -1249,6 +1257,7 @@ export function IssueTree({
   useEffect(() => {
     if (landing === undefined || landing === heldAtMount.current) return;
     const acted = abortOnReaderAct();
+    landingActs.current = acted;
     const late = window.setTimeout(() => {
       const now = latest.current;
       now.writer?.landed();
@@ -1267,6 +1276,7 @@ export function IssueTree({
     return () => {
       window.clearTimeout(late);
       acted.abort();
+      landingActs.current = undefined;
     };
   }, [landing]);
 

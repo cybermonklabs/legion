@@ -1025,24 +1025,34 @@ function markedCard(root: Locator): Locator {
 }
 
 async function expectUnclippedInCard(words: Locator): Promise<void> {
-  const unclipped = await words.evaluate((element, cardSelector) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const last = [...range.getClientRects()].at(-1);
-    if (last === undefined) return false;
-    for (let parent: Element | null = element; parent !== null; parent = parent.parentElement) {
-      const style = getComputedStyle(parent);
-      if (style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis") return false;
-      if (
-        /hidden|clip/.test(style.overflowY) &&
-        last.bottom > parent.getBoundingClientRect().bottom + 1
-      ) {
-        return false;
+  // The card can draw its decision text again after the text shows, and a node read after that
+  // has left the page and has no box. Such a read answers nothing, so the text is found again.
+  let unclipped: boolean | null | undefined;
+  const read = async () => {
+    unclipped = await words.evaluate((element, cardSelector) => {
+      if (!element.isConnected) return null;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const last = [...range.getClientRects()].at(-1);
+      if (last === undefined) return false;
+      for (let parent: Element | null = element; parent !== null; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis") return false;
+        if (
+          /hidden|clip/.test(style.overflowY) &&
+          last.bottom > parent.getBoundingClientRect().bottom + 1
+        ) {
+          return false;
+        }
+        if (parent.matches(cardSelector)) return true;
       }
-      if (parent.matches(cardSelector)) return true;
-    }
-    return false;
-  }, CARD);
+      return false;
+    }, CARD);
+    return unclipped;
+  };
+  await expect
+    .poll(read, { message: "the card's decision text never stood on the page for one read" })
+    .not.toBeNull();
   expect(unclipped, "the card clips its decision text").toBe(true);
 }
 async function expectDecision(

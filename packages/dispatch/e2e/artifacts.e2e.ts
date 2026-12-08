@@ -123,6 +123,9 @@ test("artifacts upload, version, references, and phone layout @phone @pr", async
   });
   await createAsk(issue.key, { question: "Can this ship?" });
 
+  // Listening before the load turns Playwright's chooser interception on before the phone's
+  // press of Upload below, for the reason `e2e/agent-attach-file.e2e.ts` gives at its first row.
+  page.on("filechooser", () => {});
   await page.goto(`/issues/${issue.key}`);
   await page.getByRole("tab", { name: "Spec" }).click();
   await expect(documentEditor(page)).toContainText("The original document.");

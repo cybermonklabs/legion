@@ -3,6 +3,7 @@
 import { createAsk, createIssue, createProject, getIssue } from "./api";
 import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Request, test } from "./test";
@@ -189,8 +190,8 @@ test("a priority the server refuses shows the header's own failure, whether the 
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
-    await openIssue(page, issue.key, "Refused priority");
-    const header = page.getByTestId("issue-header");
+    // Routed before the load: a route first added to a page already loaded can miss the PATCH the
+    // digit key sends straight after it (README, "The rules a row follows").
     await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
@@ -203,6 +204,8 @@ test("a priority the server refuses shows the header's own failure, whether the 
         status: 400,
       });
     });
+    await openIssue(page, issue.key, "Refused priority");
+    const header = page.getByTestId("issue-header");
 
     // The digit key and the picker are one write, so a refusal of either is reported once, by
     // the control the reader is looking at, and the badge rolls back.
@@ -415,6 +418,51 @@ test.describe("issue page", () => {
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
       await page.keyboard.press("Shift+P");
       await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // A dialog that closes gives the focus back to the control it was opened from, and the page
+  // does not scroll to it (`useDialog`, `preventScroll`): a reader who scrolled while the dialog
+  // was up stays where they scrolled to.
+  test("a create dialog closed after the reader scrolled leaves the page where they scrolled it", async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Scrolled under the dialog" });
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 1280, height: 400 });
+      await openIssue(page, issue.key, "Scrolled under the dialog");
+      const opener = page.getByTestId("issue-header").getByRole("button", { name: "Pin issue" });
+      await opener.focus();
+
+      await page.keyboard.press("c");
+      const dialog = page.getByRole("dialog", { name: "Create issue" });
+      await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
+      // What makes a focus on the opener scroll the page: a scroll took it out of view. The page
+      // can still be growing to its full height as the dialog opens, so each read scrolls to the
+      // foot it has then.
+      await expect
+        .poll(
+          () =>
+            opener.evaluate((element) => {
+              window.scrollTo(0, document.documentElement.scrollHeight);
+              return element.getBoundingClientRect().bottom;
+            }),
+          { message: "the page did not scroll the opener out of view" }
+        )
+        .toBeLessThan(0);
+      const from = await page.evaluate(() => window.scrollY);
+
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(opener).toBeFocused();
+      // Two frames on, so a scroll the close's focus started is read.
+      await nextFrames(page);
+      expect(await page.evaluate(() => window.scrollY), "the close scrolled the page").toBe(from);
     } finally {
       await context.close();
     }

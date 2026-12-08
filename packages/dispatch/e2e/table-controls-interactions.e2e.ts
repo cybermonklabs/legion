@@ -6552,13 +6552,21 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
       const where = `${press} at ${size.width}x${size.height}`;
       await page.goto("/?group=none");
       await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
-      // The rows read once the poll above found the list drawn; they only name the two rows marked:
+      // The asks and the threads come from two reads, so a count of the drawn rows can pass on the
+      // asks alone; the ids are read once both kinds are drawn. They only name the two rows marked:
       // two neighbours of the press's own kind with rows below them.
-      const ids = await page
-        .locator("[data-inbox-row]")
-        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-      const threadRow = (id: string) => id.startsWith("reply:") || id.startsWith("agent:");
-      const kindRows = ids.filter((id) => threadRow(id) === (press === "Dismiss"));
+      let ids: string[] = [];
+      await expect
+        .poll(
+          async () => {
+            ids = await drawnIds(page);
+            const threads = ids.filter(isThreadRow).length;
+            return Math.min(threads, ids.length - threads);
+          },
+          { message: `${where}: the list draws ten thread rows and ten ask rows` }
+        )
+        .toBeGreaterThanOrEqual(10);
+      const kindRows = ids.filter((id) => isThreadRow(id) === (press === "Dismiss"));
       const upper = kindRows[8] ?? "";
       const lower = kindRows[9] ?? "";
       for (const id of [lower, upper]) {

@@ -1,13 +1,26 @@
+import { abortOnReaderAct, claimUnacted } from "./reader-acts";
+
 export async function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
+    // The clipboard answers after a wait, and the fallback below takes the page's selection and,
+    // in a browser, the focus, and gives both back as it ends. A reader who acts in that wait
+    // (`READER_ACTS`) - a press in a field, and words typed there - has put the focus and the
+    // caret where they want them, so a refusal then copies nothing and says so, and the caller
+    // offers the words to copy by hand. The fallback's taking and giving back would blur and
+    // focus the reader's field again, which ends what its focus holds open - an edit, a picker, a
+    // word being composed.
+    const acted = abortOnReaderAct();
     try {
       await navigator.clipboard.writeText(text);
+      acted.abort();
       return true;
     } catch {
       // Fall through to the legacy path, which also works on non-secure origins.
     }
+    if (!claimUnacted(acted)) return false;
   }
 
+  const giveBack = keepFocusAndSelection();
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.setAttribute("readonly", "");
@@ -15,9 +28,6 @@ export async function copyText(text: string): Promise<boolean> {
   textarea.style.position = "fixed";
   textarea.style.top = "0";
   document.body.append(textarea);
-  // Chromium's `select()` moves the focus into the box, and the box's removal leaves it on the
-  // body, so the focus is given back to the element that had it before the copy.
-  const focused = document.activeElement;
   textarea.select();
 
   try {
@@ -26,8 +36,33 @@ export async function copyText(text: string): Promise<boolean> {
     return false;
   } finally {
     textarea.remove();
-    if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
-      focused.focus({ preventScroll: true });
-    }
+    giveBack();
   }
+}
+
+/**
+ * Reads where the focus and the page's selection are, and returns what puts them back there. The
+ * selection goes back first: focusing a field moves the page's selection into it, so a selection
+ * set after the focus would take the field's caret from it.
+ */
+function keepFocusAndSelection(): () => void {
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const selection = window.getSelection();
+  const ranges =
+    selection === null
+      ? []
+      : Array.from({ length: selection.rangeCount }, (_, index) =>
+          selection.getRangeAt(index).cloneRange()
+        );
+  return () => {
+    if (
+      selection !== null &&
+      ranges.every((range) => range.startContainer.isConnected && range.endContainer.isConnected)
+    ) {
+      selection.removeAllRanges();
+      for (const range of ranges) selection.addRange(range);
+    }
+    if (!focused?.isConnected) return;
+    focused.focus({ preventScroll: true });
+  };
 }

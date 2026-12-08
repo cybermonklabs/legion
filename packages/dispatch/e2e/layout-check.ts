@@ -12,6 +12,7 @@ import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
+  waitForInboxCountQuiet,
   waitForRouteSettled,
 } from "./review-routes";
 
@@ -85,6 +86,13 @@ const LAYOUT_SHEET_ID = "layout-pinned-sheet";
 
 const pinnedPages = new WeakSet<Page>();
 
+/** Each pinned face's file by its path under `e2e/fonts/`, read the first time a page of this
+ *  worker asks for it and answered from here after that: the files are committed and do not
+ *  change during a run. Only the read is kept: each request a document sends still reaches the
+ *  page's routes, so one registered after this (the 404 for one face in
+ *  `e2e/layout-measure.stub.e2e.ts`) still answers it first. */
+const faceFiles = new Map<string, Buffer>();
+
 /** Adds the layout sheet to every document the page loads from now on, before its first frame,
  *  and answers the faces' requests from `e2e/fonts/`; once per page. An init script, not a style
  *  tag added after the load: a page can replace its document after `page.goto` returns - a
@@ -102,10 +110,12 @@ async function installLayoutSheet(page: Page): Promise<void> {
       await route.fulfill({ body: `no pinned face ${asked}`, status: 404 });
       return;
     }
-    await route.fulfill({
-      body: readFileSync(new URL(`./fonts/${face.dir}/${face.file}`, import.meta.url)),
-      contentType: "font/ttf",
-    });
+    let body = faceFiles.get(asked);
+    if (body === undefined) {
+      body = readFileSync(new URL(`./fonts/${asked}`, import.meta.url));
+      faceFiles.set(asked, body);
+    }
+    await route.fulfill({ body, contentType: "font/ttf" });
   });
   await page.addInitScript(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
 }
@@ -133,22 +143,26 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
 /** Fails unless every pinned face loaded in the page's current document. A route that stopped
  *  answering, or a sheet that never reached the page, would leave the text in the host's own
  *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
- *  resolves either way, so each face is asked for by its family and weight. */
+ *  resolves either way, so each face is asked for by its family and weight. The faces are asked
+ *  for together, since no load waits on another, and each that did not load is named in
+ *  `PINNED_FACES`' order. */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
   const wanted = PINNED_FACES.map(({ family, weight }) => ({ family, weight }));
   const unloaded = await page.evaluate(async (faces) => {
-    const missing: string[] = [];
-    for (const { family, weight } of faces) {
-      try {
-        const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
-        if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
-          missing.push(`${family} ${weight}`);
+    const missing = await Promise.all(
+      faces.map(async ({ family, weight }) => {
+        try {
+          const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
+          if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
+            return `${family} ${weight}`;
+          }
+          return null;
+        } catch {
+          return `${family} ${weight} (load rejected)`;
         }
-      } catch {
-        missing.push(`${family} ${weight} (load rejected)`);
-      }
-    }
-    return missing;
+      })
+    );
+    return missing.filter((face): face is string => face !== null);
   }, wanted);
   expect(unloaded, "pinned faces that did not load: the font route or the sheet is broken").toEqual(
     []
@@ -176,8 +190,10 @@ export interface ReadingPlace {
 /** One failure of a reading, with the fields that name it and the message a row prints. */
 export type LayoutFailure = { readonly message: string } & (
   | {
-      /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements";
+      /** The viewport was not the width asked for, the page's own region drew too little, or the
+       *  page loaded another count of documents before the reading than its place in
+       *  `checkLayout`'s order makes (`judgeDocumentLoads`). */
+      readonly type: "viewport" | "too-few-elements" | "document-loads";
       readonly place: ReadingPlace;
     }
   | {
@@ -323,6 +339,20 @@ async function loadSettled(
   await waitForRouteSettled(page, route, requests);
 }
 
+/** One width of `LAYOUT_WIDTHS`. */
+type LayoutWidth = (typeof LAYOUT_WIDTHS)[number];
+
+/** The widths a route marked `reuseWide` reads by resizing the page it read at the width before,
+ *  rather than by loading it fresh: the two past the wide layout's first width, 1280 px
+ *  (`WIDE_LAYOUT_MIN_PX` in `e2e/review-routes.ts`). Every width query the app reads switches at
+ *  1280 px or below (`web/src/features/shell/useDialog.ts`, `issue-page/IssuePresets.tsx`,
+ *  `issue-page/contents-frame.tsx`, `issue-page/identity-block.ts`,
+ *  `web/src/components/SelectionBar.tsx`), and so does the one read of the document's width
+ *  `doc/ProofDocument.tsx` makes as it opens an editor, so 1280, 1440 and 1920 px stand on one
+ *  side of each of them. 360, 900 and 1280 px load fresh on every route: the two compact widths
+ *  and the first wide one are each read on a cold load. */
+const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920]);
+
 /** Reads the settled page: the pinned faces loaded in the document that is current now, then
  *  `measureLayout`. */
 async function measureSettledPage(page: Page): Promise<LayoutReading> {
@@ -341,8 +371,8 @@ export function requiredGroupsOf(
   return [...(route.requiredGroups ?? []), ...(state?.requiredGroups ?? [])];
 }
 
-/** A route row's time budget, which follows `checkLayout`'s readings: one per width as the page
- *  loads, and one per width in each of its states. Six seconds a reading is twice what one cost
+/** A route row's time budget, which follows `checkLayout`'s readings: one per width of the plain
+ *  page, and one per width in each of its states. Six seconds a reading is twice what one cost
  *  on CI (2.9 s on the agents row of D's branch, run 45301444362, whose 20 readings ran out of
  *  Playwright's 60 s); a route of few readings keeps that 60 s. */
 export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
@@ -350,15 +380,161 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
   return Math.max(60_000, readings * 6_000);
 }
 
-/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then,
- *  for each of its states, loaded fresh again, settled, acted on and settled again. Fails once,
- *  after every reading, with every failure `judgeReading` found. */
+/** Throws unless every state of `route` that continues another (`LayoutState.after`) continues
+ *  the state just before it in the route's list, naming the route and the state. `checkLayout`
+ *  runs a continuing state's `act` on the page the state just before it has just read, so an
+ *  `after` that names any other state - one further back, one later, one the route does not
+ *  hold, or any at all on the route's first state - would run that `act` on a page the state it
+ *  names never drew. */
+export function refuseMisplacedContinuation(route: Pick<LayoutRoute, "name" | "states">): void {
+  const states = route.states ?? [];
+  for (const [index, state] of states.entries()) {
+    if (state.after === undefined) continue;
+    const before = states[index - 1]?.name;
+    if (state.after === before) continue;
+    throw new Error(
+      `${route.name}'s state ${state.name} continues ${state.after}, and ` +
+        (before === undefined
+          ? "it is the route's first state"
+          : `the state before it in the route's list is ${before}`) +
+        ": a continuing state is read on the page the state just before it has just read, so " +
+        "its after names that state"
+    );
+  }
+}
+
+/** Where a reading stands in `checkLayout`'s order, which alone says how many documents the page
+ *  loads before it: a width's plain reading, `resized` where a `reuseWide` route reads that width
+ *  by resizing the page it read at the width before; or a state, by its index in its route's list
+ *  and whether it continues the state before it. */
+export type ReadingStep =
+  | { readonly resized: boolean }
+  | { readonly index: number; readonly state: Pick<LayoutState, "after"> };
+
+/** Whether the page loads a document between the reading before and the reading at `step`, and
+ *  the rule that says so, as a failure names it. A width's plain reading follows a fresh load, and
+ *  one read by resizing follows none. A route's first state follows none, since it acts on the
+ *  page the plain reading has just read, and so does a state that continues the state before it
+ *  (`LayoutState.after`), read on the page that state's reading has just read; every other state
+ *  follows a fresh load. A fresh load is at least one document and may be more: the app reloads
+ *  its own document when a lazy chunk fails to download (`features/shell/DeploymentResilience.tsx`),
+ *  which a network change on a busy host provokes, and the settle wait follows the page to the
+ *  document it shows (`trackDocumentRequests` of `e2e/review-routes.ts`), so the reading still
+ *  reads the page loaded fresh. A place that loads none takes no reload: a reload there would
+ *  read a page the state before it, or the state's own act, never drew. */
+export function expectedDocumentLoads(step: ReadingStep): {
+  readonly fresh: boolean;
+  readonly rule: string;
+} {
+  if ("resized" in step) {
+    return step.resized
+      ? { fresh: false, rule: "a width a reuseWide route reads by resizing loads none" }
+      : { fresh: true, rule: "a width's plain reading loads the page fresh" };
+  }
+  if (step.state.after !== undefined) {
+    return { fresh: false, rule: "a state that continues the state before it loads none" };
+  }
+  if (step.index === 0) {
+    return {
+      fresh: false,
+      rule: "a route's first state acts on the page its plain reading read and loads none",
+    };
+  }
+  return {
+    fresh: true,
+    rule: "a state that does not continue the state before it loads the page fresh",
+  };
+}
+
+/** Judges the `seen` documents the page loaded before the reading of `place` at `step`: since the
+ *  reading before, or, for the first reading - the plain one at the first width - since
+ *  `checkLayout` began. No document where `expectedDocumentLoads` gives a fresh load, or any
+ *  where it gives none, is one failure, which names the route, the state or the plain reading,
+ *  the width, the count seen, and the rule. */
+export function judgeDocumentLoads(
+  place: ReadingPlace,
+  step: ReadingStep,
+  seen: number
+): LayoutFailure[] {
+  const { fresh, rule } = expectedDocumentLoads(step);
+  if (fresh ? seen > 0 : seen === 0) return [];
+  const reading = place.state === undefined ? "the plain reading" : `state ${place.state}`;
+  const since =
+    place.state === undefined && place.width === LAYOUT_WIDTHS[0]
+      ? "since the check began"
+      : "since the reading before";
+  return [
+    {
+      message:
+        `${place.route} at ${place.width} px, ${reading}: ${seen} document ` +
+        `load${seen === 1 ? "" : "s"} ${since}, where ${rule}`,
+      place,
+      type: "document-loads",
+    },
+  ];
+}
+
+/** Starts counting the documents the page's main frame loads, and answers how many it loaded
+ *  since the answer before, or since this call for the first answer; call it before the page's
+ *  first load. A document counts as Chromium commits it in the main frame (`Page.frameNavigated`
+ *  of a frame with no parent), whatever loaded it: a `page.goto`, or the page itself. A
+ *  history-API navigation keeps its document, and Chromium reports it apart
+ *  (`Page.navigatedWithinDocument`), so it is not counted. Nor is a load that failed: what it
+ *  commits is Chromium's error page, which carries the address it could not load
+ *  (`unreachableUrl`), so a load `loadRetryingNetworkChange` issues again after a network change
+ *  counts once. Chromium only: it opens a CDP session on the page, as `trackDocumentRequests`
+ *  does. */
+async function countDocumentLoads(page: Page): Promise<() => number> {
+  const cdp = await page.context().newCDPSession(page);
+  let loads = 0;
+  cdp.on("Page.frameNavigated", (event) => {
+    if (event.frame.parentId === undefined && event.frame.unreachableUrl === undefined) loads += 1;
+  });
+  await cdp.send("Page.enable");
+  return () => {
+    const since = loads;
+    loads = 0;
+    return since;
+  };
+}
+
+/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then
+ *  each of its states reached and settled again. A reading changes nothing a state draws:
+ *  `measureLayout` only reads, and the faces `expectPinnedFacesLoaded` loads are the ones the
+ *  state's own reading requires anyway. So the first state acts on the page the plain reading
+ *  has just read, and a later state that continues the state just before it in the route's list
+ *  (`LayoutState.after`) acts on the page that state's reading has just read. Every other later
+ *  state acts on the page loaded fresh again, so it draws over nothing an earlier state opened. A
+ *  state whose `after` names any state but the one just before it is refused before the first
+ *  load (`refuseMisplacedContinuation`).
+ *
+ *  Each reading is also held to the documents the page loaded before it
+ *  (`expectedDocumentLoads`), so a branch below that loads where the reading's place makes no
+ *  load, or skips a load its place makes, fails the row whatever the page then drew. Fails once,
+ *  after every reading, with every failure `judgeDocumentLoads` and `judgeReading` found.
+ *
+ *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
+ *  width before, resized and settled again, where that reading's viewport was its width: the
+ *  document's width (`LayoutReading.viewport`, `document.documentElement.clientWidth`) is the
+ *  width `ProofDocument.tsx` read as it opened its editor, so a page that read another width at
+ *  1280 px may have decided on the compact side, and the next width loads fresh instead. A
+ *  route with states is refused the mark, since a state leaves a drawer or a selection open on
+ *  the page the next width would resize. Every reading is taken and judged the same either way. */
 export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSeed): Promise<void> {
+  if (route.reuseWide === true && (route.states?.length ?? 0) > 0) {
+    throw new Error(
+      `${route.name} is marked reuseWide and has states: a state leaves a drawer or a selection ` +
+        "open, so a route with states loads fresh at every width"
+    );
+  }
+  refuseMisplacedContinuation(route);
   await route.prepare?.(page.context());
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
   // them (`trackDocumentRequests` says why), from before the first load.
   const requests = await trackDocumentRequests(page);
+  // Counted from before the first load too, so the first reading's count holds that load.
+  const documentLoads = await countDocumentLoads(page);
   // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
   // ago") widens its column with the gap between the seed and the read, which moves with the
   // run's pace on the stack and with the recording's age in a replay. `setFixedTime` keeps the
@@ -367,25 +543,48 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const address = route.path(seed);
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
+  // Whether the plain reading just taken read the width the viewport was set to, which a resize
+  // to the next width needs.
+  let readItsWidth = false;
   for (const width of LAYOUT_WIDTHS) {
+    const resized = route.reuseWide === true && RESIZED_WIDTHS.has(width) && readItsWidth;
     // This reading starts at a new width. Do not resize under the pointer left by the last click.
     await page.mouse.move(0, 0);
     await page.setViewportSize({ height: HEIGHT, width });
-    await loadSettled(page, route, address, requests);
+    if (resized) {
+      // `waitForInboxCountQuiet`'s window of at least 500 ms is the time a page that redraws for
+      // the new width - in a size observer or a `resize` listener - has to draw before the
+      // reading. Not `resizeSettled` of `e2e/frames.ts`, which waits out the new issue page's
+      // resize, nor any wait on animation frames: under the clock pinned above (`setFixedTime`),
+      // the page's `requestAnimationFrame` is Playwright's own timer, which fires every 16 ms, so
+      // a frame wait counts its ticks and no frame the browser draws. The row "checkLayout reads
+      // a resized width only once the page has redrawn for it" of `e2e/layout-measure.stub.e2e.ts`
+      // holds this wait: its page's size observer redraws 250 ms after a resize, and with this
+      // wait taken out the row reads each resized width before that redraw and fails.
+      await waitForRouteSettled(page, route, requests);
+      await waitForInboxCountQuiet(page, requests.inFlight);
+    } else {
+      await loadSettled(page, route, address, requests);
+    }
     const plain = { route: route.name, width };
+    const reading = await measureSettledPage(page);
+    readItsWidth = reading.viewport === width;
     failures.push(
-      ...judgeReading(plain, await measureSettledPage(page), {
+      ...judgeDocumentLoads(plain, { resized }, documentLoads()),
+      ...judgeReading(plain, reading, {
         groups: requiredGroupsOf(route),
         minElements,
       })
     );
-    for (const state of route.states ?? []) {
-      await loadSettled(page, route, address, requests);
+    for (const [index, state] of (route.states ?? []).entries()) {
+      if (index > 0 && state.after === undefined) await loadSettled(page, route, address, requests);
       await state.act(page, seed);
       await waitForRouteSettled(page, route, requests);
       const acted = { route: route.name, state: state.name, width };
+      const actedReading = await measureSettledPage(page);
       failures.push(
-        ...judgeReading(acted, await measureSettledPage(page), {
+        ...judgeDocumentLoads(acted, { index, state }, documentLoads()),
+        ...judgeReading(acted, actedReading, {
           groups: requiredGroupsOf(route, state),
           minElements,
         })
@@ -394,6 +593,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   }
   expect(
     failures.map((failure) => failure.message),
-    "layout breaches, missing required groups, and pages that drew too little"
+    "layout breaches, missing required groups, pages that drew too little, and readings after " +
+      "another count of document loads than their place makes"
   ).toEqual([]);
 }

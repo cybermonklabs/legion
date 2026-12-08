@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { focusableIn } from "../../components/focus-place";
 import {
   dangerText,
   secondaryButtonCompact,
@@ -13,6 +14,26 @@ function keptWrites(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) => row.login !== undefined && row.presentation !== "quiet" && row.status !== "made"
   );
+}
+
+/** Where focus goes when a Discard takes its button off the page: the next Discard button in the
+ *  list (else the one before it), and once none is left, the next control after the list or the
+ *  sign-in page's link before it (`SignInPage` in `app.tsx`), so a keyboard reader does not land
+ *  on the page body. */
+function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null {
+  const section = button.closest("section");
+  if (section === null) return null;
+  const buttons = [...section.querySelectorAll<HTMLButtonElement>("button")];
+  const index = buttons.indexOf(button);
+  const sibling = buttons[index + 1] ?? buttons[index - 1];
+  if (sibling !== undefined) return sibling;
+  const scope = section.parentElement?.closest("main") ?? section.parentElement;
+  if (scope === null) return null;
+  const controls = focusableIn(scope).filter((control) => !section.contains(control));
+  const after = controls.find(
+    (control) => (section.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+  );
+  return after ?? controls.at(-1) ?? null;
 }
 
 /**
@@ -47,7 +68,19 @@ export function KeptWrites(): ReactNode {
                       </span>
                       <button
                         className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
+                        onClick={(event) => {
+                          const button = event.currentTarget;
+                          // The focus goes on only after a key pressed the button. Chromium
+                          // focuses a button that the pointer presses and draws it no focus
+                          // ring, so a hand-off would put the focus, unseen, on the next row's
+                          // Discard, and the next Space or Enter would discard that write too
+                          // (`usePanelFocusReturn` in `PendingWritesIndicator.tsx`).
+                          const next =
+                            document.activeElement === button && button.matches(":focus-visible")
+                              ? nextControlAfterDiscard(button)
+                              : null;
+                          if (writes.discard(row.id)) next?.focus({ preventScroll: true });
+                        }}
                         type="button"
                       >
                         Discard

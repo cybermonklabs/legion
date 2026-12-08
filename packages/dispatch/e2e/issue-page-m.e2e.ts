@@ -168,7 +168,6 @@ import {
   referencesTo,
   rowFacts,
   runValuesUnread,
-  type StepsReads,
   seededHistoryEntry,
   stepRun,
   stepTask,
@@ -3917,10 +3916,10 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
       const before = (await blockedBy.boundingBox())?.height ?? 0;
       titles.resolve();
       await expect(blockedBy, "the blockers' titles never landed").toContainText("Blocker 4:");
-      // Half a second for whatever the page does about the taller row to finish: a landing that
-      // scrolls again, or a keeper that puts the control back, has done so well within it.
-      await page.waitForTimeout(500);
-      await nextFrames(page);
+      // Then Details' box standing still for two frames: a landing that scrolls again, or a
+      // keeper that puts the control back, does so from the resize observer of the frame that
+      // lays the taller row out, and the browser's own scroll anchoring in that layout.
+      await detailsStandStill(page, "the blockers' titles landing");
       const grew = ((await blockedBy.boundingBox())?.height ?? 0) - before;
       expect(
         grew > 100,
@@ -4121,10 +4120,10 @@ async function grows(
   const before = (await boxOf(row, what)).height;
   release();
   await expect(row, `${what} never drew what it read`).toContainText(drawn);
-  // Half a second for whatever the page does about the taller row to finish: a hold or an
-  // anchor that puts a row back has done so well within it.
-  await page.waitForTimeout(500);
-  await nextFrames(page);
+  // Then Details' box standing still for two frames: a hold or an anchor that puts a row back does
+  // so from the resize observer of the frame that lays the taller row out, and the browser's own
+  // scroll anchoring in that layout.
+  await detailsStandStill(page, `${what} drawing what it read`);
   const grew = (await boxOf(row, what)).height - before;
   expect(
     grew > 100,
@@ -4169,7 +4168,7 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
       ).toBe(true);
 
       const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-      // One read once the titles have landed and the half second in `grows` has passed.
+      // One read once the titles have landed and Details' box has stood still (`grows`).
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
@@ -4206,7 +4205,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-      // One read once the titles have landed and the half second in `grows` has passed.
+      // One read once the titles have landed and Details' box has stood still (`grows`).
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
@@ -4256,7 +4255,7 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
     expect(before, "nothing is drawn at the middle of Details' view").toBeDefined();
 
     const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    // One read once the titles have landed and the half second in `grows` has passed.
+    // One read once the titles have landed and Details' box has stood still (`grows`).
     const after = await middleTop();
     expect(
       Math.abs((after ?? Number.POSITIVE_INFINITY) - (before ?? 0)) <= 1,
@@ -4308,7 +4307,7 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
     ).toBe(true);
 
     const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    // One read once the titles have landed and the half second in `grows` has passed.
+    // One read once the titles have landed and Details' box has stood still (`grows`).
     const blockedAfter = (await boxOf(blockedBy, "Blocked by")).y;
     expect(
       Math.abs(blockedAfter - blockedTop) <= 1,
@@ -4331,7 +4330,7 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       `Blocks stood at ${Math.round(blocksAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
     ).toBe(true);
     const blocksGrew = await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
-    // One read once the waiting issues have landed and the half second in `grows` has passed.
+    // One read once the waiting issues have landed and Details' box has stood still (`grows`).
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     await expect(collaboratorsControl(page)).toBeFocused();
     expect(
@@ -4427,7 +4426,7 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     ).toBe(true);
 
     const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    // One read once the titles have landed and the half second in `grows` has passed.
+    // One read once the titles have landed and Details' box has stood still (`grows`).
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       Math.abs(after.y - before.y) <= 1,
@@ -8357,13 +8356,13 @@ test("a handoff nested 10,000 deep, the most the server takes, draws its first 8
   }
 });
 
-/** The index of the read of the runs that came 9 seconds or more after the one before it: the
- *  catch-up's 15-second read, after its reads at once, at 2 s and at 5 s, of the newest start of
- *  the history's catch-up; undefined until the page has sent it. */
-function fifteenSecondRead(reads: StepsReads): number | undefined {
-  for (let index = 1; index < reads.sent(); index += 1) {
-    const gap = (reads.sentAt(index) ?? 0) - (reads.sentAt(index - 1) ?? 0);
-    if (gap >= 9_000) return index;
+/** The index of the read of the runs that came 9 seconds or more of the page's time after the one
+ *  before it, by `readAt`, the page's time at which the row first saw each read: the catch-up's
+ *  15-second read, after its reads at once, at 2 s and at 5 s, of the newest start of the
+ *  history's catch-up; undefined until the page has sent it. */
+function fifteenSecondRead(readAt: readonly number[]): number | undefined {
+  for (let index = 1; index < readAt.length; index += 1) {
+    if ((readAt[index] ?? 0) - (readAt[index - 1] ?? 0) >= 9_000) return index;
   }
   return undefined;
 }
@@ -8371,14 +8370,14 @@ function fifteenSecondRead(reads: StepsReads): number | undefined {
 // With the new page and Details open, the Legion block shows a change of the issue's stored state
 // within 5 seconds, and the history shows a new run within 5 seconds of its write, though the
 // write is the run's alone and appends no event: the history reads the runs again as the runs'
-// revision of the issue's live view moves. The run is written 6 seconds after the history's
-// 15-second catch-up read, so the catch-up's own next read, 30 seconds after that one, cannot
-// bring it in time. Then the run's handoff and its end, which reports it, as the daemon writes
-// them, and the handoff is in the run's entry within 5 seconds. The page makes no navigation (the
-// check b-c-live).
-// SLOW(>=2s): the catch-up's first 15 seconds waited out, then three writes each waited for.
+// revision of the issue's live view moves. The run is written 6 seconds of the page's time after
+// the history's 15-second catch-up read, so the catch-up's own next read, 30 seconds after that
+// one, cannot bring it in time. Then the run's handoff and its end, which reports it, as the
+// daemon writes them, and the handoff is in the run's entry within 5 seconds. The page makes no
+// navigation (the check b-c-live).
+// SLOW(>=2s): the stored state, a run and its end written, each waited for in the page, around
+// one load of the issue.
 test("the Legion block and the history follow a change with no reload", async ({ browser }) => {
-  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "The block and the history live" });
   await seedLegionState(issue.key, { claims: { planner: "working" }, phase: "planning", slot: 0 });
@@ -8386,6 +8385,9 @@ test("the Legion block and the history follow a change with no reload", async ({
   try {
     const page = await alice.newPage();
     const reads = watchStepsReads(page, issue.key);
+    // The page's clock, which the row moves through the history's catch-up reads
+    // (`CATCH_UP_READS_MS`, `web/src/features/steps/StepsTab.tsx`) rather than wait them out.
+    await page.clock.install();
     await gotoIssue(page, `/issues/${issue.key}/activity`);
     const phaseLine = marginShell(page)
       .getByRole("region", { name: CONTROL_LABELS.legion.heading })
@@ -8405,19 +8407,34 @@ test("the Legion block and the history follow a change with no reload", async ({
       "the block did not show the stored phase within 5 seconds"
     ).toContainText(PHASE_WORDS.steps.implementing, { timeout: 5_000 });
 
-    // The catch-up's 15-second read, the first 9 seconds or more after the read before it.
+    // The catch-up's 15-second read, the first 9 seconds or more of the page's time after the read
+    // before it. The row moves the page's clock a second at a time, noting the page's time at
+    // which it first saw each read (`readAt`), until that read is sent, and then waits for its
+    // answer.
+    const readAt: number[] = [];
     await expect
       .poll(
-        () => {
-          const read = fifteenSecondRead(reads);
-          return read !== undefined && reads.answered(read);
+        async () => {
+          const now = await page.evaluate(() => Date.now());
+          while (readAt.length < reads.sent()) readAt.push(now);
+          const read = fifteenSecondRead(readAt);
+          if (read !== undefined) return reads.answered(read);
+          await page.clock.runFor(1_000);
+          return false;
         },
-        { message: "the history's catch-up never read the runs 15 seconds on", timeout: 30_000 }
+        {
+          intervals: [50],
+          message: "the history's catch-up never read the runs 15 seconds on",
+          timeout: 30_000,
+        }
       )
       .toBe(true);
-    const answeredAt = reads.answeredAt(fifteenSecondRead(reads) ?? 0) ?? Date.now();
-    // The row's claim is a span: the run is written 6 s after the 15 s read, so only its revision can bring it in 5 s.
-    await page.waitForTimeout(Math.max(0, answeredAt + 6_000 - Date.now()));
+    // The row's claim is a span: the run is written 6 s of the page's time after the 15 s read, so
+    // only its revision can bring it in 5 s. From there the page's time runs as the wall clock
+    // does, so the 5-second windows below run on it, and the catch-up's next read is still 24 s of
+    // the page's time away.
+    await page.clock.runFor(6_000);
+    await page.clock.resume();
     const sentBefore = reads.sent();
 
     const run = crypto.randomUUID();

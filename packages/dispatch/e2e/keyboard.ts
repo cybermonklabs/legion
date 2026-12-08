@@ -28,6 +28,16 @@ export async function openInbox(page: Page, rows = 2): Promise<void> {
   await page.locator("body").focus();
 }
 
+/** Presses `key` on the page's body once the shell is on the page, which is when its keymap
+ *  listens. The shell mounts only after the viewer's read answers (`AuthGate`, which waits on
+ *  `/auth/whoami`), and Playwright's `goto` returns at the document's `load`, before that: a key
+ *  pressed in between reaches no listener and is lost. */
+export async function pressOnceTheShellListens(page: Page, key: string): Promise<void> {
+  await expect(page.getByTestId("app-shell")).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press(key);
+}
+
 /** Todo: Alpha, Bravo, Charlie; In progress: Delta; Retro: Echo, Foxtrot - the board seed. */
 export async function seedBoard() {
   await createProject({ key: "CORE", name: "Core" });

@@ -741,12 +741,12 @@ export async function waitForRouteSettled(
   }
 }
 
-/** How long the Inbox number of a page a real server answers has to hold one value, with nothing
- *  it is read from in flight, before the page counts as settled. There the write that moves it
+/** The Inbox-count quiet window (`waitForInboxCountQuiet`), also the redraw window of a resized
+ *  layout page (`checkLayout`). On a page a real server answers, the write that moves the number
  *  reaches the rail as a refetch the live socket's event starts (`user_agent_state.updated`,
  *  `web/src/api/event-refresh.ts`), so there is a gap after the write has answered and before the
- *  next read is sent, in which no request is out and the number is not marked; this window has
- *  to be longer than that gap, which is tens of milliseconds over a local socket. */
+ *  next read is sent, in which no request is out and the number is not marked; this window has to
+ *  be longer than that gap, which is tens of milliseconds over a local socket. */
 const INBOX_COUNT_QUIET_MS = 500;
 
 /** The mark the app puts on every element that draws the shell's Inbox number while a read the
@@ -872,7 +872,7 @@ export function topBarInboxBadge(page: Page): Locator {
     .getByText(/^Inbox( \d+)?$/);
 }
 
-/** Waits until the Inbox number of a page a real server answers has settled: none of the requests
+/** Waits until the Inbox number has settled: none of the requests
  *  that feed it or move it is still waiting for its answer, and the number has then held one
  *  value for `INBOX_COUNT_QUIET_MS`. The number is read where this width draws it, through the
  *  rail's entry from the wide layout up and the first header's below (`railInboxLink`,
@@ -883,8 +883,15 @@ export function topBarInboxBadge(page: Page): Locator {
  *  that will change it is in flight; an idle network alone is not enough either, because the
  *  refetch a write causes is sent only once the socket's event arrives, and nothing marks the
  *  number before that refetch starts. So both are asked for, and the window restarts whenever
- *  either fails. The requests in flight come from `inFlight`. */
-async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): Promise<void> {
+ *  either fails. The requests in flight come from `inFlight`.
+ *
+ *  A page a real server answers takes this wait on every settle (`waitForRouteSettled`). A page
+ *  answered from routes takes it only after a resize (`checkLayout` in `e2e/layout-check.ts`),
+ *  where its window is the time a page that redraws for the new width has to draw. */
+export async function waitForInboxCountQuiet(
+  page: Page,
+  inFlight: InFlightRequests
+): Promise<void> {
   const count = wideLayout(page) ? railInboxLink(page) : topBarInboxBadge(page);
   let held: string | undefined;
   let heldSince = Date.now();

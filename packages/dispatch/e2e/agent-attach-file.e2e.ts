@@ -23,6 +23,13 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
       messagePosts += 1;
     }
   });
+  // Playwright reports a file chooser only while its interception is on, and the first
+  // `filechooser` listener on a page turns it on with a call the client does not await. A
+  // listener made beside the press races that call, and a chooser that opens before the
+  // interception is on is never reported. This listener, made before the load, turns the
+  // interception on before any press of this row, and the wait at the press below reads the
+  // chooser.
+  page.on("filechooser", () => {});
   await page.goto(`/agents/${sessionId}/live`);
 
   const composer = frontLiveView(page).getByTestId("agent-composer");
@@ -81,6 +88,8 @@ test("reloading during a chosen attachment keeps the live draft without sending 
     held.resolve();
   });
   page.on("dialog", (dialog) => void dialog.accept());
+  // This row listens for the chooser before the load for the reason the row above gives.
+  page.on("filechooser", () => {});
   await page.goto(`/agents/${sessionId}/live`);
 
   const composer = frontLiveView(page).getByTestId("agent-composer");
