@@ -98,7 +98,7 @@ func (s *server) create(ctx context.Context, name, template string) error {
 		from = pgx.Identifier{template}.Sanitize()
 	}
 	if _, err := s.admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" template "+from+" strategy file_copy"); err != nil {
-		return fmt.Errorf("create database %s: %w", name, err)
+		return fmt.Errorf("create the database %s: %w", name, err)
 	}
 	s.created = append(s.created, name)
 	if _, err := s.admin.Exec(ctx, WithoutJIT(name)); err != nil {
