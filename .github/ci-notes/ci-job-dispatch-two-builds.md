@@ -23,9 +23,11 @@ builds' cache entries hash build-dispatch-build.sh, and only ci-caches.yaml's di
 fills them, on a push to main, so each run of a pull request that edits the script misses both
 entries and builds both before the Go step. In pull-request run 47416283082 (job 145352056766, at
 d891c765, before this step), the two builds took 85 s and 75 s one after the other and the
-dashboard 43 s after the Go step: 203 s of the job's 515 s. Each lane writes a log of its own, which
-the step prints in a group once all of them end, so their lines do not interleave, and the step
-fails when any of them failed, naming each.
+dashboard 43 s after the Go step: 203 s of the job's 515 s. Each lane the step waits for writes a
+log of its own. The step waits for those lanes in the order it started them, and prints each lane's
+log in a group once it has waited for that lane. So a group prints only after its lane and every
+lane started before it have ended, and the lines of two lanes do not interleave. The step fails
+when any of them failed, naming each.
 
 On such a miss each earlier build first tries the server and web app from the image its release
 published, `ghcr.io/cybermonklabs/legion/envoy:<sha>` (the name derived by

@@ -1322,9 +1322,15 @@ and the placement counted at 1 s: 135 + 45 + 1 = 181 s for the steps without a b
 for the dashboard step, 13 s for the sign-in step, 10 s for the install and 13 s for the pull.
 
 The job runs six steps more now: the fetch of main's history, the resolve, the restore and the
-build of the previous release, the retention tool and the two-builds step. The first four are the
-dispatch-two-builds job's steps of the same names, run the same way, so they count at that job's
-figures. Over its 13 jobs that concluded success in the 100 newest completed ci.yaml runs, read
+build of the previous release, the retention tool and the two-builds step. The first four count at
+the figures of the dispatch-two-builds job's steps of the same names, which ran them the same way
+when the figures below were read. That job still runs the fetch, the resolve and the restore the
+same way. It now builds the previous release in one lane of its step "Start the dashboard build,
+then build the earlier builds, compile the two-build tests and install Chromium at once", beside
+its other lanes
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-earlier-builds-the-test-compile-and-chromium-at-once-and-the-dashboard-beside-the-go-step),
+and this job still builds it in a step of its own. Over the 13 dispatch-two-builds jobs that
+concluded success in the 100 newest completed ci.yaml runs, read
 on 2026-12-04 (created 05:17Z to 06:23Z; the jobs of one more run could not be read), the fetch
 took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s and the restore
 at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the

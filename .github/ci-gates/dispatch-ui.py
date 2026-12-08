@@ -92,7 +92,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # README's path. Each file below holds a place or a citation now; the daily run of every job
     # finds a new one.
     ("docs/testing/*.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE_RULES` reads each as a guide of both packages, and the commands each names are places that {CENSUS} prints"),
-    (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
+    (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, two of which run e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
     (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
     (".github/scripts/dispatch-browser-reading-rows.sh", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#CI_SCRIPTS` holds it: dispatch-browser.yaml's step runs it, and it runs e2e/tools/leg-rows.ts, a place that {CENSUS} prints"),

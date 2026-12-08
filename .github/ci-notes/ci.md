@@ -1717,8 +1717,9 @@ dispatches it at each legion-envoy-v* tag it pushes, naming the release before t
 so every release commit carries a run that paired it with the release before it. The deployment
 repository's move of Dispatch from one release to the next reads that run: a ci.yaml run at the
 new release's commit that concluded success, whose job dispatch-two-builds passed and whose log
-prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Build the previous
-build".
+prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Start the dashboard
+build, then build the earlier builds, compile the two-build tests and install Chromium at once",
+which builds the previous build in one of its lanes.
 
 Without it no run held that proof for most releases. Of the 20 legion-envoy-v* releases from
 v35.39.0 to v35.54.0, read 2026-11-28 23:19Z, the merge group's dispatch-two-builds job was skipped
@@ -4343,7 +4344,12 @@ before its first start, and two stay serial, since load from rows beside them co
 time bounds. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
-which needs main's history and the release tags, and builds it from `git archive`. The job checks
+which needs main's history and the release tags, and builds it in a directory of its own (the
+script's archive mode): from the commit's `git archive` it always builds the `dispatch` command
+and copies the test data, and it takes the server and web app from the image a release published
+of that commit, or builds them from the archive too when it cannot use that image
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-earlier-builds-the-test-compile-and-chromium-at-once-and-the-dashboard-beside-the-go-step
+and the script's header give each case). The job checks
 out its own commit alone and then fetches main and the release tags with their history but none
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
 the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
@@ -4351,7 +4357,7 @@ the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the chec
 The first-rollout row runs the first-rollout build instead, the newest release before the first
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
-it the same way.
+it the same way, in the script's archive mode.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists

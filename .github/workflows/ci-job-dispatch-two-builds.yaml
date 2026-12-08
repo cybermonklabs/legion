@@ -259,8 +259,10 @@ jobs:
       # binary into the restored build cache, so that step's go test finds its packages compiled,
       # and installs Chromium. None of the four needs another (with no --checkout, the script builds
       # each earlier build in a directory of its own, even at HEAD), so they run at once, each into
-      # a log of its own that prints in a group once all end; the compile runs only where the Go
-      # step runs. A restored directory holds the complete build of that commit, which the script
+      # a log of its own. The step waits for them in the order it started them, and prints each
+      # lane's log in a group once it has waited for that lane, so a group prints only after its
+      # lane and every lane started before it have ended. The compile runs only where the Go step
+      # runs. A restored directory holds the complete build of that commit, which the script
       # leaves as it is. The runner context is not available in a job's env, so each step that reads
       # a build's directory names it in its own. The dashboard is A's web/dist, built once for both
       # browser steps: they run `e2e:multiprocess:run` and not `e2e:multiprocess`, which would
