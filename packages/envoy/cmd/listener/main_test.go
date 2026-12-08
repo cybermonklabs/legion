@@ -5235,12 +5235,6 @@ func setupTestNATS(t *testing.T) *bus.Client {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const listenerTestParallelism = 8
 
-// listenerTestAccounts is how many accounts the package's shared NATS server declares when it
-// starts (TestMain, testmain_test.go). A run asks for about 600, one for each test and subtest that
-// calls testnats.URL; a server that starts with fewer declares more by a reload, which holds every
-// client of the server for up to 1.7 s while parallel tests run beside it (testnats.Accounts).
-const listenerTestAccounts = 1024
-
 // openInterestRegistryAlone opens the interest registry, as the listener opens it, on a connection
 // of its own to client's server, and waits for its cache. Its KV watchers read through that
 // connection alone, so closing it ends them while client stays connected
