@@ -1560,6 +1560,12 @@ const originCases: {
     refused: true,
   },
   {
+    name: "a literal computed require key of statusLabel refuses a private board heading",
+    files: {},
+    binding: 'const {["statusLabel"]: probeWords} = require("./board-model");',
+    refused: true,
+  },
+  {
     name: "a destructured dynamic import follows a named statusLabel re-export",
     files: {
       "features/project/probe-origin-words.ts": 'export {statusLabel} from "./board-model";',
@@ -1586,6 +1592,16 @@ const originCases: {
       "features/project/probe-origin-other.ts": 'export const unrelated = () => "plain";',
     },
     binding: 'import {unrelated as probeWords} from "./probe-origin-words";',
+    refused: false,
+  },
+  {
+    name: "a literal computed key naming an unrelated export is not status words",
+    files: {
+      "features/project/probe-origin-words.ts":
+        'export * from "./board-model"; export * from "./probe-origin-other";',
+      "features/project/probe-origin-other.ts": 'export const unrelated = () => "plain";',
+    },
+    binding: 'const {["unrelated"]: probeWords} = require("./probe-origin-words");',
     refused: false,
   },
   {

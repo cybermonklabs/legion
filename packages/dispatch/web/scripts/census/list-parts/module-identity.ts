@@ -162,7 +162,12 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       const owner = declaration.parent.parent;
       if (ts.isVariableDeclaration(owner)) {
         const found = origin(owner.initializer, seen);
-        const name = fieldOf(declaration.propertyName ?? declaration.name);
+        // A computed key names a member only where it is a literal, as an element access's does.
+        const key = declaration.propertyName;
+        const name =
+          key && ts.isComputedPropertyName(key)
+            ? literal(key.expression)
+            : fieldOf(key ?? declaration.name);
         if (found?.name === "*" && name) return imported(found.module, name, seen);
       }
     }
