@@ -239,12 +239,16 @@ For an own-server span they live inside `attrs.reading`.
 Neither the span's post-query `start` nor a duration such as `read_s` supplies either missing boundary.
 An older own-server record without them remains an incomplete diagnostic record.
 
-A test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
+For real database work, a test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
 Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
 Like `t.Setenv`, Divert is not for a parallel test.
 `storetest`'s serial span test registers `testcleanup.Add(t, func() { WaitForDrops(t) })` after `Divert` and before database helpers.
 Cleanups run last-in, first-out, so database cleanups start the background drops before the wait.
 The wait finishes before Divert copies the completed spans and removes its directory.
+
+A test of a deliberately unread stand-in server or a stubbed counter reader instead keeps its synthetic records in a private directory with `t.Setenv("DATABASE_COST_DIR", dir)`, never Divert.
+Those records are not real server readings and must not be copied into the measurement record.
+Spans for real database work still use Divert so that work remains in the record.
 
 Each module's `internal/textcheck` inventories fail when a database site, a migration runner, a shared seed or a test-started server has no span or no reading: `TestEveryCreatedDatabaseIsRecorded`, `TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`, `TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and, in Envoy, `TestEverySharedSeedIsTimed`.
 A database site is a string literal that opens a database creation, drop or rename.

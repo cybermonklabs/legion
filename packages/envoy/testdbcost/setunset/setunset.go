@@ -38,7 +38,7 @@
 // work a step started (a drop) before the next, where two such pieces of work would otherwise share
 // a pool's connections in an order the clock decides.
 //
-// The package imports the standard library alone, as testdbcost does.
+// The package imports the standard library alone.
 package setunset
 
 import (

@@ -63,6 +63,7 @@ type pgDiskRig struct {
 	link       string // the script's link on PATH, which every process of a run of the script names
 	log        *lockedBuffer
 	t          *testing.T
+	read       func(string) (string, testdbcost.Counters) // testdb.ReadCounters, replaced only by reading-window unit tests
 	mu         sync.Mutex
 	instanceID string
 }
@@ -110,6 +111,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		link:      link,
 		log:       &lockedBuffer{},
 		t:         t,
+		read:      testdb.ReadCounters,
 	}
 	r.dir = testPGDir(r.cfg.RolesDir)
 	r.dsn = r.databaseDSN("legion_test")
@@ -123,7 +125,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		t.Fatalf("the first ensure: %v\n%s", err, r.log)
 	}
 	if testdbcost.Recording() {
-		server, read := testdb.ReadCounters(r.readingDSN())
+		server, read := r.read(r.readingDSN())
 		testdbcost.ServerReading(t, server, "before", read)
 		if read.Unread == "" {
 			r.instanceID = server
@@ -138,7 +140,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		if r.instanceID == "" || !testdbcost.Recording() {
 			return
 		}
-		server, read := testdb.ReadCounters(r.readingDSN())
+		server, read := r.read(r.readingDSN())
 		if read.Unread == "" && server != r.instanceID {
 			// Another run serves, one no check or script of the rig started: the run the rig knew
 			// is gone unread.
@@ -264,9 +266,10 @@ func (r *pgDiskRig) script(t *testing.T, command string) {
 // "after" of the run the rig knew, read right before fn, where fn stopped or replaced it (read
 // as unread where it no longer answered even then), and the "before" of the run that serves once
 // fn returned, where that run is a new one. A check that leaves the same run serving records
-// nothing. mu holds instanceID through each read and each update, so a check in the background
-// (checkInBackground) and a check or script of the test's own record a change once; fn itself
-// runs outside it, since the two can wait on each other (a reset waits for a start's lock). The
+// nothing, even if the diagnostic read before fn failed. mu guards instanceID while checks and
+// scripts compare and update it, so a check in the background (checkInBackground) and a check or
+// script of the test's own record a change once; fn runs outside mu, since the two can wait on
+// each other (a reset waits for a start's lock). The
 // readings only read t's name, which a background check may do. Where nothing records
 // (testdbcost.Recording), fn runs alone, with no reading around it.
 func (r *pgDiskRig) aroundServerChange(fn func()) {
@@ -280,16 +283,16 @@ func (r *pgDiskRig) aroundServerChange(fn func()) {
 	var prevID string
 	var prevRead testdbcost.Counters
 	if known != "" {
-		prevID, prevRead = testdb.ReadCounters(r.readingDSN())
+		prevID, prevRead = r.read(r.readingDSN())
 		if prevRead.Unread != "" {
 			prevID = known
 		}
 	}
 	fn()
-	postID, postRead := testdb.ReadCounters(r.readingDSN())
+	postID, postRead := r.read(r.readingDSN())
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if prevID != "" && prevID == r.instanceID && (prevRead.Unread != "" || postRead.Unread != "" || postID != prevID) {
+	if prevID != "" && prevID == r.instanceID && (postRead.Unread != "" || postID != prevID) {
 		testdbcost.ServerReading(r.t, prevID, "after", prevRead)
 		r.instanceID = ""
 	}
@@ -320,7 +323,7 @@ func (r *pgDiskRig) endReading() {
 	if r.instanceID == "" || !testdbcost.Recording() {
 		return
 	}
-	server, read := testdb.ReadCounters(r.readingDSN())
+	server, read := r.read(r.readingDSN())
 	if read.Unread == "" && server != r.instanceID {
 		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed, ReadStart: read.ReadStart, ReadEnd: read.ReadEnd}
 	}

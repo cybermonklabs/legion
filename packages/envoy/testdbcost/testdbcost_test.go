@@ -966,10 +966,46 @@ func TestANilOrEndedSpanRunsStatementOnceWithoutRecordingOrAllocating(t *testing
 		if wrong || allocs != 0 {
 			t.Errorf("disabled Statement: changed result %t, allocations %v", wrong, allocs)
 		}
+		if calls != 102 {
+			t.Errorf("disabled Statement ran its callback %d times, want 102 including the allocation warm-up", calls)
+		}
 	}
 	lines := readLines(t, file)
 	if len(lines) != 1 {
 		t.Fatalf("disabled Statement wrote %d lines, want only the original End", len(lines))
 	}
 	statementEntries(t, lines[0], 0)
+
+	// Each sample gets its own span, ended with its inline statement slot full. Ignoring the
+	// ended guard then makes every measured append allocate: integral averaging cannot hide it.
+	_, fullFile := recordIn(t)
+	const runs = 100
+	var full [runs + 1]*Span // AllocsPerRun also calls its function once before measuring.
+	for i := range full {
+		full[i] = Start(t, "drop", "ended with one statement")
+		if err := full[i].Statement(func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		full[i].End(nil)
+	}
+	next, calls := 0, 0
+	run := func() error { calls++; return failed }
+	wrong := false
+	allocs := testing.AllocsPerRun(runs, func() {
+		if full[next].Statement(run) != failed {
+			wrong = true
+		}
+		next++
+	})
+	if wrong || allocs != 0 || calls != len(full) || next != len(full) {
+		t.Errorf("full ended Statement: changed result %t, allocations %v, callbacks %d, samples %d; want false, 0, %d, %d",
+			wrong, allocs, calls, next, len(full), len(full))
+	}
+	fullLines := readLines(t, fullFile)
+	if len(fullLines) != len(full) {
+		t.Fatalf("ended Statements wrote %d lines, want only the %d original Ends", len(fullLines), len(full))
+	}
+	for _, line := range fullLines {
+		statementEntries(t, line, 1)
+	}
 }
