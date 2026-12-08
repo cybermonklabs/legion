@@ -19,10 +19,10 @@ name: CI job lint
 # filters and node_modules), the bun.lock check (its bun install --lockfile-only rewrites
 # bun.lock, which check-playwright-version.sh and the tree-wide scans read), on a merge group the
 # step that finds main's commit under the group and fetches it, and the step that fetches each
-# base commit the daemon API contract check, ShellCheck and the quality report compare with that
-# the checkout lacks. Those two are the job's only fetches with a depth, which write the
-# checkout's shallow file under a lock, so no second such fetch may run beside either; after them
-# none of those three fetches a commit. Before the five commands that run go: setup-go and the
+# base commit the daemon API contract check, ShellCheck, the quality report and the Gazelle check
+# compare with that the checkout lacks. Those two are the job's only fetches with a depth, which
+# write the checkout's shallow file under a lock, so no second such fetch may run beside either; after them
+# none of those four fetches a commit. Before the five commands that run go: setup-go and the
 # go-notices restore, since each pooled command takes the PATH the steps before it left, and no go
 # command may write the module cache while the restore extracts into it. The quality report's
 # build, the boundary step (golangci-lint over Dispatch's server) and the worktree of HEAD the
@@ -126,24 +126,24 @@ jobs:
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      # The base commits three checks below compare the change with, each read as its reader reads
+      # The base commits four checks below compare the change with, each read as its reader reads
       # it: ShellCheck's BASE, which on a merge group is the base step's commit, the one the daemon
       # API contract check reads there too, as DAEMON_API_CONTRACT_BASE; on a pull request, HEAD's
       # first parent, off the header lines of git cat-file commit HEAD, as
-      # `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` and
-      # `tools/quality/cmd/quality/report.go#firstParent` read it, and only where HEAD has two
-      # parents or more: with fewer those two refuse by themselves, and this step fetches nothing
-      # for them. It fetches each commit the checkout lacks once, one commit deep and without
+      # `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent`,
+      # `tools/quality/cmd/quality/report.go#firstParent` and gazelle-changed-packages.sh read it,
+      # and only where HEAD has two parents or more: with fewer those three refuse by themselves,
+      # and this step fetches nothing for them. It fetches each missing commit once, one commit deep without
       # blobs, in one fetch, before the pool's first command starts. A commit the checkout holds,
       # as it holds the base step's, is not fetched again: a fetch of it with a depth would cut the
       # history the base step fetched under it. The step exists because a fetch with a depth
       # writes .git/shallow under .git/shallow.lock, so two such fetches into one .git at once
       # fail. The contract check (`.github/scripts/check-daemon-api-contract.sh#fetched`) and the
       # report (`tools/quality/cmd/quality/report.go#ensureCommit`) fetch their base only when the
-      # checkout lacks it, and ShellCheck's own script fetches nothing, so after this step none of
-      # the three fetches a commit, and no pooled command of this job fetches with a depth. It
-      # writes no output: each of the three still reads its own base, and none takes it from here.
-      # Its condition is the union of the three steps' conditions. The checkout keeps no
+      # checkout lacks it, and ShellCheck's and Gazelle's scripts fetch nothing, so after this step
+      # none of the four fetches a commit, and no pooled command of this job fetches with a depth.
+      # It writes no output: each of the four still reads its own base, and none takes it from here.
+      # Its condition is the union of the four steps' conditions. The checkout keeps no
       # credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
@@ -573,6 +573,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
 
+      # why: .github/ci-notes/ci-job-lint.md#the-gazelle-check-of-a-pull-requests-go-packages
+      - id: go-packages
+        name: List the Go packages this pull request changes
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          packages=$(.github/scripts/gazelle-changed-packages.sh --list)
+          if [ -n "$packages" ]; then any=true; else any=false; packages='(none)'; fi
+          printf '%s\n' "$packages"
+          echo "any=$any" >> "$GITHUB_OUTPUT"
+
+      # why: .github/ci-notes/ci-job-lint.md#the-gazelle-check-of-a-pull-requests-go-packages
+      - name: Set up Bazel for the Gazelle check
+        id: setup-bazel
+        if: ${{ !cancelled() && steps.go-packages.outputs.any == 'true' }}
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: lint
+
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and
       # fails naming each command that failed (.github/scripts/harness-pool.sh). A job that passed
@@ -598,6 +616,12 @@ jobs:
       - name: Name the script harnesses a cancelled job left
         if: cancelled() && steps.harness-wait.outcome == 'skipped'
         run: .github/scripts/harness-pool.sh wait --allow-none --now
+
+      # why: .github/ci-notes/ci-job-lint.md#the-gazelle-check-of-a-pull-requests-go-packages
+      - name: Check each Go package the pull request changes has the BUILD.bazel Gazelle writes
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.setup-bazel.outcome != 'failure' }}
+        timeout-minutes: 10 # about three times Gazelle's 195 s cold build
+        run: .github/scripts/gazelle-changed-packages.sh
 
       # The quality report's own verdict, on its own pool: it waits for the report, prints its log
       # with its wall and CPU seconds, adds the summary the report wrote to the job summary, and
