@@ -264,6 +264,7 @@ oapi-codegen cannot list what it writes, so the step's `list` prints the one fil
 
 The fixture contract's gotypes step is that step, and `packages/contracts/scripts/testdata/gotypes` is a reader's module of its own, in no `go.work`.
 Its `TestGeneratedAnswerDecodesUnknownFieldsAndOpenSet` decodes the fixture's answers into the committed `fixture/types_generated.go`, an unknown member and an unknown open-set value included; run it with `GOWORK=off go -C packages/contracts/scripts/testdata/gotypes test ./...`.
+CI's `contracts / check` job runs all of that module's tests with `GOWORK=off` and `-count=1` after its pristine generated-file check and output-writing step, and uploads their Go test events.
 No command runs a fixture entry, so the rows `generated Go types follow the fixture register` of `packages/contracts/scripts/contracts-gotypes.test.ts` run the entry's steps through the fixture register with the code of `bun run contracts`, into a directory of their own, and hold what they write with the checks of `bun run contracts:check`.
 They fail, naming the file, where the committed file differs from the step's output or lacks its header.
 

@@ -145,10 +145,22 @@ jobs:
         run: bun run contracts
       - name: Test the contracts command
         run: .github/scripts/bun_test_run.py contracts-command bun test ./scripts/contracts/
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
+      - name: Test the independent Go contract reader
+        run: GOWORK=off gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/contracts-gotypes.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
+        working-directory: packages/contracts/scripts/testdata/gotypes
 
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 

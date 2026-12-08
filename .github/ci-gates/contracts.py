@@ -2,10 +2,19 @@ CHECK_STEP = at("check", CONTRACTS_CHECK, CONTRACTS_FILE)
 COMMAND_TESTS = "Test the contracts command"
 BASE_STEP = at("check", "Point origin/main at the commit this run's tree lands onto", CONTRACTS_FILE)
 SOURCE_STEP = at("check", "Fetch immutable comparison sources", CONTRACTS_FILE)
+GOTYPES_MODULE = "packages/contracts/scripts/testdata/gotypes"
+GOTYPES_TESTS = "Test the independent Go contract reader"
 
 GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP) + [fixture_contract_run(
     f"scripts/contracts/fixture-register.test.ts in {at('check', COMMAND_TESTS, CONTRACTS_FILE)}")],
-    reads=contracts_package_reads() + reads(
+    exact=[
+        # GOWORK changes the module context, so pin the whole command and give its Run the
+        # same environment rather than widening an unreduced command to every Go input.
+        pinned_step("check", GOTYPES_TESTS, GOTYPES_MODULE,
+                    f"GOWORK=off {gotestsum_prefix('contracts-gotypes')} -count=1 ./...", [
+            (GOTYPES_MODULE, ["./..."], "GOWORK=off go test -count=1 ./...", {"env": {"GOWORK": "off"}}),
+        ], workflow=CONTRACTS_FILE),
+    ], reads=contracts_package_reads() + reads(
     ("packages/contracts/**", f"{CHECK_STEP}: the generator scripts, the sources they import, the register reader and "
                               "stamp modules the command imports, and the committed documents and fixtures it compares"),
     (f"{CONTRACTS_REGISTER}/**", f"{CHECK_STEP}: `bun run contracts:check` reads every register file"),
@@ -39,4 +48,5 @@ GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP) + [fixture_
     ("tools/go.sum", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: the gotypes step's `go tool oapi-codegen` checks the tool's modules against it"),
     ("docs/contracts.md", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: scripts/contracts/pins.test.ts holds each generator's version to its row of the table of generators"),
 ) + contracts_register_reads() + bun_job("check", CONTRACTS_FILE) + setup_go("check", f"{ENVOY}/go.mod", CONTRACTS_FILE)
-  + install_jj("check", CONTRACTS_FILE) + bun_test_run("check", COMMAND_TESTS, CONTRACTS_FILE))
+  + install_jj("check", CONTRACTS_FILE) + bun_test_run("check", COMMAND_TESTS, CONTRACTS_FILE)
+  + install_gotestsum("check", CONTRACTS_FILE) + go_test_events("check", CONTRACTS_FILE))
