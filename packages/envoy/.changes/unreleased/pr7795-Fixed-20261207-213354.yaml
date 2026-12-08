@@ -6,7 +6,9 @@ body: |-
   ends in a line ending ends in a space, and three closing backticks no longer open a fenced code
   block that takes the blocks after the code. The browser writer also joins a matching line after
   another match or a CRLF, rather than skipping it. Code holding a blank line is written as
-  before. Stored renderings are written again with renderer version 5.
+  before. Go also removes one padding space from each end of code that contains a tab, as
+  CommonMark and the browser reader do, so spaces around a tab no longer grow with each save.
+  Stored renderings are written again with renderer version 5.
 time: 2026-12-07T21:33:54Z
 custom:
   Issue: pr7795

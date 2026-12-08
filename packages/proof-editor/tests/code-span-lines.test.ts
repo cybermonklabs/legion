@@ -116,6 +116,17 @@ const everywhere: Row[] = [
   ["a backtick and two backticks before a last CRLF", "`a``\r\n", "a ``` `a``  ```", "`a`` "],
 ];
 
+// A tab is content, not a space: both writers add one padding space at each end, and both
+// readers remove it after the line endings become spaces.
+const padded: Row[] = [
+  ["a line ending, a tab and a space", "\n\t ", "a `  \t  `", " \t "],
+  ["a CRLF, a tab and a space", "\r\n\t ", "a `  \t  `", " \t "],
+  ["a space, a tab and a line ending", " \t\n", "a `  \t  `", " \t "],
+  ["a space, a tab and a carriage return", " \t\r", "a `  \t  `", " \t "],
+  ["a space, a tab and a CRLF", " \t\r\n", "a `  \t  `", " \t "],
+  ["a space, a tab and a space", " \t ", "a `  \t  `", " \t "],
+];
+
 const inAQuote: Row[] = [
   // The line ending after `-` is the character after the first `-`, and each line is joined.
   ["a marker's own line ending before another marker", "a\n-\n- c", "a `a - - c`", "a - - c"],
@@ -144,6 +155,7 @@ const atTheTopLevel: Row[] = [
 
 const roundTrips: [Place, Row][] = [
   ...places.flatMap((place) => everywhere.map((row): [Place, Row] => [place, row])),
+  ...[topLevel, quoted].flatMap((place) => padded.map((row): [Place, Row] => [place, row])),
   ...inAQuote.map((row): [Place, Row] => [quoted, row]),
   ...atTheTopLevel.map((row): [Place, Row] => [topLevel, row]),
 ];

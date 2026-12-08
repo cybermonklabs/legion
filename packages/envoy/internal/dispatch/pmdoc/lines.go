@@ -745,6 +745,32 @@ func (r *lastLineColumns) AdvanceAndSetPadding(n, padding int) {
 	}
 }
 
+// codeSpanParser trims padding from a span's single text where goldmark left it in place.
+// Goldmark's IsBlank counts a tab as blank, but CommonMark counts only spaces and line endings
+// as spaces here. A span already trimmed by goldmark no longer starts just after its opening
+// backtick, so it stays unchanged. Multiline spans are reconstructed and trimmed by
+// multilineCodeSpanTextPieces. Trimming the AST segment keeps tree text and display byte ranges
+// consistent.
+type codeSpanParser struct{ parser.InlineParser }
+
+func (p codeSpanParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
+	node := p.InlineParser.Parse(parent, block, pc)
+	span, ok := node.(*ast.CodeSpan)
+	if !ok {
+		return node
+	}
+	text, _ := span.FirstChild().(*ast.Text)
+	if text == nil || text != span.LastChild() {
+		return node
+	}
+	segment, source := text.Segment, block.Source()
+	if segment.Start > 0 && source[segment.Start-1] == '`' && codeSpanPadded(source[segment.Start:segment.Stop]) {
+		text.Segment.Start++
+		text.Segment.Stop--
+	}
+	return node
+}
+
 // multilineCodeSpanText is the text of a code span that runs over more than one line, as the
 // browser editor's parser reads it: each later line from just after the containers' prefix, where
 // goldmark's paragraph trimmed the whitespace before it - a line holding only whitespace before
@@ -752,8 +778,8 @@ func (r *lastLineColumns) AdvanceAndSetPadding(n, padding int) {
 // taken from each end when both ends hold one and something else stands between, after the whole
 // span is put together. The columns left of a tab a container's marker took part of are written as
 // spaces, but that parser reads them as text, not spaces: they stand between the ends, and where
-// they end the span nothing is taken off. ok is false for a span goldmark reads as no text, or as
-// one text that its closer follows on the same line, whose goldmark reading stands: a span on one
+// they end the span nothing is taken off. ok is false for a span read as no text, or as one text
+// that its closer follows on the same line, whose codeSpanParser reading stands: a span on one
 // line, but for one in a table cell that `\|` splits, which goldmark reads as more than one text.
 func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok bool) {
 	return multilineCodeSpanTextPieces(span, source, nil)
@@ -774,7 +800,7 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	if first == nil || last == nil {
 		return "", false
 	}
-	// Goldmark takes one character off each end when both are whitespace; put them back.
+	// The code span parser takes one character off each padded end; put them back.
 	trimmed := first.Segment.Start > 0 && source[first.Segment.Start-1] != '`'
 	stop := last.Segment.Stop
 	if trimmed {
@@ -833,8 +859,16 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 
 // codeSpanPadded reports whether a code span's text is one the parser takes a character off each
 // end of: both ends a space or a line feed, and something else between.
-func codeSpanPadded(text string) bool {
-	return len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1]) && strings.Trim(text, " \n") != ""
+func codeSpanPadded[T string | []byte](text T) bool {
+	if len(text) < 2 || !isCodePadding(text[0]) || !isCodePadding(text[len(text)-1]) {
+		return false
+	}
+	for at := range len(text) {
+		if !isCodePadding(text[at]) {
+			return true
+		}
+	}
+	return false
 }
 
 // isCodePadding reports whether char is a space or a line feed, what a code span sheds at each end.

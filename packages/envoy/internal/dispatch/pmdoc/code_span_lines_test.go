@@ -78,6 +78,18 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 			roundTrips = append(roundTrips, placedSpan{place, row})
 		}
 	}
+	// A tab is content, not a space: both writers add one padding space at each end, and both
+	// readers remove it after the line endings become spaces.
+	for _, row := range []spanRow{
+		{"a line ending, a tab and a space", "\n\t ", "a `  \t  `", " \t "},
+		{"a CRLF, a tab and a space", "\r\n\t ", "a `  \t  `", " \t "},
+		{"a space, a tab and a line ending", " \t\n", "a `  \t  `", " \t "},
+		{"a space, a tab and a carriage return", " \t\r", "a `  \t  `", " \t "},
+		{"a space, a tab and a CRLF", " \t\r\n", "a `  \t  `", " \t "},
+		{"a space, a tab and a space", " \t ", "a `  \t  `", " \t "},
+	} {
+		roundTrips = append(roundTrips, placedSpan{topLevel, row}, placedSpan{quoted, row})
+	}
 	for _, row := range []spanRow{
 		// The line ending after `-` is the character after the first `-`, and each line is joined.
 		{"a marker's own line ending before another marker", "a\n-\n- c", "a `a - - c`", "a - - c"},
@@ -110,7 +122,7 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 	empty := doc(paragraph())
 	// roundTrip renders tree, wants markdown, reads that back as reads, and wants NewMisread to find
 	// that the write reads back as written.
-	roundTrip := func(t *testing.T, tree *Node, markdown string, reads *Node) {
+	roundTrip := func(t *testing.T, tree *Node, markdown string, reads *Node) *Node {
 		t.Helper()
 		written, err := Render(tree)
 		if err != nil {
@@ -131,15 +143,21 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 		if misread, err := NewMisread(empty, tree); err != nil || misread != "" {
 			t.Fatalf("NewMisread() = %q, %v, want the write to read back as written", misread, err)
 		}
+		return back
 	}
 	for _, test := range roundTrips {
 		t.Run(test.place.name+": "+test.row.name, func(t *testing.T) {
 			t.Parallel()
-			roundTrip(t,
+			reads := test.place.holding(paragraph(text("a "), code(test.row.reads)))
+			back := roundTrip(t,
 				test.place.holding(paragraph(text("a "), code(test.row.value))),
 				test.place.written(test.row.line),
-				test.place.holding(paragraph(text("a "), code(test.row.reads))),
+				reads,
 			)
+			if test.row.value == " \t " {
+				// Saving the read-back again must not grow the padding.
+				roundTrip(t, back, test.place.written(test.row.line), reads)
+			}
 		})
 	}
 
