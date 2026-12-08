@@ -493,6 +493,9 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 // t.Cleanup for newRegisteredTestServer, which runs them last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if options.logger == nil {
+		options.logger = slog.New(slog.DiscardHandler)
+	}
 	if options.documentClock != nil && options.settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
 	}
