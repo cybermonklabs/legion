@@ -801,10 +801,10 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 // name (readBoot): the engine is given each hook's words, never a path.
 //
 // pacer is the daemon's one wake pacer as the engine's catch-ups reach it (run builds it, before
-// this and before supervision, whose launches wait in the same queues): the catch-up a start
-// writes in place of a launch joins the second queue of its issue's class (workflow's claimReady,
-// catchUpPacing), and nil while the operator paces nothing, which is the engine's reading of the
-// pacing off — the catch-up is then due at once, as it always was.
+// this and before supervision, whose launches wait in the same two queues): the catch-up a start
+// writes in place of a launch joins its second queue (workflow's claimReady, catchUpPacing), and
+// nil while the operator paces nothing, which is the engine's reading of the pacing off — the
+// catch-up is then due at once, as it always was.
 //
 // release is the build the daemon's Dispatch client names itself by (dispatch.Release); empty names
 // none.
@@ -905,8 +905,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	w.recordStore = record.NewStore()
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		priorityChanged: w.priorityChanged}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
 	w.pool = st.Pool()
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
@@ -2817,7 +2816,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.outbox.catchUps = w.catchUps
 	w.outboxWake.Store(w.outbox)
-	w.catchUps.applyPriorities(supervision.supervisor)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	supervision.applySweepFacts = w.applySweepFacts

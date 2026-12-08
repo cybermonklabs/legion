@@ -32,13 +32,13 @@ func seededJitter() func(time.Duration) time.Duration {
 // still waiting.
 func ranAfterItsEstimate(t *testing.T, p *Pacer, clock *paceClock, turnsAhead int) float64 {
 	t.Helper()
-	if _, out := p.Join(Below, Second, Priority{}).Let(); !out {
+	if _, out := p.Join(Second).Let(); !out {
 		t.Fatalf("the first place joined after the last sample's let-outs waits, want it let out at once: the bucket has refilled")
 	}
 	for range turnsAhead {
-		p.Join(Below, Second, Priority{})
+		p.Join(Second)
 	}
-	pl := p.Join(Below, Second, Priority{})
+	pl := p.Join(Second)
 	if joined := pl.Joined(); !joined.Waited || joined.Ahead != turnsAhead {
 		t.Fatalf("the place sampled behind %d filler joins waits %d turns back (waiting %t), want %d", turnsAhead, joined.Ahead, joined.Waited, turnsAhead)
 	}
@@ -121,7 +121,7 @@ func TestAColdWaveIsEstimatedAsItRuns(t *testing.T) {
 	places := make([]*Place, 0, wave)
 	estimates := make([]time.Time, 0, wave)
 	for range wave {
-		pl := p.Join(Below, Second, Priority{})
+		pl := p.Join(Second)
 		places = append(places, pl)
 		estimates = append(estimates, pl.Estimate())
 	}

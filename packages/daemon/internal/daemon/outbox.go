@@ -2351,61 +2351,39 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // the row's created_at is the database's now() at the start of the fact's transaction, so a wake
 // read against it would be the engine's clock less the database's. A row the pacer let straight
 // out — the first wake of a wave, let out at the instant it joined, after the commit of the fact
-// that wrote it, or an old hold released at once after a restart — waited no turn, and its wait is
-// zero, decided by the turn count the release recorded (record.Notice.PacedTurns:
-// catchUpWaited). Its PacedAt is still the real let-out moment (record.ReleaseHeldCatchUp), so the
-// turn's lateness the line reads from the let-out to this publish counts none of the commit either.
-// Reading the wait from the runner's clock instead would call every such row held, by however long
-// the lane took to pick it up.
+// that wrote it — waited no turn (record.Notice.PacedTurns 0), and its line names no wait: the
+// time from the write to the join is that transaction's and its commit's, not a wait of the
+// pacing's. Its PacedAt is still the real let-out moment (record.ReleaseHeldCatchUp), so the
+// turn's lateness the line reads from the let-out to this publish counts none of the commit
+// either. It waited nothing and says so, as supervise's line does; reading the wait from the
+// runner's clock instead would call every such row held, by however long the lane took to pick it
+// up.
 //
-// Whether the pacing held the wake is the row's record too, never the pace the daemon runs at now.
-// Every let-out the pacer made records the moment its place joined (wakepace.Let.JoinedAt); a hold
-// released by a daemon pacing nothing joined no place, and its line says paced=false and names no
-// turn, as a machine's unpaced wake's line does, whatever the pace is by its publication. The rate
-// and burst are the one pace the daemon holds its machines to (supervise.WakePace, set in
-// openSupervision). Everything about a paced turn itself is the immutable PacedLet stored at
-// release, including its class and priority observation, even when publication or its retry comes
-// much later; its lateness is PacedLate, where the release stored it. A notice with no PacedLet is
-// a turn the previous release's pacing made (legacyPacing): its line is the one internal/supervise
-// composes for such a turn (supervise.LegacyWakeRanFields), which keeps the let-out time, the
-// turn's lateness and the turn count the notice stored, and invents nothing else. A catch-up
-// carries no Envoy message, so it never reports lateForMessage.
+// The pace the line names is the one the daemon holds its machines to (supervise.WakePace, set in
+// openSupervision), the rate and the burst alone. The queue is the pacer's second, which every
+// catch-up waits in (catchUpPacing, dispatch://INFRA-5682 R2), and the turns are the ones its
+// let-out recorded on the notice (record.Notice.PacedTurns), which a re-held copy keeps. A
+// catch-up carries no message, so the line never says it came late for one. A test that builds
+// the runner by hand over a supervisor with no pace reads the pacing off, which is that line's
+// own reading of it.
 //
 // A catch-up that waited in the queue names what a machine's paced launch names of its wait
 // (supervise.WakeWait): the due time its join was given, the wakes that
-// passed it and that left ahead of it, which its let-out recorded on the notice
-// (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead), against the moment its work starts,
-// which for a catch-up is this publish, read from the runner's clock now.
+// passed it and that left ahead of it, and its turn's lateness, which its let-out recorded on the
+// notice (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead, PacedLate), against the moment
+// its work starts, which for a catch-up is this publish, read from the runner's clock now.
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
-	waited := catchUpWaited(notice)
-	wait := supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
-	var fields []any
-	if turn := notice.PacedLet; turn == nil {
-		fields = supervise.LegacyWakeRanFields(waited, pace.Rate, pace.Burst, wait,
-			wakepace.Let{At: notice.PacedAt, Late: notice.PacedLate, Turns: notice.PacedTurns})
-	} else {
-		paced, let := !turn.JoinedAt.IsZero(), wakepace.Let{}
-		if paced {
-			let = *turn
-			let.Late = notice.PacedLate
-		}
-		fields = supervise.WakeRanFields(supervise.WakeCatchUp, paced, waited, let, false, pace.Rate, pace.Burst, wait)
-	}
-	r.log.Info(supervise.WakeRanMessage, append([]any{"claim", string(architect)}, fields...)...)
-}
-
-// catchUpWaited is how long the pacing held the catch-up that notice is: PacedAt less PacedFrom
-// for a release that recorded a turn or more (record.Notice.PacedTurns), and nothing otherwise. A
-// zero count and an absent one are one record, as in the previous release: a re-held copy of a
-// zero-turn release has no paced_turns, whichever release encoded it, and its PacedAt, the real
-// let-out moment, still stands after its PacedFrom.
-func catchUpWaited(notice record.Notice) time.Duration {
+	var waitedFor time.Duration
 	if notice.PacedTurns > 0 {
-		return notice.PacedAt.Sub(notice.PacedFrom)
+		waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
 	}
-	return 0
+	fields := append([]any{"claim", string(architect)},
+		supervise.WakeRanFields(supervise.WakeCatchUp, true, waitedFor,
+			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}, false, pace.Rate, pace.Burst,
+			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
+	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 
 // deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling

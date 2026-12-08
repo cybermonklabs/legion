@@ -13,17 +13,14 @@
 // hold — and its float token arithmetic would not reproduce the exact instants this package's
 // tests assert, which is why the daemon paces its wakes here instead.
 //
-// A Pacer puts two classes of two queues each in front of one Limiter. A wake's class is its
-// issue's resolved priority, P0 or below P0, so that P0 work goes out first; inside each class, a
-// wake that must not wait behind a restart's backlog — one for a role with an Envoy message
-// waiting, which Envoy keeps for a role only an hour, or the relaunch of a role whose own process
-// died — goes ahead of the rest. The one token bucket keeps the rate: the classes and queues decide
-// only which wake takes each turn it gives, never how many turns a minute there are. A share of
-// one turn in four keeps the class below P0 moving while P0 wakes wait, and another inside each
-// class keeps its second queue moving, so a wave of P0 or message wakes slows the rest rather than
-// starving it. A waiting wake holds a place in its queue, not a moment: a moment handed out would
-// live on in its holder's timer or row, and moving a wake ahead of it would cost a write for every
-// wake it passed.
+// A Pacer puts two queues in front of one Limiter, so that a wake that must not wait behind a
+// restart's backlog — one for a role with an Envoy message waiting, which Envoy keeps for a role
+// only an hour, or the relaunch of a role whose own process died — goes ahead of the rest. The one
+// token bucket keeps the rate: the queues decide only which wake takes each turn it gives, never
+// how many turns a minute there are. A share of one turn in four keeps the other queue moving, so a
+// wave of message wakes slows the rest rather than starving it. A waiting wake holds a place in its
+// queue, not a moment: a moment handed out would live on in its holder's timer or row, and moving
+// a wake ahead of it would cost a write for every wake it passed.
 package wakepace
 
 import (

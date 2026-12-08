@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"sync"
 	"time"
 
@@ -71,58 +70,10 @@ type catchUpPacing struct {
 	retry time.Duration
 
 	mu sync.Mutex
-	// places is each held row's entry, by the row's id: its issue, and its place, nil while the
-	// row's join is under way and has taken none yet. A drop that lands meanwhile takes the entry
-	// out, which is how the join learns that its row went.
-	places map[int64]*catchUpPlace
-	// priorities is the latest committed observation of each issue (priorityChanged): it moves each
-	// waiting place of the issue that holds no newer one, and a join under way merges it after its
-	// own read of the issue.
-	priorities wakePriorities
-}
-
-type catchUpPlace struct {
-	issue string
-	place *wakepace.Place
-	// observation is the issue's observation place joined with or last moved to. Its join may have
-	// read a newer one than priorities held (join), so a notification of an older sequence that
-	// arrives after it moves the place nowhere, as a machine's wake refuses one
-	// (supervise.Machine.SetWakePriority).
-	observation issueWakePriority
-}
-
-// priorityChanged is the committed-priority notification for independent
-// catch-ups, including joins whose row/issue read has not finished yet. A nil
-// catchUpPacing paces no catch-up, so it has nothing to move.
-func (p *catchUpPacing) priorityChanged(issue string, observation issueWakePriority) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.priorities.apply(issue, observation) {
-		return
-	}
-	for _, entry := range p.places {
-		if entry.issue == issue && entry.place != nil && observation.supersedes(entry.observation) {
-			entry.place.Reclassify(observation.class, observation.priority)
-			entry.observation = observation
-		}
-	}
-}
-
-// applyPriorities gives s's machines each committed observation this registry received before
-// attach published s (workflowRuntime.attach). A nil catchUpPacing received none.
-func (p *catchUpPacing) applyPriorities(s *supervisor) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	observations := maps.Clone(p.priorities)
-	p.mu.Unlock()
-	for issue, observation := range observations {
-		s.priorityChanged(issue, observation)
-	}
+	// places is each held row's place, by the row's id. A nil place is a row whose join is under
+	// way and has taken no place yet: a drop that lands meanwhile takes the entry out, which is
+	// how the join learns that its row went.
+	places map[int64]*wakepace.Place
 }
 
 // hold is workflow.Config.HoldCatchUp: the held row id of issue joins the pacing, in the hook of
@@ -148,16 +99,15 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 	go writeAgainUntilMade(p.ctx, retry, write, failed)
 }
 
-// join takes the held row id a place at the back of the second queue of its issue's class and
-// binds the row's release to it. A place the pacer lets out at once releases the row here. A row
-// that already holds a place, or whose join is under way, joins nothing.
+// join takes the held row id a place at the back of the pacer's second queue and binds the row's
+// release to it. A place the pacer lets out at once releases the row here. A row that already
+// holds a place, or whose join is under way, joins nothing.
 //
-// The row is read first, with its issue, and joins only while it is still held: a drop of the row
-// that committed before this join began left no row, and one that lands while the read runs takes
-// the entry out of places, so a row that is gone takes no place and spends no turn. A notification
-// committed while the read ran wins over the issue it read (wakePriorities.newest). mu is not held
-// across the read, because a reader of the daemon's state holds a connection while it asks for an
-// estimate (estimate), and the read needs one.
+// The row is read first, and joins only while it is still held: a drop of the row that committed
+// before this join began left no row, and one that lands while the read runs takes the entry out
+// of places, so a row that is gone takes no place and spends no turn. mu is not held across the
+// read, because a reader of the daemon's state holds a connection while it asks for an estimate
+// (estimate), and the read needs one.
 //
 // The estimate the place was given as it joined goes with its release, as a machine's paced launch
 // keeps the one its join was given (supervise's wake.dueAtJoin): the let-out writes it on the row
@@ -170,7 +120,7 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 // A daemon that paces nothing has no queue to join, and makes the row due at once.
 func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error {
 	if p.pacer == nil {
-		return p.release(ctx, id, issue, record.CatchUpLetOut{Let: wakepace.Let{At: p.now()}})
+		return p.release(ctx, id, issue, record.CatchUpLetOut{At: p.now()})
 	}
 	p.mu.Lock()
 	if _, joining := p.places[id]; joining {
@@ -178,43 +128,30 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 		return nil
 	}
 	if p.places == nil {
-		p.places = make(map[int64]*catchUpPlace)
+		p.places = make(map[int64]*wakepace.Place)
 	}
-	entry := &catchUpPlace{issue: issue}
-	p.places[id] = entry
+	p.places[id] = nil
 	p.mu.Unlock()
 
 	read, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), readyReleaseTimeout)
-	type reading struct {
-		held     bool
-		priority issueWakePriority
-	}
-	held, err := store.ReadOnly(read, p.pool, "read a held catch-up and its issue priority", func(ctx context.Context, tx pgx.Tx) (reading, error) {
-		waiting, err := record.CatchUpHeld(ctx, tx, id)
-		if err != nil || !waiting {
-			return reading{}, err
-		}
-		observed, err := readWakePriority(ctx, tx, record.NewStore(), issue)
-		return reading{held: waiting, priority: observed}, err
+	held, err := store.ReadOnly(read, p.pool, "read whether a catch-up is still held", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.CatchUpHeld(ctx, tx, id)
 	})
 	cancel()
 	p.mu.Lock()
-	joining := p.places[id] == entry
-	if err != nil || !held.held || !joining {
-		if joining {
-			delete(p.places, id)
-		}
+	_, joining := p.places[id]
+	if err != nil || !held || !joining {
+		delete(p.places, id)
 		p.mu.Unlock()
 		return err
 	}
-	observation := p.priorities.newest(issue, held.priority)
-	place := p.pacer.Join(observation.class, wakepace.Second, observation.priority)
-	entry.place, entry.observation = place, observation
+	place := p.pacer.Join(wakepace.Second)
+	p.places[id] = place
 	p.mu.Unlock()
 
 	joined := place.Joined()
 	letOut := func(let wakepace.Let) {
-		out := record.CatchUpLetOut{Let: let}
+		out := record.CatchUpLetOut{At: let.At, Turns: let.Turns, Late: let.Late}
 		if joined.Waited {
 			out.Due = joined.Due
 			out.PassedBy, out.LeftAhead = place.Waited()
@@ -265,8 +202,8 @@ func (p *catchUpPacing) drop(ids []int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, id := range ids {
-		if entry := p.places[id]; entry != nil && entry.place != nil {
-			entry.place.Leave()
+		if place := p.places[id]; place != nil {
+			place.Leave()
 		}
 		delete(p.places, id)
 	}
@@ -280,11 +217,7 @@ func (p *catchUpPacing) estimate(id int64) time.Time {
 		return time.Time{}
 	}
 	p.mu.Lock()
-	entry := p.places[id]
-	var place *wakepace.Place
-	if entry != nil {
-		place = entry.place
-	}
+	place := p.places[id]
 	p.mu.Unlock()
 	if place == nil {
 		return time.Time{}

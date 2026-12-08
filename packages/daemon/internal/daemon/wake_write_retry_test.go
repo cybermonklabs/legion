@@ -253,9 +253,7 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 		woken = append(woken, issue+" "+string(kind))
 	}
 	// The fresh pacer's first turn is spent, so the held row waits for the next one.
-	pacing.pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
-	p0 := record.Issue{Key: root, Priority: record.P0, LastDispatchSeq: 30}
-	pacing.priorityChanged(root, wakePriorityOf(p0))
+	pacing.pacer.Join(wakepace.Second)
 	id := pacedCatchUp(t, pool, records, root, 1, wakeOrigin, record.CatchUpHeldAt)
 	open := refuseWrites(t, pool, "outbox", "old.next_at is distinct from new.next_at")
 
@@ -295,10 +293,6 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 		t.Fatalf("after its let-out was refused the row is due at %s and its place kept %t; want it held, with its place kept for the retry",
 			row.nextAt, place)
 	}
-	// The let-out is spent even while its durable write waits for the retry.
-	// A newer priority must not rewrite the original scheduler observation.
-	p1 := record.Issue{Key: root, Priority: record.P1, LastDispatchSeq: 31}
-	pacing.priorityChanged(root, wakePriorityOf(p1))
 
 	open()
 	testwait.Until(t, "the refused let-out to be made again until the row is due", func() (string, bool) {
@@ -308,9 +302,6 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	if row := read(); !row.nextAt.Equal(turn) || !row.pacedAt.Equal(turn) || row.turns != 1 {
 		t.Fatalf("the let-out catch-up is due at %s, paced at %s after %d turns; want due and paced at the let-out %s after its one turn",
 			row.nextAt, row.pacedAt, row.turns, turn)
-	}
-	if let := storedCatchUpLet(t, pool, id); let.Class != wakepace.P0 || let.PrioritySeq != 30 || let.ResolvedPriority != "P0" || !let.At.Equal(turn) {
-		t.Fatalf("the retried release changed the original priority observation: %+v", let)
 	}
 	wokenMu.Lock()
 	lanes := append([]string(nil), woken...)

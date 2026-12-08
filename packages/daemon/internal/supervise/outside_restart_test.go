@@ -563,7 +563,7 @@ func (o outsideOrder) walk(t *testing.T) {
 		// that wave's, before any event after the restart reaches the claim.
 		firstAhead(h.deps.WakePace.Pacer, 1)
 		if slices.Contains(o.at, atReplayAtPlace) {
-			boot = h.deps.WakePace.Pacer.Join(wakepace.Below, wakepace.First, wakepace.Priority{})
+			boot = h.deps.WakePace.Pacer.Join(wakepace.First)
 		}
 		turnEnd.restarted(h)
 		raised = false

@@ -2,7 +2,7 @@ package supervise
 
 // The wake unit: the pacing that holds back the wakes this package causes, so that a restart or a
 // plugin wave starts a project's claims at the rate its operator set rather than all at once
-// (dispatch://INFRA-976). A wake takes a place in its issue's class and queue at the gate
+// (dispatch://INFRA-976). One wake takes a place in one of the pacing's two queues at the gate
 // (reserveWake, WakeQueue), waits on the machine until the pacing lets it out (waitOnMachine)
 // and runs then (wakeNow); a request a person is waiting on is let through unpaced (exemptWake).
 // A wake for a role with an Envoy message waiting, and the relaunch of a role whose own process
@@ -126,14 +126,15 @@ func StartsProcess(kind WakeKind) bool {
 // how long after its let-out a place its caller took may reach the gate and still run at once,
 // and the rate and the burst are what the line that launch writes says it was held to (wakeRan).
 type WakePace struct {
-	// Pacer is the daemon's two classes of two queues each in front of its one limiter
-	// (wakepace.Pacer): a paced wake takes a place in its issue's class, in the queue WakeQueue
-	// names for the claim, and runs when the pacer lets that place out. A waiting place has drawn
-	// no token, so a wake that leaves its place before its turn gives that turn to the wake behind
-	// it. nil is the pacing off — every launch runs as it is raised — which is this package's
-	// convention for a collaborator a deployment does not have, as Secrets and PhaseHolds are: the
-	// daemon builds one pacer over the one limiter all its lanes draw from and hands it here, and
-	// this package reads no configuration (openSupervision in internal/daemon).
+	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
+	// wake takes a place in the queue its claim's class names (WakeQueue), or back at the
+	// position a suspension or stop kept for the claim's launch (placeFor), and runs when the
+	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its
+	// place before its turn gives that turn to the wake behind it. nil is the pacing off — every
+	// launch runs as it is raised — which is this package's convention for a collaborator a
+	// deployment does not have, as Secrets and PhaseHolds are: the daemon builds one pacer over
+	// the one limiter all its lanes draw from and hands it here, and this package reads no
+	// configuration (openSupervision in internal/daemon).
 	Pacer *wakepace.Pacer
 	// Interval is what one wake of the pacer's limiter costs (wakepace.Limiter.Interval), taken
 	// from that same limiter: a launch whose caller took its place and that reaches the gate less
@@ -264,12 +265,13 @@ type wake struct {
 	park *podHold
 }
 
-// reserveWake is the wake gate: it takes this wake a place in the queue WakeQueue names for the
-// claim, in its issue's class (placeFor), and, when the pacer does not let that place out at once,
-// parks the wake on the machine until it does (waitOnMachine, wakeNow) and returns with the
-// caller's work left to that let-out. A wake whose place the pacer lets out at once runs that work
-// here, having written the line it writes as it goes (wakeRan). A launch whose caller took its
-// place already (carried) is decided by the rule RequestSpawn.Place states (placeFor).
+// reserveWake is the wake gate: it takes this wake a place in the pacing's queue its claim's class
+// names, or back at the position a suspension or stop kept for the claim's launch (placeFor,
+// WakeQueue), and, when the pacer does not let that place out at once, parks the wake on the
+// machine until it does (waitOnMachine, wakeNow) and returns with the caller's work left to that
+// let-out. A wake whose place the pacer lets out at once runs that work here, having written the
+// line it writes as it goes (wakeRan). A launch whose caller took its place already (carried) is
+// decided by the rule RequestSpawn.Place states (placeFor).
 //
 // A claim that records no process when the gate holds it — a spawn from queued, a rule resume
 // from suspended, a retry from failed or retired, a process already retired by the decision that
@@ -376,14 +378,13 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 // wakeQueued writes the line of a launch that begins to wait in the pacing, and records on the
 // wake the due time the pacing gave it there (wake.dueAtJoin).
 //
-// The line names the class and the queue the wake waits in, how many turns the share rules let out
-// before it, both queues' lengths over both classes and the due time those make, so a reader of
-// two lines of one wake — this one and the one its let-out writes (wakeRan) — has the whole of the
-// wait: what it was told at the join, what it got, and how much of the difference was the wakes
-// that joined ahead of it meanwhile. why names what parked it. The turns ahead and the due time
-// are the pacer's own record of the place's join, taken inside its Join (wakepace.Place.Joined),
-// the one the daemon's catch-up lane writes for its rows too, so both lanes measure a run against
-// the same due time.
+// The line names the queue the wake waits in, how many turns the share rule lets out before it,
+// both queues' lengths and the due time those three make, so a reader of two lines of one wake —
+// this one and the one its let-out writes (wakeRan) — has the whole of the wait: what it was told
+// at the join, what it got, and how much of the difference was the wakes that joined ahead of it
+// meanwhile. why names what parked it. The turns ahead and the due time are the pacer's own record
+// of the place's join, taken inside its Join (wakepace.Place.Joined), the one the daemon's catch-up
+// lane writes for its rows too, so both lanes measure a run against the same due time.
 //
 // The join is recorded on the machine until the wake runs or its drop line is written
 // (Machine.parkedWake), so a join that never runs writes that line once. A record that still names
@@ -401,7 +402,7 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 	first, second := m.deps.WakePace.Pacer.Lengths()
 	m.parkedWake = parkedWake{wake: w, kind: w.kind, queue: w.place.Queue(), due: w.dueAtJoin, joined: w.joined}
 	m.log.Info("supervise: this launch waits for its turn in the wake pacing; "+why,
-		"kind", w.kind, "class", w.place.Class().String(), "queue", w.place.Queue().String(), "turnsAhead", turns, "due", w.dueAtJoin,
+		"kind", w.kind, "queue", w.place.Queue().String(), "turnsAhead", turns, "due", w.dueAtJoin,
 		"passes", w.place.Passes(), "messageQueue", first, "otherQueue", second,
 		"rate", m.deps.WakePace.Rate, "burst", m.deps.WakePace.Burst)
 }
@@ -852,28 +853,27 @@ func (m *Machine) spendKeptPlace() wakepace.Let {
 	return let
 }
 
-// WakeRanMessage, WakeRanFields and LegacyWakeRanFields are the shape of that line, for the one
-// wake lane outside this package: the catch-up the daemon's outbox runs, whose place in the
-// pacing's queue belongs to its outbox row rather than to a machine (the outbox's wakeRan). The
-// shape is the contract — one grep over the daemon's log finds every wake of a restart or a plugin
-// wave, whichever lane caused it, and a reader counts the wakes of a minute against the rate and
-// the burst each line names — so the two lanes compose it here rather than each write their own,
-// the fields of a catch-up the previous release let out among it (LegacyWakeRanFields). A caller
-// with a claim of its own, where this package's logger already carries one, prepends it to the
-// fields.
+// WakeRanMessage and WakeRanFields are the shape of that line, for the one wake lane outside this
+// package: the catch-up the daemon's outbox runs, whose place in the pacing's queue belongs to its
+// outbox row rather than to a machine (the outbox's wakeRan). The shape is the contract — one grep
+// over the daemon's log finds every wake of a restart or a plugin wave, whichever lane caused it,
+// and a reader counts the wakes of a minute against the rate and the burst each line names — so
+// the two lanes compose it here rather than each write their own. A caller with a claim of its
+// own, where this package's logger already carries one, prepends it to the fields.
 const WakeRanMessage = "supervise: wake ran"
 
 // WakeRanFields is the fields of a wake's line, in order, as wakeRan states them. A wake that
 // waited nothing leaves waitedFor out, one no let-out of the pacer's ran — the zero Let, which is
-// a wake the pacing did not hold — leaves queue and turnsWaited out, and one that did not come
-// late for its message (lateForMessage) leaves that out. joinedAt is the moment the wake's place
-// first joined the pacing (wakepace.Let.JoinedAt), which neither a message mark nor a change of
-// class moves: every let-out of the pacer's names it, and so does an unpaced run that spent a kept
-// position, whose old place's join it is. A Let that records no join — a catch-up released with
-// the pacing off — names none rather than a moment it does not know; a catch-up the previous
-// release let out records no Let at all, and its line is LegacyWakeRanFields'. keptPlace is named
-// only for a wake that took a kept position. wait is what the line says of the gap between the due
-// time the wake was given and the moment it ran (WakeWait).
+// a wake the pacing did not hold — leaves queue, turnsWaited and letOutAt, the let-out's moment,
+// out, and one that did not come late for its message (lateForMessage) leaves that out. keptPlace
+// is named only for a wake that took the position a suspension or stop kept for its launch
+// (wakepace.Let.KeptPlace, spendKeptPlace). joinedAt is named wherever the Let records a join
+// (wakepace.Let.JoinedAt): every let-out of the pacer's, whose place's original join it is, which
+// neither a message mark nor a kept position's return moves, and an unpaced run that spent a kept
+// position, whose old place's join it is. A Let that records no join — a catch-up's, which the
+// outbox builds from its notice — names none rather than a moment it does not know. wait is what
+// the line says of the gap between the due time the wake was given and the moment it ran
+// (WakeWait).
 func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, lateForMessage bool, rate, burst int,
 	wait WakeWait,
 ) []any {
@@ -883,9 +883,7 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 	}
 	fields = append(fields, "paced", paced)
 	if !let.At.IsZero() {
-		fields = append(fields, "queue", let.Queue.String(), "turnsWaited", let.Turns,
-			"class", let.Class.String(), "p0Waiting", let.P0Waiting, "belowWaiting", let.BelowWaiting,
-			"p0Run", let.P0Run, "letOutAt", let.At, "resolvedPriority", let.ResolvedPriority, "prioritySeq", let.PrioritySeq)
+		fields = append(fields, "queue", let.Queue.String(), "turnsWaited", let.Turns, "letOutAt", let.At)
 	}
 	if let.KeptPlace {
 		fields = append(fields, "keptPlace", true)
@@ -897,28 +895,13 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 		fields = append(fields, "dueAtJoin", wait.DueAtJoin, "passedBy", wait.PassedBy, "leftAhead", wait.LeftAhead,
 			"laterThanDue", wait.RanAt.Sub(wait.DueAtJoin))
 	}
-	fields = appendTurnLate(fields, wait, let, rate)
+	if late := wait.turnLate(let); rate > 0 && late > time.Minute/time.Duration(rate) {
+		fields = append(fields, "turnLate", late)
+	}
 	if lateForMessage {
 		fields = append(fields, "lateForMessage", true)
 	}
 	return append(fields, "rate", rate, "burst", burst)
-}
-
-// LegacyWakeRanFields is the fields of the line of a catch-up whose turn the previous release's
-// pacing made, which stored no Let of that turn (record.Notice.PacedLet). stored is what that
-// release did store of the turn, which is only its At, Late and Turns (record.Notice.PacedAt,
-// PacedLate and PacedTurns): the fields are WakeRanFields for a paced catch-up that names no
-// let-out of the pacer's, then letOutAt, stored's At, turnsWaited, stored's Turns (zero where that
-// release stored none, as it read it), turnLate under the rule every wake's line names it by
-// (appendTurnLate), from stored's Late and the time from its At to the moment the work started,
-// and legacyPacing. The line names no class, queue, priority observation, pre-turn counts or join,
-// which that release did not store, rather than read them from the issue as it stands now. A
-// catch-up carries no Envoy message, so it never came late for one.
-func LegacyWakeRanFields(waitedFor time.Duration, rate, burst int, wait WakeWait, stored wakepace.Let) []any {
-	fields := WakeRanFields(WakeCatchUp, true, waitedFor, wakepace.Let{}, false, rate, burst, wait)
-	fields = append(fields, "letOutAt", stored.At, "turnsWaited", stored.Turns)
-	fields = appendTurnLate(fields, wait, stored, rate)
-	return append(fields, "legacyPacing", true)
 }
 
 // WakeWait is what a wake's line says of the gap between the due time its join was given and the
@@ -958,17 +941,6 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 		return 0
 	}
 	return let.Late + max(w.RanAt.Sub(let.At), 0)
-}
-
-// appendTurnLate is fields with turnLate, how late the work of let's turn started
-// (WakeWait.turnLate), where that is more than one interval of the operator's rate: a shorter
-// delay is the clock's own grain. It is the one statement of that rule for every wake's line
-// (WakeRanFields, LegacyWakeRanFields).
-func appendTurnLate(fields []any, wait WakeWait, let wakepace.Let, rate int) []any {
-	if late := wait.turnLate(let); rate > 0 && late > time.Minute/time.Duration(rate) {
-		return append(fields, "turnLate", late)
-	}
-	return fields
 }
 
 // dropWakeFor is an operator's wake never waiting over a claim the gate parked with no process
