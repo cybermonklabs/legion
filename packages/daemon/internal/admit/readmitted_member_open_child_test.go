@@ -33,6 +33,7 @@ const rmOpenChild = "LEGION-310"
 // role of it that ran, with no task, and the start of its step. The other members come back as
 // #5303 brings them back either way.
 func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
+	t.Parallel()
 	for _, run := range []struct {
 		name  string
 		first func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
@@ -217,6 +218,7 @@ func stepStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.StepRecor
 // The control row has no open Dispatch child anywhere: the member's worker is launched at the
 // promotion beside the root's, and the pass after it leaves the root in implementing, told nothing.
 func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t *testing.T) {
+	t.Parallel()
 	for _, gate := range []struct {
 		name string
 		open bool
@@ -321,6 +323,7 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 // the stop does not leave the member to it (startsMembersThisPass). The control row is the same
 // tree with no open child, whose member stays in implementing, told nothing.
 func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		child bool

@@ -704,12 +704,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind": {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_access.principal_kind":  {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_rank_orders.rank_order": {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},
 	},
-	"projects.rank_order": {meets: "projects_rank_order_check", literal: "'priority_first'"},
 	"pull_request_closes": {
 		meets: "pull_request_closes_check, a done entry with no idle_since and an idle one with no entry_event; " +
 			"pull_request_closes_check2, the first row closed and not dropped; pull_request_closes_rule_check",
@@ -730,6 +730,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
 	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
+	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
 			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",

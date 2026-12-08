@@ -387,11 +387,19 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"edited_migrations_base_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/edited-migrations-base.test.sh .github/scripts/edited-migrations-base.test.sh
 
-      # The fetch edited-migrations-base.sh and ci-filters-generate.sh take a commit through: a depth
-      # in a shallow checkout, none in a whole clone, which a depth would make shallow.
+      # The fetch edited-migrations-base.sh, ci-filters-generate.sh and dispatch-modules-mode.sh take
+      # a commit through: a depth in a shallow checkout, none in a whole clone, which a depth would
+      # make shallow.
       - name: Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"fetch_depth_if_shallow_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/fetch-depth-if-shallow.test.sh .github/scripts/fetch-depth-if-shallow.test.sh
+
+      # The check lint's step "Dispatch reaches Envoy through public packages" runs first, per
+      # event and change, over fixture remotes cloned one commit deep as actions/checkout leaves a
+      # run's tree.
+      - name: Test the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_modules_mode_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-modules-mode.test.sh .github/scripts/dispatch-modules-mode.test.sh
 
       # The attempt selection dispatch-browser.yaml's merge job runs over the legs' blob
       # artifacts. A run holds every attempt's artifacts, so the newest of each leg has to be

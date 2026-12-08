@@ -151,6 +151,7 @@ func sameServedBlock(t *testing.T, got, want map[string]any) bool {
 // A fact and the reader's answer each write a block only when it changes.
 // The cases count those changes across the separate fact transactions.
 func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
+	t.Parallel()
 	// changed compares the last event with the state that the last transaction committed.
 	changed := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, events int, change func()) {
 		t.Helper()
@@ -269,6 +270,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 // push, most of what GitHub sends, pays no read of the whole project under the lock every fact
 // takes.
 func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
+	t.Parallel()
 	const root, unrecorded = "LEGION-101", "LEGION-102"
 	pool := migratedPool(t)
 	// The pass's reads are counted (passCounted) over a store with the state events on
@@ -303,6 +305,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 // field for field, so it never lags the pass's own writes. Each pass here is a tick, which reads
 // the same final judgement for the controller's lists.
 func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
+	t.Parallel()
 	const run, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
 	// published applies the tick and its answer, and compares the final block with the state.
 	published := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, active []string, writes int) {
