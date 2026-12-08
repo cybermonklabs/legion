@@ -105,14 +105,31 @@ cmd/legion's tests beside each other and internal/store beside it in one leg, cm
 With cmd/legion alone beside three packages that need neither cores nor Postgres, it took 194.5 s,
 but the other leg then held every Postgres package, and internal/store took 407.4 s there and the
 leg 611 s of job (run 45737777272, jobs 139637308654 and 139637308512).
-So the plain step runs in
-three legs, a runner each: leg 1 is cmd/legion's with internal/leakguard, internal/record and
-internal/repocache; leg 2 is internal/store's with the small packages and the race-impossible
+So the plain step ran in
+three legs, a runner each: cmd/legion with internal/leakguard, internal/record and
+internal/repocache; internal/store with the small packages and the steps no leg splits; and
+internal/workspace, internal/runtime/sandbox, internal/workflow, internal/admit, internal/api and
+the rest, about 874 s of package time over four cores.
+
+In pull-request run 48020516498, at 3049ccafabe55b94ee5568afad668ababcccc29a, the package totals
+of the legs' `daemon-unit.jsonl` were internal/workflow 504.837 s, internal/admit 391.252 s,
+internal/runtime/sandbox 276.348 s, internal/api 257.220 s and internal/workspace 199.806 s in leg
+3, internal/store 244.604 s in leg 2 and cmd/legion 231.256 s in leg 1.
+Leg 1 of that run failed: internal/leakguard failed after 72.124 s, a failed diagnostic and not a
+weight; its pass in merge-group run 47992901308, at 60bb598a, took 196.509 s.
+From those times the plain legs are:
+leg 1 is internal/workflow and cmd/legion with internal/leakguard, internal/repocache and
+internal/record; leg 2 is internal/workspace with the small packages and the race-impossible
 tests, the session client's left-setting test (a step of its own, which runs that test of
 internal/ompsessions by name with -v so that its summary line reaches the log), the forced-order
-tests and Stage 1; leg 3 is internal/workspace, internal/runtime/sandbox, internal/workflow,
-internal/admit, internal/api and the rest, about 874 s of package time over four cores, and the
-stamped shape gate, which reuses the test build of internal/api that leg 3's plain step compiled.
+tests and Stage 1; leg 3 is internal/admit, internal/runtime/sandbox, internal/api,
+internal/store and the rest, and the stamped shape gate, which reuses the test build of
+internal/api that leg 3's plain step compiled.
+internal/workflow, which mostly waits on Postgres, can slow cmd/legion beside it, as
+internal/store did above.
+The times are of the old head and base, on the old PostgreSQL image, before the tests,
+migrations and pg_textsearch that main brought at ce5e30e7, and no run has timed these legs:
+whether any leg is shorter is unmeasured until the corrected head runs.
 
 The rules the legs keep:
 

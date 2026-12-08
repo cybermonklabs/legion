@@ -44,27 +44,38 @@ packages/daemon:
   # but the race step's and the text checks, in three legs. The step's packages compete for two
   # things on a runner: its four cores and its one Postgres service. cmd/legion keeps about 2.4
   # cores busy once its tests run beside each other (#5514); internal/store, internal/workspace,
-  # internal/admit, internal/api and internal/workflow mostly wait on Postgres. Leg 1 is cmd/legion
-  # with three packages that need neither: alone there it took 194.5 s, against 421.1 s beside
-  # internal/store (runs 45737777272 and 45731654069). Leg 2 is internal/store, whose Postgres work
-  # took 407.4 s beside the other Postgres packages and a median 274 s beside three, with the small
-  # packages and the steps that run no leg's packages (the race-impossible tests, the forced-order
-  # tests and the Stage 1 proof), and the step that runs internal/ompsessions' left-setting test by
-  # name, which ci_job_reads.py holds to this leg. Leg 3 is the rest, with the stamped shape gate,
-  # which runs internal/api's two shape tests in the leg that runs that package; internal/workspace the
-  # longest, about 874 s of package time over four cores. Its times are not the four groups' above:
-  # they are the medians of the last ten green merge groups that ran these legs (2026-11-25
-  # 20:27Z-22:55Z: runs 45695186634, 45696132960, 45700055287, 45700222985, 45708557702,
-  # 45711933885, 45712646870, 45713803817, 45715584525 and 45717072988), internal/runtime/sandbox's
-  # of the seven since its tests run in parallel (#5507).
+  # internal/admit, internal/api and internal/workflow mostly wait on Postgres. cmd/legion beside
+  # three packages that need neither took 194.5 s, against 421.1 s beside internal/store (runs
+  # 45737777272 and 45731654069). Leg 1 is cmd/legion and those three with internal/workflow, a
+  # Postgres package, which can slow cmd/legion as internal/store did. Leg 2 is internal/workspace
+  # with the small packages and the steps that run no leg's packages (the race-impossible tests,
+  # the forced-order tests and the Stage 1 proof), and the step that runs internal/ompsessions'
+  # left-setting test by name, which ci_job_reads.py holds to this leg. Leg 3 is internal/admit,
+  # internal/runtime/sandbox, internal/api, internal/store and the rest, with the stamped shape
+  # gate, which runs internal/api's two shape tests in the leg that runs that package.
+  # The times beside legs 1 and 3 and beside internal/workspace are not the four groups' above:
+  # each is the package's total in pull-request run 48020516498 at
+  # 3049ccafabe55b94ee5568afad668ababcccc29a, from its legs' daemon-unit.jsonl: internal/workflow
+  # 504.837 s, internal/admit 391.252 s, internal/runtime/sandbox 276.348 s, internal/api 257.220 s,
+  # internal/store 244.604 s, cmd/legion 231.256 s and internal/workspace 199.806 s. Leg 1 of that
+  # run failed: internal/leakguard failed there after 72.124 s, a failed diagnostic and no weight,
+  # so its time is its pass in merge-group run 47992901308 at 60bb598a, 196.509 s. Those times are
+  # of the old head and base, on the old PostgreSQL image; main as this change merged it (ce5e30e7)
+  # adds tests, migrations and pg_textsearch, whose time none of them holds. The legs these times
+  # set (internal/workflow from leg 3 to 1, internal/workspace from 3 to 2, internal/store from 2
+  # to 3) are unmeasured, and no run shows them faster, until the corrected head runs. The other
+  # times of leg 2 are older: the medians of ten green merge groups of 2026-11-25 (20:27Z-22:55Z:
+  # runs 45695186634, 45696132960, 45700055287, 45700222985, 45708557702, 45711933885,
+  # 45712646870, 45713803817, 45715584525 and 45717072988).
   daemon-go:
     1:
-      - cmd/legion                              # 432 s
-      - internal/leakguard                      # 54 s
-      - internal/record                         # 25 s
-      - internal/repocache                      # 20 s
+      - internal/workflow                       # 505 s
+      - cmd/legion                              # 231 s
+      - internal/leakguard                      # 197 s, in run 47992901308
+      - internal/repocache                      # 65 s
+      - internal/record                         # 58 s
     2:
-      - internal/store                          # 274 s
+      - internal/workspace                      # 200 s
       - internal/cipher                         # 9 s
       - internal/procgroup                      # 9 s
       - internal/natsauth                       # 9 s
@@ -157,21 +168,20 @@ packages/daemon:
       - internal/notify/publishcapture
       - internal/notify/publishfixture
     3:
-      - internal/workspace                      # 176 s
-      - internal/runtime/sandbox                # 156 s
-      - internal/workflow                       # 156 s
-      - internal/admit                          # 129 s
-      - internal/api                            # 84 s
-      - internal/runtime/tmux                   # 38 s
-      - internal/classify                       # 38 s
-      - internal/testnats                       # 28 s
-      - internal/supervise                      # 13 s
-      - internal/shim                           # 12 s
-      - internal/memoryguard                    # 12 s
-      - internal/modeltoken                     # 11 s
-      - internal/stream                         # 11 s
-      - internal/capabilities                   # 10 s
-      - internal/testenvoy                      # 8 s
+      - internal/admit                          # 391 s
+      - internal/runtime/sandbox                # 276 s
+      - internal/api                            # 257 s
+      - internal/store                          # 245 s
+      - internal/shim                           # 91 s
+      - internal/supervise                      # 60 s
+      - internal/classify                       # 56 s
+      - internal/runtime/tmux                   # 53 s
+      - internal/memoryguard                    # 31 s
+      - internal/modeltoken                     # 20 s
+      - internal/stream                         # 18 s
+      - internal/testnats                       # 18 s
+      - internal/capabilities                   # 19 s
+      - internal/testenvoy                      # 17 s
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
   # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
   # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since

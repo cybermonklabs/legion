@@ -93,8 +93,8 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # The plain step's legs, each over its share of .github/go-legs.yaml's daemon-go packages; the
-  # last also runs the steps no leg splits.
+  # The plain step's legs, each over its share of .github/go-legs.yaml's daemon-go packages;
+  # leg 2 also runs the steps no leg splits (`matrix.leg == 2`).
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
   daemon-go-legs:
     name: daemon-go (leg ${{ matrix.leg }})
@@ -324,8 +324,8 @@ jobs:
       # call-graph walk, under `//go:build !race`: it loads the launcher's whole program from source
       # and builds its call graph twice, which without the detector took about a minute at a 2.3 GB
       # peak, and the detector multiplies both. It, the forced-order tests and the Stage 1 proof
-      # run in plain leg 2 alone, internal/store's, whose packages go-legs.yaml sizes to end beside
-      # them.
+      # run in plain leg 2 alone, internal/workspace's, whose packages go-legs.yaml sizes to end
+      # beside them.
       - name: Test what the race build cannot run
         if: matrix.leg == 2
         run: |
