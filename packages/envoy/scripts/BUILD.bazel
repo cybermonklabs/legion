@@ -661,6 +661,17 @@ exports_files(
     ],
 )
 
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "excerpt-writes.sh",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/processes:__pkg__",
+    ],
+)
+
 # Job dispatch-two-builds: its half that builds an earlier release from git history (no-sandbox,
 # and no-cache, since its input is a commit, not a file), the previous build and the first-rollout
 # build; dispatch-two-builds-same's step "Build this tree as the previous build" runs the first's

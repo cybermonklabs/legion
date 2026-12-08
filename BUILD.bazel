@@ -140,12 +140,16 @@ filegroup(
 filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
-        # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go every Markdown file of docs/rollbacks, from the directory as it
-        # stands.
+        # guide_and_skill_texts_test.go and operator_guides_code_test.go read the example and README;
+        # role_model_doc_test.go reads the overlay. way_back_doc_test.go and
+        # plan_guidance_rollback_doc_test.go read rollback pages and section-only pages.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+        "deploy/kubernetes/operator-route/overlay.yml",
+    ] + glob([
+        "docs/rollbacks/*.md",
+        "docs/rollbacks/sections/*.md",
+    ]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
@@ -220,6 +224,19 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".github/merge-group-cancels.cases.json",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
+        "//packages/envoy/mergegroupcancel:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -524,6 +541,7 @@ filegroup(
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
+        "//packages/daemon/internal/dispatch/dispatchtest:all_files",
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",
@@ -639,6 +657,7 @@ filegroup(
         "//packages/envoy/cmd/dev-oidc-issuer:all_files",
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatch-grant:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
@@ -652,6 +671,7 @@ filegroup(
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
+        "//packages/envoy/dispatchwire/live:all_files",
         "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
@@ -807,10 +827,13 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+        "//packages/envoy/internal/dispatch/modelpace:all_files",
+        "//packages/envoy/internal/dispatch/modeltest:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
@@ -823,11 +846,14 @@ filegroup(
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",
+        "//packages/envoy/internal/dispatch/processes/processestest:all_files",
+        "//packages/envoy/internal/dispatch/prompttags:all_files",
         "//packages/envoy/internal/dispatch/rank:all_files",
         "//packages/envoy/internal/dispatch/redeliver:all_files",
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
+        "//packages/envoy/internal/dispatch/reviewer:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",
         "//packages/envoy/internal/dispatch/routes:all_files",
         "//packages/envoy/internal/dispatch/searchorigin:all_files",
@@ -852,6 +878,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:all_files",
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
+        "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
         "//packages/envoy/internal/docnumbers:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
@@ -934,6 +961,8 @@ filegroup(
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
+        "//packages/envoy/mergegroupcancel:all_files",
+        "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",

@@ -676,6 +676,7 @@ harness_test(
     data = [
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",  # keep
     ],
 )
 
