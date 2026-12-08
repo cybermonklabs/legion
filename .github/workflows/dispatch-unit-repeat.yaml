@@ -145,8 +145,6 @@ jobs:
         # step's own start around `timeout`, rests on no reading: it sits behind the deadline and
         # the kill-after, so it decides nothing. A budget is a hang guard only, and decides no
         # verdict. The head says why a web or harness leg runs 20 times and a web-cold leg once.
-        # packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts holds each budget to
-        # exactly its rule over the measurement beside it.
         # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs
         include:
           - lane: web

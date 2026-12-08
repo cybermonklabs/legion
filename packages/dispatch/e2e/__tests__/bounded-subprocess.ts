@@ -96,16 +96,6 @@
  *   `short` those runs read 1.94 s to 55.52 s, slowed by the start of the 20 or so Bun processes
  *   each run starts and by the leg's polls. Three times 55.52 s, rounded up to the minute, is
  *   180 s. A run that stops before any Codex starts, at an input it refuses, stays under `short`.
- * - `stoppedLeg`, against 28.24 s: the slowest of 35 drivers of the stop rows of
- *   `unit-repeat.test.ts`, each a copy of the repeat tool over a package of one or two files with
- *   its Bun, the stop, the kill or the cancel the row sends, its names runs and its count of what
- *   was left: the seven rows that run such a driver, 5 runs each, on 3 CPUs (`taskset`) with 9
- *   busy loops on them, on a dev box of 288 CPUs at a 1-minute load of 1,233 to 1,466 on
- *   2026-11-21. The others took 6.15 s to 15.92 s. Three times 28.24 s, rounded up to the next
- *   half minute, is 90 s. That driver counted what was left with one `find` over every process's
- *   `/proc/<pid>/cwd`, which took 1.3 to 11.5 s alone on that box; the driver since walks its own
- *   tree instead, and its 35 runs on 8 CPUs (`taskset`, under a CPU quota of 8) with 16 busy loops
- *   on them, on that box at a load of about 400 the same day, took 0.28 s to 2.81 s.
  * - `publicRun`, against 67.59 s: the slowest of 1,008 runs of `e2e/acceptance/outside-agent-public.sh`
  *   against the stand-ins of `outside-agent-public.test.ts`, each of which ended by itself, in two
  *   build pods of 10 CPUs under gVisor on 2026-11-26. In each pod the file's two rows, six runs a
@@ -130,8 +120,8 @@
  *   rounded up to 30 s.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
- * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a stop
- * row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
+ * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a
+ * listing after 6 minutes, the generation after 6.5
  * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a run
  * of the edge check after 9 minutes, and
  * the two-stack build after 30 minutes.
@@ -175,9 +165,6 @@ export const bounds = Object.freeze({
   edgeRun: 540_000,
   /** One run of `e2e/acceptance/outside-agent-codex.sh` against the stand-ins of its tests. */
   codexRun: 180_000,
-  /** One driver of a stop row of `unit-repeat.test.ts`: a copy of the repeat tool, its Bun, the
-   *  stop or kill the row sends, and its names runs. */
-  stoppedLeg: 90_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
   /** The public leg's start through its T5 hold, measured under the row's parallel shape. */
@@ -1184,13 +1171,13 @@ async function drain(
  *  and never into the text this answers with: rows of this directory read a child's stderr as
  *  exactly empty.
  *
- *  This never throws for an exit status. Eleven files of this directory run children that are
- *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
+ *  This never throws for an exit status. Files of this directory run children that are meant to
+ *  exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
  *  `outside-agent-acceptance.test.ts`, `outside-agent-public.test.ts`,
  *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
- *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts`, `unit-repeat.test.ts` and
- *  `visual-run.test.ts` - so a helper that always threw
+ *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and `visual-run.test.ts` - so a
+ *  helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
  *  builds its message from `named`.
  *

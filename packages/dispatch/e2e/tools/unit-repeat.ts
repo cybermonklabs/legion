@@ -100,11 +100,7 @@
  *  write - is a bad command line too, refused before Bun starts, and so is a nonempty value of
  *  a bound's variable or `DISPATCH_UNIT_REPEAT_PROJECTION_MS` that is no whole number of
  *  milliseconds of at least 1, and so is a `--deadline` that is no whole number of seconds of
- *  at least 1. e2e/__tests__/unit-repeat.test.ts runs real Bun
- *  and checks the reader and the report on the files Bun writes, a stop of a leg whose rows never
- *  end, a stop whose names run hangs in a hook, a stop that comes while the report is written, a
- *  worker and Bun's test process killed in a row, and the workflow's step cancelled as GitHub's
- *  runner cancels it, and a leg stopped when a file's runs cannot end by the deadline.
+ *  at least 1.
  */
 import {
   appendFileSync,
@@ -176,17 +172,14 @@ const MEMORY_SAMPLE_MS = 5_000;
  *  Together they keep the report inside the 60 s that the step's `timeout --kill-after` gives the
  *  tool after the stop. .github/ci-notes/dispatch-unit-repeat.md ("The two bounds of a stop")
  *  gives every reading. A caller sets either bound with its variable, a whole number of
- *  milliseconds, as the stop rows of e2e/__tests__/unit-repeat.test.ts do, so that their verdicts
- *  rest on their own marks. */
+ *  milliseconds. */
 const stopBounds = {
   grace: { variable: "DISPATCH_UNIT_REPEAT_STOP_GRACE_MS", defaultMs: 10_000 },
   names: { variable: "DISPATCH_UNIT_REPEAT_NAMES_BOUND_MS", defaultMs: 20_000 },
 } as const;
 /** How often, nominally, the tool reads what the progress file added, to project whether each
  *  file's runs can end by the deadline, while Bun runs with `--deadline`. Each read decides from
- *  the runs that had ended by then. Settable with its variable, as the stop bounds are, so the
- *  rows of e2e/__tests__/unit-repeat.test.ts can read every 100 ms during legs lasting a few
- *  seconds, rather than wait for the 5,000 ms default. */
+ *  the runs that had ended by then. Settable with its variable, as the stop bounds are. */
 const projectionCheck = {
   variable: "DISPATCH_UNIT_REPEAT_PROJECTION_MS",
   defaultMs: 5_000,
@@ -1054,9 +1047,7 @@ function overrunsOf(
 /** The projection of a leg that Bun started at `startedAt`, in milliseconds since the epoch, with
  *  `reruns` and `deadlineSeconds`: each call takes the progress file's lines read since the last
  *  one, with the one reader a stop uses (`takeProgressLine`), and answers each file whose runs
- *  they project past the deadline (`overrunsOf`). Exported for the rows of
- *  e2e/__tests__/unit-repeat.test.ts that feed it a progress file through `progressTail`, as the
- *  tool does. */
+ *  they project past the deadline (`overrunsOf`). */
 export function projection(
   startedAt: number,
   reruns: number,
@@ -1980,8 +1971,7 @@ function progressAt(path: string): Stop["progress"] {
 /** A reader of what the progress file at `path` gains: each `read` answers the whole lines
  *  written since the last one, so the projection reads every line once however long the leg
  *  runs. A file that is not there yet has none, and a read that fails answers none, so the next
- *  read takes what this one left. `close` closes the file. Exported for the row of
- *  e2e/__tests__/unit-repeat.test.ts that splits lines across reads. */
+ *  read takes what this one left. `close` closes the file. */
 export function progressTail(path: string): {
   readonly read: () => ProgressLine[];
   close(): void;

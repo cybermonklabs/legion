@@ -74,10 +74,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
      "proxy's contract (its prefix, forwarded paths, workflow-runs query, error codes and trimmed fields, which "
      "githubapi/contract_test.go holds to proxy.go) that every committed GitHub entry is held to, which "
      f"{DISPATCH_UI_HARNESS} runs"),
-    (".github/workflows/dispatch-unit-repeat.yaml",
-     "`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts#each budget of the repeat workflow is exactly its rule over the measurement beside it` reads it at a new URL and holds the workflow's "
-     "budgets to the measurements beside them, and `packages/dispatch/e2e/__tests__/unit-repeat.test.ts#a step the run cancels names its running row, as GitHub's runner signals it` runs the test step's own "
-     f"text as GitHub's runner cancels it, and {DISPATCH_UI_HARNESS} runs both"),
     (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#../../envoy/scripts/lib/pg-url.sh` sources it, and "
                                        "`packages/dispatch/e2e/acceptance/replace-blocks.sh#pg-url.sh` does, which e2e/__tests__/replace-blocks-guard.test.ts runs; "
                                        f"{DISPATCH_UI_HARNESS} runs both"),
@@ -95,6 +91,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
     (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
+    (".github/workflows/dispatch-unit-repeat.yaml", f"{SCRIPTS_GROUP}, one of which runs test:repeat in packages/dispatch, a place that {CENSUS} prints"),
     (".github/scripts/dispatch-browser-reading-rows.sh", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#CI_SCRIPTS` holds it: dispatch-browser.yaml's step runs it, and it runs e2e/tools/leg-rows.ts, a place that {CENSUS} prints"),
     ("docs/site/src/content/docs/dispatch/running-dispatch.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
     (f"{ENVOY}/cmd/dispatch/README.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
