@@ -68,9 +68,6 @@ type roleRouteRig struct {
 	// nats is the rig's own NATS account: testnats gives each subtest an account of its own, so
 	// a session a row registers stands in on this one, where the rig's listeners are.
 	nats string
-	// relayClock holds the relay's receipt and pause timers until a row moves it. In particular,
-	// an offline relay stays paused while its replacement subscriber opens and registers.
-	relayClock *clocktest.Fake
 	// resume is one pass of the rig's Dispatch's delivery sweep (dispatchapi.Background
 	// ResumeDeliveries), which the maintenance loop runs once a minute in cmd/dispatch.
 	resume func(context.Context) error
@@ -130,11 +127,10 @@ func (s *sendWatch) answered() []watchedSend {
 	return append([]watchedSend(nil), s.answers...)
 }
 
-func newRoleRouteRig(t *testing.T) *roleRouteRig {
+func newRoleRouteRig(t *testing.T, configureRelay ...func(*sessionRelays)) *roleRouteRig {
 	t.Helper()
 	warm, cold, sessionClock := stillRouteListeners(t)
-	relayClock := clocktest.New(time.Now())
-	deliveryLog := startListenerDeliveryOnRelayClock(t, warm, relayClock)
+	deliveryLog := startListenerDelivery(t, warm, configureRelay...)
 	useDispatchPrincipal(cold, rigDispatchPrincipal)
 
 	broker := ciphertokentest.NewStubBroker(t)
@@ -163,7 +159,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 	rig := &roleRouteRig{
 		dispatchRig: &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, sessionClock: sessionClock},
 		issuer:      issuer, listener: listener, url: server.URL, sends: sends,
-		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t), relayClock: relayClock,
+		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t),
 	}
 	tokenFile := accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
 	rig.dispatch, rig.resume = roleRouteDispatchMux(t, rig.database, server.URL, warm.client, func(input *dispatchapi.DepsInput) {
@@ -506,9 +502,9 @@ func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecord
 // TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers.
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
-	// The rows run one after another on the one rig: its sendWatch runs the step a row sets on
-	// whichever send reaches the listener next, and row (8) gives the cold listener a wake reporter
-	// of its own while it runs.
+	// The rows sharing this rig run one after another: its sendWatch runs the step a row sets
+	// on whichever send reaches the listener next, and row (8) gives the cold listener a wake
+	// reporter of its own while it runs. Row (2) has its own rig to isolate its relay clock.
 	rig := newRoleRouteRig(t)
 	key := rig.issueKey(t, "Role-route sends")
 
@@ -550,6 +546,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	})
 
 	t.Run("(2) no takeover, the holder continues: it receives each once, and its reply is accepted", func(t *testing.T) {
+		// A rig of this row's own keeps other rows' unanswered frames from satisfying its
+		// receipt-deadline witness and leaves their relay retries on the real clock.
+		relayClock := clocktest.New(time.Now())
+		rig := newRoleRouteRig(t, func(relays *sessionRelays) {
+			relays.clock = relayClock
+		})
+		key := rig.issueKey(t, "Role-route sends to the returning holder")
 		const role = "route-continues"
 		holder := rig.register(t, "ses_route_continues", "Holder")
 		rig.claim(t, holder.id, role)
@@ -560,12 +563,12 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		// End the unanswered frame's receipt wait, then hold the relay's pause timer. Opening
 		// the replacement subscription cannot let the old epoch send again: only the new
 		// epoch's registration can end this pause, by cancelling the old run (sessionRelays.apply).
-		expireReceiptWait(t, rig.relayClock)
+		expireReceiptWait(t, relayClock)
 		testwait.Until(t, "the offline relay to pause on the held clock", func() (int, bool) {
 			pauses := len(edgeSessionLogLines(rig.deliveryLog.String(), "INFO", relayPausedPrefix, holder.id))
 			return pauses, pauses > 0
 		})
-		rig.relayClock.AwaitArmedAt(t, "the held relay pause", rig.relayClock.Now().Add(relayPauseFirst))
+		relayClock.AwaitArmedAt(t, "the held relay pause", relayClock.Now().Add(relayPauseFirst))
 		awaitSessionConsumerStored(t, rig.warm.client.Conn, holder.id)
 
 		resumed := rig.register(t, holder.id, "Holder")

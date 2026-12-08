@@ -235,14 +235,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 // exactly as the listener relays it, so a delivery is observed where the agent would receive it
 // rather than in a log line. It answers the delivery log, for a test that reads its lines, and
 // names the durable in d.consumer, as main does, for a test that reads what it acknowledged.
-func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer {
-	t.Helper()
-	return startListenerDeliveryOnRelayClock(t, d, nil)
-}
-
-// startListenerDeliveryOnRelayClock is startListenerDelivery with the relay's clock set before it
-// gains the durable binding. A nil clock keeps the wall clock for existing callers.
-func startListenerDeliveryOnRelayClock(t *testing.T, d *listenerDeps, relayClock clock.Clock) *cmdtest.LockedBuffer {
+func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
 	dedupeCache := dedupe.New(10 * time.Minute)
 	attemptCache := dedupe.New(5 * time.Minute)
@@ -315,7 +308,10 @@ func startListenerDeliveryOnRelayClock(t *testing.T, d *listenerDeps, relayClock
 	// The relays stop within the shared wait's bound: a relay still running there is warned of
 	// in the delivery log, which a failed test prints.
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
-	relays.clock = relayClock
+	// Configure before ownership can start relay runs: they read these fields without locks.
+	for _, configure := range configureRelay {
+		configure(relays)
+	}
 	// This listener holds the machine's durable binding, which is what makes it relay the
 	// sessions it registered (sessionRelays.setOwned).
 	relays.setOwned(true)
