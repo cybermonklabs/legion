@@ -302,22 +302,11 @@ func TestWindowEntryKeepsAKnownParkAfterAlreadyObservedWork(t *testing.T) {
 func queuedClose(t *testing.T, todo, entered, exited, closed string, held bool) window.Window {
 	t.Helper()
 	issue := fixtureIssue(t, "ACME-1", todo, work(t, phase.Implementing, "10:00", "11:00"))
-	issue.Repo = "acme/repo-1"
 	issue.Timeline.Leaves = []window.Leave{{At: at(t, closed), Status: "done"}}
 	if held {
 		issue.Holds = []window.HoldSpan{{Start: at(t, todo), End: at(t, "11:00")}}
 	}
-	w := fixtureWindow(t, 1, issue)
-	w.Repositories = map[string]*window.Repository{"acme/repo-1": {
-		BaseBranch: "main",
-		PullRequests: []window.PullRequest{{
-			Number: 10, Issue: issue.Key, Base: "main",
-			QueueStays: []window.QueueStay{{
-				Entered: at(t, entered), Exited: at(t, exited), Merged: true, ExitCause: "merged",
-			}},
-		}},
-	}}
-	return w
+	return queuedPull(t, issue, queueStay(t, entered, exited, "merged"))
 }
 
 // A recorded close keeps the time the record shows after the last obligation of its stage: the

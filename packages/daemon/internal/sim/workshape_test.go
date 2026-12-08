@@ -329,7 +329,7 @@ func TestAStageOfTwoRetrosIsOrderedOnce(t *testing.T) {
 			work(t, phase.Merging, "12:00", "12:30"))
 		iss.Repo = conflictRepo
 		w := conflictWindow(t, 2, iss)
-		stay := window.QueueStay{Entered: at(t, "12:10"), Exited: at(t, "12:25"), Merged: true, ExitCause: "merged"}
+		stay := queueStay(t, "12:10", "12:25", "merged")
 		inRetro := pull(secondPull, "ACME-1", nil, queueStay(t, "11:10", "12:20", "dequeued"))
 		return recordedBy(withPulls(w, pull(firstPull, "ACME-1", nil, stay), inRetro), recordedRule)
 	}
@@ -499,8 +499,8 @@ func TestARunOverSeedsCountsTheConflictsOfEachSeedByPhase(t *testing.T) {
 // read moves to the piece's new end, and the piece decides it as it ends. ACME-1's record, under
 // legion-v20.42.5, implements from 10:00 to 11:00, runs its retro from 11:00 to 12:00 and merges
 // from 12:00 to 12:20, where the daemon read its pull request's merge state. The daemon's own rule
-// runs the retro beside the merge, so a run under `main` lays the merging out from 11:00 for the
-// thirty minutes the models give every segment, to 11:30, and decides that read there.
+// runs the retro beside the merge. The models give every segment thirty minutes, so implementing
+// ends at 10:30 and the relaid merging runs to 11:00, where the run decides that read.
 func TestARelaidPieceOfADrawnLengthDecidesTheReadAtItsEnd(t *testing.T) {
 	t.Parallel()
 	iss := fixtureIssue(t, "ACME-1", "10:00",
@@ -516,6 +516,9 @@ func TestARelaidPieceOfADrawnLengthDecidesTheReadAtItsEnd(t *testing.T) {
 		Lengths: drawnLengths{}, Conflicts: &model,
 	})
 	if decided := len(got.Conflicts.Decisions); decided != 1 {
-		t.Errorf("the run decided %d reads; want 1, the read at the end of the relaid merging", decided)
+		t.Fatalf("the run decided %d reads; want 1, the read at the end of the relaid merging", decided)
+	}
+	if decided := got.Conflicts.Decisions[0].At; !decided.Equal(at(t, "11:00")) {
+		t.Errorf("the read was decided at %s; want 11:00:00, the relaid merging's end", clock(decided))
 	}
 }

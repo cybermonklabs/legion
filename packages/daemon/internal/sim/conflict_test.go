@@ -138,9 +138,9 @@ func twoMergers(t *testing.T, second window.PRHead) window.Window {
 	return withPulls(
 		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
 		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:10", "13:00", "merged")),
 		pull(secondPull, "ACME-2", []window.PRHead{second},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:10", "12:00", "merged")),
 	)
 }
 
@@ -263,12 +263,7 @@ func TestGitsVerdictDecidesAConflictWhereTheRuleMovesTheWait(t *testing.T) {
 // there decides it clean.
 func TestAPullRequestIntoMainReadsMainsBaseAndNoLaterCommitOfAStackBranch(t *testing.T) {
 	t.Parallel()
-	w := withPulls(
-		conflictWindow(t, 1,
-			ahead(t, "11:00", false),
-			reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
-		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1", verdict(1, false), verdict(2, false), verdict(3, true))}),
-	)
+	w := movedRead(t, false, readHead(t, "h1", verdict(1, false), verdict(2, false), verdict(3, true)))
 	repo := w.Repositories[conflictRepo]
 	for i := range repo.BaseCommits {
 		repo.BaseCommits[i].Branch = "main"
@@ -399,9 +394,9 @@ func TestAPairIsDecidedOnTheHeadTheWorkOfEachReached(t *testing.T) {
 			w := withPulls(
 				conflictWindow(t, row.slots, append(row.ahead, movedMerger(t, "ACME-2"))...),
 				otherProjectPull(firstPull, []window.PRHead{readHead(t, "g1")},
-					window.QueueStay{Entered: at(t, "11:00"), Exited: at(t, "14:30"), Merged: true, ExitCause: "merged"}),
+					queueStay(t, "11:00", "14:30", "merged")),
 				pull(secondPull, "ACME-2", row.heads,
-					window.QueueStay{Entered: at(t, "12:10"), Exited: at(t, "14:45"), Merged: true, ExitCause: "merged"}),
+					queueStay(t, "12:10", "14:45", "merged")),
 			)
 			w.Repositories[conflictRepo].HeadSHAs = []string{"g1", "h1", "h2", "h3"}
 			w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
@@ -438,9 +433,9 @@ func TestAPairAPullRequestWithNoWorkAsksStandsAtTheRunsMoment(t *testing.T) {
 	w := withPulls(
 		conflictWindow(t, 2, merger(t, "ACME-1"), idle),
 		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:10", "13:00", "merged")),
 		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
-			window.QueueStay{Entered: at(t, "11:20"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:20", "12:00", "merged")),
 	)
 	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
 	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{

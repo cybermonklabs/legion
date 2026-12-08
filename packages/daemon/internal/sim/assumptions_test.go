@@ -8,7 +8,7 @@ import (
 
 // designAssumptions is the list of the spec's Design, "The assumptions", copied here as data:
 // the eighteen the spec names, in its order, each by its number. sim.Assumptions holds each of
-// them, in the same order, and then the ten the plan of the simulator added.
+// them, in the same order, and then the assumptions the simulator adds of its own.
 var designAssumptions = map[int]string{
 	1:  "A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.",
 	2:  "A stretch past the review keeps its recorded or modelled length and outcome.",
@@ -58,8 +58,8 @@ func TestEveryAssumptionOfTheDesignIsListed(t *testing.T) {
 		}
 	}
 	if len(Assumptions) <= len(designAssumptions) {
-		t.Errorf("the list holds %d assumptions; the Design's eighteen and the ten of the plan are 28",
-			len(Assumptions))
+		t.Errorf("the list holds %d assumptions; want the Design's %d and the simulator's own",
+			len(Assumptions), len(designAssumptions))
 	}
 	for _, assumption := range Assumptions {
 		switch {

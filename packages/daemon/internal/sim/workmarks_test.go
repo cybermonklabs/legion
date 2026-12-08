@@ -713,8 +713,8 @@ func mergeLoop(t *testing.T, trigger, cause string) (*window.Issue, window.PullR
 	iss.Timeline.Moves = []window.PhaseMove{sentBack(t, "11:00", phase.Merging, trigger, cause)}
 	reads(iss, stateRead(t, "10:50", firstPull, "h1", "c1", true))
 	return iss, pull(firstPull, "ACME-1", nil,
-		window.QueueStay{Entered: at(t, "10:40"), Exited: at(t, "10:55"), ExitCause: "conflict"},
-		window.QueueStay{Entered: at(t, "11:45"), Exited: at(t, "11:55"), Merged: true, ExitCause: "merged"})
+		queueStay(t, "10:40", "10:55", "conflict"),
+		queueStay(t, "11:45", "11:55", "merged"))
 }
 
 // The queue stays of the work a clean decision takes out go with it where that work opened their
@@ -731,7 +731,7 @@ func TestAConflictLoopTheRunDropsTakesTheQueueStaysOfItsWorkWithIt(t *testing.T)
 	t.Parallel()
 	iss, first := mergeLoop(t, "conflict", "conflict")
 	opened := pull(secondPull, "ACME-1", nil,
-		window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "11:20"), ExitCause: "dequeued"})
+		queueStay(t, "11:10", "11:20", "dequeued"))
 	opened.Created = at(t, "11:05")
 	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), first, opened)
 	model := neverConflicts

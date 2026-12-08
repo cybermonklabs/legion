@@ -24,7 +24,7 @@ func gateRowFixture(t *testing.T, steps []string, registered string) window.Wind
 		work(t, phase.Admitted, "09:00", "10:00"), work(t, phase.Planning, "10:00", "11:00"))
 	root.Timeline.Entries = entered(t, "ACME-1", "09:00")
 	if registered != "" {
-		root.Gates = []window.GateEvent{{At: at(t, registered), Kind: "registered", Artifact: "art-1", Step: "spec", Version: 1, Open: true}}
+		root.Gates = openedGate(t, registered)
 	}
 	member := fixtureIssue(t, "ACME-2", "09:30", work(t, phase.Planning, "09:30", "10:30"))
 	member.Timeline.Entries = entered(t, "ACME-1", "09:30")
@@ -89,7 +89,7 @@ func readmittedFixture(t *testing.T, registered string) window.Window {
 		{At: at(t, "12:00"), Tree: "ACME-1", Generation: 2, Reopen: true},
 	}
 	root.Timeline.Leaves = []window.Leave{{At: at(t, "10:30"), Status: "backlog"}, {At: at(t, "13:30"), Status: "done"}}
-	root.Gates = []window.GateEvent{{At: at(t, "09:15"), Kind: "registered", Artifact: "art-1", Step: "spec", Version: 1, Open: true}}
+	root.Gates = openedGate(t, "09:15")
 	if registered != "" {
 		root.Gates = append(root.Gates,
 			window.GateEvent{At: at(t, registered), Kind: "registered", Artifact: "art-2", Step: "spec", Version: 1, Open: true})

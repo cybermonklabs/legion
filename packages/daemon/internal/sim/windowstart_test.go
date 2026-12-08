@@ -32,7 +32,6 @@ func startedWindow(t *testing.T) window.Window {
 		issue.Timeline.Entries = []window.Entry{{At: at(t, todo), Tree: key, Generation: 1}}
 		issue.Timeline.Slots = []window.SlotSpan{{Start: at(t, from), End: at(t, to)}}
 		issue.Timeline.Turns = turns(t, "implementer", from, to)
-		issue.Timeline.Leaves = []window.Leave{{At: at(t, to), Status: "done"}}
 		return issue
 	}
 	idle := func(key, todo, left, status string) *window.Issue {
@@ -131,6 +130,46 @@ func TestTheRunAndItsRecordStandTheSameIssuesInFlight(t *testing.T) {
 		if row.run != row.want {
 			t.Errorf("%s is %d; want %d", row.name, row.run, row.want)
 		}
+	}
+}
+
+// Each reopened stretch ends at its own workflow exit, whether the daemon or only Dispatch
+// recorded that exit. Both timelines stand ACME-1 in flight from 10:00 to 11:00 and from 13:00
+// to 14:00, with no flight between those stretches or after the second close.
+func TestAReopenedIssuesRecordAndRunEndEachFlightAtItsOwnExit(t *testing.T) {
+	t.Parallel()
+	for _, leave := range []string{"11:00", "14:00"} {
+		t.Run("daemon leave at "+leave, func(t *testing.T) {
+			t.Parallel()
+			iss := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Implementing, "10:00", "11:00"),
+				work(t, phase.Implementing, "13:00", "14:00"))
+			iss.Status = append(iss.Status,
+				window.StatusAt{At: at(t, "11:00"), Status: "done"},
+				window.StatusAt{At: at(t, "13:00"), Status: "todo"},
+				window.StatusAt{At: at(t, "14:00"), Status: "done"})
+			iss.Timeline.Entries = []window.Entry{
+				{At: at(t, "10:00"), Tree: iss.Key, Generation: 1},
+				{At: at(t, "13:00"), Tree: iss.Key, Generation: 2, Reopen: true},
+			}
+			iss.Timeline.Leaves = []window.Leave{{At: at(t, leave), Status: "done"}}
+			w := fixtureWindow(t, 1, iss)
+			for name, timeline := range map[string]Timeline{
+				"run": runTimeline(t, w, startedRun), "record": recordTimeline(w),
+			} {
+				for _, row := range []struct {
+					clock string
+					want  int
+				}{
+					{"09:00", 0}, {"10:00", 1}, {"10:30", 1}, {"11:00", 0},
+					{"12:00", 0}, {"13:00", 1}, {"13:30", 1}, {"14:00", 0}, {"15:00", 0},
+				} {
+					if got := inFlightAt(timeline, at(t, row.clock)); got != row.want {
+						t.Errorf("at %s the %s stands %d issues in flight; want %d", row.clock, name, got, row.want)
+					}
+				}
+			}
+		})
 	}
 }
 

@@ -411,13 +411,16 @@ var Assumptions = []Assumption{
 // head, which binds a slot under a rule that binds one past the review (assumption 33).
 func hasApproval(w window.Window) bool {
 	for _, in := range w.Issues {
-		if slices.ContainsFunc(in.Timeline.Segments, func(s window.WorkSegment) bool {
-			return s.Phase == string(phase.Reviewing) && s.Outcome == string(raw.TriggerReviewApproved)
-		}) {
+		if slices.ContainsFunc(in.Timeline.Segments, approves) {
 			return true
 		}
 	}
 	return false
+}
+
+// approves says whether a review ends in approval of its head, which binds its issue's slot.
+func approves(segment window.WorkSegment) bool {
+	return segment.Phase == string(phase.Reviewing) && segment.Outcome == string(raw.TriggerReviewApproved)
 }
 
 // hasRebuiltPriority says whether any issue of w takes a resolved priority the reader rebuilt

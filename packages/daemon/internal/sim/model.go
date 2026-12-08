@@ -238,8 +238,8 @@ type issueRun struct {
 	// rule that binds a slot past the review (run.bindAt), owed that the binding owes it a slot
 	// at the next pass, and retroHeld that the last pass read it held before its retro, which
 	// owes the slot again at its release (run.accountBindings). mergedEarly says a pull request
-	// of the bound issue merged before the issue reached merging, which ends the binding where
-	// it reaches merging (run.endBindingAtMerge).
+	// of the issue merged before it reached merging, even before an approval bound its slot,
+	// so the move into merging ends any binding (run.endBindingAtMerge).
 	bound       bool
 	owed        bool
 	retroHeld   bool
@@ -279,14 +279,12 @@ type issueRun struct {
 	open map[phase.Phase]int
 	// place is the issue's place in the run's order (run.keys), and runReaders and
 	// recordReaders the issues whose readings a change of it takes back (run.changed): those
-	// that read its work and its record, and those that read its record alone. kept says the
-	// run keeps its readings (run.readReaders), height is how many blocked_by links down the
-	// longest chain of waiters below it runs (run.readHeights), and ranked is the queues whose
-	// delivery order places it (queueRun.ranked).
+	// that read its work and its record, and those that read its record alone. height is how many
+	// blocked_by links down the longest chain of waiters below it runs (run.readHeights), and
+	// ranked is the queues whose delivery order places it (queueRun.ranked).
 	place         int
 	runReaders    []*issueRun
 	recordReaders []*issueRun
-	kept          bool
 	height        int
 	ranked        []*queueRun
 	// held and heldFrom are the run's last reading of what holds the issue (run.waitingOn),
@@ -409,7 +407,7 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 			recEnd:   segment.Start.Add(length),
 			length:   length,
 			turns:    stretchesIn(turns, segment.Start, segment.Start.Add(length)),
-			approved: segment.Phase == string(phase.Reviewing) && segment.Outcome == string(raw.TriggerReviewApproved),
+			approved: approves(segment),
 			merged:   segment.Phase == string(phase.Merging) && segment.Outcome == string(raw.TriggerPullRequestMerged),
 		})
 		stage := stages[at]
@@ -686,6 +684,13 @@ func entryAt(in *window.Issue, at time.Time) *window.Entry {
 // generation the run runs no work of, whose moments the record alone gives (leftByRecord).
 func (iss *issueRun) unworked(entry *window.Entry) bool {
 	return !slices.ContainsFunc(iss.stages, func(each *stage) bool { return each.entry == entry })
+}
+
+// recordsGeneration says whether an entry brought no work and does not precede a stage the run
+// has already left. An earlier generation must not replace a later worked stage's simulated exit.
+func (iss *issueRun) recordsGeneration(entry *window.Entry) bool {
+	return entry != nil && iss.unworked(entry) &&
+		(iss.stage == 0 || entry.At.After(iss.stages[iss.stage-1].recBase))
 }
 
 // recordedExits is each moment at which the record alone says whether the tree the issue roots

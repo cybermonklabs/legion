@@ -5,10 +5,10 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -50,7 +50,7 @@ func slowdownOf(opts Options) (float64, error) {
 		return f, nil
 	}
 	return 0, fmt.Errorf("sim: the slowdown factor %s is no factor: it is a finite number above 0, or none for 1",
-		strconv.FormatFloat(opts.Slowdown, 'g', -1, 64))
+		Number(opts.Slowdown))
 }
 
 // flightAt is how many issues the record shows in flight from a moment on.
@@ -425,7 +425,7 @@ func (r *run) recordWait(iss *issueRun) {
 			iss.linkWait.end(iss, r.now, cause)
 		}
 	}
-	if !iss.linkWait.open && openLinks && iss.flight.flying && measuredWaitPhase(visit.phase) {
+	if !iss.linkWait.open && openLinks && iss.flight.flying && raw.MeasuredPhase(raw.Phase(visit.phase)) {
 		iss.linkWait.begin(iss, r.now, visit, "")
 	}
 	if len(r.children[iss.key]) == 0 && !iss.childrenWait.open {
@@ -453,14 +453,15 @@ func (r *run) recordWait(iss *issueRun) {
 			wait.end(iss, r.now, EndedByLeftWorkflow)
 		}
 	}
-	if !iss.childrenWait.open && !r.treeStopped(tree) && r.childrenWaiting(iss, tree) {
+	if !iss.childrenWait.open && openChildren && !r.treeStopped(tree) && r.childrenWaiting(iss, tree) {
 		// A gate-ended course can reopen only under an open gate in the same visit,
 		// as raw.childrenWaitAgain requires. A new awaiting_children visit is
 		// independent of that gate under main's StartedParents judgement. A stopped tree
 		// opens no course, as the record opens none while its tree is not live.
 		wait := &iss.childrenWait
-		gateOpen, _ := r.gateOf(tree)
-		if gateOpen || wait.visit != visit || !wait.endedAtGate {
+		if wait.visit != visit || !wait.endedAtGate {
+			wait.begin(iss, r.now, visit, tree)
+		} else if gateOpen, _ := r.gateOf(tree); gateOpen {
 			wait.begin(iss, r.now, visit, tree)
 		}
 	}
@@ -483,16 +484,6 @@ func (r *run) blockerDone(key string) bool {
 	return inForce(blocker.in.Status, r.now, func(s window.StatusAt) (time.Time, string) {
 		return s.At, s.Status
 	}) == "done"
-}
-
-// measuredWaitPhase is raw.measuredPhase's opening boundary for a link wait. A wait already
-// open survives later phase advancement until flight or the last unfinished blocker ends it.
-func measuredWaitPhase(at phase.Phase) bool {
-	switch at {
-	case phase.Admitted, phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.AwaitingChildren:
-		return true
-	}
-	return false
 }
 
 func (r *run) waitVisit(iss *issueRun) waitVisit {
@@ -526,7 +517,10 @@ func (r *run) childrenWaiting(iss *issueRun, tree string) bool {
 		arrived = r.unworkedAdmission(iss)
 		admitted = !arrived.IsZero()
 	}
-	if open, since := r.gateOf(tree); admitted && open {
+	if !admitted {
+		return false
+	}
+	if open, since := r.gateOf(tree); open {
 		_, held := r.firstPhaseHold(iss, tree, since, arrived)
 		return held
 	}
@@ -630,13 +624,13 @@ func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {
 // that exit no daemon line takes back: a Dispatch-only close after a park, and the last close
 // after Dispatch shows the issue leaving done after the daemon's close and reaching it again
 // (recordedDone), which no rule moves; it falls no earlier than the run's own exit. Link waits
-// read the same close, rather than treating parking itself as completion. A run that takes its
-// outcomes from the models reads no such close: it is an outcome of the window.
+// read the same close, rather than treating parking itself as completion. Drawn work and work
+// whose outcomes come from the models read no such close: it is an outcome of the window.
 func (r *run) doneOf(iss *issueRun) time.Time {
 	if len(iss.stages) == 0 {
 		return recordedDone(iss.in)
 	}
-	if r.lengths == nil && iss.out && iss.current() == nil {
+	if r.lengths == nil && len(iss.in.Timeline.Segments) > 0 && iss.out && iss.current() == nil {
 		last := iss.stages[len(iss.stages)-1]
 		if last.terminal != unfinished {
 			if close := recordedDone(iss.in); close.After(last.exit) {

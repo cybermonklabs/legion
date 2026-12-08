@@ -206,7 +206,8 @@ const passMeasure PassKind = "measure"
 const passFiling PassKind = "filing"
 
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
-// instant in (PassKinds), and passTurn's after them all, then passMeasure's and passPod's.
+// instant in (PassKinds): passLeave takes PassSegment's place and passFiling PassArrival's,
+// followed by passTurn after them all, then passMeasure and passPod.
 var kindOrder = func() map[PassKind]int {
 	order := make(map[PassKind]int, len(PassKinds)+5)
 	for place, kind := range PassKinds {
@@ -955,14 +956,9 @@ func (r *run) scheduleFacts() {
 		for _, at := range iss.recordedExits() {
 			r.schedule(event{at: at, kind: PassTree, issue: key})
 		}
-		if r.shaped && r.rule.verifyingChildClosed && len(iss.stages) == 0 {
-			// An unworked child's move into verifying releases its parent's start too.
-			for _, move := range iss.in.Timeline.Moves {
-				if move.To == string(phase.Verifying) {
-					r.schedule(event{at: move.At, kind: PassTree, issue: key})
-				}
-			}
-		}
+		r.verifyingFacts(iss, func(at time.Time) {
+			r.schedule(event{at: at, kind: PassTree, issue: key})
+		})
 		for _, priority := range iss.in.Priority {
 			r.schedule(event{at: priority.At, kind: PassPriority, issue: key})
 		}
@@ -1088,9 +1084,14 @@ func (r *run) apply(ev event) bool {
 		}
 		r.fileChild(ev.issue, r.now.Add(ev.arrives))
 	case PassPull:
-		// A pull request opened after the approval of the issue's head ends that binding.
+		// A pull request opened after the approval of the issue's head ends that binding, and
+		// replaces any earlier merge of another pull request.
 		iss := r.issues[ev.issue]
-		if iss == nil || !r.placed(ev) || !iss.bound {
+		if iss == nil || !r.placed(ev) {
+			return false
+		}
+		if !iss.bound {
+			iss.mergedEarly = false
 			return false
 		}
 		r.unbind(iss)
@@ -1463,14 +1464,11 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 // recorded release no open child holds a parent whose phases have started: it keeps the slot its
 // phase keeps and starts its later work as it falls due.
 func (r *run) startedHold(iss *issueRun, tree string) (time.Time, bool) {
-	if !r.holdsStarted || iss.current() == nil {
+	if !r.holdsStarted || iss.current() == nil || iss.standsAtAdmitted() ||
+		!record.OpenChildHolds(iss.standsAt()) || r.treeStopped(tree) {
 		return time.Time{}, false
 	}
-	since, open := r.openChildSince(iss, time.Time{})
-	if !open || iss.standsAtAdmitted() || !record.OpenChildHolds(iss.standsAt()) || r.treeStopped(tree) {
-		return time.Time{}, false
-	}
-	return since, true
+	return r.openChildSince(iss, time.Time{})
 }
 
 // firstPhaseHold is when the open children of an issue standing at admitted under its tree's open
@@ -1482,11 +1480,11 @@ func (r *run) startedHold(iss *issueRun, tree string) (time.Time, bool) {
 // stopped; the wait begins no earlier than the gate's opening and its admission.
 // Its admitted work runs on (run.stopWork).
 func (r *run) firstPhaseHold(iss *issueRun, tree string, opened, arrived time.Time) (time.Time, bool) {
-	since, open := r.openChildSince(iss, time.Time{})
-	if !open {
+	if arrived.IsZero() || r.now.Before(arrived) || r.treeStopped(tree) {
 		return time.Time{}, false
 	}
-	if arrived.IsZero() || r.now.Before(arrived) || r.treeStopped(tree) {
+	since, open := r.openChildSince(iss, time.Time{})
+	if !open {
 		return time.Time{}, false
 	}
 	return maxTime(maxTime(since, opened), arrived), true
@@ -1579,11 +1577,7 @@ func (r *run) treeStoppedAt(key string, at time.Time) bool {
 	case root.inStage(at):
 		return false
 	}
-	// Outside the root's worked stages, use the entry in force if it brought no work and did
-	// not precede a stage the run has already left. An earlier generation must not replace the
-	// simulated exit of a later worked one.
-	if entry := root.entryAt(at); entry != nil && root.unworked(entry) &&
-		(root.stage == 0 || entry.At.After(root.stages[root.stage-1].recBase)) {
+	if root.recordsGeneration(root.entryAt(at)) {
 		return leftByRecord(root.in, at)
 	}
 	return root.out
@@ -1636,8 +1630,7 @@ func (r *run) childRecord(child *issueRun) (recorded, inWorkflow bool) {
 		return true, true
 	}
 	entry := child.entryAt(r.now)
-	if entry != nil && child.unworked(entry) &&
-		(child.stage == 0 || entry.At.After(child.stages[child.stage-1].recBase)) {
+	if child.recordsGeneration(entry) {
 		return true, !leftByRecord(child.in, r.now)
 	}
 	if child.stage > 0 {

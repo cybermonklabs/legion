@@ -95,7 +95,7 @@ func TestAParkedStageEndsItsLinkWaitByLeavingTheWorkflow(t *testing.T) {
 	in.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "10:00")}}
 	got := runFixture(t, fixtureWindow(t, 2, in, waitFactIssue(t, "ACME-2", "")),
 		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
-	requireWaitHours(t, got.Scorecard, map[string]WaitHours{"left_workflow": {Count: 1, Hours: 1}})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByLeftWorkflow: {Count: 1, Hours: 1}})
 	if !got.Issues[in.Key].Done.IsZero() {
 		t.Errorf("parked issue is done at %s", got.Issues[in.Key].Done)
 	}
@@ -114,7 +114,7 @@ func TestAPhaseAdvancementEndsAChildrenWaitAsMovedOn(t *testing.T) {
 	got := runFixture(t, fixtureWindow(t, 2, parent, child),
 		Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
 	requireWaitHours(t, got.Scorecard, map[string]WaitHours{
-		"moved_on": {Count: 1, Hours: 1}, EndedByChildrenClosed: {Count: 1, Hours: 3},
+		EndedByMovedOn: {Count: 1, Hours: 1}, EndedByChildrenClosed: {Count: 1, Hours: 3},
 	})
 }
 
@@ -184,9 +184,9 @@ func TestWaitEndCausesFollowTheRecordsTieOrder(t *testing.T) {
 		remove, closeGate, leave bool
 	}{
 		{name: "link removal beats blocker completion", kind: WaitLink, remove: true, cause: EndedByLinkRemoved},
-		{name: "leaving flight beats link removal and completion", kind: WaitLink, remove: true, leave: true, cause: "left_workflow"},
+		{name: "leaving flight beats link removal and completion", kind: WaitLink, remove: true, leave: true, cause: EndedByLeftWorkflow},
 		{name: "last child beats gate closure and leaving", kind: WaitChildren, closeGate: true, leave: true, cause: EndedByChildrenClosed},
-		{name: "leaving beats gate closure", kind: WaitChildren, closeGate: true, leave: true, cause: "left_workflow"},
+		{name: "leaving beats gate closure", kind: WaitChildren, closeGate: true, leave: true, cause: EndedByLeftWorkflow},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -282,7 +282,7 @@ func TestAChildrenWaitEndsWhenItsTreeStopsAndOpensWhenItComesBack(t *testing.T) 
 			got := runFixture(t, fixtureWindow(t, 2, root, member, child),
 				Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
 			requireWaitHours(t, got.Scorecard, map[string]WaitHours{
-				"left_workflow": {Count: 1, Hours: 2}, EndedByChildrenClosed: {Count: 1, Hours: 2},
+				EndedByLeftWorkflow: {Count: 1, Hours: 2}, EndedByChildrenClosed: {Count: 1, Hours: 2},
 			})
 		})
 	}

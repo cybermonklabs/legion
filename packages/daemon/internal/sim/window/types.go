@@ -403,6 +403,8 @@ const (
 	EndedByLeftWorkflow   = "left_workflow"
 	EndedByMovedOn        = "moved_on"
 	EndedByWindowEnd      = "window_end"
+	EndedByChildDone      = "child_done"
+	EndedByChildMovedOut  = "child_moved_out"
 )
 
 // PodSpan is one lifetime of an issue's pod: from the first launch of a role in it to the

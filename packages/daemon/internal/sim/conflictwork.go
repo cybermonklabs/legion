@@ -17,9 +17,9 @@ import (
 // loop drawn from the fitted conflict loops. The rule's conflict path says which phase the
 // rework is of, and so whether the issue holds one of the cap's slots while it runs; the
 // rule's conflictDefersForRound says whether a conflict in testing or reviewing waits for the
-// round. The other two fields act on the moves the record shows, and only where the run's rule
-// differs from the rule that record was written under: an open child holding the end of an
-// acceptance, and a close opening the retro after it rather than before the merge.
+// round. The remaining choices act on the moves the record shows, and only where the run's
+// rule differs from the rule that record was written under: open children holding the end of
+// acceptance, a close opening the retro after it, and the retro running beside the merge.
 
 // recordedRules is the rule of each part of w, by the name the part gives it, read from the
 // registry a run picks its own rules from (Options.registry). A name that registry has no

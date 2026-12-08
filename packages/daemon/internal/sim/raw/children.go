@@ -115,10 +115,10 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 			end := ""
 			switch {
 			case !hasChild:
-				end = "child_done"
+				end = window.EndedByChildDone
 				for _, key := range waiting.On {
 					if st := b.dispatchStateAt(b.t.issues[key], at); st != nil && st.Parent != iss.key {
-						end = "child_moved_out"
+						end = window.EndedByChildMovedOut
 					}
 				}
 			case !gate && v == visitWaiting:

@@ -563,13 +563,7 @@ func TestTheRecordCountsAnIssueInFlightFromItsFirstPhaseAndDoneOnlyAtDone(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := window.Window{
-				Format: window.Format, Project: "ACME",
-				From: at(t, "08:00"), To: at(t, "20:00"),
-				Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 2}},
-				TickInterval: window.Duration(2 * time.Hour),
-				Issues:       map[string]*window.Issue{"ACME-1": row.issue(t)},
-			}
+			w := fixtureWindow(t, 2, row.issue(t))
 			measured := map[string]float64{}
 			for _, each := range MeasuresOf(Score(w)) {
 				measured[each.Name] = each.Value
@@ -688,10 +682,7 @@ func TestARebuiltGroupCountsInTheSpanItsBuildStartedIn(t *testing.T) {
 			},
 		},
 	}
-	run, err := Run(w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
+	run := runFixture(t, w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
 	for _, card := range []Scorecard{Score(w), run.Scorecard} {
 		measured := map[string]float64{}
 		for _, each := range MeasuresOf(card) {

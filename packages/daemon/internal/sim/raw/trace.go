@@ -1630,7 +1630,7 @@ func (b *traceBuilder) linkWaits(iss *issueTrace) {
 			}
 		}
 		if waiting == nil && flying && len(open) > 0 {
-			if v := iss.visitAt(at); v != nil && measuredPhase(v.phase) {
+			if v := iss.visitAt(at); v != nil && MeasuredPhase(v.phase) {
 				waiting = &window.Wait{Kind: window.WaitLink, Start: at, On: open}
 			}
 		}

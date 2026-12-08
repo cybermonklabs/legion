@@ -189,7 +189,7 @@ type reading struct {
 	// asked it (adds). due is the moment of each place's next fact, the earliest first.
 	held  map[int]keptHold
 	asked map[int]*keptAnswers
-	due   dueMoments
+	due   sim.PlaceMoments
 	// These are the scratch of one step: moved is the pull requests it read again with a move a
 	// hold may read (readPull).
 	again []int
@@ -242,54 +242,6 @@ func (s placeSet) each(yield func(int) bool) {
 			held &^= 1 << low
 		}
 	}
-}
-
-// dueMoment is the moment the next fact of the pull request at place comes, read at stamp.
-type dueMoment struct {
-	at    time.Time
-	place int
-	stamp uint64
-}
-
-// dueMoments is a heap of the moments the pull requests' next facts come, the earliest first.
-type dueMoments []dueMoment
-
-// push puts moment on the heap.
-func (d *dueMoments) push(moment dueMoment) {
-	*d = append(*d, moment)
-	h := *d
-	for at := len(h) - 1; at > 0; {
-		parent := (at - 1) / 2
-		if !h[at].at.Before(h[parent].at) {
-			break
-		}
-		h[at], h[parent] = h[parent], h[at]
-		at = parent
-	}
-}
-
-// pop takes the earliest moment off the heap, which holds one at least.
-func (d *dueMoments) pop() dueMoment {
-	h := *d
-	first, last := h[0], len(h)-1
-	h[0] = h[last]
-	h = h[:last]
-	for at := 0; ; {
-		child := 2*at + 1
-		if child >= len(h) {
-			break
-		}
-		if right := child + 1; right < len(h) && h[right].at.Before(h[child].at) {
-			child = right
-		}
-		if !h[child].at.Before(h[at].at) {
-			break
-		}
-		h[at], h[child] = h[child], h[at]
-		at = child
-	}
-	*d = h
-	return first
 }
 
 // readingOf is the reading kept over record's repository.
@@ -349,10 +301,10 @@ func (w *WindowRule) read(q sim.Queue, at time.Time) *reading {
 		r.queued, r.wasQueued = queued, r.queued
 		r.entered = numbersOf(r.entered[:0], q.Entries)
 	}
-	for len(r.due) > 0 && !r.due[0].at.After(at) {
-		next := r.due.pop()
-		if r.states[next.place].stamp == next.stamp {
-			r.again = append(r.again, next.place)
+	for len(r.due) > 0 && !r.due[0].At.After(at) {
+		next := r.due.Pop()
+		if r.states[next.Place].stamp == next.Stamp {
+			r.again = append(r.again, next.Place)
 		}
 	}
 	// A hold stands while the pull request waits and nothing it reads moves: its own head, rank,
@@ -493,7 +445,7 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 		case pull.WorkStill || (!pull.WorkStops.IsZero() && moments[next].After(pull.WorkStops)):
 			watched = true
 		default:
-			r.due.push(dueMoment{at: at.Add(moments[next].Sub(reached)), place: place, stamp: state.stamp})
+			r.due.Push(sim.PlaceMoment{At: at.Add(moments[next].Sub(reached)), Place: place, Stamp: state.stamp})
 		}
 	}
 	if watched != r.watched.has(place) {
@@ -863,12 +815,12 @@ func came(moment, at time.Time) bool {
 // moment of the clock: it is watched instead, each pull request of it named once, in the order
 // of pulls. The list stands until the next step.
 func (r *reading) nextFact() (time.Time, []int) {
-	for len(r.due) > 0 && r.states[r.due[0].place].stamp != r.due[0].stamp {
-		r.due.pop()
+	for len(r.due) > 0 && r.states[r.due[0].Place].stamp != r.due[0].Stamp {
+		r.due.Pop()
 	}
 	next := time.Time{}
 	if len(r.due) > 0 {
-		next = r.due[0].at
+		next = r.due[0].At
 	}
 	if !r.watchRead {
 		r.watchRead = true

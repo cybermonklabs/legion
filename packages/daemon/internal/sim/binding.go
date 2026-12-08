@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // This file holds the binding of an issue's slot to the approving review of its head, which the
@@ -67,10 +68,14 @@ func (r *run) unbind(iss *issueRun) {
 // the issue starts its merging (endBindingAtMerging).
 func (r *run) endBindingAtMerge(iss *issueRun) {
 	switch {
-	case !iss.bound:
+	case !r.binds() || !iss.inStage(r.now):
 	case iss.standsInMerging():
-		r.unbind(iss)
-		r.touch(iss)
+		if iss.bound {
+			r.unbind(iss)
+			r.touch(iss)
+		} else {
+			iss.mergedEarly = false
+		}
 	default:
 		iss.mergedEarly = true
 	}
@@ -138,7 +143,7 @@ func (r *run) retroHold(iss *issueRun) (time.Time, bool) {
 	if stage == nil || iss.piece >= len(stage.pieces) {
 		return time.Time{}, false
 	}
-	if !pastLastStep(stage.pieces[iss.piece].phase) || pastLastStep(stage.pieces[iss.piece-1].phase) {
+	if !record.AcceptedPhase(stage.pieces[iss.piece].phase) || record.AcceptedPhase(stage.pieces[iss.piece-1].phase) {
 		return time.Time{}, false
 	}
 	if _, open := r.openChildSince(iss, iss.ended); !open {
@@ -146,9 +151,6 @@ func (r *run) retroHold(iss *issueRun) (time.Time, bool) {
 	}
 	return iss.ended, true
 }
-
-// pastLastStep says whether at is the merge or the retro that follow the last step of a task.
-func pastLastStep(at phase.Phase) bool { return at == phase.Merging || at == phase.Retro }
 
 // readOpenings reads the opening of each pull request of an issue the run runs work of as a fact
 // of that issue's work, which a rule that moves the work moves with it: it tells the pull requests

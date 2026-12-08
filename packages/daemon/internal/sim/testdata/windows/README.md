@@ -1,6 +1,6 @@
 # The fixture windows of `legion-sim`
 
-Each file here is one small recorded window of the project ACME, written by hand around one fact: one row of the list "The windows of k1" of the plan of this issue.
+Each file here is one small recorded window of the project ACME, written by hand around one fact in `k1Rows` (`../../windows_test.go`).
 `legion-sim expect <file>...` runs each window under every rule and seed its own `expect` section names, twice with each named seed and once with a seed it does not name, reads its scorecard from its record with no run, and prints one line for each measure of the spec's R4 whose value differs from the one this file works out.
 `TestTheWindowsOfK1` (`../../windows_test.go`) runs that same check over this directory, and `TestTheWindowsOfK1CoverEveryRow` holds k1's list of facts and fails for a row with no window here and for a rule of the simulator that no window picks by its name.
 This file works every value out, window by window and event by event, from the window's own events.
@@ -181,6 +181,9 @@ One issue reaches done, since the measure counts issues and not the times they f
 It is in flight for the hour and the half hour, so `inFlight.hours` is 1.5, the maximum is 1 and the average is 0.375, and it holds a slot in a turn throughout, 1.5 slot-hours.
 The hour it stood outside the workflow is no wait in the line: its second start came at the reopen itself, so both line waits are 0.
 The record holds the same two stretches, so the record's scorecard is the run's.
+The record and the run read the exit of each stretch separately: a daemon leave or move to done supplies it, with Dispatch's exit used only where that stretch has neither.
+An exit logged for one stretch does not hide a Dispatch-only exit of another.
+Both exits in this fixture have daemon leaves, so these values stay unchanged.
 
 ## turns-working-and-idle
 

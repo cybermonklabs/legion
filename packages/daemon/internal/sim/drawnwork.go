@@ -108,8 +108,8 @@ func (r *run) drawLengths() {
 // record shows, and adds no round. The pieces run back to back from the stage's start.
 func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 	// Future terminal facts of the held-out window are outcomes, not forecast inputs.
-	// As before, drawn forward work ends when its modelled pieces and queue obligations
-	// finish; recorded parking or censoring must not change that result.
+	// Drawn forward work ends when its modelled pieces and queue obligations finish;
+	// recorded parking or censoring does not change that.
 	stage.terminal, stage.exit, stage.worked = completed, time.Time{}, time.Time{}
 	forward := stage.pieces
 	path := make([]phase.Phase, len(forward))

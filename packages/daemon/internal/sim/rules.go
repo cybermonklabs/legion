@@ -317,7 +317,7 @@ type Queue struct {
 	// PullsChanged answers, after a call of Pulls, the place in its answer of each pull request
 	// whose head, rank, merge, predecessors or work (WorkAt, WorkSince, WorkStill, WorkStops) the
 	// run has changed since the last call of PullsChanged, in order; the place of each pull
-	// request stands from one call of Pulls to the next. The answer stands until the next step.
+	// request stands from one call of Pulls to the next. The answer is borrowed until Step returns.
 	// It is nil for a caller that keeps no such account, whose every pull request a rule reads
 	// afresh at each step.
 	PullsChanged func() []int

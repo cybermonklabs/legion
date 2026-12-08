@@ -106,8 +106,7 @@ func TestABootInsideAProjectPauseStartsNothing(t *testing.T) {
 	t.Parallel()
 	w := fixtureWindow(t, 2, fixtureIssue(t, "ACME-1", "11:05", work(t, phase.Planning, "11:05", "12:05")))
 	w.Pauses = projectPause(t, "10:50", "11:45")
-	w.DownSpans = []window.Span{{From: at(t, "11:00"), To: at(t, "11:20")}}
-	w.Boots = []window.Boot{{At: at(t, "11:20"), Started: at(t, "11:20")}}
+	daemonDown(t, &w, "11:00", "11:20")
 	got := runFixture(t, w, Options{Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1})
 	requireIssues(t, got, map[string]IssueResult{
 		"ACME-1": ran(t, "11:45", []string{"11:45-12:45"}, "12:45"),

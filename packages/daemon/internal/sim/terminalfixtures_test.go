@@ -11,6 +11,7 @@ import (
 // moves that close. Counting the same gap again would keep the close at 11:05 after an earlier
 // merge.
 func TestAQueueMergeMovesTheWorkedStagesClose(t *testing.T) {
+	t.Parallel()
 	w := readFixture(t, filepath.Join(windowsDir, "merge-queue.json"))
 	got, err := sim.Run(w, sim.Options{Admission: "main", Merge: "github-queue", Priority: "priority-first", Seed: 1})
 	if err != nil {

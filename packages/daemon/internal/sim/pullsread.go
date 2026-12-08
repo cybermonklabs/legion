@@ -42,13 +42,13 @@ type pullsReading struct {
 	// moves on with the clock next changes, the earliest first, each entry standing while its
 	// stamp is its pull request's (stamps). dirty is each issue the run has changed the work of
 	// since the last step (run.touch), marked in touched.
-	headsDue placeMoments
+	headsDue PlaceMoments
 	stamps   []uint64
 	dirty    []*issueRun
 	touched  map[*issueRun]bool
 	// headTimes is the moment of each head of each clockless pull request, in time order, and
 	// headsRead how many of them the run's moment has reached.
-	headTimes []placeMoment
+	headTimes []PlaceMoment
 	headsRead int
 	// ordered is each pull request whose issue records an explicit merge order, read again at
 	// each step since its links stand over spans of the record.
@@ -59,23 +59,23 @@ type pullsReading struct {
 	changedMark []bool
 }
 
-// placeMoment is one moment of the pull request at place, read at stamp.
-type placeMoment struct {
-	at    time.Time
-	place int
-	stamp uint64
+// PlaceMoment is one moment of the pull request at Place, read at Stamp.
+type PlaceMoment struct {
+	At    time.Time
+	Place int
+	Stamp uint64
 }
 
-// placeMoments is a heap of moments of pull requests, the earliest first.
-type placeMoments []placeMoment
+// PlaceMoments is a heap of moments of pull requests, the earliest first.
+type PlaceMoments []PlaceMoment
 
-// push puts moment on the heap.
-func (m *placeMoments) push(moment placeMoment) {
+// Push puts moment on the heap.
+func (m *PlaceMoments) Push(moment PlaceMoment) {
 	*m = append(*m, moment)
 	h := *m
 	for at := len(h) - 1; at > 0; {
 		parent := (at - 1) / 2
-		if !h[at].at.Before(h[parent].at) {
+		if !h[at].At.Before(h[parent].At) {
 			break
 		}
 		h[at], h[parent] = h[parent], h[at]
@@ -83,8 +83,8 @@ func (m *placeMoments) push(moment placeMoment) {
 	}
 }
 
-// pop takes the earliest moment off the heap, which holds one at least.
-func (m *placeMoments) pop() placeMoment {
+// Pop takes the earliest moment off the heap, which holds one at least.
+func (m *PlaceMoments) Pop() PlaceMoment {
 	h := *m
 	first, last := h[0], len(h)-1
 	h[0] = h[last]
@@ -94,10 +94,10 @@ func (m *placeMoments) pop() placeMoment {
 		if child >= len(h) {
 			break
 		}
-		if right := child + 1; right < len(h) && h[right].at.Before(h[child].at) {
+		if right := child + 1; right < len(h) && h[right].At.Before(h[child].At) {
 			child = right
 		}
-		if !h[child].at.Before(h[at].at) {
+		if !h[child].At.Before(h[at].At) {
 			break
 		}
 		h[at], h[child] = h[child], h[at]
@@ -163,14 +163,14 @@ func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
 	}
 	p.dirty = p.dirty[:0]
 	clear(p.touched)
-	for len(p.headsDue) > 0 && !p.headsDue[0].at.After(r.now) {
-		due := p.headsDue.pop()
-		if due.stamp == p.stamps[due.place] {
-			r.readHead(queue, repo, due.place)
+	for len(p.headsDue) > 0 && !p.headsDue[0].At.After(r.now) {
+		due := p.headsDue.Pop()
+		if due.Stamp == p.stamps[due.Place] {
+			r.readHead(queue, repo, due.Place)
 		}
 	}
-	for p.headsRead < len(p.headTimes) && !p.headTimes[p.headsRead].at.After(r.now) {
-		place := p.headTimes[p.headsRead].place
+	for p.headsRead < len(p.headTimes) && !p.headTimes[p.headsRead].At.After(r.now) {
+		place := p.headTimes[p.headsRead].Place
 		p.setHead(place, p.heads[place].at(&repo.PullRequests[place], r.now))
 		p.headsRead++
 	}
@@ -208,7 +208,7 @@ func (r *run) readPulls(queue *queueRun, repo *window.Repository) {
 		if p.clockless[place] {
 			for _, head := range pull.Heads {
 				if head.At.After(r.now) {
-					p.headTimes = append(p.headTimes, placeMoment{at: head.At, place: place})
+					p.headTimes = append(p.headTimes, PlaceMoment{At: head.At, Place: place})
 				}
 			}
 		}
@@ -218,7 +218,7 @@ func (r *run) readPulls(queue *queueRun, repo *window.Repository) {
 		p.pulls[place].Merged = queue.merged[pull.Number]
 		r.readPull(queue, repo, place)
 	}
-	slices.SortStableFunc(p.headTimes, func(a, b placeMoment) int { return a.at.Compare(b.at) })
+	slices.SortStableFunc(p.headTimes, func(a, b PlaceMoment) int { return a.At.Compare(b.At) })
 	p.rerank(queue)
 	for _, place := range p.ordered {
 		p.pulls[place].Predecessors = r.predecessors(p.pulls[place].Issue, queue.ofIssue)
@@ -255,7 +255,7 @@ func (r *run) readHead(queue *queueRun, repo *window.Repository, place int) {
 	if !r.now.After(out.WorkSince) && !out.WorkStops.IsZero() && out.WorkStops.Before(out.WorkAt) {
 		// Work that stood past the moment it runs on to stands at that moment from the next
 		// instant of the clock on (ranOn).
-		p.headsDue.push(placeMoment{at: out.WorkSince.Add(1), place: place, stamp: p.stamps[place]})
+		p.headsDue.Push(PlaceMoment{At: out.WorkSince.Add(1), Place: place, Stamp: p.stamps[place]})
 		return
 	}
 	next := time.Time{}
@@ -267,7 +267,7 @@ func (r *run) readHead(queue *queueRun, repo *window.Repository, place int) {
 	if next.IsZero() || (!out.WorkStops.IsZero() && next.After(out.WorkStops)) {
 		return
 	}
-	p.headsDue.push(placeMoment{at: out.WorkSince.Add(next.Sub(out.WorkAt)), place: place, stamp: p.stamps[place]})
+	p.headsDue.Push(PlaceMoment{At: out.WorkSince.Add(next.Sub(out.WorkAt)), Place: place, Stamp: p.stamps[place]})
 }
 
 // setHead sets the head of the pull request at place, a change where it moved.

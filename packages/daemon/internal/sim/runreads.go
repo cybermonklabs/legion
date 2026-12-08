@@ -112,7 +112,6 @@ func (r *run) readReaders() {
 		if !reader.measuresWaits && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
 			continue
 		}
-		reader.kept = true
 		runs, records := walk.readsOf(r, reader)
 		for _, iss := range runs {
 			iss.runReaders = append(iss.runReaders, reader)
@@ -147,7 +146,7 @@ func (r *run) readReaders() {
 				r.schedule(event{at: status.At, kind: passMeasure})
 			}
 		}
-		if r.lengths != nil || len(iss.stages) == 0 {
+		if r.lengths != nil || len(iss.stages) == 0 || len(iss.in.Timeline.Segments) == 0 {
 			continue
 		}
 		last := iss.stages[len(iss.stages)-1]
@@ -246,14 +245,20 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	}
 	out = append(out, entryFacts(in)...)
 	out = append(out, iss.recordedExits()...)
+	r.verifyingFacts(iss, func(at time.Time) { out = append(out, at) })
+	return out
+}
+
+// verifyingFacts visits the moves of an unworked child that release its parent's start under
+// a rule that counts a verifying child closed. Both admission and kept readings observe them.
+func (r *run) verifyingFacts(iss *issueRun, take func(time.Time)) {
 	if r.shaped && r.rule.verifyingChildClosed && len(iss.stages) == 0 {
-		for _, move := range in.Timeline.Moves {
+		for _, move := range iss.in.Timeline.Moves {
 			if move.To == string(phase.Verifying) {
-				out = append(out, move.At)
+				take(move.At)
 			}
 		}
 	}
-	return out
 }
 
 // readsWalk is the scratch readsOf walks with: a mark of each issue it has named in either list,
