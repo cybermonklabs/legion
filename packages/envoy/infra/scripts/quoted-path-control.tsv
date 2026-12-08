@@ -1,13 +1,15 @@
-# The frozen expectations of scripts/quoted-path-control.sh, which reads this file before it runs
-# any sample and never writes it. Lines are tab-separated; a line starting with # is a comment.
+# The frozen source record of the retained one-time paired proof for scripts/quoted-path-control.sh.
+# Recurring CI runs only head samples, checking this file before any sample and never writing it.
+# Lines are tab-separated; a line starting with # is a comment.
 # These are source-derived expectations, not measurements. A CI sample that disagrees fails;
 # the script never learns or changes an expected result from its output.
 #
+# The base, file and expect rows describe the one-time paired proof:
 #   base	<commit>
-#     the commit the base samples take the two test files from: the commit the quoting change
-#     was made on, so the base stays the fixtures before the change after it merges.
+#     the commit the one-time base samples took the two test files from, before the fixtures
+#     quoted their paths.
 #   file	<path in the module>	<blob>
-#     each file the base overlay replaces, and its blob at that commit. There are exactly two.
+#     each file the one-time base overlay replaced, and its blob at that commit. There are exactly two.
 #   expect	<forcing>	<test>	<base outcome>	<caller and operand>	<pattern>
 #     what one named test does at the base under one forcing: pass, or fail. A failure names the
 #     caller and the operand that fail, and the pattern (a jq regular expression) that a line of

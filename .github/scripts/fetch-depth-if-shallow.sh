@@ -20,9 +20,8 @@
 #
 # Run inside the repository: .github/scripts/fetch-depth-if-shallow.sh --depth=2 origin <sha>
 # .github/scripts/edited-migrations-base.sh, .github/scripts/ci-filters-generate.sh,
-# .github/scripts/dispatch-modules-mode.sh, .github/scripts/postgres-service-settings.sh and
-# packages/envoy/infra/scripts/quoted-path-control.sh fetch through it. Its tests are in
-# fetch-depth-if-shallow.test.sh, which ci.yaml's test job runs.
+# .github/scripts/dispatch-modules-mode.sh and .github/scripts/postgres-service-settings.sh fetch
+# through it. Its tests are in fetch-depth-if-shallow.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -5815,7 +5815,7 @@ go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
 go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
-scripts/quoted-path-control.sh                  # the quoted gcp fixtures' paired proof
+scripts/quoted-path-control.sh                  # the quoted gcp fixtures' head-only proof
 ```
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts
@@ -5824,16 +5824,15 @@ under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, 
 
 `scripts/quoted-path-control.sh` checks shell-word quoting in `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go`.
 It uses three temporary paths: one with a space, one with a single quote, and one with a question mark.
-Each path has three head samples and three base samples.
-The base overlays only those two fixture files from the commit pinned in `scripts/quoted-path-control.tsv`.
-Every head case must pass.
-Each base case must match its frozen outcome and failure pattern.
-The script needs `go`, `git`, `jq` and `sha256sum`.
-It fetches a missing base commit from `origin`.
-Its record includes native events, statuses, the frozen inputs and measured wall seconds.
+Each path has one head sample, and the three samples run in parallel.
+Each sample compiles only this tree's code and runs the same 12 named tests.
+Every named test must pass exactly once; skips, missing or duplicate results, unrelated tests and package failures fail the script.
+The frozen `scripts/quoted-path-control.tsv` and `scripts/quoted-path-control.jq` remain source records.
+The script checks the table and uses the frozen reader's `sample` mode with `tree=head`; it never fetches or compiles base fixtures.
+The script needs `go`, `jq` and `sha256sum`.
+Its record includes native events, commands, statuses, the frozen inputs, source and frozen hashes, and measured wall seconds.
 Each sample runs with `-timeout=90s`, set from CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
 `testwait` gives up 30 s before `-timeout`, about 60 s after the test binary starts.
-In the six parallel base samples under the space and the quote, only `TestTailnetServiceAdvertiserExitsOnSIGTERM` reaches that give-up; the other failures happen before it.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
