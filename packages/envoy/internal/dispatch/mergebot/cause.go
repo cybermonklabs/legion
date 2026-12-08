@@ -27,6 +27,14 @@ import (
 // names"). So the caller passes a failed job's file only where the job's one failed step, in the
 // run's jobs list, is FailedTargetsStep; for any other failed job it passes nil, an unexplained
 // failure, whatever artifact the job uploaded.
+//
+// A job GitHub cancelled while another job of the run failed (the matrix's fail-fast) never ran
+// its tests, so it is no failed job: it adds no entry and leaves the run explained, but it forbids
+// the group to land, since the tests it held did not pass (Cause.Cancelled). Leaving and splitting
+// build and test the rest again, so they need only the failed jobs explained: with every failed
+// job explained, the one member the failures reach leaves, several split, and with none the group
+// runs again (CauseRunsAgain) rather than landing. A cancelled job in a run where no job failed is
+// an unexplained failure, a nil entry, and the group splits.
 const (
 	FailedTargetsArtifactPrefix = "bazel-failed-"
 	FailedTargetsName           = "failed-targets.json"
@@ -127,6 +135,10 @@ const (
 	CauseLeaves CauseVerdict = "leaves"
 	// CauseSplits: the cause names no single member, or is unknown. The group splits in halves.
 	CauseSplits CauseVerdict = "splits"
+	// CauseRunsAgain: no member's change reaches a failed target of a complete run, but a job of
+	// the run was cancelled while another failed, so the tests it held never ran (Cause.Cancelled).
+	// The group is built and tested again, whole, and does not land on this run.
+	CauseRunsAgain CauseVerdict = "runs_again"
 )
 
 // CauseTarget is one failed target of a run and the numbers of the group's members whose change
@@ -141,10 +153,13 @@ type CauseTarget struct {
 // name no cause, and is empty when they do. Complete is true when every file is complete and
 // every failed target names its inputs, so a failed target that no member reaches shows a failure
 // that is not the group's. Targets holds each failed target of each file, in the files' order.
+// Cancelled, which the reader of the run's jobs sets beside FindCause, is whether a job of the run
+// was cancelled while another failed: those tests never ran, so the group cannot land on the run.
 type Cause struct {
-	Unknown  string
-	Complete bool
-	Targets  []CauseTarget
+	Unknown   string
+	Complete  bool
+	Targets   []CauseTarget
+	Cancelled bool
 }
 
 // FindCause reads the failed-target file of each failed job of a run of the group's commit, and
@@ -218,7 +233,8 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 // leaves. With none named alone, a target that several members reach splits the group. With every
 // failed target reached by no member, the group lands, but only when the cause is complete: a run
 // that stopped before every target ran cannot show that the group's change breaks nothing, so it
-// splits.
+// splits. Nor does it land where a job of the run was cancelled beside the failures (Cancelled):
+// it runs again.
 func (c Cause) Verdict() (CauseVerdict, []int) {
 	if c.Unknown != "" {
 		return CauseSplits, nil
@@ -240,6 +256,9 @@ func (c Cause) Verdict() (CauseVerdict, []int) {
 	}
 	if several || !c.Complete {
 		return CauseSplits, nil
+	}
+	if c.Cancelled {
+		return CauseRunsAgain, nil
 	}
 	return CauseLands, nil
 }

@@ -86,51 +86,64 @@ func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot
 	return runs, nil
 }
 
-// FailedTargets is the failed-target file of each failed job of run's attempt, in the jobs' order:
-// the file of the run's artifact named mergebot.FailedTargetsArtifactPrefix and the job's check
-// run id, the `job.check_run_id` the job uploads it under, which GitHub's listing of the attempt's
-// jobs gives in each job's check_run_url (delivery.FetchedJob.CheckRunID). A failed job is one
-// GitHub concluded failure, timed_out or cancelled, but for ci-ok (mergebot.CIOKCheck), which fails
-// for any other job's failure and runs no target of its own.
+// FailedTargets is what the jobs of run's attempt say of its failure (mergebot.RunFailures): the
+// failed-target file of each failed job, in the jobs' order, and whether a job was cancelled beside
+// them. Each file is the run's artifact named mergebot.FailedTargetsArtifactPrefix and the job's
+// check run id, the `job.check_run_id` the job uploads it under, which GitHub's listing of the
+// attempt's jobs gives in each job's check_run_url (delivery.FetchedJob.CheckRunID). A failed job
+// is one GitHub concluded failure or timed_out, and a cancelled job one it concluded cancelled, but
+// for ci-ok (mergebot.CIOKCheck), which fails for any other job's failure and runs no target of
+// its own.
 //
 // The file covers the targets of the step that runs the job's configuration groups
 // (mergebot.FailedTargetsStep) and nothing else the job runs (.github/ci-notes/ci.md, "Which pull
 // request a failed target names"), so it explains its job only where explains says the job failed
 // there alone. Every other failed job is a nil entry, so the cause is unknown (mergebot.FindCause)
 // and the group splits: one that failed in another step, or in that step and another, one a step
-// of which was cancelled, timed out or did not complete, one cancelled at its time limit, one whose
-// steps GitHub did not list, and one that uploaded no file. An artifact of another attempt's job is
-// no entry. An artifact GitHub no longer holds, or one this read cannot take whole, is a nil entry
-// too; any other failure of a read is an error, and the bot reads the run again at its next step.
-func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) ([][]byte, error) {
+// of which was cancelled, timed out or did not complete, one whose steps GitHub did not list, and
+// one that uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
+// it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
+// cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
+// beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry. An
+// artifact GitHub no longer holds, or one this read cannot take whole, is a nil entry too; any
+// other failure of a read is an error, and the bot reads the run again at its next step.
+func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
-		return nil, err
+		return mergebot.RunFailures{}, err
 	}
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.ID, max(run.Attempt, 1))
 	if err != nil {
-		return nil, err
+		return mergebot.RunFailures{}, err
 	}
 	var failed []delivery.FetchedJob
+	cancelled := 0
 	for _, job := range jobs {
-		if job.Conclusion != nil && (*job.Conclusion == "failure" || *job.Conclusion == "timed_out" || *job.Conclusion == "cancelled") &&
-			job.Name != mergebot.CIOKCheck {
+		if job.Conclusion == nil || job.Name == mergebot.CIOKCheck {
+			continue
+		}
+		switch *job.Conclusion {
+		case "failure", "timed_out":
 			failed = append(failed, job)
+		case "cancelled":
+			cancelled++
 		}
 	}
+	failures := mergebot.RunFailures{Cancelled: cancelled > 0}
 	if len(failed) == 0 {
-		return nil, nil
+		failures.Files = make([][]byte, cancelled)
+		return failures, nil
 	}
 	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 	if err != nil {
-		return nil, err
+		return mergebot.RunFailures{}, err
 	}
 	byName := make(map[string]delivery.FetchedArtifact, len(artifacts))
 	for _, artifact := range artifacts {
 		byName[artifact.Name] = artifact
 	}
-	files := make([][]byte, len(failed))
+	failures.Files = make([][]byte, len(failed))
 	for k, job := range failed {
 		artifact, uploaded := byName[mergebot.FailedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
 		if job.CheckRunID == 0 || !uploaded || !explains(job) {
@@ -142,11 +155,11 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 			errors.Is(err, delivery.ErrArtifactDigestMismatch), errors.Is(err, delivery.ErrArtifactShape):
 			data = nil
 		case err != nil:
-			return nil, err
+			return mergebot.RunFailures{}, err
 		}
-		files[k] = data
+		failures.Files[k] = data
 	}
-	return files, nil
+	return failures, nil
 }
 
 // explains is whether job's failed-target file explains its failure: GitHub completed the job with

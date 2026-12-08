@@ -249,15 +249,19 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, now time.
 }
 
 // cause is the cause of run's failure among members: FindCause over the run's failed-target files
-// and each member's change. Where the run has no file, or a failed job wrote none, the cause is
-// unknown whatever the members changed, so their changes are not read.
+// and each member's change, with whether a job of the run was cancelled beside the failures
+// (Cause.Cancelled). Where the run has no file, or a failed job wrote none, the cause is unknown
+// whatever the members changed, so their changes are not read.
 func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []QueueEntry) (Cause, error) {
-	artifacts, err := b.GitHub.FailedTargets(ctx, repo, run)
+	failures, err := b.GitHub.FailedTargets(ctx, repo, run)
 	if err != nil {
 		return Cause{}, err
 	}
+	artifacts := failures.Files
 	if len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(file []byte) bool { return file == nil }) {
-		return FindCause(artifacts, nil), nil
+		cause := FindCause(artifacts, nil)
+		cause.Cancelled = failures.Cancelled
+		return cause, nil
 	}
 	changes := make([]MemberChange, 0, len(members))
 	for _, m := range members {
@@ -267,7 +271,9 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 		}
 		changes = append(changes, change)
 	}
-	return FindCause(artifacts, changes), nil
+	cause := FindCause(artifacts, changes)
+	cause.Cancelled = failures.Cancelled
+	return cause, nil
 }
 
 // failedConclusion is whether a run's conclusion is a failure that removes its merge group's pull

@@ -88,13 +88,13 @@ func (f *fakeReads) MergeGroupRuns(ctx context.Context, _ string, sha string) ([
 	return slices.Clone(f.runs[sha]), nil
 }
 
-func (f *fakeReads) FailedTargets(ctx context.Context, _ string, run mergebot.GroupRun) ([][]byte, error) {
+func (f *fakeReads) FailedTargets(ctx context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	if err := f.read(ctx, fmt.Sprintf("failed targets %d", run.ID)); err != nil {
-		return nil, err
+		return mergebot.RunFailures{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.files[run.ID], nil
+	return mergebot.RunFailures{Files: f.files[run.ID]}, nil
 }
 
 func (f *fakeReads) Changes(ctx context.Context, _ string, number int, head string) (mergebot.MemberChange, error) {

@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -74,6 +76,11 @@ var failedRuns = map[int64][]fixtureJob{
 	37: {{6007, "go (leg 1)", "failure", groupsFailed, false}},
 	38: {{6008, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"), {name: "Upload the failed targets", status: "in_progress"}}, true}},
 	39: {{6009, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"), ran("Upload the failed targets", "timed_out")}, true}},
+	40: {
+		{7001, "go (leg 1)", "failure", groupsFailed, true},
+		{7002, "go (leg 2)", "cancelled", []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "cancelled")}, false},
+	},
+	41: {{7101, "go (leg 1)", "cancelled", groupsFailed, true}},
 }
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of
@@ -82,10 +89,13 @@ var failedRuns = map[int64][]fixtureJob{
 // job's, and earlier, that of a job of the run's first attempt. It counts the reads of #8's files,
 // which a head that moved makes none of.
 type fakeGitHub struct {
-	t        *testing.T
-	base     string
-	zipped   []byte
-	earlier  []byte
+	t       *testing.T
+	base    string
+	zipped  []byte
+	earlier []byte
+	// readable is a failed-target file the cause reader reads: one complete failed test,
+	// //a:a_test, that reads a/BUILD.bazel and a/a.go. Jobs 7001 and 7101 upload it.
+	readable []byte
 	files8   int
 	pageSize string
 }
@@ -110,7 +120,13 @@ func zipOf(t *testing.T, data string) []byte {
 
 func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	t.Helper()
-	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`)}
+	readable, err := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true,
+		GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{".github/workflows"}, Packages: []string{"", "a", "b"},
+		Targets: []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel", "a/a.go"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`), readable: zipOf(t, string(readable))}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubapptest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base)
@@ -216,7 +232,11 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, j := range failedRuns[id] {
 			if j.uploaded {
-				artifacts = append(artifacts, artifact(j.id, fmt.Sprintf("%s%d", mergebot.FailedTargetsArtifactPrefix, j.id), g.zipped))
+				zipped := g.zipped
+				if j.id == 7001 || j.id == 7101 {
+					zipped = g.readable
+				}
+				artifacts = append(artifacts, artifact(j.id, fmt.Sprintf("%s%d", mergebot.FailedTargetsArtifactPrefix, j.id), zipped))
 			}
 		}
 		total := len(artifacts)
@@ -228,6 +248,8 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/repos/"+repo+"/actions/artifacts/"), "/zip")
 		w.Header().Set("Location", g.base+"/storage/"+id)
 		w.WriteHeader(http.StatusFound)
+	case path == "/storage/7001", path == "/storage/7101":
+		_, _ = w.Write(g.readable)
 	case path == "/storage/300":
 		_, _ = w.Write(g.earlier)
 	case strings.HasPrefix(path, "/storage/"):
@@ -291,7 +313,8 @@ func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	t.Parallel()
 	reads, _ := newReads(t)
 
-	files, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 21, Attempt: 2, Completed: true, Conclusion: "failure"})
+	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 21, Attempt: 2, Completed: true, Conclusion: "failure"})
+	files := failures.Files
 
 	if err != nil || len(files) != 2 || files[0] != nil || string(files[1]) != `{"version": 1}` {
 		t.Fatalf("run 21's failed-target files are %q, %v; want nil for the lint job, which uploaded none, then the go job's file", files, err)
@@ -332,7 +355,8 @@ func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testi
 			t.Parallel()
 			reads, _ := newReads(t)
 
-			files, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: row.run, Attempt: 1, Completed: true, Conclusion: "failure"})
+			failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: row.run, Attempt: 1, Completed: true, Conclusion: "failure"})
+			files := failures.Files
 
 			if err != nil || len(files) != 1 {
 				t.Fatalf("run %d's failed-target files are %q, %v; want one entry, for its one failed job", row.run, files, err)
@@ -345,4 +369,74 @@ func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testi
 			}
 		})
 	}
+}
+
+// A job cancelled while another job of the run failed (fail-fast) is no entry and leaves the run
+// explained, but it forbids the group to land; a cancelled job in a run where no job failed is an
+// unexplained failure. In run 40 the go job failed in its groups' step alone and uploaded its file,
+// and its sibling was cancelled: the files are the go job's file alone, with Cancelled set, so the
+// member whose change reaches //a:a_test leaves, and with no member reaching it the group runs again
+// rather than landing. In run 41 the one job was cancelled, though it uploaded a file: its entry is
+// nil and the group splits. In run 31 no job was cancelled. A read that counts a cancelled job as
+// a failed one adds a nil entry to run 40 and fails it; one that lets a cancelled job's file
+// explain it runs run 41's group again and fails it.
+func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
+	t.Parallel()
+	reads, g := newReads(t)
+	readable, err := zipFile(g.readable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := func(run int64) mergebot.RunFailures {
+		t.Helper()
+		failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: run, Attempt: 1, Completed: true, Conclusion: "failure"})
+		if err != nil {
+			t.Fatalf("run %d's failures: %v", run, err)
+		}
+		return failures
+	}
+	verdict := func(failures mergebot.RunFailures, changes ...mergebot.MemberChange) (mergebot.CauseVerdict, []int) {
+		cause := mergebot.FindCause(failures.Files, changes)
+		cause.Cancelled = failures.Cancelled
+		return cause.Verdict()
+	}
+	reaches := mergebot.MemberChange{Number: 3, Files: []string{"a/a.go"}}
+	elsewhere := mergebot.MemberChange{Number: 2, Files: []string{"b/b.go"}}
+
+	fastFailed := failed(40)
+	if !fastFailed.Cancelled || len(fastFailed.Files) != 1 || string(fastFailed.Files[0]) != string(readable) {
+		t.Fatalf("run 40's failures are %d entries, cancelled %t; want the go job's file alone, and cancelled", len(fastFailed.Files), fastFailed.Cancelled)
+	}
+	if got, leaving := verdict(fastFailed, elsewhere, reaches); got != mergebot.CauseLeaves || !slices.Equal(leaving, []int{3}) {
+		t.Fatalf("run 40 with #3 reaching the failure: %q leaving %v; want #3 to leave", got, leaving)
+	}
+	if got, _ := verdict(fastFailed, elsewhere); got != mergebot.CauseRunsAgain {
+		t.Fatalf("run 40 with no member reaching the failure: %q; want %q, not %q", got, mergebot.CauseRunsAgain, mergebot.CauseLands)
+	}
+
+	cancelledAlone := failed(41)
+	if !cancelledAlone.Cancelled || len(cancelledAlone.Files) != 1 || cancelledAlone.Files[0] != nil {
+		t.Fatalf("run 41's failures are %q, cancelled %t; want one nil entry, an unexplained failure", cancelledAlone.Files, cancelledAlone.Cancelled)
+	}
+	if got, _ := verdict(cancelledAlone, elsewhere); got != mergebot.CauseSplits {
+		t.Fatalf("run 41, whose one job was cancelled: %q; want %q", got, mergebot.CauseSplits)
+	}
+
+	if failed(31).Cancelled {
+		t.Fatal("run 31, which cancelled no job, reads as cancelled")
+	}
+}
+
+// zipFile is the one file of zipped, an artifact's zip.
+func zipFile(zipped []byte) ([]byte, error) {
+	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+	if err != nil || len(archive.File) != 1 {
+		return nil, fmt.Errorf("the zip holds no one file: %v", err)
+	}
+	file, err := archive.File[0].Open()
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
 }

@@ -23,9 +23,8 @@ type GitHubReads interface {
 	// MergeGroupRuns is every workflow run GitHub made for the merge group of repo whose head
 	// commit is sha, none where it made none.
 	MergeGroupRuns(ctx context.Context, repo, sha string) ([]GroupRun, error)
-	// FailedTargets is the failed-target file of each failed job of run, a nil entry for a failed
-	// job that wrote none: FindCause's artifacts.
-	FailedTargets(ctx context.Context, repo string, run GroupRun) ([][]byte, error)
+	// FailedTargets is what run's jobs say of its failure (RunFailures).
+	FailedTargets(ctx context.Context, repo string, run GroupRun) (RunFailures, error)
 	// Changes is the change of pull request number of repo at head, FindCause's MemberChange. A
 	// pull request whose head is no longer head answers Truncated, since its files now are not
 	// the change GitHub's merge group held.
@@ -38,6 +37,15 @@ type PullRequestState struct {
 	Head     string
 	Merged   bool
 	MergedAt time.Time
+}
+
+// RunFailures is what a failed run's jobs say of its failure: Files, the failed-target file of
+// each failed job of the run, a nil entry for one its file does not explain (FindCause's
+// artifacts), and Cancelled, whether a job of the run was cancelled while another failed, which
+// forbids the group to land (Cause.Cancelled; the rule is beside FailedTargetsStep).
+type RunFailures struct {
+	Files     [][]byte
+	Cancelled bool
 }
 
 // GroupRun is one workflow run of a merge group's commit: its id, its attempt, whether it
