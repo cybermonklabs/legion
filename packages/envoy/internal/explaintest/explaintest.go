@@ -28,10 +28,12 @@
 // it (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's
 // own settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
 // RequireStatementReadsListOnce holds a statement's plan with its values and its generic plan to
-// reading once the list the statement is given. The plan tests of many packages hold their plans
-// to these checks, so they live here once rather than as a second (or third) hand copy of the same
-// recursive walk; it is an ordinary package rather than a _test.go file because Go cannot share
-// test-only code across packages (see internal/stacktest's identical reasoning).
+// reading once the list the statement is given. RankTryPlanProblem holds a recursive try-lock
+// plan to taking each distinct numeric key once, in ascending order, up to its first refused key.
+// The plan tests of many packages hold their plans to these checks, so they live here once rather
+// than as a second (or third) hand copy of the same recursive walk; it is an ordinary package rather
+// than a _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
+// identical reasoning).
 package explaintest
 
 import (
@@ -93,6 +95,9 @@ type planNode struct {
 	Command                   string            `json:"Command"`
 	OrderBy                   string            `json:"Order By"`
 	Output                    []string          `json:"Output"`
+	SortKey                   []string          `json:"Sort Key"`
+	GroupKey                  []string          `json:"Group Key"`
+	Window                    string            `json:"Window"`
 	Plans                     []json.RawMessage `json:"Plans"`
 
 	// subplan is the subplan this node runs under, which the walk carries down from the node
@@ -101,6 +106,9 @@ type planNode struct {
 	// parent is the position in the walk of the node this one is directly under, -1 for the
 	// root, which the walk records as it descends (nodesUnder).
 	parent int
+	// raw retains the node's JSON for checks of all its own fields, including unknown ones.
+	// Those checks decode it lazily, so the other checks need no map or remarshal.
+	raw json.RawMessage
 }
 
 // asNode is n as the exported checks answer it, its index condition empty where it carries none.
@@ -108,7 +116,8 @@ func (n planNode) asNode() Node {
 	found := Node{
 		Type: n.NodeType, Relation: n.RelationName, Index: n.IndexName,
 		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan,
-		Parent: n.parent, SubplanName: n.SubplanName, Output: n.Output,
+		Parent: n.parent, ParentRelationship: n.ParentRelationship, SubplanName: n.SubplanName,
+		Output: n.Output, SortKey: n.SortKey, GroupKey: n.GroupKey, Window: n.Window, raw: n.raw,
 		Loops: n.ActualLoops, Rows: n.ActualRows,
 		Filter: n.Filter, RecheckCond: n.RecheckCond,
 		JoinType: n.JoinType, HashCond: n.HashCond, MergeCond: n.MergeCond, JoinFilter: n.JoinFilter,
@@ -168,6 +177,7 @@ func nodesUnder(t testing.TB, planJSON json.RawMessage, subplan string, parent i
 	}
 	node.subplan = subplan
 	node.parent = parent
+	node.raw = planJSON
 	position := len(nodes)
 	nodes = append(nodes, node)
 	for _, child := range node.Plans {
@@ -390,6 +400,9 @@ func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
 // InitPlan, has a SubplanName and leaves Subplan empty. Output is the node's output list as a
 // plan explained with VERBOSE prints it, one expression per column in the plan's own text (a
 // text literal reads `'document'::text`), and nil in a plan explained without VERBOSE.
+// ParentRelationship is the node's own "Parent Relationship" (Outer, Inner, InitPlan, SubPlan
+// and so on), not Relation, which names the relation it reads. SortKey and GroupKey are its
+// "Sort Key" and "Group Key" expressions, and Window is a WindowAgg's window definition.
 //
 // Filter is the condition the node tests every row it reads by, IndexCond the one an index scan
 // reads its index by, and RecheckCond the one a bitmap heap scan tests a row by where its bitmap
@@ -422,7 +435,10 @@ type Node struct {
 	Type, Relation, Index, CTE, Alias, OrderBy, Subplan string
 	Parent                                              int
 	SubplanName                                         string
+	ParentRelationship                                  string
 	Output                                              []string
+	SortKey, GroupKey                                   []string
+	Window                                              string
 	Loops, Rows                                         float64
 	Filter, IndexCond, RecheckCond                      string
 	JoinType, HashCond, MergeCond, JoinFilter           string
@@ -430,6 +446,7 @@ type Node struct {
 	RowsRemovedByFilter, RowsRemovedByJoinFilter        float64
 	RowsRemovedByIndexRecheck                           float64
 	SharedHitBlocks, SharedReadBlocks                   float64
+	raw                                                 json.RawMessage
 }
 
 // String names the node as a failure message cites it: its type, and whichever of the relation,

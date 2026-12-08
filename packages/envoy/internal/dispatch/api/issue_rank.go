@@ -25,7 +25,9 @@ const rankMoveAttempts = 3
 
 // issuePatchRankText is what the PATCH of an issue says of rank on /api/v1 and /api/v2 alike.
 const issuePatchRankText = "rank names before, after, or both: visible issues of any project in board order (rank bytes, " +
-	"created_at, key). A missing or hidden neighbour is 400 RANK_INPUT, rank neighbor does not exist; " +
+	"created_at, key). An existing neighbour in the moved issue's own project counts as seen; only a neighbour of " +
+	"another project uses the writer's visibility rule. A missing neighbour or an unseen neighbour of another " +
+	"project is 400 RANK_INPUT, rank neighbor does not exist; " +
 	"self, empty and unordered neighbours remain 400 RANK_INPUT. A move next to equal ranks rewrites " +
 	"only the suffix of that equal-rank run, keeping every other issue's place and appending a quiet " +
 	"issue.updated on each rewritten issue with this move as its cause. A move whose placement changes " +

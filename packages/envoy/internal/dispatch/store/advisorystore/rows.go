@@ -143,12 +143,7 @@ const (
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
 	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
-	// issueRanksSQL tries the distinct bigint keys in ascending order and stops at the first one it
-	// does not get. keys holds each key once, with min(p) as the representative project for
-	// waiting with the single-project take, and numbers the keys by value. The non-recursive term
-	// tries key 1, and the recursive term tries key n+1 only where key n was granted, so the
-	// volatile try call never runs past a refused key. It answers a row for each key it tried, in
-	// key order: a refused key is the last row.
+	// min(p) keeps a representative project so the separate wait can use the single-project take.
 	issueRanksSQL = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
 			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n

@@ -173,7 +173,7 @@ select pg_advisory_xact_lock(hashtext('issue-rank:' || :'project')) \g /dev/null
 select 'issue-rank', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/store/advisorystore/rows.go:152-162 (issueRanksSQL), for one project
+-- internal/dispatch/store/advisorystore/rows.go:147-157 (issueRanksSQL), for one project
 begin;
 select pg_try_advisory_xact_lock(hashtext('issue-rank:' || :'project')::bigint) \g /dev/null
 select 'issue-rank', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
