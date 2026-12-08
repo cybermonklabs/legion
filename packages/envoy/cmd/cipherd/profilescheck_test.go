@@ -434,20 +434,46 @@ func TestProfilesCheckReportsChangedAppOperations(t *testing.T) {
 	t.Parallel()
 	const entry = `{"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"%s}}`
 	defaults := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, "")))
+	empty := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, `, "operations": ""`)))
 	selected := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, `, "operations": "webhook-deliveries"`)))
 	source := policytest.Proxied(policytest.TypeSecret("LEGION_IMPLEMENT_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
 	source.Tags[policy.TagGitHubOwners] = "example-org"
 	tags := gcloudList(t, []memory.Secret{source})
-	for _, row := range []struct{ now, old, want string }{
-		{selected, defaults, "none → webhook-deliveries"},
-		{defaults, selected, "webhook-deliveries → none"},
+	for _, row := range []struct {
+		now, old    string
+		selectedNew bool
+	}{
+		{selected, defaults, true},
+		{defaults, selected, false},
+		{selected, empty, true},
+		{empty, selected, false},
 	} {
 		code, stdout, stderr := runCheck(t, row.now, "--against", row.old, "--secrets-json", tags)
 		if code != 0 || stderr != "" {
 			t.Fatalf("profiles check = %d, stderr %q; want 0:\n%s", code, stderr, stdout)
 		}
-		if want := `profile "GITHUB_DELIVERIES": github.operations ` + row.want; !strings.Contains(stdout, want) {
-			t.Errorf("the report omits %q:\n%s", want, stdout)
+		var change string
+		for _, line := range strings.Split(stdout, "\n") {
+			if scope, found := strings.CutPrefix(line, `profile "GITHUB_DELIVERIES": github.operations `); found {
+				change = scope
+				break
+			}
+		}
+		was, now, found := strings.Cut(change, " → ")
+		if !found {
+			t.Fatalf("the report omits the operations transition:\n%s", stdout)
+		}
+		defaultScope, selectedScope := was, now
+		if !row.selectedNew {
+			defaultScope, selectedScope = now, was
+		}
+		if selectedScope != "webhook-deliveries" {
+			t.Errorf("the selected scope is %q; want webhook-deliveries", selectedScope)
+		}
+		for _, want := range []string{"GET", "HEAD", "/app"} {
+			if !strings.Contains(defaultScope, want) {
+				t.Errorf("the default scope %q omits %q:\n%s", defaultScope, want, stdout)
+			}
 		}
 	}
 }

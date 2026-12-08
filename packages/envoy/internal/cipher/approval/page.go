@@ -159,7 +159,7 @@ func profileViewOf(p requests.RecordProfile) profileView {
 	v := profileView{Name: p.Name, Source: p.Profile.Source, ProxyHosts: hostsWords(p)}
 	if block := p.Profile.GitHub; block != nil && block.Value == githubname.ValueApp {
 		v.AppToken = appTokenGrant
-		if block.Operations == policy.GitHubOperationsWebhookDeliveries {
+		if block.Operations == githubname.OperationsWebhookDeliveries {
 			v.AppToken = appWebhookDeliveryGrant
 		}
 	} else if block != nil {

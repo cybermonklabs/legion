@@ -869,7 +869,7 @@ type AirlockSecret struct {
 	// The proxy holds an App JWT to GET/HEAD under /app unless GitHubOperations selects another scope.
 	GitHubValue string
 	// GitHubOperations is the profile's github.operations: empty for the default App scope,
-	// or policy.GitHubOperationsWebhookDeliveries for only the delivery list and redelivery.
+	// or githubname.OperationsWebhookDeliveries for only the delivery list and redelivery.
 	GitHubOperations string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks

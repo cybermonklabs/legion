@@ -1048,7 +1048,7 @@ This selects only these two operations on the configured GitHub API host:
 
 - `GET /app/hook/deliveries`, with no query keys except `per_page`, `cursor` and `status`.
 - `POST /app/hook/deliveries/<id>/attempts`, with no query or body.
-  The id must contain one or more ASCII decimal digits.
+  The id must be non-empty and contain only ASCII decimal digits.
 
 The kind's and profile's `allow` rules still apply to this pair, so a kind without `POST` can refuse redelivery.
 These paths must match exactly, without trailing slashes, extra segments, ambiguous encodings or method overrides.
@@ -1060,6 +1060,9 @@ Unknown selectors are refused.
 Omitting `operations`, or setting it to `""`, preserves the default `GET`/`HEAD` scope and refuses redelivery.
 No profile selects these operations automatically.
 Changing the selector changes the profile fingerprint, so stale approval pages and grants cannot reuse the old scope.
+
+For rollback to a broker without selector support, remove every profile entry that sets `github.operations` in the same deployment change.
+Removing only `operations` restores the default `GET`/`HEAD` scope under `/app`.
 
 The signed token expires nine minutes after signing. Its issuance time is one minute earlier
 than the signing time, for a ten-minute interval between issuance and expiry.

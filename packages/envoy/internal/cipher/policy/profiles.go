@@ -121,13 +121,10 @@ type GitHubBlock struct {
 	// Value is githubname.ValueInstallations, the default, githubname.ValueToken, or
 	// githubname.ValueApp, the App's own JSON Web Token.
 	Value string `json:"value"`
-	// Operations selects GitHubOperationsWebhookDeliveries for an app value in place of
+	// Operations selects githubname.OperationsWebhookDeliveries for an app value in place of
 	// the default GET and HEAD scope under /app. Empty keeps that default.
 	Operations string `json:"operations,omitempty"`
 }
-
-// GitHubOperationsWebhookDeliveries selects only the webhook-delivery list and redelivery routes.
-const GitHubOperationsWebhookDeliveries = "webhook-deliveries"
 
 // GoogleBlock is a google-service-account profile's scope: the scopes its token carries, each the
 // part after https://www.googleapis.com/auth/ (ParseScopes), sorted.
@@ -699,8 +696,8 @@ func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 		return refuse("github.value", fmt.Sprintf("%q is none of %s, %s and %s", b.Value, githubname.ValueInstallations, githubname.ValueToken, githubname.ValueApp))
 	}
 	if b.Operations != "" {
-		if b.Operations != GitHubOperationsWebhookDeliveries {
-			return refuse("github.operations", fmt.Sprintf("%q is unknown: the only selector is %s", b.Operations, GitHubOperationsWebhookDeliveries))
+		if b.Operations != githubname.OperationsWebhookDeliveries {
+			return refuse("github.operations", fmt.Sprintf("%q is unknown: the only selector is %s", b.Operations, githubname.OperationsWebhookDeliveries))
 		}
 		if b.Value != githubname.ValueApp {
 			return refuse("github.operations", "requires github.value app")

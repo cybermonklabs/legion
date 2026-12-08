@@ -185,7 +185,7 @@ func TestParseProfilesTakesTheAppValue(t *testing.T) {
 }
 
 // TestParseProfilesScopesWebhookDeliveries holds the singleton selector to an App JWT and
-// preserves it through normalization. The existing source-aware rules still require an App key.
+// preserves it through normalization.
 func TestParseProfilesScopesWebhookDeliveries(t *testing.T) {
 	const app = `{"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"%s}}`
 	parse := func(extra string) (policy.Profiles, error) {
@@ -203,8 +203,8 @@ func TestParseProfilesScopesWebhookDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := selected.Lookup("GITHUB_DELIVERIES").GitHub.Operations; got != policy.GitHubOperationsWebhookDeliveries {
-		t.Fatalf("operations = %q; want %q", got, policy.GitHubOperationsWebhookDeliveries)
+	if got := selected.Lookup("GITHUB_DELIVERIES").GitHub.Operations; got != githubname.OperationsWebhookDeliveries {
+		t.Fatalf("operations = %q; want %q", got, githubname.OperationsWebhookDeliveries)
 	}
 	if selected.Digest("GITHUB_DELIVERIES") == defaults.Digest("GITHUB_DELIVERIES") {
 		t.Error("the selector did not move the profile digest")
