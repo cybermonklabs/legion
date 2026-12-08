@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shim"
 )
 
-// --connect names the daemon's worker stream in one of its two address families. Anything else
-// is refused naming the flag and the value, before the shim dials anything. A unix address is the
-// path after `unix://` as written, as the listener binds it: a '?', '#', '%' or space in the
-// state directory's path, which a URL would read as a query, a fragment or an escape, stays in it.
 func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	for _, tc := range []struct {
 		value, network, address string
@@ -47,6 +43,8 @@ func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 		"tcp://127.0.0.1:65536",
 		"tcp://:13371",
 		"tcp://127.0.0.1:13371/path",
+		"tcp://127.0.0.1:13371?x=1",
+		"tcp://127.0.0.1:13371?",
 		"tcp://user@127.0.0.1:13371",
 		"tcp://127.0.0.1:13371#frag",
 		"http://127.0.0.1:13371",
