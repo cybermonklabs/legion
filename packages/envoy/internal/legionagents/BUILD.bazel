@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The row whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = ["TestAStalledListingFailsWithinTheReadTimeout"]
+
+go_library(
+    name = "legionagents",
+    srcs = [
+        "entry.go",
+        "project.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/legionagents",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "legionagents_test",
+    srcs = [
+        "export_test.go",
+        "malformed_record_test.go",
+        "project_test.go",
+        "store_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    embed = [":legionagents"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "legionagents_alone_test",
+    of = "legionagents_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
+)
