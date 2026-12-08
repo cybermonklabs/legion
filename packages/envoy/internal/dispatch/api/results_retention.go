@@ -17,8 +17,8 @@ import (
 )
 
 // The check-result retention is the maintenance pass (maintenancePass) that bounds check_results.
-// Every `dispatch result` adds a row to that table. The pass deletes a result when all of these
-// hold, and keeps it otherwise:
+// Every result recorded on an issue's check adds a row. The pass deletes a result when all of
+// these hold, and keeps it otherwise:
 //
 //  1. its check's issue (check_issue_key) and its recording issue (issue_key) are both done, each
 //     closed at least retentionPeriod ago by the database's clock;
@@ -38,9 +38,9 @@ import (
 // So every result at a merged head is kept, and each check's pass_stands at a merged head answers
 // as before; each check's newest result for each role is kept, so whether a check has a result
 // (docs/ci_check.go) answers as before; and no open issue's result is touched, so the live
-// subjects of open issues (delivery/deploys.go) answer as before. A deleted result's retraction
-// row goes with it (check_result_retractions cascades), and the retraction route reads the result
-// again under the owner lock this pass deletes under (results_retract.go).
+// subjects of open issues (delivery/deploy_fan_out.go, liveCheckIssues) answer as before. A deleted
+// result's retraction row goes with it (check_result_retractions cascades), and the retraction
+// route reads the result again under the owner lock this pass deletes under (results_retract.go).
 //
 // Each pass has two parts. The first picks the issues to judge and their candidate results
 // (clauses 1, 2 and 4). It reads GitHub for at most retentionPairs pairs of at most
@@ -53,10 +53,12 @@ import (
 // issue with a never-read github_unanswered pair comes first, then the oldest held_at. The pass
 // also judges at most retentionFreshIssues done issues after the cursor in (closed_at, key) order
 // (issues_done_closed), so neither kind of work starves the other. A candidate kept at an open
-// pull request's head (open_pull_request) or where GitHub has not answered whole yet
-// (github_unanswered) holds its pair so a later pass judges it again. A pair past the read budget,
-// or one the deadline left unreached, stays unread; a pair whose read the deadline cut counts as
-// read without a whole answer (readRetentionPairs). A pair whose answer keeps its results for
+// pull request's head holds its pair as open_pull_request. One whose GitHub answer is not whole
+// yet, or whose deletion the batch leaves for a later pass, holds its pair as github_unanswered.
+// A later pass judges the held pair again. A pair past the read budget, or one the deadline
+// left unreached, stays unread unless its repository's opening bracket failed: every pair in
+// that repository then counts as read. A pair whose read the deadline cuts counts as read
+// without a whole answer (readRetentionPairs). A pair whose answer keeps its results for
 // good is not held: the default branch carries the commit, or GitHub answered whole over more
 // than one page. Pagination proves no absence because a pull request that closes between two page reads
 // moves each one after it up a page. Each later run can read such pairs again within its bounds.
@@ -80,8 +82,8 @@ const retentionPeriod = "7 days"
 // retentionRunInterval is the least time between the starts of two runs.
 const retentionRunInterval = "24 hours"
 
-// The bounds of one pass, each overridden by its field of the server's retentionTestBounds, which
-// only a test sets.
+// The bounds of one pass. All except retentionStatementTimeout can be overridden by their fields
+// of the server's retentionTestBounds, which only a test sets.
 const (
 	// retentionBatch is the most results one pass deletes.
 	retentionBatch = 1000
@@ -146,8 +148,8 @@ select r.id, r.check_issue_key, r.issue_key, r.commit_sha, r.commit_repo
  where ci.key = any($1::text[]) and ` + retentionCandidateClauses + `
  order by r.check_issue_key, r.created_at, r.id`
 
-// retentionResultsHeld is how many candidate results the pairs held for GitHub keep: the results
-// the first run's end leaves stored because GitHub never answered whole for their pair.
+// retentionResultsHeld counts candidate results left stored at the first run's end with a
+// github_unanswered hold: GitHub has not answered whole, or the delete batch left them for later.
 const retentionResultsHeld = `
 select count(distinct r.id)
   from public.check_results_retention_held h
@@ -216,8 +218,8 @@ type retentionRunEnd struct {
 }
 
 // retainCheckResults is one pass of the check-result retention, logging to logger. It answers the
-// pass's failure; a pass whose transaction fails deletes, holds and moves nothing, and logs
-// nothing of a run's end.
+// pass's failure. A pass whose judging transaction fails deletes, holds and advances nothing,
+// and logs no run's end. A run it started before that transaction stays started.
 func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) error {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil

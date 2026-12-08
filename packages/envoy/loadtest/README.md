@@ -2542,7 +2542,7 @@ The flags of `loadgen run -source replay`:
 | `-replay-rate` | `0.05` | The rate factor F, more than 0 and at most 1: the share of issues replayed, each issue kept or dropped whole (`keepIssue` of `-rng-seed` and the key; an issue created in the window is its own unit). Times are not scaled. F 0.1 and 0.15 were flagged saturated on the 2-core pod, so the default is 0.05. |
 | `-replay-reads` | `1` | Read actions before each write, rho; a fraction is a Bernoulli draw per write. |
 | `-replay-read-mix` | `read=0.55,docread=0.30,commentref=0.10,search=0.05` | The read actions' kinds and weights. |
-| `-replay-uploads` | `0.25` | U: the share of named versions with a diff re-sent as a whole-document upload (the rest are edits), drawn per event from `-rng-seed`. |
+| `-replay-uploads` | `0.25` | U: the share of named versions re-sent as a whole-document upload (the rest are edits), drawn per event from `-rng-seed`. |
 | `-replay-from`, `-replay-to` | `0`, `39m` | The sub-window, from 22:55:00: events with from <= offset < to. |
 | `-replay-roster` | `762` | Sessions registered with the listener: the bundle's roster ids it accepts as a session key, then `ses-replay-<n>`. |
 | `-replay-keys-file` | (none) | Replay only the issues the file lists (as `replay-seed -keys-file`). |
@@ -2581,7 +2581,7 @@ one action of one kind:
 | anchored root comment | `anchored` | `GET /issues/{key}` -> `POST /issues/{key}/comments` with `anchor {artifact, quote}`: the logged quote when the client's current text holds it exactly once, else `substituteAnchor`'s (the seed's rules, The seed above, on the client's current text; counted in `substitutes.quote`) |
 | reply | `reply` | `POST /issues/{key}/comments` with `reply_to` |
 | plain root | `plain` | `POST /issues/{key}/comments` (with `ask_id` on an ask) |
-| named version, by a session | `upload` (share U) or `edit` | `POST /issues/{key}/artifacts {name, content, summary}` with the client's whole text after the edit; or `GET /issues/{key}` -> `POST /artifacts/{id}/edits {ops, summary}` |
+| named version, by a session | `upload` (share U) or `edit` | `GET /artifacts/{id}/text` -> `POST /issues/{key}/artifacts {name, content, summary, precondition}` with the client's whole text after the edit; or `GET /issues/{key}` -> `POST /artifacts/{id}/edits {ops, summary}` |
 | unnamed version without a diff, by a session | `edit-unnamed` | `GET /issues/{key}` -> `POST /artifacts/{id}/edits {ops}` |
 | version by a person | not sent | a browser |
 | status change by a session | `status` | `GET /issues/{key}` -> `PATCH /issues/{key}` |
