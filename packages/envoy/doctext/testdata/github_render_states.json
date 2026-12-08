@@ -1,0 +1,910 @@
+{
+  "how": "gh api markdown --method POST --input <request.json>; request {\"mode\":\"gfm\",\"context\":\"cybermonklabs/legion\",\"text\":<doc>}; want is hand-authored source with only hidden comments and DOCTYPEs removed",
+  "rows": [
+    {
+      "name": "attribute-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\nend\">\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\nend\">\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The page is empty. One HTML stream keeps the later comment spelling inside the open double-quoted title value."
+    },
+    {
+      "name": "attribute-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nend'>\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;end\" dir=\"auto\"></div>",
+      "want": "<div title='a\n\n<!-- keep -->\n\nend'>\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "inline-form-feed",
+      "doc": "p <b\f title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b\f title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "inline-space",
+      "doc": "p <b title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "comment-crlf",
+      "doc": "a <!-- hidden\r\nmore --> b\r\n",
+      "html": "<p dir=\"auto\">a  b</p>",
+      "want": "a \r\n b\r\n",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "doctype-crlf",
+      "doc": "<!DOCTYPE\r\n html>\r\nshown\r\n",
+      "html": "\n<p dir=\"auto\">shown</p>",
+      "want": "\r\n\r\nshown\r\n",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "A12",
+      "doc": "``` a`b\n<!-- PROBE12 -->\n```\n",
+      "html": "<p dir=\"auto\">``` a`b</p>\n\n<pre class=\"notranslate\"><code class=\"notranslate\"></code></pre>",
+      "want": "``` a`b\n\n```\n",
+      "markers": ["PROBE12", "a`b"]
+    },
+    {
+      "name": "G5",
+      "doc": "<!DOCTYPE HIDE75>\n\nSHOWN75\n",
+      "html": "\n<p dir=\"auto\">SHOWN75</p>",
+      "want": "\n\nSHOWN75\n",
+      "markers": ["HIDE75", "SHOWN75"]
+    },
+    {
+      "name": "inline-space-expanded",
+      "doc": "p <b  title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b  title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "inline-tab",
+      "doc": "p <b\t title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b\t title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "inline-LF",
+      "doc": "p <b\n title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b\n title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "inline-CR",
+      "doc": "p <b\r title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b\r title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "inline-VT",
+      "doc": "p <b\u000b title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p  after</p>",
+      "want": "p <b\u000b title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The page drops the tag whose name holds VT. cmark accepts the inline tag; the HTML tokenizer keeps the comment spelling inside its title attribute."
+    },
+    {
+      "name": "inline-FF",
+      "doc": "p <b\f title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b\f title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "comment-LF",
+      "doc": "a <!-- hidden\nmore --> b\n",
+      "html": "<p dir=\"auto\">a  b</p>",
+      "want": "a \n b\n",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "doctype-LF",
+      "doc": "<!DOCTYPE\n html>\nshown\n",
+      "html": "\n<p dir=\"auto\">shown</p>",
+      "want": "\n\nshown\n",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "comment-CRLF",
+      "doc": "a <!-- hidden\r\nmore --> b\r\n",
+      "html": "<p dir=\"auto\">a  b</p>",
+      "want": "a \r\n b\r\n",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "doctype-CRLF",
+      "doc": "<!DOCTYPE\r\n html>\r\nshown\r\n",
+      "html": "\n<p dir=\"auto\">shown</p>",
+      "want": "\r\n\r\nshown\r\n",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "comment-CR",
+      "doc": "a <!-- hidden\rmore --> b\r",
+      "html": "<p dir=\"auto\">a  b</p>",
+      "want": "a \r b\r",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "doctype-CR",
+      "doc": "<!DOCTYPE\r html>\rshown\r",
+      "html": "\n<p dir=\"auto\">shown</p>",
+      "want": "\r\rshown\r",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page establishes comment or DOCTYPE classification. Original CR and LF bytes follow the source-preservation contract, not the rendered line endings."
+    },
+    {
+      "name": "dq-closed-by-raw-quote",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n<span title=\"end\">x</span>\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;span title=\" dir=\"auto\">x<p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n<span title=\"end\">x</span>\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "dq-closed-by-generated-link",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n[link](https://example.com) after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;a href=\" dir=\"auto\">link after <p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n[link](https://example.com) after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "sq-closed-by-text-quote",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nit' after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;it\" dir=\"auto\"><p dir=\"auto\"></p></div>",
+      "want": "<div title='a\n\n<!-- keep -->\n\nit' after <!-- gone -->\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "unquoted-mid-tag",
+      "doc": "<div\n\n<!-- keep -->\n\nend> after <!-- gone -->\n",
+      "html": "<div dir=\"auto\">\n<p dir=\"auto\">end&gt; after </p></div>",
+      "want": "<div\n\n<!-- keep -->\n\nend> after \n",
+      "markers": ["gone"],
+      "basis": "tokenizer",
+      "reason": "The page drops the attributes. The open start tag reads the keep spelling as attribute names up to its >, while the later gone spelling is a comment."
+    },
+    {
+      "name": "bogus-left-open",
+      "doc": "<div>\n<?pi\n\nshown?> text <!-- gone -->\n",
+      "html": "<div dir=\"auto\">\nshown?&gt; text <p dir=\"auto\"></p></div>",
+      "want": "<div>\n\n\nshown?> text \n",
+      "markers": ["gone"]
+    },
+    {
+      "name": "tag-closed-before-comment",
+      "doc": "<div title=\"a\">\n\n<!-- gone -->\n\nshown\n",
+      "html": "<div title=\"a\" dir=\"auto\">\n\n<p dir=\"auto\">shown</p></div>",
+      "want": "<div title=\"a\">\n\n\n\nshown\n",
+      "markers": ["gone"]
+    },
+    {
+      "name": "generated-image",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n![alt](https://example.com/a.png) after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;img src=\" alt=\"alt\" dir=\"auto\"> after <p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n![alt](https://example.com/a.png) after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "generated-code-class",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n```go\nx\n```\n\nafter <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;pre lang=\" dir=\"auto\"><code class=\"notranslate\">x\n</code>\n<p dir=\"auto\">after </p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n```go\nx\n```\n\nafter \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "generated-table-align",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n\nafter <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;table&gt;\n&lt;thead&gt;\n&lt;tr&gt;\n&lt;th align=\" dir=\"auto\">h\n\n\n\n\nx\n\n\n\n<p dir=\"auto\">after </p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n\nafter \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "generated-task-checkbox",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n- [x] done\n\nafter <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n- [x] done\n\nafter \n",
+      "markers": ["gone"],
+      "basis": "tokenizer",
+      "reason": "The page is empty. The generated input type quote ends the open title; the keep spelling is attribute text, and the later gone spelling is a comment after the tag closes."
+    },
+    {
+      "name": "generated-footnote",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;note&lt;sup class=\" dir=\"auto\"><a href=\"#user-content-fn-x-0959873024364639e63977df15f301eb\" id=\"user-content-fnref-x-0959873024364639e63977df15f301eb\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a><p dir=\"auto\"></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-x-0959873024364639e63977df15f301eb\">\n<p dir=\"auto\">foot  <a href=\"#user-content-fnref-x-0959873024364639e63977df15f301eb\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "single-quote-code-span",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n`it'` after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;code&gt;it\" dir=\"auto\"> after <p dir=\"auto\"></p></div>",
+      "want": "<div title='a\n\n<!-- keep -->\n\n`it'` after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "single-quote-entity",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nit&#39; after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;it\" dir=\"auto\"><p dir=\"auto\"></p></div>",
+      "want": "<div title='a\n\n<!-- keep -->\n\nit&#39; after <!-- gone -->\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "bogus-cross-piece",
+      "doc": "<div>\n<?pi\n\n<div title=\"hidden\">shown\n",
+      "html": "<div dir=\"auto\">\nshown</div>",
+      "want": "<div>\n\n\nshown\n",
+      "markers": ["pi", "hidden", "shown"]
+    },
+    {
+      "name": "end-tag-cross-piece",
+      "doc": "</div\n\n<!-- keep -->\n\nend>\n",
+      "html": "\n<p dir=\"auto\">end&gt;</p>",
+      "want": "</div\n\n<!-- keep -->\n\nend>\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The page drops the end tag. Its unfinished tag reads the keep spelling as attribute names, not a comment."
+    },
+    {
+      "name": "inline-unquoted-control-byte",
+      "doc": "p <b a=x\u0001y title=\"<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b a=x\u0001y title=\"<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "inline-quoted-NUL",
+      "doc": "p <b title=\"a\u0000<!-- keep -->\"> after\n",
+      "html": "<p dir=\"auto\">p <b title=\"a�&lt;!-- keep --&gt;\"> after</b></p>",
+      "want": "p <b title=\"a\u0000<!-- keep -->\"> after\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "CR-only-heading",
+      "doc": "Shown <!-- hidden\r# visible -->\r",
+      "html": "<p dir=\"auto\">Shown &lt;!-- hidden</p>\n<h1 dir=\"auto\">visible --&gt;</h1>",
+      "want": "Shown <!-- hidden\r# visible -->\r",
+      "markers": [],
+      "basis": "spec",
+      "reason": "The page shows the heading and the unmatched inline opener. Every original CR remains a line ending in the returned source."
+    },
+    {
+      "name": "bogus-thematic-then-text",
+      "doc": "<div>\n<?pi\n\n---\n\nshown\n",
+      "html": "<div dir=\"auto\">\n\n<p dir=\"auto\">shown</p></div>",
+      "want": "<div>\n\n\n\n\nshown\n",
+      "markers": ["pi", "shown"]
+    },
+    {
+      "name": "bogus-link-then-text",
+      "doc": "<div>\n<?pi\n\n[label](https://example.com) then shown\n",
+      "html": "<div dir=\"auto\">\n<a href=\"https://example.com\" rel=\"nofollow\">label</a> then shown<p dir=\"auto\"></p></div>",
+      "want": "<div>\n\n\n[label](https://example.com) then shown\n",
+      "markers": ["pi", "label", "then", "shown"]
+    },
+    {
+      "name": "bogus-code-then-text",
+      "doc": "<div>\n<?pi\n\n```go\nx\n```\n\nshown\n",
+      "html": "<div dir=\"auto\">\n<code class=\"notranslate\">x\n</code>\n<p dir=\"auto\">shown</p></div>",
+      "want": "<div>\n\n\n```go\nx\n```\n\nshown\n",
+      "markers": ["pi", "x", "shown"]
+    },
+    {
+      "name": "sq-link-url-apostrophe",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n[l](u'v) it' after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;a href=&quot;u'v&quot;&gt;l&lt;/a&gt; it\" dir=\"auto\"><p dir=\"auto\"></p></div>",
+      "want": "<div title='a\n\n<!-- keep -->\n\n[l](u'v) it' after <!-- gone -->\n",
+      "markers": [],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "dq-later-block-opener-shown-text",
+      "doc": "<div title=\"a\n\n<div>\n<!-- x\n\n[l](u) VISIBLE\n",
+      "html": "<div title=\"a\n&lt;div&gt;\n&lt;!-- x\n&lt;p&gt;&lt;a href=\" dir=\"auto\">l VISIBLE<p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<div>\n<!-- x\n\n[l](u) VISIBLE\n",
+      "markers": ["VISIBLE"],
+      "inTag": ["<!-- x"]
+    },
+    {
+      "name": "closed-plain-indentation",
+      "doc": "a <!-- x\n    y --> b\n",
+      "html": "<p dir=\"auto\">a  b</p>",
+      "want": "a \n     b\n",
+      "markers": ["a", "x", "y", "b"]
+    },
+    {
+      "name": "run-on-quote-prefix",
+      "doc": "> <div><!-- x\n\n> hidden\n",
+      "html": "<blockquote>\n<div dir=\"auto\"></div></blockquote>",
+      "want": "> <div>\n\n\n",
+      "markers": ["hidden"]
+    },
+    {
+      "name": "run-on-list-indentation",
+      "doc": "- <div><!-- x\n\n  hidden\n",
+      "html": "<ul dir=\"auto\">\n<li>\n<div dir=\"auto\"></div></li></ul>",
+      "want": "- <div>\n\n\n",
+      "markers": ["hidden"]
+    },
+    {
+      "name": "run-on-plain-indentation",
+      "doc": " <div><!-- x\n\n  hidden\n",
+      "html": " <div dir=\"auto\"></div>",
+      "want": " <div>\n\n\n",
+      "markers": ["hidden"]
+    },
+    {
+      "name": "unclosed-inline-quote",
+      "doc": "> a <!-- x\n> hidden\n",
+      "html": "<blockquote>\n<p dir=\"auto\">a &lt;!-- x<br>\nhidden</p>\n</blockquote>",
+      "want": "> a <!-- x\n> hidden\n",
+      "markers": ["hidden"]
+    },
+    {
+      "name": "unclosed-inline-list",
+      "doc": "- a <!-- x\n  hidden\n",
+      "html": "<ul dir=\"auto\">\n<li>a &lt;!-- x<br>\nhidden</li>\n</ul>",
+      "want": "- a <!-- x\n  hidden\n",
+      "markers": ["hidden"]
+    },
+    {
+      "name": "unclosed-inline-plain",
+      "doc": "a <!-- x\n    hidden\n",
+      "html": "<p dir=\"auto\">a &lt;!-- x<br>\nhidden</p>",
+      "want": "a <!-- x\n    hidden\n",
+      "markers": ["hidden"]
+    },
+    {
+      "name": "kind-Document-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Document markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Document-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Document markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-TextBlock-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark TextBlock markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-TextBlock-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark TextBlock markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Paragraph-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\nparagraph\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\nparagraph\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Paragraph markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Paragraph-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nparagraph\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\nparagraph\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Paragraph markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Heading-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Heading markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Heading-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n# heading\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Heading markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-ThematicBreak-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n---\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n---\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark ThematicBreak markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-ThematicBreak-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n---\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n---\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark ThematicBreak markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-CodeBlock-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n    code\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n    code\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark CodeBlock markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-CodeBlock-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n    code\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n    code\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark CodeBlock markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-FencedCodeBlock-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n```go\ncode\n```\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;pre lang=\" dir=\"auto\"><code class=\"notranslate\">code\n</code>\n<p dir=\"auto\">after </p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n```go\ncode\n```\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-FencedCodeBlock-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n```go\ncode\n```\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n```go\ncode\n```\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark FencedCodeBlock markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Blockquote-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n> quote\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n> quote\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Blockquote markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Blockquote-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n> quote\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n> quote\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Blockquote markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-List-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n3. item\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;ol start=\" dir=\"auto\">\n<li>item<br>\nafter </li>\n</div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n3. item\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-List-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n3. item\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n3. item\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark List markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-ListItem-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark ListItem markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-ListItem-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n- item\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark ListItem markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-HTMLBlock-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n<div>raw</div>\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n<div>raw</div>\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark HTMLBlock markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-HTMLBlock-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n<div>raw</div>\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n<div>raw</div>\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark HTMLBlock markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-LinkReferenceDefinition-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n[ref]: https://example.com\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n[ref]: https://example.com\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark LinkReferenceDefinition markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-LinkReferenceDefinition-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n[ref]: https://example.com\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n[ref]: https://example.com\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark LinkReferenceDefinition markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Text-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\ntext &quot; it&#39; \\\" \\'\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\ntext &quot; it&#39; \\\" \\'\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Text markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Text-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\ntext &quot; it&#39; \\\" \\'\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;text &quot; it\" dir=\"auto\">\nafter <p dir=\"auto\"></p></div>",
+      "want": "<div title='a\n\n<!-- keep -->\n\ntext &quot; it&#39; \\\" \\'\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-CodeSpan-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n`code it'`\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n`code it'`\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark CodeSpan markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-CodeSpan-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n`code it'`\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;code&gt;code it\" dir=\"auto\"><br>\nafter <p dir=\"auto\"></p></div>",
+      "want": "<div title='a\n\n<!-- keep -->\n\n`code it'`\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-Emphasis-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n*emphasis* **strong**\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n*emphasis* **strong**\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Emphasis markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Emphasis-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n*emphasis* **strong**\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n*emphasis* **strong**\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Emphasis markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Link-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n[link](https://example.com \"title\")\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;a href=\" dir=\"auto\">link<br>\nafter <p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n[link](https://example.com \"title\")\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-Link-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n[link](https://example.com \"title\")\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n[link](https://example.com \"title\")\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Link markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Image-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n![alt](image.png \"title\")\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;img src=\" alt=\"alt\" dir=\"auto\"><br>\nafter <p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n![alt](image.png \"title\")\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-Image-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n![alt](image.png \"title\")\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n![alt](image.png \"title\")\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Image markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-AutoLink-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n<https://example.com>\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;&lt;a href=\" dir=\"auto\">https://example.com<br>\nafter <p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n<https://example.com>\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-AutoLink-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n<https://example.com>\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n<https://example.com>\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark AutoLink markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-RawHTML-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\ntext <b title=\"raw\">raw</b>\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;text &lt;b title=\" dir=\"auto\">raw<br>\nafter <p dir=\"auto\"></p></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\ntext <b title=\"raw\">raw</b>\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-RawHTML-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\ntext <b title=\"raw\">raw</b>\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\ntext <b title=\"raw\">raw</b>\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark RawHTML markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Strikethrough-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n~~deleted~~\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n~~deleted~~\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Strikethrough markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Strikethrough-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n~~deleted~~\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n~~deleted~~\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Strikethrough markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Table-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;table&gt;\n&lt;thead&gt;\n&lt;tr&gt;\n&lt;th align=\" dir=\"auto\">h\n\n\n\n\nx\n\n\nafter \n\n\n</div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-Table-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Table markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-TableHeader-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;table&gt;\n&lt;thead&gt;\n&lt;tr&gt;\n&lt;th align=\" dir=\"auto\">h\n\n\n\n\nx\n\n\nafter \n\n\n</div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-TableHeader-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark TableHeader markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-TableRow-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;table&gt;\n&lt;thead&gt;\n&lt;tr&gt;\n&lt;th align=\" dir=\"auto\">h\n\n\n\n\nx\n\n\nafter \n\n\n</div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-TableRow-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark TableRow markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-TableCell-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;table&gt;\n&lt;thead&gt;\n&lt;tr&gt;\n&lt;th align=\" dir=\"auto\">h\n\n\n\n\nx\n\n\nafter \n\n\n</div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-TableCell-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n| h |\n| :- |\n| x |\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark TableCell markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-TaskCheckBox-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\n- [x] checked\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\n- [x] checked\n after \n",
+      "markers": ["gone"],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark TaskCheckBox markup ends the open title value before the later comment, so keep is attribute text and gone is a comment."
+    },
+    {
+      "name": "kind-TaskCheckBox-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\n- [x] checked\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\n- [x] checked\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark TaskCheckBox markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-Footnote-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;note&lt;sup class=\" dir=\"auto\"><a href=\"#user-content-fn-x-09c2af3a3a89403f4441b4b0a571d6d4\" id=\"user-content-fnref-x-09c2af3a3a89403f4441b4b0a571d6d4\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a><p dir=\"auto\"></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-x-09c2af3a3a89403f4441b4b0a571d6d4\">\n<p dir=\"auto\">foot<br>\nafter  <a href=\"#user-content-fnref-x-09c2af3a3a89403f4441b4b0a571d6d4\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-Footnote-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark Footnote markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-FootnoteList-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;note&lt;sup class=\" dir=\"auto\"><a href=\"#user-content-fn-x-23020b237210eccc23c9429c025c413e\" id=\"user-content-fnref-x-23020b237210eccc23c9429c025c413e\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a><p dir=\"auto\"></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-x-23020b237210eccc23c9429c025c413e\">\n<p dir=\"auto\">foot<br>\nafter  <a href=\"#user-content-fnref-x-23020b237210eccc23c9429c025c413e\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-FootnoteList-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark FootnoteList markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-FootnoteLink-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;note&lt;sup class=\" dir=\"auto\"><a href=\"#user-content-fn-x-ef6b9c3d5491954735707e76bb13f6d3\" id=\"user-content-fnref-x-ef6b9c3d5491954735707e76bb13f6d3\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a><p dir=\"auto\"></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-x-ef6b9c3d5491954735707e76bb13f6d3\">\n<p dir=\"auto\">foot<br>\nafter  <a href=\"#user-content-fnref-x-ef6b9c3d5491954735707e76bb13f6d3\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-FootnoteLink-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark FootnoteLink markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    },
+    {
+      "name": "kind-FootnoteBacklink-double",
+      "doc": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "<div title=\"a\n&lt;!-- keep --&gt;\n&lt;p&gt;note&lt;sup class=\" dir=\"auto\"><a href=\"#user-content-fn-x-afc0cc1cbcdb704c1a6842be6daaaf27\" id=\"user-content-fnref-x-afc0cc1cbcdb704c1a6842be6daaaf27\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a><p dir=\"auto\"></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-x-afc0cc1cbcdb704c1a6842be6daaaf27\">\n<p dir=\"auto\">foot<br>\nafter  <a href=\"#user-content-fnref-x-afc0cc1cbcdb704c1a6842be6daaaf27\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section></div>",
+      "want": "<div title=\"a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after \n",
+      "markers": ["gone"],
+      "inTag": ["<!-- keep -->"]
+    },
+    {
+      "name": "kind-FootnoteBacklink-single",
+      "doc": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "html": "",
+      "want": "<div title='a\n\n<!-- keep -->\n\nnote[^x]\n\n[^x]: foot\n after <!-- gone -->\n",
+      "markers": [],
+      "basis": "tokenizer",
+      "reason": "The captured page is empty and establishes no source answer. The cmark FootnoteBacklink markup leaves the title value open through the later comment spelling, so both spellings remain attribute text."
+    }
+  ]
+}

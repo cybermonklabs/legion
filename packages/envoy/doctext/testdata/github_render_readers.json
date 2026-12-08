@@ -4,330 +4,247 @@
     {
       "name": "a heading after a paragraph whose opener no end in it closes",
       "doc": "The server opens up to 7 connections.\n\nShown <!-- hidden\n# The server opens up to 9 connections. -->\n",
-      "markers": [
-        "up to 7",
-        "Shown <!-- hidden",
-        "up to 9",
-        "9 connections. -->"
-      ],
+      "want": "The server opens up to 7 connections.\n\nShown <!-- hidden\n# The server opens up to 9 connections. -->\n",
+      "markers": ["up to 7", "Shown <!-- hidden", "up to 9", "9 connections. -->"],
       "html": "<p dir=\"auto\">The server opens up to 7 connections.</p>\n<p dir=\"auto\">Shown &lt;!-- hidden</p>\n<h1 dir=\"auto\">The server opens up to 9 connections. --&gt;</h1>",
       "saved": "2026-12-08T10:26:17Z"
     },
     {
       "name": "a list item's comment, which the page keeps open past the item",
       "doc": "- <!-- open\n# close -->\nThe server opens up to 7 connections.\n",
-      "markers": [
-        "<!-- open",
-        "# close -->",
-        "up to 7"
-      ],
+      "want": "- \n\n\n",
+      "markers": ["<!-- open", "# close -->", "up to 7"],
       "html": "<ul dir=\"auto\">\n<li>\n</li></ul>",
       "saved": "2026-12-08T10:50:50Z"
     },
     {
       "name": "a search element interrupting a paragraph, then an opener",
       "doc": "The server opens up to 7 connections.\n\nStart\n<search> <!-- hidden\n\nThe server opens up to 9 connections. -->\n",
-      "markers": [
-        "up to 7",
-        "Start",
-        "<!-- hidden",
-        "up to 9",
-        "9 connections. -->"
-      ],
+      "want": "The server opens up to 7 connections.\n\nStart\n<search> <!-- hidden\n\nThe server opens up to 9 connections. -->\n",
+      "markers": ["up to 7", "Start", "<!-- hidden", "up to 9", "9 connections. -->"],
       "html": "<p dir=\"auto\">The server opens up to 7 connections.</p>\n<p dir=\"auto\">Start<br>\n &lt;!-- hidden</p>\n<p dir=\"auto\">The server opens up to 9 connections. --&gt;</p>",
       "saved": "2026-12-08T10:42:11Z"
     },
     {
       "name": "a four-backtick fence holding a bash fence, an opener and a closer",
       "doc": "````markdown\n```bash\nShown <!-- hidden\n# heading\nstack.sh replay-seed\n-->\n```\n````\n",
-      "markers": [
-        "```bash",
-        "Shown <!-- hidden",
-        "# heading",
-        "stack.sh replay-seed",
-        "-->"
-      ],
+      "want": "````markdown\n```bash\nShown <!-- hidden\n# heading\nstack.sh replay-seed\n-->\n```\n````\n",
+      "markers": ["```bash", "Shown <!-- hidden", "# heading", "stack.sh replay-seed", "-->"],
       "html": "<div class=\"highlight highlight-text-md\" dir=\"auto\"><pre class=\"notranslate\"><span class=\"pl-s\">```</span><span class=\"pl-en\">bash</span>\nShown <span class=\"pl-k\">&lt;</span><span class=\"pl-k\">!</span>-- hidden\n<span class=\"pl-c\"><span class=\"pl-c\">#</span> heading</span>\nstack.sh replay-seed\n--<span class=\"pl-k\">&gt;</span>\n<span class=\"pl-s\">```</span></pre></div>",
       "saved": "2026-12-08T10:50:52Z"
     },
     {
       "name": "indented code holding a comment",
       "doc": "    <!-- indented_visible -->\n",
-      "markers": [
-        "<!-- indented_visible -->"
-      ],
+      "want": "    <!-- indented_visible -->\n",
+      "markers": ["<!-- indented_visible -->"],
       "html": "<pre class=\"notranslate\"><code class=\"notranslate\">&lt;!-- indented_visible --&gt;\n</code></pre>",
       "saved": "2026-12-08T11:04:16Z"
     },
     {
       "name": "a code span holding a comment",
       "doc": "A `<!-- span_visible -->` word.\n",
-      "markers": [
-        "<!-- span_visible -->",
-        "word."
-      ],
+      "want": "A `<!-- span_visible -->` word.\n",
+      "markers": ["<!-- span_visible -->", "word."],
       "html": "<p dir=\"auto\">A <code class=\"notranslate\">&lt;!-- span_visible --&gt;</code> word.</p>",
       "saved": "2026-12-08T11:04:17Z"
     },
     {
       "name": "a placeholder tag, then an opener its paragraph does not close",
       "doc": "The server opens up to 7 connections.\n\n<name> <!-- hidden\n\nThe server opens up to 9 connections. -->\n",
-      "markers": [
-        "up to 7",
-        "<!-- hidden",
-        "up to 9",
-        "9 connections. -->"
-      ],
+      "want": "The server opens up to 7 connections.\n\n<name> <!-- hidden\n\nThe server opens up to 9 connections. -->\n",
+      "markers": ["up to 7", "<!-- hidden", "up to 9", "9 connections. -->"],
       "html": "<p dir=\"auto\">The server opens up to 7 connections.</p>\n<p dir=\"auto\"> &lt;!-- hidden</p>\n<p dir=\"auto\">The server opens up to 9 connections. --&gt;</p>",
       "saved": "2026-12-08T11:04:18Z"
     },
     {
       "name": "a list item interrupting a paragraph whose opener it does not close",
       "doc": "Shown <!-- hidden\n- list_visible -->\n",
-      "markers": [
-        "Shown <!-- hidden",
-        "list_visible -->"
-      ],
+      "want": "Shown <!-- hidden\n- list_visible -->\n",
+      "markers": ["Shown <!-- hidden", "list_visible -->"],
       "html": "<p dir=\"auto\">Shown &lt;!-- hidden</p>\n<ul dir=\"auto\">\n<li>list_visible --&gt;</li>\n</ul>",
       "saved": "2026-12-08T11:04:20Z"
     },
     {
       "name": "a tilde fence holding a comment",
       "doc": "~~~text\n<!-- tilde_visible -->\n~~~\n",
-      "markers": [
-        "<!-- tilde_visible -->"
-      ],
+      "want": "~~~text\n<!-- tilde_visible -->\n~~~\n",
+      "markers": ["<!-- tilde_visible -->"],
       "html": "<pre lang=\"text\" class=\"notranslate\"><code class=\"notranslate\">&lt;!-- tilde_visible --&gt;\n</code></pre>",
       "saved": "2026-12-08T11:04:21Z"
     },
     {
       "name": "a search line, which GitHub opens no HTML block at",
       "doc": "<search> <!-- zh101\n\nzs101 -->\n",
-      "markers": [
-        "zh101",
-        "zs101"
-      ],
+      "want": "<search> <!-- zh101\n\nzs101 -->\n",
+      "markers": ["zh101", "zs101"],
       "html": "<p dir=\"auto\"> &lt;!-- zh101</p>\n<p dir=\"auto\">zs101 --&gt;</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a meta line, which GitHub opens no HTML block at",
       "doc": "<meta> <!-- zh102\n\nzs102 -->\n",
-      "markers": [
-        "zh102",
-        "zs102"
-      ],
+      "want": "<meta> <!-- zh102\n\nzs102 -->\n",
+      "markers": ["zh102", "zs102"],
       "html": "<p dir=\"auto\"> &lt;!-- zh102</p>\n<p dir=\"auto\">zs102 --&gt;</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a closing tag with a space after its slash",
       "doc": "</ div> <!-- zh103\n\nzs103 -->\n",
-      "markers": [
-        "zh103",
-        "zs103"
-      ],
+      "want": "</ div> <!-- zh103\n\nzs103 -->\n",
+      "markers": ["zh103", "zs103"],
       "html": "<p dir=\"auto\">&lt;/ div&gt; &lt;!-- zh103</p>\n<p dir=\"auto\">zs103 --&gt;</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a textarea line before a code span holding an opener",
       "doc": "<textarea>\n\n`zx104 <!-- zh104` zs104 -->\n</textarea>\n",
-      "markers": [
-        "zx104",
-        "zh104",
-        "zs104"
-      ],
+      "want": "<textarea>\n\n`zx104 \n</textarea>\n",
+      "markers": ["zx104", "zh104", "zs104"],
       "html": "&lt;textarea&gt;\n\n`zx104 \n&lt;/textarea&gt;",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a script tag spelt with the long s, U+017F",
       "doc": "<ſcript> zx105 <!-- zh105\n\nzs105 -->\n",
-      "markers": [
-        "zx105",
-        "zh105",
-        "zs105"
-      ],
+      "want": "<ſcript> zx105 <!-- zh105\n\nzs105 -->\n",
+      "markers": ["zx105", "zh105", "zs105"],
       "html": "<p dir=\"auto\">&lt;ſcript&gt; zx105 &lt;!-- zh105</p>\n<p dir=\"auto\">zs105 --&gt;</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a tab between a block quote's marker and a comment",
       "doc": ">\t<!-- zh106\n>\n> zi106\n> -->\n\nzs106\n",
-      "markers": [
-        "zh106",
-        "zi106",
-        "zs106"
-      ],
+      "want": ">\t\n>\n> \n> \n\nzs106\n",
+      "markers": ["zh106", "zi106", "zs106"],
       "html": "<blockquote>\n  \n</blockquote>\n<p dir=\"auto\">zs106</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a comment a noscript element leaves open",
       "doc": "<div><noscript><!-- zh107\n\nzs107\n",
-      "markers": [
-        "zh107",
-        "zs107"
-      ],
+      "want": "<div><noscript>\n\n\n",
+      "markers": ["zh107", "zs107"],
       "html": "<div dir=\"auto\"></div>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a closed comment inside a noscript element",
       "doc": "<div><noscript><!-- zh108 --> zs108</noscript></div>\n",
-      "markers": [
-        "zh108",
-        "zs108"
-      ],
+      "want": "<div><noscript> zs108</noscript></div>\n",
+      "markers": ["zh108", "zs108"],
       "html": "<div dir=\"auto\"> zs108</div>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "an inline declaration in lower case",
       "doc": "p <!doctype zd109> zs109\n",
-      "markers": [
-        "zd109",
-        "zs109"
-      ],
+      "want": "p <!doctype zd109> zs109\n",
+      "markers": ["zd109", "zs109"],
       "html": "<p dir=\"auto\">p &lt;!doctype zd109&gt; zs109</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a declaration line in lower case",
       "doc": "<!doctype zd110>\n\nzs110\n",
-      "markers": [
-        "zd110",
-        "zs110"
-      ],
+      "want": "<!doctype zd110>\n\nzs110\n",
+      "markers": ["zd110", "zs110"],
       "html": "<p dir=\"auto\">&lt;!doctype zd110&gt;</p>\n<p dir=\"auto\">zs110</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "an inline declaration with no space after its name",
       "doc": "p <!ZD111> zs111\n",
-      "markers": [
-        "ZD111",
-        "zs111"
-      ],
+      "want": "p <!ZD111> zs111\n",
+      "markers": ["ZD111", "zs111"],
       "html": "<p dir=\"auto\">p &lt;!ZD111&gt; zs111</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a tag line ending in a tab, then a comment it leaves open",
       "doc": "<x-a>\t\nzi112 <!-- zh112\n\nzs112 -->\n",
-      "markers": [
-        "zi112",
-        "zh112",
-        "zs112"
-      ],
+      "want": "<x-a>\t\nzi112 \n\n\n",
+      "markers": ["zi112", "zh112", "zs112"],
       "html": "\t\nzi112 ",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a closing script tag line, then a comment it leaves open",
       "doc": "</script>\nzi113 <!-- zh113\n\nzs113 -->\n",
-      "markers": [
-        "zi113",
-        "zh113",
-        "zs113"
-      ],
+      "want": "</script>\nzi113 \n\n\n",
+      "markers": ["zi113", "zh113", "zs113"],
       "html": "&lt;/script&gt;\nzi113 ",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a wrong connection sum in a heading after an opener its paragraph does not close",
       "doc": "Shown <!-- hidden\n# opens at most 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 = 78 connections to Postgres -->\n\nopens at most 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 = 66 connections to Postgres\n",
-      "markers": [
-        "Shown <!-- hidden",
-        "11 + 12 = 78",
-        "11 = 66"
-      ],
+      "want": "Shown <!-- hidden\n# opens at most 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 = 78 connections to Postgres -->\n\nopens at most 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 = 66 connections to Postgres\n",
+      "markers": ["Shown <!-- hidden", "11 + 12 = 78", "11 = 66"],
       "html": "<p dir=\"auto\">Shown &lt;!-- hidden</p>\n<h1 dir=\"auto\">opens at most 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 = 78 connections to Postgres --&gt;</h1>\n<p dir=\"auto\">opens at most 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 = 66 connections to Postgres</p>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a connection sum after a list item's comment",
       "doc": "- <!-- open\n# close -->\nopens at most 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 = 66 connections to Postgres\n",
-      "markers": [
-        "<!-- open",
-        "# close -->",
-        "11 = 66"
-      ],
+      "want": "- \n\n\n",
+      "markers": ["<!-- open", "# close -->", "11 = 66"],
       "html": "<ul dir=\"auto\">\n<li>\n</li></ul>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a wrong grace margin in a heading after an opener its paragraph does not close",
       "doc": "A margin of 7 seconds (`listenerGraceMargin`).\nA margin of 7 seconds (`listenerGraceMargin`).\n\nShown <!-- hidden\n# A margin of 8 seconds (`listenerGraceMargin`). -->\n",
-      "markers": [
-        "A margin of 7",
-        "Shown <!-- hidden",
-        "margin of 8"
-      ],
+      "want": "A margin of 7 seconds (`listenerGraceMargin`).\nA margin of 7 seconds (`listenerGraceMargin`).\n\nShown <!-- hidden\n# A margin of 8 seconds (`listenerGraceMargin`). -->\n",
+      "markers": ["A margin of 7", "Shown <!-- hidden", "margin of 8"],
       "html": "<p dir=\"auto\">A margin of 7 seconds (<code class=\"notranslate\">listenerGraceMargin</code>).<br>\nA margin of 7 seconds (<code class=\"notranslate\">listenerGraceMargin</code>).</p>\n<p dir=\"auto\">Shown &lt;!-- hidden</p>\n<h1 dir=\"auto\">A margin of 8 seconds (<code class=\"notranslate\">listenerGraceMargin</code>). --&gt;</h1>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a grace margin after a list item's comment",
       "doc": "A margin of 7 seconds (`listenerGraceMargin`).\n\n- <!-- open\n# close -->\nThe pod keeps a margin of 7 seconds (`listenerGraceMargin`).\n",
-      "markers": [
-        "A margin of 7",
-        "<!-- open",
-        "# close -->",
-        "keeps a margin of 7"
-      ],
+      "want": "A margin of 7 seconds (`listenerGraceMargin`).\n\n- \n\n\n",
+      "markers": ["A margin of 7", "<!-- open", "# close -->", "keeps a margin of 7"],
       "html": "<p dir=\"auto\">A margin of 7 seconds (<code class=\"notranslate\">listenerGraceMargin</code>).</p>\n<ul dir=\"auto\">\n<li>\n</li></ul>",
       "read": "2026-12-08T11:07:08Z"
     },
     {
       "name": "a declaration after one with no space after its name",
       "doc": "p <!ZD121> <!X zd121> ze121\n",
-      "markers": [
-        "ZD121",
-        "zd121",
-        "ze121"
-      ],
+      "want": "p <!ZD121>  ze121\n",
+      "markers": ["ZD121", "zd121", "ze121"],
       "html": "<p dir=\"auto\">p &lt;!ZD121&gt;  ze121</p>",
       "read": "2026-12-08T11:28:38Z"
     },
     {
       "name": "a declaration after a lower-case one",
       "doc": "p <!doctype zd122> <!X zd123> ze122\n",
-      "markers": [
-        "zd122",
-        "zd123",
-        "ze122"
-      ],
+      "want": "p <!doctype zd122>  ze122\n",
+      "markers": ["zd122", "zd123", "ze122"],
       "html": "<p dir=\"auto\">p &lt;!doctype zd122&gt;  ze122</p>",
       "read": "2026-12-08T11:28:38Z"
     },
     {
       "name": "a declaration after a bare <!",
       "doc": "p <! zd124> <!X zd125> ze124\n",
-      "markers": [
-        "zd124",
-        "zd125",
-        "ze124"
-      ],
+      "want": "p <! zd124>  ze124\n",
+      "markers": ["zd124", "zd125", "ze124"],
       "html": "<p dir=\"auto\">p &lt;! zd124&gt;  ze124</p>",
       "read": "2026-12-08T11:28:38Z"
     },
     {
       "name": "a declaration in the next paragraph after one with no space",
       "doc": "p <!ZD126> ze126\n\nq <!X zd127> zf127\n",
-      "markers": [
-        "ZD126",
-        "ze126",
-        "zd127",
-        "zf127"
-      ],
+      "want": "p <!ZD126> ze126\n\nq  zf127\n",
+      "markers": ["ZD126", "ze126", "zd127", "zf127"],
       "html": "<p dir=\"auto\">p &lt;!ZD126&gt; ze126</p>\n<p dir=\"auto\">q  zf127</p>",
       "read": "2026-12-08T11:28:38Z"
     },
     {
       "name": "a comment a footnote leaves open",
       "doc": "Text[^1] zt2.\n\n[^1]: <div><!--\n\nBody zb2.\n\nMore[^3] zm2.\n\n[^3]: Later zl2.\n",
+      "want": "Text[^1] zt2.\n\n[^1]: <div>\n\nBody zb2.\n\nMore[^3] zm2.\n\n\n",
       "markers": ["zt2", "zb2", "zm2", "zl2"],
       "html": "<p dir=\"auto\">Text<sup><a href=\"#user-content-fn-1-0406071feaa69110ef60da0dec7b0cd8\" id=\"user-content-fnref-1-0406071feaa69110ef60da0dec7b0cd8\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup> zt2.</p>\n<p dir=\"auto\">Body zb2.</p>\n<p dir=\"auto\">More<sup><a href=\"#user-content-fn-3-0406071feaa69110ef60da0dec7b0cd8\" id=\"user-content-fnref-3-0406071feaa69110ef60da0dec7b0cd8\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">2</a></sup> zm2.</p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-1-0406071feaa69110ef60da0dec7b0cd8\">\n<div dir=\"auto\"></div></li></ol></section>",
       "read": "2026-12-08T11:29:07Z"
@@ -335,6 +252,7 @@
     {
       "name": "a comment after a run-on comment consumed a code span opener",
       "doc": "Run `make` <!-- a ---> then `b --> <!-- zhidden131 --> zshown131` ztail131.\n",
+      "want": "Run `make`  then `b -->  zshown131` ztail131.\n",
       "markers": ["zhidden131", "zshown131", "ztail131"],
       "html": "<p dir=\"auto\">Run <code class=\"notranslate\">make</code>  then `b --&gt;  zshown131` ztail131.</p>",
       "read": "2026-12-08T11:33:41Z"
@@ -342,6 +260,7 @@
     {
       "name": "a body comment that surrounds a definition in the source, not on the page",
       "doc": "Text[^1] zbody141.\n\n<div><!--\n\n[^1]: Note zfoot141.\n\n<!-- -->\n\nzshown141\n",
+      "want": "Text[^1] zbody141.\n\n<div>\n\n[^1]: Note zfoot141.\n\n\n\nzshown141\n",
       "markers": ["zbody141", "zfoot141", "zshown141"],
       "html": "<p dir=\"auto\">Text<sup><a href=\"#user-content-fn-1-471298d8e21111675c67825f97287269\" id=\"user-content-fnref-1-471298d8e21111675c67825f97287269\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup> zbody141.</p>\n<div dir=\"auto\">\n<p dir=\"auto\">zshown141</p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-1-471298d8e21111675c67825f97287269\">\n<p dir=\"auto\">Note zfoot141. <a href=\"#user-content-fnref-1-471298d8e21111675c67825f97287269\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section></div>",
       "read": "2026-12-08T11:35:18Z"
@@ -349,6 +268,7 @@
     {
       "name": "a body comment hides a footnote whose definition is earlier in source",
       "doc": "Text[^1] zbody142.\n\n[^1]: Note zfoot142.\n\n<div><!--\n\nzhidden142\n",
+      "want": "Text[^1] zbody142.\n\n\n\n<div>\n\n\n",
       "markers": ["zbody142", "zfoot142", "zhidden142"],
       "html": "<p dir=\"auto\">Text<sup><a href=\"#user-content-fn-1-67f8e4e03a827d7e8a6b44f50124189d\" id=\"user-content-fnref-1-67f8e4e03a827d7e8a6b44f50124189d\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup> zbody142.</p>\n<div dir=\"auto\"></div>",
       "read": "2026-12-08T11:35:18Z"
@@ -356,6 +276,7 @@
     {
       "name": "a footnote comment follows reference order rather than definition order",
       "doc": "Text[^b] then[^a] zbody143.\n\n[^a]: Note zfoot143.\n\n[^b]: <div><!-- zhidden143\n\nztail143\n",
+      "want": "Text[^b] then[^a] zbody143.\n\n\n\n[^b]: <div>\n\nztail143\n",
       "markers": ["zbody143", "zfoot143", "zhidden143", "ztail143"],
       "html": "<p dir=\"auto\">Text<sup><a href=\"#user-content-fn-b-5397e6afd7a4e3e4e9cd794ce8ea615d\" id=\"user-content-fnref-b-5397e6afd7a4e3e4e9cd794ce8ea615d\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup> then<sup><a href=\"#user-content-fn-a-5397e6afd7a4e3e4e9cd794ce8ea615d\" id=\"user-content-fnref-a-5397e6afd7a4e3e4e9cd794ce8ea615d\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">2</a></sup> zbody143.</p>\n<p dir=\"auto\">ztail143</p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\" dir=\"auto\">Footnotes</h2>\n<ol dir=\"auto\">\n<li id=\"user-content-fn-b-5397e6afd7a4e3e4e9cd794ce8ea615d\">\n<div dir=\"auto\"></div></li></ol></section>",
       "read": "2026-12-08T11:35:18Z"
@@ -363,6 +284,7 @@
     {
       "name": "a self-closing script tag interrupting a paragraph",
       "doc": "p zp151\n<script/> <!-- zh151\n\nzs151 -->\n",
+      "want": "p zp151\n<script/> <!-- zh151\n\nzs151 -->\n",
       "markers": ["zp151", "zh151", "zs151"],
       "html": "<p dir=\"auto\">p zp151<br>\n&lt;script/&gt; &lt;!-- zh151</p>\n<p dir=\"auto\">zs151 --&gt;</p>",
       "read": "2026-12-08T11:39:09Z"
@@ -370,6 +292,7 @@
     {
       "name": "a self-closing pre tag before a blank line and a code span",
       "doc": "<pre/>\n\n`zx152 <!-- zh152` zs152 -->\n",
+      "want": "<pre/>\n\n`zx152 <!-- zh152` zs152 -->\n",
       "markers": ["zx152", "zh152", "zs152"],
       "html": "<pre class=\"notranslate\"><p dir=\"auto\"><code class=\"notranslate\">zx152 &lt;!-- zh152</code> zs152 --&gt;</p></pre>",
       "read": "2026-12-08T11:39:09Z"

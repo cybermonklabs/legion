@@ -21,6 +21,8 @@
       "doc": "<div title=\"zx134\n\nzy134\n\nend\"> zs134\n",
       "markers": ["zx134", "zy134", "zs134"],
       "html": "",
+      "basis": "spec",
+      "reason": "The page is empty. The source contains no comment or DOCTYPE opener, so the source-preservation contract keeps the document unchanged.",
       "want": "<div title=\"zx134\n\nzy134\n\nend\"> zs134\n"
     }
   ]

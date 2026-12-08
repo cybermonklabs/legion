@@ -40,13 +40,15 @@ var markdown = goldmark.New(
 	goldmark.WithExtensions(extension.GFM, extension.Footnote),
 )
 
-// githubBlockParsers are goldmark's block parsers with its HTML block parser, one value shared by
-// every parser that holds it, replaced by githubHTMLBlock.
+// githubBlockParsers adapts HTML boundaries and records the fence parser's exact source lines.
 func githubBlockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
 	for index, prioritized := range parsers {
 		if block, held := prioritized.Value.(parser.BlockParser); held && block == parser.NewHTMLBlockParser() {
 			parsers[index].Value = githubHTMLBlock{}
+		}
+		if block, held := prioritized.Value.(parser.BlockParser); held && block == parser.NewFencedCodeBlockParser() {
+			parsers[index].Value = recordingFence{BlockParser: block}
 		}
 	}
 	return parsers
@@ -60,6 +62,10 @@ func githubInlineParsers() []util.PrioritizedValue {
 	for index, prioritized := range parsers {
 		if inline, held := prioritized.Value.(parser.InlineParser); held && inline == parser.NewRawHTMLParser() {
 			parsers[index].Value = githubRawHTML{InlineParser: inline}
+		}
+		if inline, held := prioritized.Value.(parser.InlineParser); held &&
+			(inline == parser.NewCodeSpanParser() || inline == parser.NewLinkParser()) {
+			parsers[index].Value = recordingInline{InlineParser: inline}
 		}
 	}
 	return parsers
@@ -86,7 +92,8 @@ const (
 	// repetition after it repeats the whole attribute.
 	tagName   = `[A-Za-z][A-Za-z0-9-]*`
 	attribute = `(?:` + spaceChar + `+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:` + spaceChar + `*=` + spaceChar +
-		"*(?:[^ \\t\\r\\n\\v\\f\"'=<>`\\x00]+|'[^'\\x00]*'|\"[^\"\\x00]*\"))?)"
+		"*(?:[^ \\t\\r\\n\\v\\f\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)"
+	htmlTag = tagName + attribute + `*` + spaceChar + `*/?>|/` + tagName + spaceChar + `*>`
 )
 
 // literalTags are the names that open an HTML block of the first kind, which runs to a line that
@@ -124,8 +131,7 @@ var htmlBlockStarts = []struct {
 // _scan_html_block_start_7): a whole open tag or closing tag of any name, then only spaces, tabs
 // and form feeds to the line's end. Unlike the other kinds, it opens no block in the middle of a
 // paragraph.
-var htmlBlockStart7 = regexp.MustCompile(`^<(?:` + tagName + attribute + `*` + spaceChar + `*/?>|/` + tagName +
-	spaceChar + `*>)[\t\n\f ]*(?:[\r\n]|$)`)
+var htmlBlockStart7 = regexp.MustCompile(`^<(?:` + htmlTag + `)[\t\n\f ]*(?:[\r\n]|$)`)
 
 // htmlBlockEnd1 is the end of an HTML block of the first kind (src/scanners.re,
 // _scan_html_block_end_1): a closing tag of one of literalTags anywhere on a line.
@@ -220,11 +226,11 @@ func (githubHTMLBlock) CanAcceptIndentedLine() bool { return false }
 // opened stands, or after a byte that is no dash.
 var cmarkGFMCommentEnd = regexp.MustCompile(`(?:^|[^-])(?:---)*-->`)
 
-// cmarkGFMDeclaration is how a declaration that cmark-gfm reads as inline raw HTML begins
-// (src/scanners.re, `declaration`): `<!`, a name of upper-case ASCII letters, and a space
-// character. goldmark takes `<!` and one upper-case letter (parser/raw_html.go at v1.8.6), so it
-// read `<!ZD1>` as raw HTML, a bogus comment the page does not show, where GitHub writes it as text.
+// cmarkGFMDeclaration is the inline declaration prefix in cmark-gfm's scanner: `<!`, upper-case
+// ASCII letters, and whitespace. A digit before that whitespace makes the construct text.
 var cmarkGFMDeclaration = regexp.MustCompile(`^<![A-Z]+` + spaceChar)
+
+var cmarkInlineTag = regexp.MustCompile(`^<(?:` + htmlTag + `)`)
 
 // githubRawHTML uses goldmark's inline HTML parser except for cmark-gfm's comment scanner and
 // declaration prefix. Goldmark still decides whether a '<' is escaped or inside a code span, and
@@ -238,6 +244,8 @@ type inlineState struct {
 	noBang   map[ast.Node]bool
 	searched int
 	notes    []footnoteRange
+	fences   map[ast.Node]fenceLines
+	inlines  map[ast.Node][2]int
 }
 
 var inlineStateKey = parser.NewContextKey()
@@ -245,13 +253,31 @@ var inlineStateKey = parser.NewContextKey()
 func (p githubRawHTML) Parse(parent ast.Node, reader text.Reader, pc parser.Context) ast.Node {
 	line, _ := reader.PeekLine()
 	if !bytes.HasPrefix(line, []byte("<!")) {
+		if len(line) > 1 && (line[1] == '/' || 'A' <= line[1] && line[1] <= 'Z' || 'a' <= line[1] && line[1] <= 'z') {
+			lineNumber, segment := reader.Position()
+			if reader.Match(cmarkInlineTag) {
+				endLine, endSegment := reader.Position()
+				reader.SetPosition(lineNumber, segment)
+				node := ast.NewRawHTML()
+				for lineNumber < endLine {
+					_, part := reader.PeekLine()
+					node.Segments.Append(part)
+					reader.AdvanceLine()
+					lineNumber++
+				}
+				_, part := reader.PeekLine()
+				if part.Start < endSegment.Start {
+					node.Segments.Append(part.WithStop(endSegment.Start))
+				}
+				reader.SetPosition(endLine, endSegment)
+				return node
+			}
+			reader.SetPosition(lineNumber, segment)
+			return nil
+		}
 		return p.InlineParser.Parse(parent, reader, pc)
 	}
-	state, _ := pc.Get(inlineStateKey).(*inlineState)
-	if state == nil {
-		state = &inlineState{noBang: map[ast.Node]bool{}}
-		pc.Set(inlineStateKey, state)
-	}
+	state := sourceState(pc)
 	block := parent
 	for block != nil && block.Type() != ast.TypeBlock {
 		block = block.Parent()
@@ -300,11 +326,7 @@ type footnoteRange struct {
 type footnoteBoundaries struct{}
 
 func (footnoteBoundaries) Transform(root *ast.Document, reader text.Reader, pc parser.Context) {
-	state, _ := pc.Get(inlineStateKey).(*inlineState)
-	if state == nil {
-		state = &inlineState{noBang: map[ast.Node]bool{}}
-		pc.Set(inlineStateKey, state)
-	}
+	state := sourceState(pc)
 	if !bytes.Contains(reader.Source(), []byte("[^")) {
 		return
 	}
@@ -340,7 +362,6 @@ func (footnoteBoundaries) Transform(root *ast.Document, reader text.Reader, pc p
 type sourceFlow struct {
 	node   ast.Node
 	ranges [][2]int
-	html   []piece
 }
 
 func renderedFlows(root ast.Node, notes []footnoteRange, length int) []sourceFlow {
@@ -373,14 +394,15 @@ func renderedFlows(root ast.Node, notes []footnoteRange, length int) []sourceFlo
 }
 
 // VisibleMarkdown returns doc, source Markdown, without each HTML comment and DOCTYPE declaration
-// that GitHub's rendered page does not show. It converts nothing to HTML or to plain text, and it
+// that GitHub's rendered page does not show. The result is source, never HTML or plain text. It
 // keeps every other byte as written: fences, code spans, raw HTML tags with their attributes, and
 // other source syntax. Every newline stays, a removed comment's too, so a line number reported from
 // the result is the line in the file. A closed comment's container prefixes stay too.
 //
 // Goldmark decides block and inline boundaries; githubHTMLBlock and githubRawHTML adapt its HTML
-// rules to GitHub's cmark-gfm parser. The HTML tokenizer then reads that raw HTML, and
-// VisibleMarkdown removes its comment and DOCTYPE tokens, bogus comments such as processing
+// rules to GitHub's cmark-gfm parser. A recording renderer writes one HTML stream, with source
+// provenance for each output byte. The tokenizer reads that stream once to locate hidden tokens;
+// VisibleMarkdown removes only their source owners, bogus comments such as processing
 // instructions and CDATA sections among them. GitHub's tag filter makes comments inside script,
 // style and textarea blocks ordinary HTML comments; noscript contents are read as markup too.
 //
@@ -414,8 +436,8 @@ func VisibleMarkdown(doc string) string {
 		}
 		out.WriteString(doc[at:r[0]])
 		for i := r[0]; i < r[1]; i++ {
-			if doc[i] == '\n' {
-				out.WriteByte('\n')
+			if doc[i] == '\r' || doc[i] == '\n' {
+				out.WriteByte(doc[i])
 			}
 		}
 		at = r[1]
@@ -424,14 +446,9 @@ func VisibleMarkdown(doc string) string {
 	return out.String()
 }
 
-// mayHoldComment is whether doc holds a start at which golang.org/x/net/html's tokenizer can read
-// a comment or DOCTYPE token (html/token.go, Tokenizer.Next): `<!`, `<?`, or `</` and then a byte
-// that is no ASCII letter, `</>` among them. Raw text, such as a script element's, reads as text
-// tokens alone. Each piece htmlComments reads is source bytes in their order, joined only after a
-// line's newline, and tagFilter only turns a `<` into `&`, so a piece holds such a start only where
-// doc does; a comment left open needs a comment token first. So where this is false, commentRanges
-// finds nothing and doc is the result as it stands. A `</` at doc's end, which the tokenizer reads
-// as text, answers true all the same, and the parse decides.
+// mayHoldComment recognizes every source opener that can become a comment or DOCTYPE token.
+// Generated markup introduces none of these starts, and escaping and tag filtering introduce
+// none either, so a document without one needs no parse or allocation.
 func mayHoldComment(doc string) bool {
 	for {
 		at := strings.IndexByte(doc, '<')
@@ -453,149 +470,12 @@ func mayHoldComment(doc string) bool {
 	}
 }
 
-// piece is either raw HTML, with each byte mapped to its source offset, or an opaque source gap.
-// Markdown renders a gap as escaped text/markup: it cannot close an HTML comment, but an already
-// open comment hides it. Keeping gaps separate also keeps footnotes in their rendered order.
-type piece struct {
-	bytes   []byte
-	offsets []int
-	block   bool
-	gap     [2]int
-}
-
-// commentRanges are the source ranges VisibleMarkdown takes out, in order of their start. A range
-// of a closed comment lies in its raw HTML node's own bytes, so no container's byte is in one; a
-// comment an HTML block leaves open runs on from the block's end to where a later node ends it.
+// commentRanges maps the one rendered HTML stream's comment and DOCTYPE tokens back to source.
+// The parse view normalizes line endings; every returned range uses the original coordinates.
 func commentRanges(source []byte) [][2]int {
-	pieces, _ := rawHTML(source)
-	var hidden [][2]int
-	open := false
-	for _, p := range pieces {
-		if len(p.bytes) == 0 {
-			if open {
-				hidden = append(hidden, p.gap)
-			}
-			continue
-		}
-		from := 0
-		if open {
-			end, closed := openCommentEnd(p.bytes)
-			hidden = append(hidden, sourceRanges(p.offsets[:end])...)
-			if !closed {
-				continue
-			}
-			open, from = false, end
-		}
-		ranges, leftOpen := htmlComments(p.bytes[from:], p.offsets[from:])
-		hidden = append(hidden, ranges...)
-		open = leftOpen && p.block
-	}
-	slices.SortFunc(hidden, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
-	return hidden
-}
-
-// rawHTML returns raw HTML and opaque gaps in rendered order, together with the number of bytes
-// searched for inline comment ends. The source is parsed once.
-func rawHTML(source []byte) (pieces []piece, searched int) {
-	pc := parser.NewContext()
-	state := &inlineState{noBang: map[ast.Node]bool{}}
-	pc.Set(inlineStateKey, state)
-	root := markdown.Parser().Parse(text.NewReader(source), parser.WithContext(pc))
-	flows := renderedFlows(root, state.notes, len(source))
-	byNode := make(map[ast.Node]int, len(flows)-1)
-	for i := 1; i < len(flows); i++ {
-		byNode[flows[i].node] = i
-	}
-	current := 0
-	read := func(segments []text.Segment, block bool) {
-		size := 0
-		for _, s := range segments {
-			size += s.Stop - s.Start
-		}
-		if size == 0 {
-			return
-		}
-		p := piece{block: block, bytes: make([]byte, 0, size), offsets: make([]int, 0, size)}
-		for _, s := range segments {
-			p.bytes = append(p.bytes, source[s.Start:s.Stop]...)
-			for at := s.Start; at < s.Stop; at++ {
-				p.offsets = append(p.offsets, at)
-			}
-		}
-		flows[current].html = append(flows[current].html, p)
-	}
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if _, note := node.(*extast.Footnote); note {
-			if entering {
-				current = byNode[node]
-			} else {
-				current = 0
-			}
-		}
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		switch n := node.(type) {
-		case *ast.HTMLBlock:
-			lines := n.Lines()
-			segments := make([]text.Segment, 0, lines.Len()+1)
-			for i := range lines.Len() {
-				segments = append(segments, lines.At(i))
-			}
-			if n.HasClosure() {
-				segments = append(segments, n.ClosureLine)
-			}
-			read(segments, true)
-			return ast.WalkSkipChildren, nil
-		case *ast.RawHTML:
-			read(n.Segments.Sliced(0, n.Segments.Len()), false)
-		}
-		return ast.WalkContinue, nil
-	})
-	for _, flow := range flows {
-		next := 0
-		for _, r := range flow.ranges {
-			at := r[0]
-			for next < len(flow.html) && flow.html[next].offsets[0] < r[1] {
-				p := flow.html[next]
-				if at < p.offsets[0] {
-					pieces = append(pieces, piece{gap: [2]int{at, p.offsets[0]}})
-				}
-				pieces = append(pieces, p)
-				at = p.offsets[len(p.offsets)-1] + 1
-				next++
-			}
-			if at < r[1] {
-				pieces = append(pieces, piece{gap: [2]int{at, r[1]}})
-			}
-		}
-	}
-	return pieces, state.searched
-}
-
-// htmlComments are the source ranges of the comment and DOCTYPE tokens golang.org/x/net/html's
-// tokenizer reads in one piece of raw HTML, after GitHub's tag filter, and whether the piece ends
-// inside a `<!--` comment that does not close. The tokenizer's raw bytes partition what it reads,
-// so a token's offset is the sum of the lengths before it.
-func htmlComments(raw []byte, offsets []int) (ranges [][2]int, open bool) {
-	tagFilter(raw)
-	tokens := html.NewTokenizer(bytes.NewReader(raw))
-	for read := 0; ; {
-		kind := tokens.Next()
-		if kind == html.ErrorToken {
-			return ranges, open
-		}
-		token := tokens.Raw()
-		if (kind == html.CommentToken || kind == html.DoctypeToken) && len(token) > 0 {
-			ranges = append(ranges, sourceRanges(offsets[read:read+len(token)])...)
-			open = kind == html.CommentToken && bytes.HasPrefix(token, []byte("<!--")) &&
-				!bytes.HasSuffix(token, []byte("-->")) && !bytes.HasSuffix(token, []byte("--!>"))
-		} else {
-			open = false
-		}
-		read += len(token)
-		markupInNoscript(tokens, kind)
-	}
+	view := newParseView(source)
+	stream := renderSource(view.source)
+	return view.originalRanges(stream.removals())
 }
 
 // markupInNoscript has tokens read what a `<noscript>` start tag, kind, opens as markup rather than
@@ -611,39 +491,6 @@ func markupInNoscript(tokens *html.Tokenizer, kind html.TokenType) {
 	}
 }
 
-// openCommentEnd is how many bytes of raw an already open comment takes, read by the tokenizer as
-// the rest of that comment, and whether it ends in raw.
-func openCommentEnd(raw []byte) (int, bool) {
-	opened := "<!-- " // the tokenizer's comment state, with no byte of raw read yet
-	tokens := html.NewTokenizer(bytes.NewReader(append([]byte(opened), raw...)))
-	if tokens.Next() != html.CommentToken {
-		return len(raw), false
-	}
-	token := tokens.Raw()
-	end := len(token) - len(opened)
-	if end >= len(raw) && !bytes.HasSuffix(token, []byte("-->")) && !bytes.HasSuffix(token, []byte("--!>")) {
-		return len(raw), false
-	}
-	return end, true
-}
-
-// sourceRanges are the source offsets as ranges, one for each run of consecutive offsets: two
-// lines of a piece are apart where a container's prefix stands between them.
-func sourceRanges(offsets []int) [][2]int {
-	if len(offsets) == 0 {
-		return nil
-	}
-	var ranges [][2]int
-	start := offsets[0]
-	for i := 1; i < len(offsets); i++ {
-		if offsets[i] != offsets[i-1]+1 {
-			ranges = append(ranges, [2]int{start, offsets[i-1] + 1})
-			start = offsets[i]
-		}
-	}
-	return append(ranges, [2]int{start, offsets[len(offsets)-1] + 1})
-}
-
 // filteredTags are the tags GitHub Flavored Markdown's tag filter disallows (the GFM spec, section
 // 6.11): GitHub writes the `<` of each as `&lt;`, so the tag is text on the page.
 var filteredTags = []string{"title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "script", "plaintext"}
@@ -653,26 +500,30 @@ var filteredTags = []string{"title", "textarea", "style", "xmp", "iframe", "noem
 // ASCII letters of either case, then whitespace, `>` or `/>`.
 func tagFilter(raw []byte) {
 	for i := range raw {
-		if raw[i] != '<' {
-			continue
-		}
-		name := i + 1
-		if name < len(raw) && raw[name] == '/' {
-			name++
-		}
-		for _, tag := range filteredTags {
-			after := name + len(tag)
-			if after >= len(raw) || !asciiFoldEqual(raw[name:after], tag) {
-				continue
-			}
-			switch c := raw[after]; {
-			case c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' || c == '>',
-				c == '/' && after+1 < len(raw) && raw[after+1] == '>':
-				raw[i] = '&'
-			}
-			break
+		if filteredTagAt(raw, i) {
+			raw[i] = '&'
 		}
 	}
+}
+
+func filteredTagAt(raw []byte, at int) bool {
+	if raw[at] != '<' {
+		return false
+	}
+	name := at + 1
+	if name < len(raw) && raw[name] == '/' {
+		name++
+	}
+	for _, tag := range filteredTags {
+		after := name + len(tag)
+		if after >= len(raw) || !asciiFoldEqual(raw[name:after], tag) {
+			continue
+		}
+		c := raw[after]
+		return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' ||
+			c == '>' || c == '/' && after+1 < len(raw) && raw[after+1] == '>'
+	}
+	return false
 }
 
 // asciiFoldEqual is whether b is name, a lower-case ASCII word, in ASCII letters of either case,
