@@ -59,6 +59,35 @@ func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 	}
 }
 
+// `"red ferry"` and `"red -ferry"` are one query to websearch_to_tsquery, the phrase red ferry, so
+// search answers them alike, hit for hit and score for score. The issue's spec holds the phrase and
+// its title holds red alone, so a reading that took the dash inside the quotes as an exclusion
+// ranked by red alone, and the title list, which holds a title that holds every word ranked by,
+// gave the issue a place the first query does not (readSearchQuery).
+func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RDASH", "red pump", "the red ferry leaves at dawn")
+	answers := map[string]model.SearchResponse{}
+	for _, q := range []string{`"red ferry"`, `"red -ferry"`} {
+		answers[q] = searchResponse(t, handler, url.Values{"q": {q}, "kind": {"issue"}, "keywords_only": {"true"}}.Encode())
+	}
+	plain, dashed := answers[`"red ferry"`], answers[`"red -ferry"`]
+	if len(plain.Results) != 1 || plain.Results[0].ID != issue.Key {
+		t.Fatalf(`q="red ferry" answered %+v; want the issue %s, whose spec holds the phrase, so the comparison decides something`, plain.Results, issue.Key)
+	}
+	if len(dashed.Results) != len(plain.Results) || dashed.Total != plain.Total {
+		t.Fatalf(`q="red -ferry" answered %d results, total %d; want what q="red ferry" answered, %d results, total %d`,
+			len(dashed.Results), dashed.Total, len(plain.Results), plain.Total)
+	}
+	for i := range plain.Results {
+		if dashed.Results[i].ID != plain.Results[i].ID || dashed.Results[i].Rank != plain.Results[i].Rank {
+			t.Fatalf(`result %d: q="red -ferry" answered %s at %v; want %s at %v, as q="red ferry" answered`,
+				i, dashed.Results[i].ID, dashed.Results[i].Rank, plain.Results[i].ID, plain.Results[i].Rank)
+		}
+	}
+}
+
 // A meaning hit meets the conditions the query writes, as a keyword hit does: the issue the meaning
 // list finds for each query holds the phrase's words apart, or holds the word the query excludes,
 // so no search answers it, by keywords or by meaning (searchBM25MeaningPage). The control finds the

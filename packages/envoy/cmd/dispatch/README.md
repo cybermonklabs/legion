@@ -6609,14 +6609,25 @@ A document's markdown, and so an issue's spec, passes through `search_document_t
 removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
 The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
 A query is not normalised and is limited to 1,000 characters.
-A search of the present ranks its keyword half by BM25 (dispatch://INFRA-8556): any word of the question may match, and BM25 gives a rare word more weight than a common one and an item that holds more of the words a higher score, so the item that holds all of them leads, with no second search over fewer of its words.
-The keyword candidates come from two `bm25` indexes over `search_items`, both with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults: the body list reads one over each item's `text` (`20261208053703_search_items_bm25`), and the title list reads a partial one over the `name` of issues and documents (`20261208053705_search_items_name_bm25`), keeping a name only where it holds every word of the question, so a match in a title weighs more than one in a body.
-The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`): pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
-The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off inside a savepoint it rolls back, since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row; each list holds only items whose vector holds a word of the question.
+A search of the present ranks its keyword half by BM25 (dispatch://INFRA-8556):
+any word of the question may match, and BM25 gives a rare word more weight than a common one and an item that holds more of the words a higher score, so the item that holds all of them leads, with no second search over fewer of its words.
+The keyword candidates come from two `bm25` indexes over `search_items`, both with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults:
+the body list reads one over each item's `text` (`20261208053703_search_items_bm25`), and the title list reads a partial one over the `name` of issues and documents (`20261208053705_search_items_name_bm25`), keeping a name only where it holds every word of the question, so a match in a title weighs more than one in a body.
+The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
+pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
+The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off inside a savepoint it rolls back, since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
+each list holds only items whose vector holds a word of the question.
 The read takes `contracts.SearchKindDepth` candidates for each kind the search ranks, after every narrowing below and the reader's visibility, so a narrowed search reads the best matches it keeps.
-The operator forms a person writes are conditions, not words to rank by: an item must hold each `"phrase"` and none of the `-word`s outside every phrase, which `search @@ websearch_to_tsquery(...)` tests on the candidates of every list, the meaning list's too; a dash inside a phrase is the phrase's own. An `OR` needs no rule, since any word already matches. The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
-The answer's `total` counts the items holding any word of the question and meeting its conditions, through the GIN index on `search_items.search` (`20261208053704_search_items_search`), up to `contracts.SearchTotalCap` (1,000), and the hits the page holds besides that hold no word of it: an issue named by key alone, and a hit the meaning list alone found. Past the cap `total_capped` is true, and `dispatch search` shows the count as `1000+`.
-A search at a past time (`as_of`) runs statements of its own over the keyword table at its cut: they AND the question's words, rank each kind by `ts_rank_cd`, and do not broaden.
+The operator forms a person writes are conditions, not words to rank by:
+an item must hold each `"phrase"` and none of the `-word`s outside every phrase, which `search @@ websearch_to_tsquery(...)` tests on the candidates of every list, the meaning list's too;
+a dash inside a phrase is the phrase's own.
+An `OR` needs no rule, since any word already matches.
+The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
+The answer's `total` counts the items holding any word of the question and meeting its conditions, through the GIN index on `search_items.search` (`20261208053704_search_items_search`), up to `contracts.SearchTotalCap` (1,000), and the hits the page holds besides that hold no word of it:
+an issue named by key alone, and a hit the meaning list alone found.
+Past the cap `total_capped` is true, and `dispatch search` shows the count as `1000+`.
+A search at a past time (`as_of`) runs statements of its own over the keyword table at its cut:
+they AND the question's words, rank each kind by `ts_rank_cd`, and do not broaden.
 
 Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
 `status` is the status of the issue a row belongs to, and a row whose kind has no issue — a project document, and a comment or ask on one — matches no status at all;
@@ -6834,19 +6845,31 @@ A kind the index does not hold is `400 INVALID_QUERY`: a party and a component a
 
 **Each search keeps a record** (`search_records`, migration `20261130120654_search_records`, Database migrations above).
 The request log holds no query text (Access log, below), so the record is what says, for 90 days, what a search asked, where it came from, why it fell back to keywords and how long each of its steps took.
-Every search `runSearch` handles stores exactly one: each search of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, whose path is the record's `source`, and each search the answerer makes for an answer run (Answering a question, below), whose `source` is `answerer`.
+Every search `runSearch` handles stores exactly one:
+each search of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, whose path is the record's `source`, and each search the answerer makes for an answer run (Answering a question, below), whose `source` is `answerer`.
 A route search's id is made at its handler's entry, before the search runs, and each of the three routes' answers carries it as `search_id`, a member a client built before it ignores and an answer of a build before it does not carry.
-A record names its caller as the request's access-log line names it (`caller_kind` and `caller_id`), and its `client`, the request's `User-Agent`, each cut to 256 bytes as the line cuts it (`accesslog.Clip`); where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
+A record names its caller as the request's access-log line names it (`caller_kind` and `caller_id`), and its `client`, the request's `User-Agent`, each cut to 256 bytes as the line cuts it (`accesslog.Clip`);
+where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
 an answerer search names the caller and the client of the request that asked the question (`searchorigin.ForAnswerRun`).
-It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be: a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
-It holds in `filters` what the search narrowed by, each left out where it named none: the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
-It holds `keywords_only`, `page_limit`, `page_offset`, `total` (null where the search failed), `broadened`, and `shape`, the statement's shape as the request line names it (`keyword`, `meaning-every`, `none` and the rest). `broadened` is false for every search since dispatch://INFRA-8556, which removed the second search over a question's rarest words; it stays true in the records of the searches that ran it.
+It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be:
+a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
+It holds in `filters` what the search narrowed by, each left out where it named none:
+the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
+It holds `keywords_only`, `page_limit`, `page_offset`, `total` (null where the search failed), `broadened`, and `shape`, the statement's shape as the request line names it (`keyword`, `meaning-every`, `none` and the rest).
+`broadened` is false for every search since dispatch://INFRA-8556, which removed the second search over a question's rarest words;
+it stays true in the records of the searches that ran it.
 It holds the ranked results as each result's kind and id in rank order, with no title, snippet or other text, so the largest row stays under 9,000 bytes.
 `fallback_reason` is why the meaning half fell back to keywords, read from the contexts and not from the error's text, and null where it did not:
-`no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it; `embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes; or `embed_failed`, an embedder's error or a wrong number of vectors.
-The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found: the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
-`embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
-`steps` lists each step that ran, in order, as `{name, us, outcome}`: `keys`, `numnode`, `embed`, `statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`. A record of a search before dispatch://INFRA-8556 can also hold `rarest_words` and `broadened_statement`, its second search over the question's rarest words.
+`no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it;
+`embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes;
+or `embed_failed`, an embedder's error or a wrong number of vectors.
+The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found:
+the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
+`embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none:
+a keyword-only one, one that fell back, and one that ran no statement.
+`steps` lists each step that ran, in order, as `{name, us, outcome}`:
+`keys`, `numnode`, `embed`, `statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
+A record of a search before dispatch://INFRA-8556 can also hold `rarest_words` and `broadened_statement`, its second search over the question's rarest words.
 No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.
@@ -7439,7 +7462,10 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done); `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement. A line written before dispatch://INFRA-8556 can name a shape followed by `+broadened`, for a query that matched nothing and ran a second time over its rarest words.
+  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done);
+  `none` for a query of stop words alone, which runs no statement;
+  `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
+  A line written before dispatch://INFRA-8556 can name a shape followed by `+broadened`, for a query that matched nothing and ran a second time over its rarest words.
   A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done).
 
 - `search_fallback`

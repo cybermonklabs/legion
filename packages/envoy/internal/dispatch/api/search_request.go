@@ -160,11 +160,11 @@ func (p searchParameters) queryReading() searchReading {
 }
 
 // searchReading is a query read as the words a person wrote and the operators they wrote around
-// them: words are the plain words websearch_to_tsquery ANDs, excluded the -word terms it negates,
-// phrase whether the text quotes a phrase and or whether it holds the OR operator. A quoted
-// phrase's words are words of their own here, since the fallback searches for the rarest of them;
-// the phrase itself stays in the query text, which the statement reads with websearch_to_tsquery
-// whatever this reading says.
+// them: words are the plain words search ranks by, a quoted phrase's words among them,
+// excluded the -word terms outside every phrase, phrase whether the text quotes a phrase and or
+// whether it holds the OR operator outside a phrase. The phrase itself stays in the query text,
+// which the statements read with websearch_to_tsquery whatever this reading says, and its
+// condition is searchMustText's.
 type searchReading struct {
 	words    []string
 	excluded []string
@@ -173,14 +173,25 @@ type searchReading struct {
 }
 
 // readSearchQuery reads q as searchReading describes: one pass over its whitespace-separated
-// tokens, and the only pass this package makes over a query's text - the snippet window's own
-// first term reads the words this pass leaves (firstTerm). A token holding no letter or digit
-// is no word of anyone's and is left out of both lists, so a stray dash or ampersand never
-// becomes a word of the fallback's own.
+// tokens, and the only pass this package makes over a query's words - the snippet window's own
+// first term reads the words this pass leaves (firstTerm). It reads quotes as
+// websearch_to_tsquery does: inside a phrase a leading dash and the word or are the phrase's own,
+// so `"red -ferry"` is the words red and ferry, not red with ferry excluded. A token holding no
+// letter or digit is no word of anyone's and is left out of both lists, so a stray dash or
+// ampersand never becomes a word.
 func readSearchQuery(q string) searchReading {
 	reading := searchReading{phrase: strings.Count(q, `"`) >= 2}
+	quoted := false
 	for _, token := range strings.Fields(q) {
+		inside := quoted || strings.HasPrefix(token, `"`)
+		if strings.Count(token, `"`)%2 == 1 {
+			quoted = !quoted
+		}
 		switch {
+		case inside:
+			if word := strings.TrimLeft(strings.Trim(token, `"`), "-"); searchHasWordRune(word) {
+				reading.words = append(reading.words, word)
+			}
 		case strings.EqualFold(token, "or"):
 			reading.or = true
 		case strings.HasPrefix(token, "-"):

@@ -118,11 +118,16 @@ test("a query typed faster than the pause embeds once however many letters it ha
 
     // Sixteen keystrokes, each inside the pause: every one of them cancels the search by
     // meaning the keystroke before it was heading for, and only the last query is ever
-    // embedded. Two words, so the words themselves find one issue of the three.
+    // embedded. Two words: any word of a query may match, so the words find the two issues
+    // that hold `quasar`, the one that holds both words first, and not the third.
     const typed = `${query} sightings`;
     await box.pressSequentially(typed, { delay: 25 });
     expect(await embeddedQueries()).toEqual([]);
-    await expect(dialog.getByRole("option")).toHaveCount(1);
+    await expect(dialog.getByRole("option")).toHaveCount(2);
+    await expect(dialog.getByRole("option").first()).toHaveAttribute(
+      "id",
+      `search-option-issue-${fixture.sightings}`
+    );
 
     // Waiting for that one embedding is what makes the count exact: every keystroke before it
     // had its chance to embed and took none, so this stretch of typing cost one embedding and
