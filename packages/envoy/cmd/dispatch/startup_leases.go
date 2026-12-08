@@ -84,7 +84,8 @@ func (startup *startupState) openLeasePool() {
 	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose first
 	//     pass of a display parser version runs until every stored text has a tree at it) and the
 	//     backlink count's sweep (refs.RunBacklinkSweep, lease backlink-count-sweep, once a day
-	//     from a tick at start, which compares every stored count with a count made now and marks
+	//     from its first attempt at start, tried again with a growing wait until a sweep ends,
+	//     which compares every stored count with a count made now and marks
 	//     each issue whose count differs), each recording its passes in duty_passes like the
 	//     timers above; each tick sends its statements whether or not anything is owed. Four more
 	//     poll without a lease, apart from duty_passes: the search items worker
