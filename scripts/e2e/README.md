@@ -6207,7 +6207,7 @@ Each item below names a function, then what it does.
   it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
   mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
-  Both of its mise calls run with `MISE_IGNORED_CONFIG_PATHS` naming the checkout's root `mise.toml`, on those two calls alone: that file pins none of these names, and at mise 2026.12.4 `mise ls --current --missing` inside a checkout whose root tools are not installed lists those tools, which would stop every run there.
+  Both of its mise calls add the checkout's root `mise.toml` to any `MISE_IGNORED_CONFIG_PATHS` the caller set, so a config the caller excludes stays excluded, on those two calls alone: that file pins none of these names, and at mise 2026.12.4 `mise ls --current --missing` inside a checkout whose root tools are not installed lists those tools, which would stop every run there.
   Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
   The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
 
