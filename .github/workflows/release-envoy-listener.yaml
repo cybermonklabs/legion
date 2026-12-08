@@ -642,6 +642,38 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  # Dispatch's NATS grant at this commit, the release's dispatch-grant.json; only when release_build
+  # chooses a release, and with no write scope or secret.
+  # why: .github/ci-notes/release-envoy-listener.md#what-dispatch_grant-renders-and-why-it-is-a-build-job-of-its-own
+  dispatch_grant:
+    needs: release_build
+    if: always() && needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+      - name: Render the Dispatch grant
+        run: go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
+        working-directory: packages/envoy
+      # The document as rendered, for release_publish, whose `pattern: legion-envoy-*` download puts
+      # it among the release's assets beside the archives.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: legion-envoy-dispatch-grant
+          path: ${{ runner.temp }}/dispatch-grant.json
+          if-no-files-found: error
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
   # The private-name check of the changelog entries release_publish writes into the release body.
   # why: .github/ci-notes/release-envoy-listener.md#what-release_names-checks
   release_names:
@@ -671,7 +703,7 @@ jobs:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [build, image_index, ref, release_build, release_names, targets]
+    needs: [build, dispatch_grant, image_index, ref, release_build, release_names, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
@@ -857,7 +889,7 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#how-confirm-the-version-decides-and-what-a-lost-race-does
       - name: Confirm the version
         id: confirm
-        if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success'
+        if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success' && needs.dispatch_grant.result == 'success'
         env:
           VERSION: ${{ needs.release_build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
@@ -878,7 +910,8 @@ jobs:
         with:
           # legion-envoy-* alone: the *.dockerbuild build record hung in Azure blob downloads and
           # failed releases #607 and #608, and DOCKER_BUILD_SUMMARY=false no longer uploads it. The
-          # agent-secrets binaries come from release_build, below.
+          # Dispatch grant comes from dispatch_grant as legion-envoy-dispatch-grant, and the
+          # agent-secrets binaries from release_build, below.
           pattern: legion-envoy-*
           merge-multiple: true
           path: assets
@@ -887,8 +920,8 @@ jobs:
         with:
           name: agent-secrets-assets
           path: assets
-      # Names the archives from the version and the target lists, checks the hand-over, and writes
-      # SHA256SUMS.
+      # Names the archives from the version and the target lists, and the Dispatch grant's document,
+      # checks the hand-over, and writes SHA256SUMS over all of them.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-hand-over-check-names-and-writes
       - name: Check the hand-over and write SHA256SUMS
         id: assets
@@ -912,15 +945,17 @@ jobs:
             subjects+=("agent-secrets-$os-$arch.tar.gz")
           done
           archives+=("${subjects[@]}")
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed legion-envoy-v "$VERSION" assets "${archives[@]}")
-          (cd assets && sha256sum -- "${archives[@]}" > SHA256SUMS)
+          # Every file the build jobs hand over: the archives and dispatch_grant's document.
+          handed=("${archives[@]}" dispatch-grant.json)
+          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed legion-envoy-v "$VERSION" assets "${handed[@]}")
+          (cd assets && sha256sum -- "${handed[@]}" > SHA256SUMS)
           {
             echo "tag=$tag"
             echo "subjects<<SUBJECTS"
             printf 'assets/%s\n' "${subjects[@]}"
             echo "SUBJECTS"
             echo "files<<FILES"
-            printf 'assets/%s\n' "${archives[@]}" SHA256SUMS
+            printf 'assets/%s\n' "${handed[@]}" SHA256SUMS
             echo "FILES"
           } >> "$GITHUB_OUTPUT"
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
@@ -966,7 +1001,7 @@ jobs:
             [ -z "$file" ] || assets+=("$file")
           done <<< "$FILES"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release --upload-to-published \
-            --notes "Envoy listener release — Go binary + Docker image, plus agent-secrets and agent-secrets-helper host binaries." \
+            --notes "Envoy listener release — Go binary + Docker image, plus agent-secrets and agent-secrets-helper host binaries, and dispatch-grant.json, the NATS grant of Dispatch's user." \
             "$TAG" "$TAG" "${assets[@]}"
       # The entries release_build rendered from this release's fragments, under the runner's
       # temporary directory, outside the checkout.

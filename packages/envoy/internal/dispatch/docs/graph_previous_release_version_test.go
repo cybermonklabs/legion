@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -736,13 +738,15 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 }
 
 // registerProcess records a live server process serving commit, as a process registers once it
-// has bound its port (processes.Register), and answers the call that deregisters it, which the
-// test's cleanup makes too where the test has not.
+// has bound its port (processes.Register), with the fixtures' shared key (signingKeyFingerprints),
+// and answers the call that deregisters it, which the test's cleanup makes too where the test has
+// not. It fails the test where Register wrote no row in
+// server_process_excerpts_owed_by_document, the row that marks a process of this build.
 func registerProcess(t *testing.T, database *store.Store, commit string) func() {
 	t.Helper()
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
 		Commit:          commit,
-		SigningKeys:     []string{"rolling-update-signing-key"},
+		SigningKeys:     signingKeyFingerprints(t),
 		SchemaVersion:   pmdoc.SchemaVersion(),
 		SchemaCreatable: pmdoc.SchemaCreatable(),
 	})
@@ -755,6 +759,9 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 		}
 	})
 	testcleanup.Add(t, deregister)
+	if !processestest.ExcerptRegistrationExists(t, database, registration.ID) {
+		t.Fatalf("the process serving commit %q registered with no row in server_process_excerpts_owed_by_document", commit)
+	}
 	return deregister
 }
 
@@ -1071,4 +1078,16 @@ func rowsNamingNoNode(t *testing.T, database *store.Store, document string) (blo
 		t.Fatalf("count the rows of document %s that name no node: %v", document, err)
 	}
 	return blocks, links
+}
+
+// signingKeyFingerprints parses the key shared by registerProcess and the earlier-build fixtures:
+// processestest.MainProcessSigningKey, which the upgraded fixture's process holds too, so
+// processes.Register admits these processes beside one another.
+func signingKeyFingerprints(t *testing.T) []string {
+	t.Helper()
+	keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
+	if err != nil {
+		t.Fatalf("parse signing key %q: %v", processestest.MainProcessSigningKey, err)
+	}
+	return keys.Fingerprints()
 }
