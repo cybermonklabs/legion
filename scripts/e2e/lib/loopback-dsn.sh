@@ -29,7 +29,7 @@
 # NAME is the environment variable the caller read DSN from, and it starts that line. WHAT is
 # what the run does on that server, in a few words.
 #
-# Fifteen call sites read a DSN with this guard before they start anything, because the server
+# Sixteen call sites read a DSN with this guard before they start anything, because the server
 # must be this machine's. Seven are proofs of their own: plan-pointer-drive.sh,
 # verification-results.sh, dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh,
 # envoy-session-states.sh, envoy-session-delivery.sh and dispatch-session-settings.sh. The
@@ -51,7 +51,10 @@
 # it takes the base commit's tree, through the copy lib/live-daemon-proof.sh sources, as the
 # tenth does. The fifteenth is merger-queued-conflict.sh's arguments check, which reads
 # LEGION_TEST_PG_DSN with this guard before it builds or extracts anything, through that same
-# copy, as the eleventh does. Thirteen of the fifteen call sites call this function.
+# copy, as the eleventh does. The sixteenth is composed-workflows.sh, which sources this file
+# itself and reads LEGION_TEST_PG_DSN with this guard, through require_loopback_env, before it
+# extracts or builds anything, as the thirteenth does. Fourteen of the sixteen call sites call
+# this function.
 # envoy-session-delivery.sh and dispatch-session-settings.sh read their DSN with run_database_url
 # alone, through run_database_url_env, which begins with this guard's own check. Every proof that
 # writes a server its caller's DSN names reads that DSN with this guard before it starts anything.

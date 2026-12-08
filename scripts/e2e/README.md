@@ -647,6 +647,15 @@ Each item below names a script, then what it proves.
   its controls delete an issue's plan rows, during its planner's work and before its gate opens, give a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`, and give the plan `tester implementer`, which is refused `409 PLAN_REFUSED` too.
   No GitHub, no cluster
 
+- `composed-workflows.sh`
+
+  the issue scalar's reader release, driven through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
+  Its default runs the available `readers` case.
+  A first introduction is refused at schema 17; an explicit test-only staged writer creates a document, the reader preserves its qualified issue and older attributes, and the actual registration handler refuses unsupported execution.
+  The previous producer's unchanged CLI and daemon client read the new server's issue-bearing document with its id, text and older fields, and the previous Dispatch build refuses the new stored content.
+  The same driver captures the pinned producer's actual ordinary-child and held-parent forms without seeding progress tables.
+  No model, live session database or external service
+
 - `production-check-look-id.sh`
 
   a production check's look report gives the look's secret id, which only that look's own task carries, and the daemon takes the look a report is of from that id and never from the turn the report came in (dispatch://INFRA-3518), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, each checking role's agent a raw shim of the driver's own on the daemon's worker stream:
@@ -789,6 +798,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `CHILD_ADOPTION_EVIDENCE_DIR`
 
 - `CLAIM_COMPACTION_EVIDENCE_DIR`
+
+- `COMPOSED_WORKFLOWS_EVIDENCE_DIR`
 
 - `CONFLICT_ACCEPTING_EVIDENCE_DIR`
 
@@ -4815,6 +4826,59 @@ The refused call runs before the named call.
 A daemon that chooses a report from the claim's served look records that unnamed report, so the control fails before the named call can pass.
 The proof stands in for GitHub and each worker's runtime; Dispatch, the daemon, its operator CLI, and the plugin's phase operation and HTTP client are real.
 
+## composed-workflows.sh
+
+Run this proof in CI or a build Job, not in an issue pod:
+
+```sh
+bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh \
+  --capture-writer 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65 \
+  --forms ordinary-child,held-parent --evidence-dir DIR
+```
+
+The hosted registry invokes it without arguments and gives it `COMPOSED_WORKFLOWS_EVIDENCE_DIR`.
+It uses the existing `dispatch_only` route intentionally: a manual `e2e.yaml` run tests the exact branch head instead of a synthetic merge.
+The `e2e` label and nightly runs exclude it.
+It needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3, libpq and `LEGION_TEST_PG_DSN` naming an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
+Pinned writer capture also needs a `pg_dump` compatible with that PostgreSQL server.
+It starts no database.
+The shared live-daemon harness starts NATS, using `LEGION_E2E_NATS_BIN` when supplied.
+Only agents/runtime, the external listener and GitHub's external API are stood in for; repository operations use `githubtest.GitRepository` and real Git.
+The public-admission fixture boots the full daemon without seeded issue, claim or progress rows.
+
+The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition`.
+Only `readers` is implemented in this release.
+A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
+Each available case is one `TestComposedWorkflowsLive` subtest.
+The script uses `lib/go-tests-passed.sh` for both the top-level test and its named cases, and requires a completion record.
+
+The previous Dispatch build first creates and migrates the reader case's database, as earlier releases made production's, and the production build migrates it forward before the case's first step.
+The reader case first refuses a new issue attribute at schema 17.
+It restarts the same production server with the existing `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_CREATE_STAGED=1` hooks to model the later document writer, then restarts without those hooks.
+That test writer is recorded separately from unchanged production writer captures.
+The reader preserves the exact `issue` kind and value, `steps`, text and ids through actual HTTP version blocks, the daemon's client and CLI listing.
+Public admission creates the owner; the real `register_plan` handler then refuses the retained declaration without starting the child.
+Before any restart to the previous build, the previous producer's unchanged `dispatch doc-read` (markdown and `--blocks`) and daemon `PlanDocument` read that version from the current server.
+The CLI prints the task block exactly as the current version handler rendered it and lists `child plan_task`; the daemon client's decoded attributes equal the handler's answer, `issue` and `steps` included, and the current client's read.
+The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
+The handler fixture producer separately exercises manifests 16, 17 and 18 with real document services.
+
+`producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`) for both reader and capture runs.
+It also records the previous readers with their overlay's path, hash and build command.
+The evidence also holds sanitized HTTP envelopes, version blocks, CLI output, actual process logs and each case's completion record.
+Pinned captures include consistent-snapshot daemon and Dispatch database dumps and their SHA-256 records as full runtime evidence; those dumps stay outside the repository.
+The dump harness removes pgx pool settings through `testdb.DatabaseURL` and uses the loopback guard's libpq parser to populate the private `PG*` environment.
+Connection strings and passwords appear in neither process arguments nor dump diagnostics.
+Copy only the small sanitized captures and their manifest into `packages/contracts/fixtures/composed-workflows/`; keep logs and installed source archives out of the repository.
+The pinned capture overlays one `_test.go` harness on the producer's archive and changes no production source or generated code.
+It accepts only the two forms that producer can write, never owner/part or multi-task states.
+The reader case likewise adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch, to compile that release's `PlanDocument` as a test binary.
+The removal controls apply one patch to a disposable copy of the committed head and require the named value or creatability assertion to fail; a build failure is not a successful control.
+Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
+
 ## production-check-look-id.sh
 
 ```sh
@@ -5507,7 +5571,7 @@ It reads and starts nothing else: no write of any kind reaches Dispatch or GitHu
 
 Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
-Fifteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
+Sixteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
 Seven are proofs of their own:
 [`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
 The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
@@ -5525,6 +5589,7 @@ The twelfth is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenari
 The thirteenth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
 The fourteenth is [`left-session-claims.sh`](#left-session-claimssh)'s negative control, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh)'s does.
 The fifteenth is [`merger-queued-conflict.sh`](#merger-queued-conflictsh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`approved-version-news.sh`](#approved-version-newssh)'s does.
+The sixteenth is [`composed-workflows.sh`](#composed-workflowssh), which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it extracts or builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself, as `hook-prompt-two-builds.sh` does.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
 [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) read their DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
 They create and drop that database with `psql_env`, which takes the name in the same way too, and hand Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of either under `bash -x` traces no part of the DSN.
@@ -5537,7 +5602,7 @@ A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first c
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
 Each of the nine proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the two two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh), [`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh) unset them before their own calls.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh), [`approved-version-news.sh`](#approved-version-newssh), [`merger-queued-conflict.sh`](#merger-queued-conflictsh) and [`composed-workflows.sh`](#composed-workflowssh) unset them before their own calls.
 The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
 
 `loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
@@ -5580,7 +5645,7 @@ Two more cases pin a refusal of that mode: a password of bytes libpq reads as no
 The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
 Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
 A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
-[`lib/rig.sh`](#librigsh) sources this file, which is how eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
+[`lib/rig.sh`](#librigsh) sources this file, which is how eight of the sixteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
 The sixth, [`envoy-session-delivery.sh`](#envoy-session-deliverysh), sources it on its own, since that proof keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
 The ninth, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), sources it on its own too, and calls `require_loopback_env` in `prerequisites` for each proof that makes its run.
 The tenth, [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), has it through that file, and calls `require_loopback_env` itself once more, for its negative control.
@@ -5588,6 +5653,7 @@ The eleventh, [`approved-version-news.sh`](#approved-version-newssh), has it thr
 The thirteenth, `hook-prompt-two-builds.sh`, sources it on its own, and calls `require_loopback_env` in its `prerequisites` check, before it takes the base commit's tree.
 The fourteenth, [`left-session-claims.sh`](#left-session-claimssh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` itself once more, for its negative control, as the tenth does.
 The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` in its own `arguments` check as well, before it builds or extracts anything, as the eleventh does.
+The sixteenth, [`composed-workflows.sh`](#composed-workflowssh), sources it on its own, and calls `require_loopback_env` before it extracts or builds anything, as the thirteenth does.
 
 ```sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"     # sourced, never run
@@ -6218,13 +6284,14 @@ LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as it
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
+Eight of the sixteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
 `envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) is the ninth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `busy-relaunch-delivery.sh` is the tenth and `approved-version-news.sh` the eleventh: each has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
 `hook-prompt-two-builds.sh` is the thirteenth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `left-session-claims.sh` is the fourteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
 `merger-queued-conflict.sh` is the fifteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
+`composed-workflows.sh` is the sixteenth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
