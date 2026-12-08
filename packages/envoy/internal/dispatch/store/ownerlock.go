@@ -23,8 +23,12 @@ const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 // write phase. Both inserts refuse a build whose row reads the column's default, 0.
 const OwnerLockProtocol = 1
 
-// OwnerLockLegacyWindow remains the fixed ten-minute compatibility window read by
-// processes.EarlierLegionIntake, independently of the registry's testable prune interval.
+// OwnerLockLegacyWindow is how long after its last heartbeat a server_processes row of an earlier
+// build counts in the fleet reads processes.EarlierLegionIntake and
+// processes.EarlierKeywordSpecVectors make, unless it is deregistered first. A heartbeat outside
+// this window stops counting without a prune. The window equals processes.PruneAge, declared in
+// two packages only because this one cannot import processes
+// (processes.TestTheOwnerLockLegacyWindowIsThePruneAge).
 const OwnerLockLegacyWindow = 10 * time.Minute
 
 type OwnerKind string

@@ -314,7 +314,7 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 // entire boot must exit within that bound, before it can do any work that follows publication.
 const protocolZeroPublishBound = 60 * time.Second
 
-const protocolZeroRefusal = " refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later"
+const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)"
 
 func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, want ...string) {
 	t.Helper()
@@ -356,7 +356,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 	t.Run("control: c-gate-retired without the refusal trigger the build publishes", func(t *testing.T) {
 		builds := newTwoBuilds(t)
 		ctx := t.Context()
-		if _, err := builds.database.Pool.Exec(ctx, `drop trigger dashboard_builds_owner_lock_protocol_refused on public.dashboard_builds`); err != nil {
+		if _, err := builds.database.Pool.Exec(ctx, `drop trigger dashboard_builds_owner_lock_legacy_arrival on public.dashboard_builds`); err != nil {
 			t.Fatalf("drop the dashboard publish refusal trigger: %v", err)
 		}
 		builds.startCurrent(t, nil)
@@ -417,7 +417,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	t.Run("control: c-gate-retired without the refusal trigger the build registers", func(t *testing.T) {
 		builds := newTwoBuilds(t)
 		ctx := t.Context()
-		if _, err := builds.database.Pool.Exec(ctx, `drop trigger server_processes_owner_lock_protocol_refused on public.server_processes`); err != nil {
+		if _, err := builds.database.Pool.Exec(ctx, `drop trigger server_processes_owner_lock_legacy_arrival on public.server_processes`); err != nil {
 			t.Fatalf("drop the process registration refusal trigger: %v", err)
 		}
 		builds.startCurrent(t, nil)

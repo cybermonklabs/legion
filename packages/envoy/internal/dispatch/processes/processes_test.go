@@ -311,12 +311,12 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 // A row written by a build that predates the fleet columns carries none of them, so each holds its
 // default: it reads as a process that predates them, with no schema numbers, no embedder identity,
 // no file store and no owed row of a document's excerpts.
-// The fixture still names the supported owner lock protocol.
 func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	var id string
-	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
+	// The row names this build's owner lock protocol, 1, because the database refuses a
+	// registration at the column's default, 0; every fleet column holds its default.
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
 		values (gen_random_uuid(), 'c0', 'build-c0', $1, $2)
@@ -1043,6 +1043,18 @@ func TestTheGateRetirementWaitsThePruneAgeAndTheMarkHour(t *testing.T) {
 	want := fmt.Sprintf("heartbeat_at > pg_catalog.now() - interval '%d minutes'", (PruneAge+time.Hour)/time.Minute)
 	if !strings.Contains(migration, want) {
 		t.Errorf("the gate retirement must check for a heartbeat within the prune age plus one hour: %s", want)
+	}
+}
+
+// EarlierLegionIntake and EarlierKeywordSpecVectors count a row of an earlier build in the fleet
+// for store.OwnerLockLegacyWindow after its last heartbeat, which their documents state as until
+// the row is pruned: the two are one duration, declared in two packages only because the store
+// cannot import this one.
+func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
+	t.Parallel()
+	if store.OwnerLockLegacyWindow != PruneAge {
+		t.Errorf("store.OwnerLockLegacyWindow is %s and PruneAge %s; want them equal, so a row of an earlier build counts in the fleet reads until it is pruned",
+			store.OwnerLockLegacyWindow, PruneAge)
 	}
 }
 

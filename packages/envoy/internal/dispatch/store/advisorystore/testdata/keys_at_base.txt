@@ -7,6 +7,7 @@ owner-lock/artifact|tried|transaction|artifact=00000000-0000-4000-8000-000000000
 owner-lock/project|exclusive|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
 owner-lock/project|shared|transaction|project=ACME|advisory|1331121746|1885223476|2|ShareLock
 owner-lock/project|tried|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
+owner-lock-gate|tried|transaction||advisory|1331121735|0|2|ShareLock
 session-owner|exclusive|transaction|login=alice|advisory|4293638464|791529341|2|ExclusiveLock
 session-owner|shared|transaction|login=alice;session=fixture-session|advisory|4293638464|791529341|2|ShareLock
 machine-login-approvals|exclusive|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
