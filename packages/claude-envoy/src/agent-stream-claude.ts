@@ -45,7 +45,7 @@ import {
   isPictureAttachmentRow,
 } from "./claude-rows"
 import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
-import { envoyCardEvent } from "./envoy-card-event"
+import { dispatchCardWords, envoyCardEvent } from "./envoy-card-event"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
  *  `provider/id` reference an Oh My Pi session's does (`anthropic/claude-sonnet-5`). */
@@ -138,8 +138,10 @@ export interface ClaudeRowIdentity {
   readonly at: number
   readonly stepId?: string
   readonly visible?: boolean
-  /** The pane's inbox claimed the row as an Envoy card (`paneCard`). A person can write a row of
-   *  a card's shape, so this claim is what makes the row a card when the transcript is read. */
+  /** This session claimed the row as an Envoy card (`claimedCardText`): the pane's inbox by the
+   *  digest of a card it wrote, or the mod by the stamp on a card it wrote that names the Dispatch
+   *  message it delivers (`ModEvent`'s `dispatchMessageId`). A person can write a row of a card's
+   *  shape, so this claim is what makes the row a card when the transcript is read. */
   readonly card?: true
 }
 
@@ -203,16 +205,18 @@ export interface ClaudeAgentStreamDeps {
 
 export interface ClaudeAgentStream {
   /** Record what `event` says on `subject`, which is where the publisher sends its frames. An
-   *  event that is no message of the conversation records nothing. */
+   *  event that is no message of the conversation records nothing. `paneCard` is the card text
+   *  the pane's inbox claimed the row as (`./legion-inbox`, `paneCardText`). */
   readonly record: (subject: string, event: ModEvent, paneCard?: string) => void
   /** Project the row's content after the caller checks its claims (`canShowNativeAppend`).
-   *  `paneCard` is the card text the pane's inbox claimed the row as (`./legion-inbox`,
-   *  `paneCardText`). */
+   *  `claimedCard` is the text of the card this session claimed the row as: the pane inbox's
+   *  (`./legion-inbox`, `paneCardText`), or the card the mod wrote (`writtenCardText`), live or as
+   *  the claim the row's identity keeps (`ClaudeRowIdentity`, `card`). */
   readonly appendMessages: (
     event: AppendEvent,
     at: number,
     mode?: "metadata",
-    paneCard?: string,
+    claimedCard?: string,
   ) => Iterable<StreamInput>
   /** Whether a native row may be drawn: no claim of this process's holds it, and the live view
    *  did not note it hidden (`visible`). The claims can change after the row was indexed. */
@@ -288,6 +292,37 @@ function roleOf(message: ModAppendMessage): "assistant" | "user" {
   return message.type === "assistant" ? "assistant" : "user"
 }
 
+/** A person's own row by its origin: typed at the composer, or this plugin's in their name. */
+function isPersonOrigin(origin: ModAppendOrigin): boolean {
+  return (
+    origin.kind === "user" ||
+    origin.kind === "composer" ||
+    (origin.kind === "plugin" && origin.asUser === true)
+  )
+}
+
+/** How Claude Code frames the row of a prompt a plugin submitted without `asUser`, in front of
+ *  the text that plugin sent (measured on 2.1.310). */
+const PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
+
+/** How every card `renderInbound` writes as TOON opens. */
+const CARD_HEAD = "envoy:\n"
+
+/**
+ * The text of the card the mod wrote as a row: the row's one text block, without the framing
+ * Claude Code puts in front of a prompt this plugin submitted, where it opens as a card does.
+ * Undefined for a row of any other shape. A person can write a row of this shape too, so the
+ * shape is no claim: the mod's stamp on the row it wrote is, live, and a read of the transcript
+ * takes that claim from the row's identity (`ClaudeRowIdentity`, `card`).
+ */
+export function writtenCardText(content: readonly ModContentBlock[]): string | undefined {
+  const [block] = content
+  const text = block?.["text"]
+  if (content.length !== 1 || block?.type !== "text" || typeof text !== "string") return undefined
+  const card = text.startsWith(PLUGIN_PROMPT_FRAME) ? text.slice(PLUGIN_PROMPT_FRAME.length) : text
+  return card.startsWith(CARD_HEAD) ? card : undefined
+}
+
 /** A source for model context, never inferred from the words in a message. */
 function contextOrigin(origin: ModAppendOrigin): string | undefined {
   switch (origin.kind) {
@@ -338,11 +373,10 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, paneCard
     return { origin: "Envoy message", content: paneCard }
   }
   const text = paneCard ?? blocks.find((block) => block.type === "text")?.["text"]
-  const frame = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
   const raw =
     typeof text === "string"
-      ? prompt && text.startsWith(frame)
-        ? text.slice(frame.length)
+      ? prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
+        ? text.slice(PLUGIN_PROMPT_FRAME.length)
         : text
       : undefined
   const projected = raw === undefined ? undefined : envoyCardEvent(raw)
@@ -584,12 +618,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
 
   /** Project the same public row for live output and native history. The live path checks the
    *  row's claims (`appendVisibility`) before it projects the row, and the native reader before
-   *  it draws one (`canShowNativeAppend`). */
+   *  it draws one (`canShowNativeAppend`). `claimedCard` is the text of the card this session
+   *  claimed the row as (`ClaudeAgentStream["appendMessages"]`). */
   function* appendMessages(
     event: AppendEvent,
     at: number,
     mode?: "metadata",
-    paneCard?: string,
+    claimedCard?: string,
   ): Iterable<StreamInput> {
     const { door, message, origin, uuid } = event
     if (door === "response") return
@@ -628,11 +663,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const claimed = deps.appendedRow?.(uuid) === true
     const foreignMeta = message.isMeta === true && !claimed
     const dispatchId = deps.tagFor?.(uuid)
-    /** A person's own row by its origin: typed at the composer, or this plugin's in their name. */
-    const personOrigin =
-      origin.kind === "user" ||
-      origin.kind === "composer" ||
-      (origin.kind === "plugin" && origin.asUser === true)
+    const personOrigin = isPersonOrigin(origin)
     // The command a pane is seeded with arrives by this door, written to the session's input by
     // the daemon's bridge before anything else happens in the pane: it names the pane, and no
     // person sent it.
@@ -713,14 +744,29 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         if (isCommandBookkeeping(message.content)) return
       }
     }
+    // A card this session claimed that a Dispatch message names (`tagFor`) is a person's Send the
+    // session took as a card, its Dispatch attempt spent, and the tag outranks the card claim: it
+    // is the person's row, in the words the card delivered, which are the message's stored body.
+    // The Agents page checks them against its own copy before the row takes that message's place
+    // (`dispatchTurns` in `packages/dispatch/web/src/features/agent-view/conversation.ts`). The
+    // tag comes from the card's delivery, never from its words (`ModEvent`'s `dispatchMessageId`).
+    const delivered =
+      claimedCard !== undefined && dispatchId !== undefined && !personOrigin
+        ? dispatchCardWords(claimedCard)
+        : undefined
+    if (delivered !== undefined) {
+      yield row("user", [{ text: delivered, type: "text" }])
+      return
+    }
     // An existing Dispatch UUID match takes precedence over either kind of card claim.
-    const person = personOrigin || ((claimed || paneCard !== undefined) && dispatchId !== undefined)
+    const person =
+      personOrigin || ((claimed || claimedCard !== undefined) && dispatchId !== undefined)
     if (!person) {
       const contextDoor =
         door === "note" || door === "tool-message" || door === "delivery" || door === "notice"
       const card =
         claimed ||
-        paneCard !== undefined ||
+        claimedCard !== undefined ||
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
       // Bridge tasks and phase-hook inbox prompts share one native SDK text block, by the prompt
       // door, or by the command door where a submitted one starts with a command tag. A Dispatch
@@ -743,7 +789,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       if (card || contextDoor || source !== undefined) {
         if (!card && legionText === undefined && isCommandBookkeeping(message.content)) return
         const projectedCard = card
-          ? cardEvent(message.content, door === "prompt", paneCard)
+          ? cardEvent(message.content, door === "prompt", claimedCard)
           : undefined
         const content = projectedCard?.content ?? legionText ?? eventText(message.content)
         if (content === "") return
@@ -782,8 +828,19 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       deps.noteRow?.({ at, uuid, visible: false })
       return
     }
+    // The card claim: the pane inbox's, or the card the mod wrote as this row and stamped with the
+    // Dispatch message it delivers (`ModEvent`'s `dispatchMessageId` on a row this session claimed,
+    // `appendedRow`). The prompt the composer took for a person's Send carries that stamp too, and
+    // is the person's own by its origin.
+    const claimedCard =
+      paneCard ??
+      (event.dispatchMessageId !== undefined &&
+      deps.appendedRow?.(uuid) === true &&
+      !isPersonOrigin(event.origin)
+        ? writtenCardText(event.message.content)
+        : undefined)
     let visible = false
-    for (const message of appendMessages(event, at, undefined, paneCard)) {
+    for (const message of appendMessages(event, at, undefined, claimedCard)) {
       visible = true
       if (!sourceTime) allocated = at
       record(
@@ -795,7 +852,9 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       )
     }
     if (visible) {
-      deps.noteRow?.({ at, uuid, visible, ...(paneCard !== undefined && { card: true }) })
+      // The card claim is kept with the row's identity, so a read of the transcript draws the
+      // row as the live view drew it once the session's own claim is gone.
+      deps.noteRow?.({ at, uuid, visible, ...(claimedCard !== undefined && { card: true }) })
     }
   }
 

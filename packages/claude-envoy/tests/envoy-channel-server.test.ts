@@ -721,6 +721,69 @@ test("a Codex session change returns accepted Sends as cards with one reply each
   await sendsAcrossClear("Codex")
 })
 
+// A Send Dispatch accepted whose relay closed before Claude Code took it is returned with the
+// moved reply and left for Envoy to send again; its Dispatch attempt is spent, so the copy arrives
+// as a card (`acceptUserTurn`). That card names the Send's Dispatch message, read off its
+// delivery, which is what tags the row it becomes on the live view (`./mod.test.ts` and
+// `./agent-stream-control.test.ts` follow it there); it is no person's turn, so it names no
+// `messageId`. A card of any other message names none, and so does a peer's message whose words
+// are that very card.
+test("a returned Send's card names its Dispatch message, and no other card names one", async () => {
+  const { accepts, firstWrite, move, nats, replies, secondWrite, stop, writes } =
+    await paneSendHarness()
+  const recipient = "ses_claude"
+  const send = listenerSend("returned", { messageId: FIRST_SEND, recipient })
+  try {
+    // A peer's card holds the write queue, so the Send is accepted and waits behind it.
+    relayed(nats, 1, deliveryRaw)
+    await waitFor(async () => writes.length === 1, "the peer's card to start writing")
+    relayed(nats, 2, send)
+    await waitFor(async () => accepts.length === 1, "Dispatch to accept the Send")
+    await move("ses_new")
+    expect(await nats.settled("_INBOX.2")).toBe("nak")
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
+
+    firstWrite.resolve()
+    await move(recipient)
+    relayed(nats, 3, send, recipient, 2)
+    await waitFor(async () => writes.length === 2, "the returned Send's card to start writing")
+    secondWrite.resolve()
+    expect(await nats.settled("_INBOX.3")).toBe("done")
+    relayed(
+      nats,
+      4,
+      JSON.stringify({
+        event_id: "evt-copy",
+        dedupe_key: "delivery-copy",
+        source: "agent",
+        source_session: "ses_sender",
+        topic: directSubject,
+        issued_at: 1_760_000_000_000,
+        payload_summary: "a copy of the card",
+        payload: writes[1]?.content,
+      }),
+    )
+    expect(await nats.settled("_INBOX.4")).toBe("done")
+
+    expect(
+      writes.map(({ dispatchMessageId, eventId, messageId }) => [
+        eventId,
+        dispatchMessageId,
+        messageId,
+      ]),
+    ).toEqual([
+      ["evt-42", undefined, undefined],
+      ["evt-returned", FIRST_SEND, undefined],
+      ["evt-copy", undefined, undefined],
+    ])
+    expect(writes[1]?.content).toContain("Run the migration")
+    expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
+  } finally {
+    await stop()
+  }
+})
+
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
   const pictures = Promise.withResolvers<void>()
   const { firstWrite, move, nats, pictureReads, replies, stop, writes } = await paneSendHarness({

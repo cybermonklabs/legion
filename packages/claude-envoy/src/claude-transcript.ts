@@ -17,6 +17,7 @@ import {
   claudeStepStreamId,
   partOf,
   type StreamInput,
+  writtenCardText,
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
@@ -254,10 +255,15 @@ interface IndexedAppend {
   readonly type: AppendType
   readonly door: AppendEvent["door"]
   readonly requiresVisibility: boolean
-  /** The origin the row is drawn under as a pane's Envoy card, where it has a card's shape
-   *  (`paneCardText`). Only the card claim its identity keeps makes the row a card
-   *  (`ClaudeRowIdentity`, `card`). */
+  /** The row has a card's shape (`claimedCardText`) and shows something as a claimed card: only
+   *  the card claim its identity keeps makes it one (`ClaudeRowIdentity`, `card`). */
+  readonly claimable?: true
+  /** The origin the row is drawn under as a card this session claimed, where its claimed
+   *  projection is an Envoy card rather than the person's row a Dispatch message names. */
   readonly cardOrigin?: string
+  /** The row shows nothing unless this session claimed it as a card: a row the mod wrote into a
+   *  turn is `isMeta`, which shows nothing of its own. */
+  readonly onlyClaimed?: true
   readonly results?: readonly { readonly index: number; readonly toolCallId: string }[]
   readonly sourceToolAssistantUuid?: string
 }
@@ -289,6 +295,9 @@ type NativeMessage = { readonly timestamp: number } & (
       readonly streamId: string
       readonly tag: string
       readonly row: NativeRow
+      /** The row is a card this session claimed that a Dispatch message names, read with its
+       *  card text: the person's row, in the words the card delivered. */
+      readonly card?: true
     }
   | {
       readonly role: "toolResult"
@@ -303,10 +312,18 @@ type NativeMessage = { readonly timestamp: number } & (
       readonly origin: string
       readonly row: NativeRow
       readonly summary?: NativeRow | undefined
-      /** The row is the card the pane's inbox claimed, read with its card text. */
+      /** The row is the card this session claimed, read with its card text. */
       readonly card?: true
     }
 )
+
+/** The text of the card a row is, where it has a card's shape: the two blocks the pane's inbox
+ *  splits a card into (`paneCardText`), or the one the mod writes (`writtenCardText`). The row is
+ *  a card only where this session claimed it (`ClaudeRowIdentity`, `card`). Read alike where a
+ *  row is indexed and where its body is read, so the two draw one row. */
+function claimedCardText(content: readonly ModContentBlock[]): string | undefined {
+  return paneCardText(content) ?? writtenCardText(content)
+}
 
 function nativeAppend(
   data: JsonObject,
@@ -474,22 +491,28 @@ function describeNativeRow(
   const append: IndexedAppend = { door: event.door, requiresVisibility, type }
   if (event.door !== "tool-result") {
     const message = rowMessage(options.appendMessages(event, at, "metadata"))
-    if (message === undefined) return [uuid, row]
-    // A row of a pane card's shape is a card only where the pane's inbox claimed it, which the
-    // row's identity says (`ClaudeRowIdentity`, `card`). Identities reach this reader apart from
-    // the transcript, and can arrive after the row is indexed, so what the card would show is
-    // kept beside what the row shows.
-    const paneCard = paneCardText(event.message.content)
+    // A row of a card's shape is a card only where this session claimed it, which the row's
+    // identity says (`ClaudeRowIdentity`, `card`). Identities reach this reader apart from the
+    // transcript, and can arrive after the row is indexed, so what the card would show is kept
+    // beside what the row shows, and a row that shows only as a card - the `isMeta` row the mod
+    // wrote into a turn - is kept for its claim.
+    const claimedCard = claimedCardText(event.message.content)
     const card =
-      paneCard === undefined
+      claimedCard === undefined
         ? undefined
-        : rowMessage(options.appendMessages(event, at, "metadata", paneCard))
+        : rowMessage(options.appendMessages(event, at, "metadata", claimedCard))
+    if (message === undefined && card === undefined) return [uuid, row]
     return [
       uuid,
       {
         ...row,
-        append: card?.role === "event" ? { ...append, cardOrigin: card.origin } : append,
-        ...(message.role === "event" && { eventOrigin: message.origin }),
+        append: {
+          ...append,
+          ...(card !== undefined && { claimable: true as const }),
+          ...(card?.role === "event" && { cardOrigin: card.origin }),
+          ...(message === undefined && { onlyClaimed: true as const }),
+        },
+        ...(message?.role === "event" && { eventOrigin: message.origin }),
       },
     ]
   }
@@ -609,7 +632,14 @@ function transcriptMessages(
   for (const row of chain) {
     const group = responses.get(row.uuid)
     const append = row.append
-    if (row.eventOrigin !== undefined) {
+    // A row this session claimed as a card (`ClaudeRowIdentity`, `card`), where it has a card's
+    // shape. One a Dispatch message names is a person's Send the session took as a card: the tag
+    // outranks the card claim, so it is the person's row, as the live view drew it. Every other
+    // claimed card is drawn as the card it is.
+    const claimed = append?.claimable === true && identityOf(row.uuid)?.card === true
+    const delivered = claimed && options.tagFor?.(row.uuid) !== undefined
+    const cardOrigin = claimed && !delivered ? append?.cardOrigin : undefined
+    if (row.eventOrigin !== undefined && !delivered) {
       // A row drawn as an event is still a row a claim holds or the live view noted hidden.
       if (
         append !== undefined &&
@@ -631,6 +661,8 @@ function transcriptMessages(
       continue
     }
     if (group === undefined && append === undefined) continue
+    // A row that shows only as a card shows nothing where this session holds no such claim.
+    if (append?.onlyClaimed === true && !delivered && cardOrigin === undefined) continue
     const stepId = group?.identity?.stepId
     const kept = stepId !== undefined && !usedSteps.has(stepId) ? group?.identity : undefined
     const identity = group === undefined ? identityOf(row.uuid) : kept
@@ -657,13 +689,22 @@ function transcriptMessages(
       ) {
         continue
       }
-      if (identity?.card === true && append.cardOrigin !== undefined) {
-        // The live view drew the row as the card the pane's inbox claimed: an event under the
+      if (delivered) {
+        messages.push({
+          card: true,
+          role: "user",
+          row,
+          streamId: claudeRowStreamId("user", row.uuid),
+          tag: row.uuid,
+          timestamp,
+        })
+      } else if (cardOrigin !== undefined) {
+        // The live view drew the row as the card this session claimed: an event under the
         // row's own id, never the person's row.
         messages.push({
           card: true,
           id: row.uuid,
-          origin: append.cardOrigin,
+          origin: cardOrigin,
           role: "event",
           row,
           timestamp,
@@ -797,11 +838,11 @@ function indexedBodies(file: FileHandle, options: TranscriptOptions) {
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
       }
     }
-    const paneCard =
-      message.role === "event" && message.card === true
-        ? paneCardText(event.message.content)
+    const claimedCard =
+      message.role !== "toolResult" && message.card === true
+        ? claimedCardText(event.message.content)
         : undefined
-    for (const body of options.appendMessages(event, timestamp, undefined, paneCard)) {
+    for (const body of options.appendMessages(event, timestamp, undefined, claimedCard)) {
       return body
     }
     throw new Error("an indexed append no longer produces a message")

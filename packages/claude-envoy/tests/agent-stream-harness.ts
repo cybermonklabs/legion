@@ -147,6 +147,7 @@ export function running(
       | "isPane"
       | "liveView"
       | "now"
+      | "observe"
       | "paneCards"
       | "tagFor"
       | "transcript"
@@ -162,11 +163,15 @@ export function running(
     connection: nats,
     followsSessionId: true,
     link: mod.link,
-    observe: (event) => void observed.push(event),
     sessionId,
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
     ...options,
+    // Every event the stream hands on is recorded, and then reaches the test's own observer.
+    observe: (event, paneCard) => {
+      observed.push(event)
+      options?.observe?.(event, paneCard)
+    },
   })
   return {
     answered: (reply) => {

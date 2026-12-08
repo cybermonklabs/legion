@@ -282,10 +282,18 @@ export function watchTurns(
   return close
 }
 
+/** A row the pane's inbox claimed as a card it wrote (`trackPaneCards`): the card's text, read
+ *  back from the row itself, and the Dispatch message the card delivers, where its delivery is a
+ *  person's own Send or Aside (`ChannelNotification`'s `dispatchMessageId`). */
+export interface PaneCard {
+  readonly text: string
+  readonly dispatchMessageId?: string
+}
+
 export interface PaneCardInbox extends ChannelNotifier {
   readonly card: NonNullable<ChannelNotifier["card"]>
   /** Consume the expectation once, returning the rendered card from the observed row itself. */
-  readonly take: (event: ModEvent) => string | undefined
+  readonly take: (event: ModEvent) => PaneCard | undefined
   readonly move: (sessionId: string | undefined) => void
 }
 
@@ -325,7 +333,13 @@ export function paneCardText(content: readonly ModContentBlock[]): string | unde
  *  outcome, so a withdrawal reaches the delivery queue as it does for any other line; a
  *  notifier that cannot withdraw a line resolves with nothing. */
 export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneCardInbox {
-  type Expected = { readonly digest: string; expiry?: NodeJS.Timeout }
+  /** A card written and not yet seen back: its digest, and the Dispatch message its delivery
+   *  names, which is kept here beside the digest rather than read off the row's words. */
+  type Expected = {
+    readonly digest: string
+    readonly dispatchMessageId?: string
+    expiry?: NodeJS.Timeout
+  }
   let session: string | undefined = sessionId
   const waiting = new Set<Expected>()
   const remove = (entry: Expected): void => {
@@ -346,7 +360,12 @@ export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneC
       ) {
         return (await inbox.notification(input)) ?? undefined
       }
-      const entry: Expected = { digest: createHash("sha256").update(content).digest("base64") }
+      const entry: Expected = {
+        digest: createHash("sha256").update(content).digest("base64"),
+        ...(input.dispatchMessageId === undefined
+          ? {}
+          : { dispatchMessageId: input.dispatchMessageId }),
+      }
       if (waiting.size === PANE_CARD_LIMIT) {
         const oldest = waiting.values().next().value
         if (oldest !== undefined) remove(oldest)
@@ -390,7 +409,9 @@ export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneC
       for (const entry of waiting) {
         if (entry.digest !== digest) continue
         remove(entry)
-        return text
+        return entry.dispatchMessageId === undefined
+          ? { text }
+          : { text, dispatchMessageId: entry.dispatchMessageId }
       }
       return undefined
     },

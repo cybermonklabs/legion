@@ -3,7 +3,13 @@ import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { createInboxNotifier, paneCardText, stopTurn, watchTurns } from "../src/legion-inbox"
+import {
+  createInboxNotifier,
+  paneCardText,
+  stopTurn,
+  trackPaneCards,
+  watchTurns,
+} from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
 const scratch = temporaryDirectories("claude-inbox")
@@ -18,6 +24,7 @@ afterEach(() => {
 interface InboxLine {
   readonly id: string
   readonly content?: string
+  readonly blocks?: readonly { readonly type: string; readonly text?: string }[]
   readonly message?: string
   readonly kind?: "stop" | "turns"
   readonly turn?: string
@@ -99,6 +106,28 @@ test("a person's message names its Dispatch message on its line", async () => {
   })
   expect(lines).toEqual([
     { id: "evt-person", content: "person's own words", message: "dispatch-person" },
+  ])
+})
+
+// A card that delivers a person's Send names its Dispatch message for the live view alone
+// (`trackPaneCards`): the bridge reads a line's `message` as a person's own turn, one a Stop may
+// withdraw, and the card is no such turn. Its line is the card's text and blocks, as before.
+test("a card naming the Dispatch message it delivers reaches the bridge as a card, with no message id", async () => {
+  const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
+  const cards = trackPaneCards(createInboxNotifier(socketPath), "ses_pane")
+  const content = "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created"
+  expect(
+    await cards.card({ content, dispatchMessageId: "dispatch-send", eventId: "evt-card" }),
+  ).toBe("taken")
+  expect(lines).toEqual([
+    {
+      blocks: [
+        { text: "envoy:\n  from: dispatch\n  dispatch:", type: "text" },
+        { text: "    type: message.created", type: "text" },
+      ],
+      content,
+      id: "evt-card",
+    },
   ])
 })
 

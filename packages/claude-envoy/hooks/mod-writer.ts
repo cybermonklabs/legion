@@ -100,11 +100,19 @@ interface WatchedRow {
   readonly message: ModUnreadMessage
 }
 
+/** What the row one write of this mod's became is stamped with for the server (`ModEvent`'s
+ *  `wrote`): what the mod wrote it for, and the Dispatch message a card delivers, where its
+ *  delivery names one (`ModUnreadMessage`). */
+export interface RowStamp {
+  readonly wrote: "message" | "pointer"
+  readonly dispatchMessageId?: string
+}
+
 /** One prompt this mod submitted whose row has not arrived: the text the row carries, and what
  *  that row is to the server, which the row's own hook stamps it with (`claimRow`). */
 interface AwaitedRow {
   readonly text: string
-  readonly wrote: "message" | "pointer"
+  readonly stamp: RowStamp
 }
 
 /** What this mod recorded one Envoy event's write as, in `$.store`: the write it answered the
@@ -161,7 +169,7 @@ export interface MessageWriter {
   /** A request of the turn is going out: a row stored before this moment is in this request,
    *  and one stored after it is in none. */
   readonly stepRequested: () => void
-  readonly claimRow: (content: readonly ModContentBlock[]) => "message" | "pointer" | undefined
+  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
@@ -239,15 +247,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   /** Register the row Claude Code writes for the prompt carrying `text`, so that row is
-   *  stamped `wrote` for the server (`claimRow`). Registered before the submit goes out,
+   *  stamped with `stamp` for the server (`claimRow`). Registered before the submit goes out,
    *  because the row reaches this mod's own `session.append` hook before the call resolves.
    *  Giving the entry up is the caller's, and `submitPrompt` times that from the call's
    *  answer: the gap `PROMPT_ROW_MS` bounds is the one between the row and that answer, and a
    *  submit itself can wait seconds for a turn already running. Nothing waits on the row: the
    *  write is answered with the prompt alone (`./mod-protocol`,
    *  `ModCallResults["session.message"]`). */
-  const awaitRow = (text: string, wrote: "message" | "pointer"): { readonly drop: () => void } => {
-    const waiting: AwaitedRow = { text, wrote }
+  const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
+    const waiting: AwaitedRow = { text, stamp }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
@@ -259,7 +267,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   /** One row of the `prompt` door, claimed for the prompt of this mod's it is the row of, if
    *  any: the oldest whose text this row carries, since Claude Code writes its own framing in
    *  front of a submit that named no `asUser`. Every other prompt row is a person's own. */
-  const claimRow = (content: readonly ModContentBlock[]): AwaitedRow["wrote"] | undefined => {
+  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
     const text = content
       .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
       .join("\n")
@@ -267,7 +275,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const waiting = awaitedRows[at]
     if (waiting === undefined) return undefined
     awaitedRows.splice(at, 1)
-    return waiting.wrote
+    return waiting.stamp
   }
 
   const unread = (): string[] => {
@@ -331,23 +339,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     engine: WriterHost,
     text: string,
     asUser: boolean,
-    wrote: "message" | "pointer",
+    stamp: RowStamp,
   ): Promise<{ readonly drop?: string }> => {
     // Set before the call and in the same tick as the check that chose this branch: a message
     // handed over from here on is a row of the turn this prompt starts.
     prompting = true
-    const row = awaitRow(text, wrote)
+    const row = awaitRow(text, stamp)
     let answer: PromptSubmitResult
     try {
       answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
     } catch (error) {
       row.drop()
-      stopPrompting(wrote !== "pointer")
+      stopPrompting(stamp.wrote !== "pointer")
       throw error
     }
     if (answer.drop !== undefined) {
       row.drop()
-      stopPrompting(wrote !== "pointer")
+      stopPrompting(stamp.wrote !== "pointer")
       return { drop: answer.drop }
     }
     // The engine has the prompt, so its row is due: it landed 15 ms to 26 ms before this
@@ -373,7 +381,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         engine,
         unreadRowPrompt(rows.map(([, row]) => row.message)),
         false,
-        "pointer",
+        { wrote: "pointer" },
       )
       // A pointer refused because the session was stopped must not restart it. The person
       // starts the next turn, whose next request reads the watched rows already in history.
@@ -403,6 +411,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
     }
     let stoppedCard = false
+    // The row this message becomes is the row one message became, and names the Dispatch
+    // message a card delivers where the card names one.
+    const { message } = args
+    const stamp: RowStamp =
+      message.kind === "card" && message.dispatchMessageId !== undefined
+        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
+        : { wrote: "message" }
     if (turn === undefined && !prompting) {
       // Nothing is running: an appended row would be read at the turn's next request, and an
       // idle session makes none, so the message is the prompt itself and nothing else is
@@ -412,7 +427,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         engine,
         args.message.text,
         args.message.kind === "person",
-        "message",
+        stamp,
       )
       if (sent.drop === undefined) return { as: "prompt" }
       // A card arriving while the host is stopped waits in the conversation instead of
@@ -435,7 +450,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     // `./claude-mod.d.ts`).
     //
     // The door and the origin are the engine's to set and the result carries neither: a
-    // plugin's own append comes in by `note`, under the calling plugin. `wrote` is what the
+    // plugin's own append comes in by `note`, under the calling plugin. The stamp is what the
     // server reads it by, and it is on the event rather than on this call's answer because the
     // two cross (`./mod-protocol`, `ModEvent`).
     send({
@@ -445,7 +460,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       door: "note",
       origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
       message: answer.message,
-      wrote: "message",
+      ...stamp,
     })
     watched.set(answer.uuid, {
       message: args.message,

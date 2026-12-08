@@ -833,7 +833,12 @@ a turn it is a row of the conversation the model reads at the turn's next reques
 session is idle it is the prompt of a new turn, in the person's own words. A `/` message runs as
 the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
-arrives as the rendered card that names its sender.
+arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
+Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
+its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the
+card's row, or the pane's inbox keeps it beside the card it wrote, and the live view draws that row
+as the person's own, in the words the card delivered, so the Agents page places the stored message
+where the session took it.
 
 The Agents page reads Claude Code history from the native transcript on the session's host.
 If the transcript read fails when the view opens, the view still shows recent live turns.
@@ -841,8 +846,9 @@ If the transcript read fails when the view opens, the view still shows recent li
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
-timestamps, stream step IDs and visibility flags so a resumed session can match rows it showed
-before the restart. It contains no conversation text, provider request IDs or model inputs.
+timestamps, stream step IDs, visibility flags and whether a row is an Envoy card this session
+wrote, so a resumed session can match rows it showed before the restart. It contains no
+conversation text, provider request IDs or model inputs.
 The plugin only writes this file while the matching native transcript exists. Creating a
 transcript reader (for example, the next time a session starts with live view enabled) removes
 these index files when their matching transcripts are gone. If the plugin cannot read a project

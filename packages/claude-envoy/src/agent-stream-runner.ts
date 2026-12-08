@@ -747,9 +747,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (!isPane && options.liveView !== false) observeTurnEvent(event)
       const paneCard =
         control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
+      // A pane card that delivered a person's Dispatch message names it on its row's event, as the
+      // mod's stamp names a terminal card's (`ModEvent`'s `dispatchMessageId`): the router
+      // records the row as that message, and the stream draws it as the person's row.
+      const named: ModEvent =
+        paneCard?.dispatchMessageId !== undefined && event.kind === "append"
+          ? { ...event, dispatchMessageId: paneCard.dispatchMessageId }
+          : event
       // The router tags ordinary rows before the stream records them, including a person's
       // SDK prompt carrying the same words as a card.
-      options.observe?.(event, paneCard !== undefined)
+      options.observe?.(named, paneCard !== undefined)
       if (control.stopped) continue
       if (awaitsSessionEvent) {
         if (
@@ -788,7 +795,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         readThrough()
       }
       if (event.kind === "append" && seenTranscriptRows.has(event.uuid)) continue
-      stream.record(framesSubject(), event, paneCard)
+      stream.record(framesSubject(), named, paneCard?.text)
       // A step is the one event that can change the thinking level, and the model event is the
       // mod's own report of a model change: neither is worth a read of the mod to notice.
       if (event.kind === "step" || event.kind === "model") publishSettings()

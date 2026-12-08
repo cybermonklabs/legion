@@ -846,12 +846,14 @@ function createLink(): SessionLink {
     const submitted =
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    const wrote = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
+    // The prompt row of a message this mod submitted carries what the mod wrote it for, and the
+    // Dispatch message a card delivers where the card names one (`./mod-writer.ts`, `RowStamp`).
+    const stamp = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
     send({
       kind: "append",
       at: Date.now(),
       ...arrived,
-      ...(wrote === undefined ? {} : { wrote }),
+      ...stamp,
       ...(submitted ? { submitted: true as const } : {}),
     })
   }

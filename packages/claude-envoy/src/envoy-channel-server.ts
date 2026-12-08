@@ -290,9 +290,39 @@ export interface ChannelNotification {
   readonly eventId?: string
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
+  /**
+   * The Dispatch message a card delivers, where its delivery is a person's own Send or Aside
+   * (`deliveredDispatchMessage`): a Send the session takes as a card - its Dispatch attempt
+   * spent, the copy Envoy sends again after the relay closed among them - names the message it
+   * delivers, and the row the card becomes is tagged with it on the live view, which draws that
+   * row as the person's words where the session took it. The card is still the card: no host
+   * takes it as the person's turn, and the bridge is sent no such field.
+   */
+  readonly dispatchMessageId?: string
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
+}
+
+/**
+ * Where a terminal session's lines go: the mod's own write (`ModSession.show`), which is a row of
+ * the turn running and the prompt of a new turn while the session is idle, since an appended row
+ * an idle session never reads would wait for the person to type. A Legion pane's go to the
+ * bridge's inbox instead (`trackPaneCards`, `./legion-inbox`).
+ */
+export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+  return {
+    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
+      await claude.show({
+        content: blocks ?? [{ type: "text", text: content }],
+        text: content,
+        // The Envoy event this line is, where it is one: what the mod's write is idempotent by,
+        // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+      })
+    },
+  }
 }
 
 /** The Legion bridge's answer that a Stop withdrew the line before Claude Code took it, with the
@@ -748,6 +778,25 @@ interface WaitingPersonDelivery {
 }
 
 /**
+ * The Dispatch message a card of `rendered` delivers to this session as a person's own Send or
+ * Aside (`isUserTurnCandidate`), read off the delivery's structured fields alone and never off the
+ * card's words: any client on the bus can write words, and a card's words are no evidence of who
+ * sent them. The live view tags the row the card becomes with it, and the page checks that row's
+ * words against its own stored copy before the row takes the message's place
+ * (`packages/dispatch/web/src/features/agent-view/conversation.ts`, `turnSaysBody`). Undefined for
+ * every other card, and for a card that does not hold the message whole - a body its frame
+ * carried in part, or a payload the card shows as its sender's text - since that row's words
+ * would never be the stored body.
+ */
+function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
+  if (!isUserTurnCandidate(rendered)) return undefined
+  if (rendered.delivery.bodyTruncated === true || rendered.payloadShownAsText !== undefined) {
+    return undefined
+  }
+  return rendered.delivery.id
+}
+
+/**
  * Render inbound Envoy envelopes through the shared renderer and hand each one to the session,
  * one at a time, in the order they were queued.
  *
@@ -853,12 +902,17 @@ export function createChannelDelivery(input: {
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
-  /** The notification a rendered frame is, as `content`: the line, and the envelope's id where
-   *  it has one, which is what the Legion bridge answers the line by. */
-  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => ({
-    content,
-    ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
-  })
+  /** The notification a rendered frame is, as `content`: the line, the envelope's id where it
+   *  has one, which is what the Legion bridge answers the line by, and the Dispatch message a
+   *  person's Send that arrives as this card is (`deliveredDispatchMessage`). */
+  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
+    const delivered = deliveredDispatchMessage(rendered)
+    return {
+      content,
+      ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+      ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
+    }
+  }
 
   // A late BTW is never answered: the question was asked while this session was not taking
   // messages, and Dispatch has long since recorded the attempt. Only a live one runs
@@ -3612,20 +3666,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   })
   // Every line this server writes into the session: the bridge's inbox in a Legion pane, and the
-  // mod's own write in a terminal session, which is a row of the turn running and the prompt of
-  // a new turn while the session is idle (`ModSession.show`), since an appended row an idle
-  // session never reads would wait for the person to type.
-  const notifier: ChannelNotifier = paneCards ?? {
-    notification: async ({ content, blocks, eventId }) => {
-      await claude.show({
-        content: blocks ?? [{ type: "text", text: content }],
-        text: content,
-        // The Envoy event this line is, where it is one: what the mod's write is idempotent by,
-        // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
-        ...(eventId === undefined ? {} : { eventId }),
-      })
-    },
-  }
+  // mod's own write in a terminal session (`terminalNotifier`).
+  const notifier: ChannelNotifier = paneCards ?? terminalNotifier(claude)
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
   const booting = new AbortController()
@@ -3870,10 +3912,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
             sessionId: claudeRuntimeId,
           },
           // Track Claude's turn regardless of whether this id has a Dispatch router. A proven
-          // pane card is not a candidate for the router's text match of a person's message.
+          // pane card is not a candidate for the router's text match of a person's message; one
+          // that delivered a person's Dispatch message names it as the mod's stamp does, and the
+          // router records the row as that message before any match (`./user-turn-router`).
           observe: (event, paneCard) => {
             claude.observe(event)
-            if (!paneCard) live.observe(event)
+            if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
+              live.observe(event)
+            }
           },
           // The rows this session claims as its own, each asked by the row's own id and each
           // drawn by what it is (`./agent-stream-claude`). The `observe` above runs

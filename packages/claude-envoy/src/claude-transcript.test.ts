@@ -7,11 +7,14 @@ import {
   AGENT_STREAM_REPLAY_TIMEOUT_MS,
   type AgentStreamFrame,
   agentStreamFramesSubject,
+  legacyAgentSubject,
 } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import {
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStreamDeps,
@@ -19,6 +22,9 @@ import {
 } from "./agent-stream-claude"
 import { createClaudeTranscript, pruneClaudeTranscriptAnnotations } from "./claude-transcript"
 import { paneCardText } from "./legion-inbox"
+import { modSession } from "./mod-session"
+import { createUserTurnRouter } from "./user-turn-router"
+import { readUserTurnState, userTurnState } from "./user-turn-state"
 
 const { appendFile, mkdir, readFile, writeFile } = fs
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
@@ -135,11 +141,15 @@ function messagesOf(frames: readonly AgentStreamFrame[]) {
 
 /** One process's live view of the session: the stream, its publisher with a viewer watching,
  *  and the transcript reader the publisher pages and restores from, which keeps each row's
- *  identity beside the transcript. */
+ *  identity beside the transcript. `tagFor` is the session's record of which Dispatch message a
+ *  row is, which both the stream and the reader read. */
 function liveView(
   configDir: string,
   claims: Partial<
-    Pick<ClaudeAgentStreamDeps, "isPane" | "runsCommandRow" | "runsUnreadPrompt">
+    Pick<
+      ClaudeAgentStreamDeps,
+      "appendedRow" | "isPane" | "runsCommandRow" | "runsUnreadPrompt" | "tagFor"
+    >
   > = {},
 ) {
   const published: AgentStreamFrame[] = []
@@ -160,6 +170,7 @@ function liveView(
     canShowNativeAppend: stream.canShowNativeAppend,
     configDir,
     sessionId: SESSION,
+    ...(claims.tagFor === undefined ? {} : { tagFor: claims.tagFor }),
     warn: (warning) => {
       throw new Error(warning)
     },
@@ -806,6 +817,189 @@ test("a pane's Envoy card restores as the card it was live, and a person's row o
   await identitiesSaved(configDir, ["card", "person"])
 
   const restarted = liveView(configDir, { isPane: true })
+  await restarted.restore()
+  expect(restarted.replayed()).toEqual(drawn)
+})
+
+/** Two Sends a person sent this session, each taken as a card once its Dispatch attempt was
+ *  spent (`../tests/mod.test.ts`), and a person's issue message of the first Send's words, whose
+ *  frame names no delivery: the cards the session was handed, by the real renderer. */
+const TAKEN = {
+  body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
+  eventId: "evt-taken",
+  messageId: "55555555-5555-4555-8555-555555555555",
+}
+const TAKEN_IN_TURN = {
+  body: "Hold the deploy.\nThen tell me why.",
+  eventId: "evt-taken-in-turn",
+  messageId: "66666666-6666-4666-8666-666666666666",
+}
+
+function sendCard(send: typeof TAKEN): string {
+  return renderInbound(
+    personSendFrame({ ...send, session: SESSION }),
+    SESSION,
+    legacyAgentSubject(SESSION),
+  ).content
+}
+
+function issueCard(): string {
+  return renderInbound(
+    issueMessageFrame({
+      body: TAKEN.body,
+      eventId: "evt-issue",
+      messageId: "77777777-7777-4777-8777-777777777777",
+    }),
+    SESSION,
+    ISSUE_MESSAGE_TOPIC,
+  ).content
+}
+
+/** One process's live view (`liveView`) with the session behind it: its claims on the rows the mod
+ *  wrote (`./mod-session`), its record of which Dispatch message a row is, kept in the file
+ *  `turns` (`./user-turn-state`), and the router that records a row its writer names as one
+ *  (`./user-turn-router`). A restart builds it again from that file alone. */
+async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
+  const state = userTurnState(turns, await readUserTurnState(turns))
+  const claude = modSession({
+    link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
+    warn: () => undefined,
+  })
+  const router = createUserTurnRouter({
+    dispatch: async () => undefined,
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    reply: async () => undefined,
+    session: claude,
+    sessionId: () => SESSION,
+    state,
+    warn: () => undefined,
+    ...(isPane ? { inbox: async () => "taken" as const } : {}),
+  })
+  const live = liveView(configDir, {
+    appendedRow: (row) => claude.appendedRow(row),
+    isPane,
+    tagFor: (row) => state.messageOf(row),
+  })
+  return {
+    ...live,
+    state,
+    /** One of the mod's events, handed to the session and the router before the view records
+     *  it, as the server hands each one (`./envoy-channel-server`). */
+    draw(event: AppendEvent, paneCard?: string): void {
+      claude.observe(event)
+      router.observe(event)
+      live.record(event, paneCard)
+    },
+  }
+}
+
+// A person's Send a terminal session took as a card is drawn live as the person's row, tagged with
+// its Dispatch message, in the words they sent: the mod stamped the message the card delivers on
+// the card's row (`../tests/mod.test.ts`). After a restart the session's own claims are gone, and a
+// restore reads the transcript, the card claim each row's identity keeps and the record of which
+// Dispatch message a row is, so it draws each row as the live view drew it: the prompt an idle
+// session took, under Claude Code's framing, and the `isMeta` row the mod wrote into a running
+// turn, which shows nothing of its own. The card of a person's issue message, whose words are the
+// first Send's and whose delivery named no message, is the card it was.
+test("a person's Send a terminal session took as a card restores as the person's tagged row it was live", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const plugin = { kind: "plugin", name: "claude-envoy" } as const
+  const framed = (card: string) => [text(`The claude-envoy plugin sent a message:\n${card}`)]
+  const idleCard = sendCard(TAKEN)
+  const turnCard = sendCard(TAKEN_IN_TURN)
+  const issue = issueCard()
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    [
+      promptLine("idle-card", null, 1, framed(idleCard), {
+        origin: plugin,
+        promptSource: "plugin",
+      }),
+      promptLine("turn-card", "idle-card", 2, [text(turnCard)], { isMeta: true }),
+      promptLine("issue-card", "turn-card", 3, framed(issue), {
+        origin: plugin,
+        promptSource: "plugin",
+      }),
+    ].join(""),
+  )
+  const turns = join(configDir, "turns.json")
+  const live = await cardTakeView(configDir, turns, false)
+  live.draw({
+    ...prompt("idle-card", 1, framed(idleCard), plugin),
+    dispatchMessageId: TAKEN.messageId,
+    wrote: "message",
+  })
+  live.draw({
+    at: AT + 2,
+    dispatchMessageId: TAKEN_IN_TURN.messageId,
+    door: "note",
+    kind: "append",
+    message: { content: [text(turnCard)], isMeta: true, role: "user", type: "user" },
+    origin: plugin,
+    uuid: "turn-card",
+    wrote: "message",
+  })
+  live.draw({ ...prompt("issue-card", 3, framed(issue), plugin), wrote: "message" })
+  const drawn = live.replayed()
+  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    ["u:idle-card", TAKEN.messageId, [text(TAKEN.body)]],
+    ["u:turn-card", TAKEN_IN_TURN.messageId, [text(TAKEN_IN_TURN.body)]],
+    ["e:issue-card", undefined, [text("Envoy message from dispatch:"), text(issue)]],
+  ])
+  await identitiesSaved(configDir, ["idle-card", "turn-card", "issue-card"])
+  await live.state.idle()
+
+  const restarted = await cardTakeView(configDir, turns, false)
+  await restarted.restore()
+  expect(restarted.replayed()).toEqual(drawn)
+})
+
+// The same Send taken as a card in a Legion pane: the pane's inbox claimed the row Claude Code
+// echoed by the digest of the card it wrote, and named the Send's Dispatch message beside it, which
+// the stream's runner puts on the row's event (`./agent-stream-runner`,
+// `../tests/agent-stream-control.test.ts`). A restore draws it as the person's tagged row, as it
+// was live; the card of the person's issue message stays the card it was, and a row of the Send's
+// card's very shape that no inbox wrote stays the person's row, with no tag.
+test("a person's Send a pane took as a card restores as the person's tagged row it was live", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  /** A card as the pane's card writer splits it (`trackPaneCards`): at its last newline. */
+  const split = (card: string) => {
+    const at = card.lastIndexOf("\n")
+    return [text(card.slice(0, at)), text(card.slice(at + 1))]
+  }
+  const sent = split(sendCard(TAKEN))
+  const issue = split(issueCard())
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    [
+      promptLine("pane-card", null, 1, sent),
+      promptLine("pane-issue", "pane-card", 2, issue),
+      promptLine("pane-copy", "pane-issue", 3, sent),
+    ].join(""),
+  )
+  const turns = join(configDir, "turns.json")
+  const live = await cardTakeView(configDir, turns, true)
+  live.draw(
+    { ...prompt("pane-card", 1, sent), dispatchMessageId: TAKEN.messageId },
+    paneCardText(sent),
+  )
+  live.draw(prompt("pane-issue", 2, issue), paneCardText(issue))
+  live.draw(prompt("pane-copy", 3, sent))
+  const drawn = live.replayed()
+  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    ["u:pane-card", TAKEN.messageId, [text(TAKEN.body)]],
+    ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
+    ["u:pane-copy", undefined, sent],
+  ])
+  await identitiesSaved(configDir, ["pane-card", "pane-issue", "pane-copy"])
+  await live.state.idle()
+
+  const restarted = await cardTakeView(configDir, turns, true)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
 })

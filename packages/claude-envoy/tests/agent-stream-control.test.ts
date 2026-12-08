@@ -15,6 +15,7 @@ import {
 } from "@legion/contracts"
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
@@ -23,7 +24,10 @@ import { readClaudeTranscriptEvent } from "../src/claude-transcript-events"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { waitForTranscript } from "../src/legion-claim"
 import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
+import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
+import { createUserTurnRouter } from "../src/user-turn-router"
+import { userTurnState } from "../src/user-turn-state"
 import {
   CLEARED,
   conversationFrames,
@@ -43,6 +47,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
@@ -78,19 +83,22 @@ function stopController(
   return { calls, controller, report: (turn: BridgeTurn | undefined) => report?.(turn) }
 }
 
-function paneDeliveries() {
+function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["routing"]) {
   const { notifier, pending, written } = heldNotifier()
   const paneCards = trackPaneCards(notifier, SESSION)
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION, "/tmp"),
     notifier: paneCards,
     reply: async () => {},
+    ...(routing === undefined ? {} : { routing }),
     stderr: () => {},
   })
   async function writeCard<T>(write: () => Promise<T>) {
     const index = written.length
     const accepted = write()
     await settle()
+    // A frame the router reads first reaches the inbox after the router's own awaits.
+    await waitFor(async () => written.length > index, "the inbox to receive the card")
     const input = written[index]
     const ack = pending[index]
     if (input?.blocks === undefined || ack === undefined) {
@@ -122,6 +130,10 @@ function paneDeliveries() {
           openDelivery,
         ),
       )
+    },
+    /** Delivers the frame `raw` as Envoy carried it on `subject`. */
+    frame(raw: string, subject = `notifications.agent.${SESSION}`) {
+      return writeCard(() => delivery.enqueue({ subject, raw }, openDelivery))
     },
     notice(content: string) {
       return writeCard(() => delivery.notice(content, SESSION))
@@ -245,6 +257,100 @@ test("pane Envoy card echoes become one native event before or after ACK", async
     }
     await live.control(SESSION, replayRequest, "_INBOX.pane-cards")
     expect(conversation(live.answered("_INBOX.pane-cards")?.frames ?? [])).toEqual(messages)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// A person's Send this pane takes as a card: the Send was accepted, its relay closed before
+// Claude Code took it, and the moved reply left the frame for Envoy to send again
+// (`./envoy-channel-server.test.ts`), so the attempt is spent and the copy keeps its card
+// (`acceptUserTurn`). The card's delivery names the message, the pane's inbox keeps that id
+// beside the card it wrote, and the row Claude Code echoes for the card is drawn as the person's
+// own, in the words they sent, tagged with that message, live and on replay. A person's issue
+// message, whose card carries the same words and whose delivery names no message, stays the card
+// it is, and a row of the Send's card's very shape that no inbox wrote stays the person's row it
+// is, with no tag.
+test("a person's Send a pane takes as a card is drawn as their tagged row, in the words they sent", async () => {
+  const send = {
+    body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
+    eventId: "envoy-send",
+    messageId: "55555555-5555-4555-8555-555555555555",
+  }
+  const state = userTurnState(join(temp(), "turns.json"), {
+    commands: [],
+    handled: [handledAttemptKey(send.messageId, 1)],
+    rows: [],
+  })
+  const warned: string[] = []
+  const router = createUserTurnRouter({
+    dispatch: async () => undefined,
+    effortPicked: () => undefined,
+    inbox: async () => "taken",
+    refreshSettings: () => undefined,
+    reply: async () => undefined,
+    session: modSession({
+      link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
+      warn: () => undefined,
+    }),
+    sessionId: () => SESSION,
+    state,
+    warn: (text) => void warned.push(text),
+  })
+  const { frame, paneCards } = paneDeliveries(() => ({ router, state }))
+  const live = running(undefined, SESSION, {
+    isPane: true,
+    observe: (event) => router.observe(event),
+    paneCards,
+    tagFor: (row) => state.messageOf(row),
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    const card = await frame(personSendFrame({ ...send, session: SESSION }))
+    card.ack.resolve()
+    expect(await card.accepted).toBe(true)
+    const issue = await frame(
+      issueMessageFrame({
+        body: send.body,
+        eventId: "envoy-issue",
+        messageId: "77777777-7777-4777-8777-777777777777",
+      }),
+      ISSUE_MESSAGE_TOPIC,
+    )
+    issue.ack.resolve()
+    expect(await issue.accepted).toBe(true)
+    live.mod.push(
+      panePrompt("send-native", 1_001, card.blocks),
+      panePrompt("issue-native", 1_002, issue.blocks),
+      panePrompt("copy-native", 1_003, card.blocks),
+    )
+    await settle()
+
+    const messages = conversation(live.frames(SESSION))
+    expect(
+      messages.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts]),
+    ).toEqual([
+      ["u:send-native", send.messageId, [{ text: send.body, type: "text" }]],
+      [
+        "e:issue-native",
+        undefined,
+        [
+          { text: "Envoy message from dispatch:", type: "text" },
+          { text: issue.text, type: "text" },
+        ],
+      ],
+      [
+        "u:copy-native",
+        undefined,
+        card.blocks.map((block) => ({ text: String(block["text"]), type: "text" as const })),
+      ],
+    ])
+    expect(warned).toEqual([
+      `a frame names the Dispatch attempt 1 of message ${send.messageId}, which this session has already delivered; it arrives as a card`,
+    ])
+    await live.control(SESSION, replayRequest, "_INBOX.pane-send-card")
+    expect(conversation(live.answered("_INBOX.pane-send-card")?.frames ?? [])).toEqual(messages)
   } finally {
     live.runner.stop()
     live.mod.close()

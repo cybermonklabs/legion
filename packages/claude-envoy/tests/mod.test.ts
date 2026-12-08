@@ -14,8 +14,11 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { agentStreamFramesSubject, legacyAgentSubject } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until as waitUntil } from "@legion/test-fixtures/wait"
@@ -58,8 +61,11 @@ import {
   RECOVERY_MARKER_PREFIX,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
+import { createClaudeAgentStream } from "../src/agent-stream-claude"
+import { createChannelDelivery, terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
+import { SessionIdentity } from "../src/session-identity"
 import {
   commandPrintedNothing,
   commandStillRunning,
@@ -67,6 +73,7 @@ import {
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
 
@@ -1994,4 +2001,134 @@ test("a prompt an SDK client submits is stamped on its row, and a `!` command's 
 
   expect((await rowReported("sdk-prompt")).submitted).toBe(true)
   expect((await rowReported("bash-output")).submitted).toBeUndefined()
+})
+
+// A person's Send this session takes as a card: the Send was accepted, its relay closed before
+// Claude Code took it, and the moved reply left the frame for Envoy to send again
+// (`./envoy-channel-server.test.ts`), so the attempt is spent and the copy keeps its card
+// (`acceptUserTurn`). The card's delivery names the message, and the mod stamps that id on the
+// row the card becomes, the prompt of an idle session's new turn or a row of the turn running.
+// The live view draws that row as the person's own, in the words they sent, tagged with that
+// message, which is what the Agents page places its stored copy by. The card is still what the
+// model reads. A person's issue message, whose card carries the same words and whose delivery
+// names no message, stays the card it is.
+test("a person's Send the session takes as a card is drawn as their tagged row, idle and in a turn", async () => {
+  const { engine, server, turnStart, turnComplete } = started()
+  const idle = {
+    body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
+    eventId: "evt-card-take-idle",
+    messageId: "55555555-5555-4555-8555-555555555555",
+  }
+  const running = {
+    body: "Hold the deploy.\nThen tell me why.",
+    eventId: "evt-card-take-turn",
+    messageId: "66666666-6666-4666-8666-666666666666",
+  }
+  const file = join(commandStateRoot, `${randomUUID()}.json`)
+  const state = userTurnState(file, {
+    commands: [],
+    handled: [handledAttemptKey(idle.messageId, 1), handledAttemptKey(running.messageId, 1)],
+    rows: [],
+  })
+  const claude = modSession({ link: server, warn: () => undefined })
+  const warned: string[] = []
+  const router = createUserTurnRouter({
+    dispatch: async () => undefined,
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    reply: async () => undefined,
+    session: claude,
+    sessionId: () => SESSION_ID,
+    state,
+    warn: (text) => void warned.push(text),
+  })
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION_ID, "/tmp"),
+    notifier: terminalNotifier(claude),
+    reply: async () => undefined,
+    routing: () => ({ router, state }),
+    stderr: () => undefined,
+  })
+  const open = { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined }
+  const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined })
+  publisher.noteViewer()
+  const stream = createClaudeAgentStream({
+    appendedRow: (row) => claude.appendedRow(row),
+    isPane: false,
+    now: Date.now,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+    tagFor: (row) => state.messageOf(row),
+  })
+  // The server hands each of the mod's events to the session and the router before the live
+  // view records it (`../src/envoy-channel-server.ts`, `startAgentStream`'s `observe`).
+  const draw = (event: ModEvent): void => {
+    claude.observe(event)
+    router.observe(event)
+    stream.record(agentStreamFramesSubject(SESSION_ID), event)
+  }
+  const topic = legacyAgentSubject(SESSION_ID)
+
+  // Nothing is running, so the first card is the prompt of a new turn.
+  expect((await server.request("session.state", undefined)).idle).toBe(true)
+  const sent = submits.length
+  const idleRow = `prompt-row-${promptRows + 1}`
+  const idleFrame = personSendFrame({ ...idle, session: SESSION_ID })
+  expect(await delivery.enqueue({ subject: topic, raw: idleFrame }, open)).toBe(true)
+  draw(await rowReported(idleRow))
+  // The idle session took the card itself as its prompt, not the person's words as theirs.
+  expect(submits[sent]).toEqual({
+    asUser: false,
+    text: renderInbound(idleFrame, SESSION_ID, topic).content,
+  })
+
+  const turnRow = appendedRow(appends.length + 1)
+  const issueRow = appendedRow(appends.length + 2)
+  await turnStart(engine, { text: "go", turnId: "turn-card-take" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  const turnFrame = personSendFrame({ ...running, session: SESSION_ID })
+  expect(await delivery.enqueue({ subject: topic, raw: turnFrame }, open)).toBe(true)
+  const issueFrame = issueMessageFrame({
+    body: running.body,
+    eventId: "evt-card-take-issue",
+    messageId: "77777777-7777-4777-8777-777777777777",
+  })
+  expect(await delivery.enqueue({ subject: ISSUE_MESSAGE_TOPIC, raw: issueFrame }, open)).toBe(true)
+  await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 4 })
+  await turnComplete(
+    engine,
+    { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-card-take" },
+    async (e) => ({ text: e.answer }),
+  )
+  draw(await rowReported(turnRow))
+  draw(await rowReported(issueRow))
+  const issueCard = renderInbound(issueFrame, SESSION_ID, ISSUE_MESSAGE_TOPIC).content
+  // The running turn's rows are the cards as they were rendered.
+  expect(appends.slice(-2)).toEqual([
+    { text: renderInbound(turnFrame, SESSION_ID, topic).content, uuid: turnRow },
+    { text: issueCard, uuid: issueRow },
+  ])
+
+  const shown = publisher
+    .replay(SESSION_ID)
+    .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(shown.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    [`u:${idleRow}`, idle.messageId, [{ text: idle.body, type: "text" }]],
+    [`u:${turnRow}`, running.messageId, [{ text: running.body, type: "text" }]],
+    [
+      `e:${issueRow}`,
+      undefined,
+      [
+        { text: "Envoy message from dispatch:", type: "text" },
+        { text: issueCard, type: "text" },
+      ],
+    ],
+  ])
+  expect(warned).toEqual(
+    [idle, running].map(
+      ({ messageId }) =>
+        `a frame names the Dispatch attempt 1 of message ${messageId}, which this session has already delivered; it arrives as a card`,
+    ),
+  )
 })

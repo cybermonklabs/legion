@@ -718,6 +718,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
       if (event.kind !== "append") return
+      // A row its writer names as a Dispatch message is that message: the prompt the composer
+      // took for a person's Send, and the card a person's Send arrived as, which the mod stamps
+      // in a terminal session and the pane's inbox names in a pane, from the card's delivery
+      // and never from its words (`../hooks/mod-protocol.ts`, `ModEvent`'s `dispatchMessageId`).
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
         return

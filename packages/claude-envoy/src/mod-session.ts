@@ -180,8 +180,9 @@ export interface ModSession extends ModStopSession {
    */
   appendedRow(row: string): boolean
   /**
-   * Hand the session one card: an Envoy delivery that is not the person's own message — an ask
-   * answer, a teammate's or an architect's message, an issue event, a notice of Envoy's own.
+   * Hand the session one card: an Envoy delivery it does not take as the person's own turn — an
+   * ask answer, a teammate's or an architect's message, an issue event, a notice of Envoy's own,
+   * or a person's Send whose Dispatch attempt this session already spent.
    *
    * The mod decides what the card becomes: the prompt of a new turn while nothing is running,
    * submitted without `asUser` as the card's own text and stored nowhere else — an append
@@ -201,11 +202,17 @@ export interface ModSession extends ModStopSession {
    * answers a copy of that event from the record, writing nothing (`../hooks/mod-writer.ts`,
    * `writeOnce`). A card with no `eventId` — a notice this server writes for itself — is
    * written as it comes.
+   *
+   * `dispatchMessageId` is the Dispatch message the card delivers, where its delivery is a
+   * person's own Send or Aside (`./envoy-channel-server`, `ChannelNotification`): the mod stamps
+   * it on the card's row, which the live view then draws as the person's row
+   * (`../hooks/mod-protocol.ts`, `ModUnreadMessage`).
    */
   show(card: {
     readonly text: string
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
+    readonly dispatchMessageId?: string
   }): Promise<void>
   /**
    * Hand the session a person's own message, as their own words (`asUser`). The mod decides
@@ -539,8 +546,12 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)
       }
     },
-    async show({ text, content, eventId }) {
-      const answer = await written({ kind: "card", text }, content, eventId)
+    async show({ text, content, eventId, dispatchMessageId }) {
+      const answer = await written(
+        { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
+        content,
+        eventId,
+      )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
     async deliver({ text, messageId, content, eventId, failed, recordRecovered }) {

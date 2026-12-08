@@ -24,6 +24,11 @@ body: |-
     Envoy notices in Legion panes also appear once under Envoy, with their original text.
     Daemon tasks and phase-hook inbox prompts appear under Legion, live and on replay.
     Messages sent from Dispatch keep their Dispatch ID when the Send router identifies them.
+    A person's Send that a session takes as an Envoy card, such as the copy Envoy sends again after
+    the session's direct relay closed, keeps its Dispatch ID too, in a terminal session and in a
+    Legion pane, live and after a restart. The ID comes from the card's delivery, never from its
+    words. The row shows the words the person sent, so the live view places the stored message
+    where the session took it, and it does not wait.
     Rows Claude Code writes itself show under Claude Code with their words: the interrupt row a
     stop writes, such as `[Request interrupted by user]`, the output of a person's `!` command,
     and a slash command's output. A person's `!` command shows as the line they typed. The output
