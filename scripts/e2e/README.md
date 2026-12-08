@@ -155,16 +155,21 @@ Each item below names a script, then what it proves.
   Each value the header shows matches the session's own RPC answers, its `/effort` output and its session file:
   before any turn; within 20 s of a change at the terminal, by a message or by a fallback;
   after a pick from either picker, including `auto` kept across a model pick, the level a model pick leaves (compared with a twin session), a pick during a turn, a refusal, and a pick to a stopped session that ends in the no-answer line and is refused `ACCEPT_STALE` once it resumes.
-  A forged switch, an Envoy message and an agent's bearer change nothing.
+  A forged switch (refused by the send route, whose listener names Dispatch's principal, and then put on the bus), an Envoy message and an agent's bearer change nothing.
+  An optional base URL per provider reaches the models through a model gateway.
   Another session, a resumed session and a new session each keep their own values.
-  A session on the released pi-envoy shows the restart notice.
   A switch is stored under the person who sent it
 
 - `dispatch-live-stop.sh`
 
   Chromium presses Stop on a real Oh My Pi session, then sends another message to the same process.
-  The proof checks the session file, Dispatch's stored receipts, the NATS control subject and the stop log.
+  It also withdraws an actual queued Send and presses Stop after a different host has been killed.
+  The proof checks the session file, complete model requests, Dispatch's stored receipts, the NATS control subject and the stop log.
+  Every complete provider POST remains in the evidence and the withdrawn-body absence checks.
+  The exact-one resend check counts main conversation requests, not tool-free SDK utility requests or ephemeral turns carrying the SDK's side-channel notice.
+  It also requires one tagged user message, one browser resend POST and a new Dispatch message id.
   It compares the base and released plugins, the released CLI and the production dashboard.
+  Separate controls use a faulty plugin and a Stop page that does not read the no-answer cause.
   It runs against a local stack and needs no model provider key.
 
 - `envoy-session-states.sh`
@@ -615,6 +620,13 @@ Each item below names a script, then what it proves.
   a read that lists no finished issue, or that fails, is `UNKNOWN` and never a pass.
   A deployed Dispatch and the operator's credential; it starts nothing
 
+- `plan-guidance.sh`
+
+  a deployment's plan guidance reaches the launch of an owner and of no other agent, driven against the real Dispatch server this checkout builds and the whole daemon booted with `dispatch_url` at it and `plan_guidance` naming a file of planted text, over the package's fake runtime:
+  the architect of a person's issue is launched with the guidance after its addressing, the planner with none, the daemon's settings serve the file's path, and `legion config check` names it;
+  the control, run first, is the same run with `plan_guidance` unset.
+  No GitHub, no cluster
+
 - `step-models-check.sh`
 
   the check `c-real`: the step records of each issue, read with `dispatch steps`, against their agents' transcripts and the daemon's read lines.
@@ -701,14 +713,17 @@ Each item below names a script, then what it proves.
   — also when it was published while the session was killed and resumed, its NATS connection was cut, either of two listeners was killed, or Dispatch was SIGKILLed right after its writes, all built from the checkout and run in an issue pod;
   and a message stored on a session's own agent subject before that session first registers reaches it once;
   with `--build-from` an earlier revision's listener and plugins show the losses under a session restart.
+  The listener Dispatch sends through names Dispatch's principal and Dispatch presents its identity there, so every Dispatch message must arrive once in every window but d, whose killed listener Dispatch cannot reach.
   Manual, never CI.
 
   `--serve` runs the same stack and leaves it up instead of driving the windows, which is how a check that drives a browser gets a live stack to open.
-  It builds Dispatch's web app from the checkout and serves that build, gives both sessions a Dispatch-enabled `envoy.json` naming the run's own Dispatch and its agent token (a person's Send from the page becomes that person's own turn only after the session's plugin asks Dispatch to accept the delivery attempt), and prints the Dispatch URL, the Agents page, both session ids, the Claude Code session's `CLAUDE_CONFIG_DIR` and transcript, and the evidence directory, then holds until it is stopped.
-  Dispatch runs with `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, so the header alone signs a browser in:
-  every request it makes must carry `X-Dispatch-User: live-delivery`, which Playwright sends as `extraHTTPHeaders`.
-  `--log-model-requests`, which only `--serve` takes, puts a logging proxy in front of the model gateway `ANTHROPIC_BASE_URL` names and gives both sessions that proxy, so what a turn asks the model is evidence:
-  one JSON line per request in `logs/model-requests.jsonl` under the evidence directory, holding the request's header names, its model and its thinking configuration, and never a header value or a message.
+  It serves Dispatch's web app built from the checkout: the build `SESSION_DELIVERY_WEB_DIST` names, else one it builds itself.
+  Both sessions use a Dispatch-enabled `envoy.json`, so a person's Send from the page can reach the session as that person's own turn.
+  The script prints the Dispatch URL, Agents page, session IDs, Claude Code's `CLAUDE_CONFIG_DIR` and transcript, database name, and evidence directory.
+  To restart only Claude Code, run the printed `kill -USR1 <pid>` command, including when you run `--serve --plugins-from <rev>`.
+  The script resumes Claude Code with the same session ID and transcript, without publishing test events or restarting Oh My Pi or Dispatch.
+  Wait for `Claude Code restart complete:` before reopening its live view.
+  See the [full guide](#envoy-session-deliverysh) for browser sign-in, request logs, and socket paths.
 
   The browser those checks drive is Playwright's own, kept on the issue's own volume rather than on the container's disk, which is small enough that filling it evicts the pod.
   From `packages/dispatch`, once per pod:
@@ -719,6 +734,12 @@ Each item below names a script, then what it proves.
 
   That installs Chrome Headless Shell 156.0.8078.4 under that directory, and a run that exports the same `PLAYWRIGHT_BROWSERS_PATH` launches it with no `executablePath` of its own.
   No script CI runs downloads it
+
+- `claude-bridge-stop.sh`
+
+  stops the worker image's pinned Claude Code behind two real builds of `legion claude-bridge`, driving its Unix inbox and daemon RPC over stdin/stdout.
+  It compares the checkout with `--base` for the stop capability, and records the raw stream, transcript, native Claude PID, timing and verdict for each case.
+  Manual: a real model, no Dispatch, no daemon service and no database.
 
 - `with-managed-settings.sh`
 
@@ -804,6 +825,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `PARENT_WAITS_EVIDENCE_DIR`
 
 - `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`
+
+- `PLAN_GUIDANCE_EVIDENCE_DIR`
 
 - `PLAN_RATINGS_EVIDENCE_DIR`
 
@@ -1127,11 +1150,13 @@ It runs on Linux with Go, Bun, Git history, `jq`, `curl`, `psql`, `tar` and Pyth
 Set `LEGION_TEST_PG_DSN` to a loopback PostgreSQL server with pgvector in its template database.
 The script creates and drops only its own database.
 It builds the checkout and the comparison commits under `TMPDIR` and starts an Envoy listener, NATS and two Dispatch processes on loopback.
-They share the database and bus.
+The no-responder page control starts a third Dispatch process only when its Stop-capable comparison SPA differs from the selected production SPA.
+They share the database and bus, and every Dispatch process runs this head's backend.
 Each Dispatch process serves a different dashboard.
-The only model endpoint is a local stand-in.
+The default Oh My Pi checks use only a local stand-in model.
 It answers text, calls `sleep 60`, or streams for 60 seconds.
-The queue check holds a streaming reply.
+The opt-in `claude-*` checks forward real requests to the operator's model gateway.
+The queue check witnesses a streaming reply for at least 30 seconds and confirms that the unique second Send remains in the host's steering queue just before Stop.
 Oh My Pi can move a sleeping bash tool to the background and run the next Send before Stop.
 
 Read `.commit` from production Dispatch's `/healthz` into `production_commit`.
@@ -1142,8 +1167,10 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `LIVE_STOP_OLD_WEB_COMMIT` is required and must name that commit in local Git history.
 
-- `LIVE_STOP_BASE_COMMIT` defaults to `git merge-base HEAD origin/main`.
-  The script packs the base commit's pi-envoy as the negative control.
+- `LIVE_STOP_BASE_COMMIT` defaults to `73ef500901ef80b19ee88ad03fed922b9a44f586`, the pi-envoy commit before it handled Stop.
+  The script packs that plugin for `base-plugin-negative-control`.
+  This plugin comparison does not change the checkout's base and is separate from the queue-withdrawal control.
+  For the focused checks below, the merged Stop base can be used without selecting that earlier plugin check.
 
 - `LIVE_STOP_RELEASED_PI_ENVOY` defaults to `21.71.0`.
   The script prints the release tag and commit.
@@ -1151,6 +1178,8 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `LIVE_STOP_CHROMIUM` defaults to `/usr/local/bin/chromium`.
   `LEGION_TEST_OMP` defaults to `/opt/omp/bin/omp`.
+  For the queue proof, set `LEGION_TEST_OMP` to `bin/omp` from the archive at `.omp-pin`, not the pod's older `omp.real`.
+  The evidence records its absolute path and SHA-256.
 
 - `LEGION_E2E_NATS_BIN` can name a local `nats-server`.
   If unset, the script builds v2.15.1 inside the run's directory.
@@ -1166,7 +1195,10 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | --- | --- |
 | `stop-running-turn` | The browser click ends the active bash turn, with at most 2 seconds between the click and the saved abort, and the page says the turn stopped. |
 | `next-message-same-session` | The same Oh My Pi process and session answer the next Send. |
-| `queued-send-runs-after-stop` | Oh My Pi holds the next Send in its steering queue during the first reply, then records the abort, publishes an idle frame and a new turn id, and runs the queued Send with Stop available again. |
+| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new message. |
+| `queue-withdrawal-negative-control` | Removing only host withdrawal makes the same positive queue assertions fail on a surviving body. |
+| `no-responder-page` | A real Stop press after host exit reports `no_responder` without a late-stop warning. |
+| `no-responder-page-negative-control` | The earlier Stop SPA fails the same no-warning assertion against this head's backend. |
 | `base-plugin-negative-control` | The base plugin finishes its bash turn while the page offers no Stop and says the session does not report its turns. |
 | `nothing-to-stop-when-idle` | Stop answers `nothing_to_stop` and changes no session entry. |
 | `ended-turn-stops-nothing` | Stop names a past turn, and the current turn finishes on its own. |
@@ -1177,11 +1209,319 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new message. |
 | `released-pi-envoy-ignores-interrupt` | Stop times out in five seconds, the turn finishes, and the released plugin answers a later replay. |
 | `old-page-ignores-turn-frame` | The older page receives a withdrawal event and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
-| `stop-log-line` | Dispatch logs each admitted Stop once, with caller, plugin, outcome, elapsed time and withdrawal counts. |
+| `stop-log-line` | Every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks. |
 
-The script prints the evidence directory under `TMPDIR`.
-It contains the transcript, Playwright traces, screenshots, the session files and service logs.
-The transcript records the Stop click and its time to the saved abort, the unchanged session id and PID, withdrawn receipt ids and the refused calls that published nothing.
+- `queued-send-withdrawn` witnesses a stream for at least 30 seconds.
+  The host queue and submission log identify the unique Send and its tag.
+  Stop returns exactly that Dispatch id, removes its queued body, and records one private withdrawal entry without a user message.
+  The next unrelated model request excludes the body.
+  No model request contains the private entry.
+  The page shows Not run and Send again.
+
+  One resend creates one new id, tagged user message and model request.
+
+- `queue-withdrawal-negative-control` runs the same positive assertions with a separately packed head plugin.
+  Its only source change removes the host withdrawal invocation and leaves normal abort intact.
+  Evidence must show the surviving body in a queue, transcript user message or model request before the specific assertion failure is accepted.
+
+- `no-responder-page` starts a separate host that runs a turn and shows Stop.
+  After SIGKILL and an awaited exit, a real press gets 409 `AGENT_NO_ANSWER` with cause `no_responder`.
+  The passive NATS control observer is absent for that press.
+  The matching route log names `no_responder`.
+  The page shows no late-stop warning and says:
+
+  > The stop reached no session.
+  > Nothing stopped.
+
+- `no-responder-page-negative-control` repeats the same press and positive no-warning assertion against this head's backend.
+  The real Stop SPA is at commit `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+  Only the assertion failure on an actual “The turn may still stop” warning is accepted.
+  This is not the production-SPA comparison.
+
+- `stop-log-line` checks that every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks.
+  Bus counts exclude only the recorded no-responder presses made while the passive observer was absent.
+  Those presses still require their actual HTTP answers and route logs.
+  Observed presses retain their bus order checks.
+
+Run the two positive checks and their deliberate faults together to reuse builds:
+
+```sh
+LEGION_TEST_OMP="$archive_omp" \
+LEGION_E2E_NATS_BIN="$nats_server" \
+LIVE_STOP_BASE_COMMIT=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346 \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+LIVE_STOP_ONLY=queued-send-withdrawn,queue-withdrawal-negative-control,no-responder-page,no-responder-page-negative-control,stop-log-line \
+bash scripts/e2e/dispatch-live-stop.sh
+```
+
+Here `archive_omp` names the verified pinned archive executable, `nats_server` an existing local NATS executable, and `production_commit` the actual production `/healthz` commit.
+Keep `LEGION_TEST_PG_DSN`, `TMPDIR` and any Chromium/cache overrides set as above.
+To run either control alone with those inputs exported:
+
+```sh
+LIVE_STOP_ONLY=queue-withdrawal-negative-control bash scripts/e2e/dispatch-live-stop.sh
+LIVE_STOP_ONLY=no-responder-page-negative-control bash scripts/e2e/dispatch-live-stop.sh
+```
+
+A control succeeds only after catching its intended positive assertion failure.
+Its transcript prints `EXPECTED FAILURE: queued input survived Stop in …` or `EXPECTED FAILURE: no_responder page warned: The turn may still stop`.
+A missing submission log, wrong HTTP reply, setup failure or transport failure still fails the rig.
+The ordinary packed plugin is never changed.
+The queue control changes only the archived head source while packing and restores that source on exit.
+The patch and both bundle digests are saved.
+The no-responder control uses the Stop page before it read the no-answer cause, at `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+It reuses `oldDispatchUrl` only when `LIVE_STOP_OLD_WEB_COMMIT` is exactly that page commit.
+Otherwise, it builds and serves that commit separately.
+It never substitutes that commit for the production comparison.
+Select `old-page-ignores-turn-frame` to run the existing comparison against the production SPA: it still checks the older page's lack of Stop and withdrawal marks, receipt of the new frames/event and normal update banner.
+
+Every build function supplies defaults of `NODE_OPTIONS=--max-old-space-size=2048`, `GOGC=40` and `GOMEMLIMIT=1GiB`.
+The allowlist preserves caller values, including an explicitly empty value, instead of replacing them.
+Callers who override a default must supply their own suitable bound.
+
+Native Bun dependency installs, contracts builds and plugin packing additionally run with soft and hard Linux `RLIMIT_AS` at most `3221225472` bytes (3 GiB), retaining either inherited limit when stricter.
+The subprocess-local `ulimit -v` uses `3145728` KiB and fails the build if it cannot set the bound.
+The native contracts bundle has completed under this 3 GiB address-space limit.
+Bun's native bundler does not obey `NODE_OPTIONS`.
+
+The browser build receives the separate Node/V8 old-space heap bound, not an added address-space limit that could prevent V8 from reserving virtual memory.
+`GOMEMLIMIT` is Go's soft runtime memory target and `GOGC` its collection setting, not hard native-memory limits.
+None of these is a process-tree RSS or cgroup ceiling.
+Each build log records the effective environment, and each bounded native command records `/proc/self/limits`.
+
+The script prints the evidence directory under `TMPDIR` and preserves it through teardown.
+It contains:
+
+- `transcript.log`, context traces (`alice-trace.zip` and `no-responder-control-trace.zip` when selected), and screenshots under `checks/`.
+
+- `model-requests.jsonl`: every complete parsed model POST, with its request id and receipt time, appended before any model answer.
+  It is independent of the RPC log, which can truncate long lines.
+
+- `checks/queue-*.json` and `checks/queue-control-*.json`: real Send and Send again POSTs/replies, full RPC states and transcript/request snapshots while queued, just before Stop, after Stop, before resend and after resend, as far as that arm runs.
+  The before-resend snapshot includes the unrelated next turn's actual model request.
+  The `*-running.jsonl` samples preserve the 30-second stream witness, and `*-submitted.log` and `*-host.log` preserve the host's tag submission witness.
+
+- `checks/<selector>-stop-<turn-id>.json`: complete Stop POST and HTTP answer, including status, cause and withdrawn ids.
+  `checks/no-responder*-page.json`, `*-stop.log` and `*-outcome.png` bind the killed process's awaited exit, real press, page text and matching route log to the session and turn.
+
+- `checks/*-expected-failure.json`, `queue-control.patch` and `queue-control-bundles.sha256`: the deliberately wrong source change, the distinct packed bundles and the precise positive assertion each control failed.
+
+- `sessions/<host-label>.jsonl`, `logs/omp/`, RPC/stderr logs, all service/build logs, `omp.sha256`, and `stop-lines.log` when its selector runs.
+  `unobserved-stop-presses.json` records the no-responder HTTP expectations separately from actual NATS deliveries in `interrupts.jsonl`.
+
+The transcript retains the original two-second click-to-saved-abort result, unchanged session id/PID, withdrawn receipt ids and refused calls that published nothing when those checks run.
+
+### Real Claude browser checks
+
+Run only one kind of Claude session at a time.
+List comma-separated checks of that kind in `LIVE_STOP_ONLY` to reuse one build and local stack.
+The driver completes each check before it starts the next.
+Run `claude-base-plugin-tmux` alone in `LIVE_STOP_ONLY`, because the driver stops at its first failing check and must not skip `claude-delayed-browser-stop`.
+No Claude check starts an Oh My Pi session, but the existing setup still requires its pinned executable.
+Each run records that executable's absolute path and SHA-256.
+All existing Oh My Pi check names and assertions remain unchanged.
+The default selection does not run Claude checks.
+
+The launcher builds `legion claude-bridge` and claude-envoy from the archived head.
+It runs the exact Claude Code version in `packages/daemon/docker/claude-code/package.json` through `bunx`.
+Claude uses the shared local listener, NATS, Dispatch database and head dashboard in real Chromium.
+Each Claude launch has its own HOME, project, config and short private runtime directory under `TMPDIR`.
+The private tmux pane starts interactive Bash without profile or rc files.
+The harness types `claude` at that shell during startup.
+A private `claude` command execs the pinned `bunx` invocation, which starts native Claude as the shell's foreground job.
+Claude starts the selected plugin's channel server through its explicit MCP configuration.
+The tmux client uses the same `PATH`, including the private command directory.
+Other launch values reach the pane through tmux's `new-session -e` options.
+Tmux supplies `TMUX` and `TMUX_PANE`.
+The CLI uses `--setting-sources project,local`, as the `/clear` smoke launcher does, to exclude unrelated user settings and plugin installs.
+After the initial command, only startup and trust dialogs receive test input.
+After Stop, the product must recover from the next Dispatch Send without test input to the terminal.
+
+Set these inputs beside the existing database, production-dashboard and Oh My Pi inputs:
+
+- `LIVE_STOP_ONLY`: Comma-separated check names from the list below.
+  Run one session kind at a time.
+
+- `LIVE_STOP_CLAUDE_GATEWAY`: The real Anthropic-compatible gateway URL.
+  Defaults to the caller's `ANTHROPIC_BASE_URL`.
+
+- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model key file.
+  Defaults to `/var/run/model-gateway-key/key`.
+  Never put key bytes in an argument.
+
+- `LIVE_STOP_CLAUDE_MODEL`: Defaults to `claude-haiku-4-5`.
+
+- `LIVE_STOP_CLAUDE_TMUX`: Absolute path to tmux 3.5a built with `lib/build-tmux.sh`.
+  If omitted for a tmux check, the launcher builds it under the run directory.
+
+- `LIVE_STOP_CLAUDE_KIND`: `bridge` or `tmux` for `claude-delayed-browser-stop`.
+  Defaults to `bridge`.
+
+The launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag during setup.
+It downloads that release's published `sjawhar-claude-envoy-X.Y.Z.tgz` asset, not a source archive.
+`claude-release.txt` records the exact tag, source commit and download URL.
+`claude-released-package.sha256` records the SHA-256 of the downloaded archive.
+The launcher extracts the package into `claude-plugin-released` without an install or rebuild.
+It requires the package manifest to declare `@sjawhar/claude-envoy` and the selected version.
+
+The base bridge and base plugin always come from `5b588242a2ecb93bbdec78643e035dfe5dfa0dc0`, not `main`.
+`LIVE_STOP_BASE_COMMIT` still controls only the existing Oh My Pi comparison.
+
+```sh
+LIVE_STOP_ONLY=claude-bridge-live \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+LIVE_STOP_CLAUDE_GATEWAY="$ANTHROPIC_BASE_URL" \
+LIVE_STOP_CLAUDE_KEY_FILE=/var/run/model-gateway-key/key \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-tmux-live \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-tmux-note-control \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-base-plugin-tmux \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-delayed-browser-stop LIVE_STOP_CLAUDE_KIND=tmux \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+```
+
+Keep the gateway input available for every invocation.
+Use each other check name in the same `LIVE_STOP_ONLY` form.
+
+- `claude-bridge-live`: Head bridge and head plugin.
+  Browser Send starts an intended 35-second foreground tool.
+  Stop withdraws the next Send, ends aborted within two seconds, marks it Not run and permits a reply from the same native process/session.
+  Also checks early Stop, a stale turn ID, and two queued messages behind a running first message.
+
+- `claude-tmux-live`: The same lifecycle in interactive tmux, three fresh positive runs.
+  The next literal multiline Dispatch Send has a native UUID, mod-stamped Dispatch ID and matching delivery acknowledgement.
+  Its first conversation model request after Stop must contain the withdrawal note.
+
+- `claude-tmux-command-after-stop`: A separate interactive tmux session.
+  Chromium stops a real foreground turn, then sends `/context`.
+  The native transcript must contain its real echo, stdout and Markdown context report.
+  The reply must equal that native context report, not the printed-nothing fallback.
+  The same native process/session must remain, and the live page, reload and replay must show the command once without its native echo.
+
+- `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
+  Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.
+  It requires the first conversation request after Stop to lack the note.
+  It records, rather than hides or presupposes, whether the model acted on the withdrawn request.
+
+- `claude-no-bridge-cannot-stop`: Real noninteractive Claude with no bridge or tmux.
+  While its native turn runs, the page shows its reason without Stop.
+  The route answers `cannot_stop` with that same reason.
+
+- `claude-base-bridge-cannot-stop`: Head plugin behind the actual pre-change bridge, with matching page and route refusal.
+  While its native turn runs, the page shows its reason without Stop.
+
+- `claude-base-plugin-bridge`: Actual pre-change plugin behind the head bridge takes a Send that asks for a long plain answer.
+  This is the bridge negative control for `c-claude-live`.
+
+- `claude-base-plugin-tmux`: Actual pre-change plugin in interactive tmux takes a Send that asks for a long plain answer.
+  This is the tmux negative control for `c-claude-live`.
+
+- `claude-released-plugin`: The published package for the newest stable remote release, selected during setup, behind the head bridge.
+  While its native turn runs, the page shows no Stop and says the session does not report its turns.
+  The released handler's interrupt-ignored test remains a separate `c-bridge-sign` prerequisite.
+
+- `claude-delayed-browser-stop`: A one-shot barrier holds a genuine completed gateway answer containing this Send's unique token.
+  Chromium presses Stop while its native turn still runs.
+  A persistent `page.route` interceptor holds that original request, then releases the unchanged answer bytes.
+  After the native answer and normal turn end, the interceptor continues that same request.
+  It must finish with `nothing_to_stop`, and the page must agree.
+  The proof rejects retries and checks request-object identity, unchanged native transcript/mod conversation and unchanged process/session identity.
+  Run once per kind.
+
+The command-after-stop check does not run inside `claude-tmux-live`.
+It leaves that check's first literal Send and withdrawal-note experiment unchanged.
+
+Each recovery Send requests a fresh reply token, without restricting other actions or tools.
+The proof matches the exact native user row to a later final assistant row containing that token.
+The assistant row must precede a normal completion of its own native turn.
+The live page must show the token in a visible assistant answer that is no longer running.
+The native PID, process start time and session ID must still match the launch.
+The delayed-Stop check uses the same native-answer and page-token proof.
+
+All compatibility comparisons send a long plain-answer request, wait for the page's reason without Stop, and confirm the native turn still runs.
+They match the plain Send in the mod's events and record the reply and stop reason when the turn ends.
+Any stop reason is allowed except `aborted`, which fails because no Stop was pressed.
+A missing assistant reply is recorded as `null`, distinct from an empty answer.
+They require neither a tool call nor a reply token: Haiku refused script Sends in runs of these cases.
+A transcript row can arrive after the mod reports `turn-complete`, so a single read at that moment can miss the reply.
+
+Ordinary Sends do not create stored Dispatch replies.
+Only slash-command reply assertions wait for those records.
+
+The withdrawal-note check matches the last user message's exact text string or text block to the native Send.
+It must be the first conversation request after Stop, classified against text blocks from observed native user rows.
+Auxiliary title requests wrap that input in other text and do not match.
+Selection never depends on the withdrawal note, and a later request cannot replace a selected request whose note is missing.
+Evidence keeps the Stop boundary, original request indices and skipped auxiliary requests beside the selected conversation request.
+
+The delayed-Stop barrier uses the same exact native user-text match and excludes auxiliary title requests.
+It buffers that Send's model responses and holds only a complete final answer containing its unique token.
+Tool-call responses continue with their original bytes, so the real native operation can reach its final answer.
+All unarmed requests keep the normal streaming pipe.
+The barrier changes no model output, page timer or keyed-write timeout.
+Remote generation finishes before the click, so it does not consume the held Stop request's 15-second attempt deadline.
+Native completion and the exact unique-token check must still finish before that original request continues.
+The live page must receive the ended frame and remove its Stop control before that request continues.
+The interceptor remains active through the response and page checks.
+It aborts extra requests and fails the proof on any retry or failed original request.
+Failure cleanup releases the model bytes, aborts an unreleased Stop request and awaits the route callbacks without an unhandled rejection.
+
+Acknowledgement capture accepts only actual reply subjects from observed relay deliveries.
+It watches both relay-reply subjects and `_INBOX.*` subjects before delivery can complete.
+It discards unrelated private-inbox messages before decoding or recording their payloads.
+The Send check still requires `done` on its delivery's exact reply subject and a matching accepted receipt.
+
+Each queued Stop keeps the real delivery, mod, model and session-frame taps active for five minutes after the click.
+The next prompt does not independently prohibit the withdrawn marker, tool or unique reply token.
+Positive runs refuse any created marker or later native tool call naming that marker path.
+A reply that quotes the withdrawn token, including a refusal, is not an action.
+The three-message cases also refuse either queued marker or a later native tool call naming its path.
+Mutation runs report marker-file and native tool-call outcomes even when the model does not act on the withdrawn request.
+A control with no observed violation is not evidence that the note made the difference.
+
+Evidence includes the real Playwright trace and screenshots, native transcript, PID/executable/start time and session ID.
+It also includes raw bridge streams, transparent mod HTTP bodies, session frames, relay deliveries and acknowledgements.
+The existing launch record captures native, parent and group-leader executable paths, `argv0`, PIDs, process groups, OS sessions and terminal foreground groups.
+Its tmux fields include the server PID, session/window/pane IDs, pane PID, current command, terminal, dead state and copy-mode state.
+It also records the pane process's identity and groups.
+Process evidence contains no environment values or command arguments other than `argv0`.
+Per-launch `verdicts.jsonl` records browser timing, withdrawal IDs, stored receipts, exact literal input and first next conversation model request.
+`model-requests.jsonl` contains real forwarded request bodies, never authentication headers.
+The forwarding proxy alone reads the mounted real key.
+Claude receives a local placeholder, and build, browser, Oh My Pi and service children receive no real model key.
+Evidence remains outside the checkout.
+
+The owner-approved memory workaround is separate from this extension.
+Until the rig's memory allowlist fix merges, run from the approved scratch copy under `TMPDIR`.
+Its only unrelated delta passes `NODE_OPTIONS`, `GOGC` and `GOMEMLIMIT`.
+Record that scratch path and exact diff with each proof.
+Do not change an existing assertion for that workaround.
+
+Run the scoped static checks after editing:
+
+```sh
+bunx tsc --noEmit -p scripts/e2e/lib
+bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/e2e/lib/dispatch-live-stop.ts scripts/e2e/lib/live-stop-claude.ts
+shellcheck --norc --severity=error --format=gcc -- scripts/e2e/dispatch-live-stop.sh
+```
+
+If ShellCheck is absent, use the pinned ShellCheck 0.11.0 executable supplied by the proof environment.
+Do not substitute a whole-library test suite for these real browser checks.
 
 ## dispatch-session-settings.sh
 
@@ -1190,11 +1530,15 @@ Dispatch's live view shows a real Oh My Pi session's current model and thinking 
 The stack is real: Oh My Pi with this checkout's Envoy plugin, an Envoy listener, NATS, Postgres, Dispatch built from the checkout, and its page driven in Chromium.
 The rig never takes the page as its own oracle.
 Each value the header shows is compared with what the session reports without the page:
-RPC `get_state` (the model) and `get_available_models`, the `Thinking:` and `Available:` lines an `/effort` prompt prints (RPC `command_output`), the session file's `model_change`, `thinking_level_change`, card and user-message entries, and Dispatch's stored messages, read with the person's header.
+RPC `get_state` (the model) and `get_available_models`, the `Thinking:` and `Available:` lines an `/effort` prompt prints (RPC `command_output`), the session file's `model_change`, `thinking_level_change`, `model-cooldown`, `entry_patch`, card and user-message entries, and Dispatch's stored messages, read with the person's header.
 
 ```bash
 LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable' \
   bash scripts/e2e/dispatch-session-settings.sh     # → "dispatch session settings e2e: PASS in <n>s", exit 0
+
+# Through a model gateway: its key in the provider's key variable, its URL as the provider's base URL.
+LEGION_TEST_PG_DSN=… ANTHROPIC_API_KEY=<gateway key> SESSION_SETTINGS_ANTHROPIC_BASE_URL=<gateway> \
+  SESSION_SETTINGS_MODELS="anthropic/<id> anthropic/<id>" bash scripts/e2e/dispatch-session-settings.sh
 ```
 
 The script does only the setup and the cleanup.
@@ -1206,7 +1550,12 @@ The script uses the following setup:
 
 - **It runs in an issue pod.**
   It needs no docker, tmux, mise or root.
-  It uses `go`, `bun`, `jq`, `curl`, `psql`, `tar` and `python3`.
+  It uses `go`, `bun`, `jq`, `curl`, `psql`, `tar`, `python3` and `perl`.
+  Each process the run stops leads a process group of its own: the script starts each service through [`lib/rig.sh`](#librigsh)'s `start_process`, and the driver starts each Oh My Pi through [`lib/own-group.ts`](#libown-groupts)'s `ownGroup`, which needs `perl`.
+  The cleanup stops each process with `SIGSTOP` before it ends it ([`lib/process-tree.sh`](#libprocess-treesh)'s `stop_pid`), and one check stops the main Oh My Pi so too.
+  gVisor hangs up an orphaned process group that holds a stopped member when another member exits, and the group of every command an issue pod's bash tool runs is orphaned, so a stop inside the caller's group would hang up the caller too.
+  In a group of its own, each stop reaches nothing of the caller's.
+  The cleanup also ignores `SIGHUP` before it stops anything, so a second signal does not cut it short.
 
 - **Oh My Pi runs in `--mode rpc`, as a Legion pane runs it, not as the TUI in tmux.**
   The command is `omp --extension <pi-envoy> --mode rpc`, with the plugin packed by [`lib/pack-plugin.sh`](#libpack-pluginsh) and unpacked as the worker image unpacks `/opt/legion/pi-envoy`.
@@ -1219,6 +1568,8 @@ The script uses the following setup:
   The script takes `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` out of its environment before it starts anything, so no build, install, service or log of the run inherits them, and gives them back to the driver alone, which takes them off its own environment at once and passes them to each Oh My Pi it starts and to no other process (Chromium included).
   It sets no key of its own, and prints only each key's length.
   A key is needed only for a model of its provider.
+  `SESSION_SETTINGS_ANTHROPIC_BASE_URL` and `SESSION_SETTINGS_OPENAI_BASE_URL` are optional: each one set is the `baseUrl` the run's `models.yml` gives its provider (`anthropic`, `openai`), so that provider's models are reached through a model gateway, whose key goes in the provider's key variable.
+  The script takes both out of its environment with the keys and prints neither: its note says only whether each is set, and the evidence's copy of `models.yml` names the input in place of its URL.
 
 - **Postgres is a loopback server the caller names**, in `LEGION_TEST_PG_DSN`, as for [`child-adoption.sh`](#child-adoptionsh).
   The script creates a database of its own in it with `psql` and force-drops it with `psql` on any exit.
@@ -1233,6 +1584,9 @@ The script uses the following setup:
 
 - **No variable of the caller's shell named `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` reaches any process of the run.**
   A Legion pane's own Dispatch, Envoy and profile stay out of it, and the three `PG` variables stay out of every psql and every client the run starts.
+
+**The listener names Dispatch's principal, and Dispatch presents its identity there** ([`lib/dispatch-identity.sh`](lib/dispatch-identity.sh)), as a deployment gives it one.
+The listener's send route takes the source `dispatch` from that principal alone, so `forged-switch-changes-nothing` sends its forged frame with the listener token, requires the refusal (403 whose `expected` is `["source"]`), and puts the same frame on the session's agent subject with a bare NATS client instead.
 
 **The model list `picker-refusal` picks from is injected, not reported by the session.**
 The check makes the session refuse a model because it has no key for that model's provider.
@@ -1280,6 +1634,10 @@ Each item below names an input and its default, then what it means.
 
   passed through to Oh My Pi only
 
+- `SESSION_SETTINGS_ANTHROPIC_BASE_URL`, `SESSION_SETTINGS_OPENAI_BASE_URL` — unset
+
+  each one set, the `baseUrl` the run's `models.yml` gives that provider, such as a model gateway's; an `http://` or `https://` URL of letters, digits and `:/._~-` alone ([`lib/model-endpoint.sh`](#libmodel-endpointsh)'s `model_base_url_refusal`), refused naming the input and never printed
+
 - `SESSION_SETTINGS_CHROMIUM` — `/usr/bin/chromium`
 
   the Chromium Playwright launches (`executablePath`); a pod has no Playwright browser of its own
@@ -1287,19 +1645,20 @@ Each item below names an input and its default, then what it means.
 - `SESSION_SETTINGS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`
 
   kept and printed: `transcript.log`; `checks/`, one screenshot per check;
-  `logs/`, with the builds, the services, each Oh My Pi's stderr and RPC events (`omp-<label>.rpc.jsonl`), the Oh My Pi logs (`logs/omp/`) and the profile's `config.yml` and `models.yml`; and `sessions/`, each session file
+  `logs/`, with the builds, the services, each Oh My Pi's stderr and RPC events (`omp-<label>.rpc.jsonl`), the Oh My Pi logs (`logs/omp/`) and the profile's `config.yml` and `models.yml` (each base URL's input named in place of its URL); and `sessions/`, each session file
 
 The profile's `config.yml` sets `defaultThinkingLevel: low` and every `modelRoles` entry to the first model, so no side request (a title, a summary) goes to another model.
 It also sets `retry.fallbackChains` (the key the fork's `session/retry-fallback-chains.ts` reads) from `rig-broken/broken-model` to the first model.
 `models.yml` adds the provider `rig-broken`:
 a literal key and one model, `broken-model`, whose `baseUrl` is a loopback port that a `python3` process of the run binds and never listens on.
 Every connection to that port is refused.
+With a base URL input set, `models.yml` also gives its provider that `baseUrl`, which overrides the provider's own endpoint for its catalog models.
 
 Each check prints `== <name>`, what it observed, and `ok <name>`.
 The first check that fails ends the run non-zero and names itself.
-Check 2 of the plan is three checks here, so a passing run prints 20 `ok` lines.
+Check 2 of the plan is three checks here, so a passing run prints 19 `ok` lines.
 On any exit, the script stops what it started by the pid it started:
-the `nats-server`, the listener, Dispatch, the port holder and every Oh My Pi in `$work/omp.pids`.
+the `nats-server`, the listener, Dispatch, the token issuer of Dispatch's identity, the port holder and every Oh My Pi in `$work/omp.pids`.
 It stops an Oh My Pi only while that pid's command line still names the run's work directory.
 It also drops the database and removes the work directory.
 
@@ -1358,7 +1717,7 @@ Each item below names a check, then what it holds.
 
   while a prompt runs `sleep 45` in the bash tool, a pick of the second model.
   The session answers within 30 s, while `get_state` still says the turn is streaming.
-  The run's request that was already running is on the first model, and each request started after the answer is on the second.
+  Oh My Pi chooses the route that serves a run once, at the run boundary, so every request of that run is on the first model, each request started after the answer included, and at least one request starts after the answer.
   The next composer prompt runs on the second model
 
 - `picker-refusal`
@@ -1373,8 +1732,11 @@ Each item below names a check, then what it holds.
   two sends to the session.
   First, a frame forged with the listener token:
   a person-shaped steer naming a message Dispatch never stored, with the body `/model <the other model>`.
+  The send route refuses it, 403 whose `expected` is `["source"]`, since the listener takes the source `dispatch` from Dispatch's principal alone, and the check fails on any other answer.
+  A bare NATS client then publishes the same frame on `notifications.agent.<session>`, in the envelope the send route would have stored for it (source `dispatch`, a new event id and dedupe key).
   Second, an Envoy message `/effort <another level>` from a second client registered with the listener.
   The session file records the forged attempt as handled (`envoy-dispatch-handled-attempt`), and both arrive as cards.
+  The check prints the refusal and the card of the frame from the bus.
   `get_state` and `/effort` are unchanged.
   The check prints the values before, the values after, and what each would read had a switch been applied, which is its negative control
 
@@ -1417,19 +1779,18 @@ Each item below names a check, then what it holds.
 - `fallback`
 
   a pick of `rig-broken/broken-model`, then a composer prompt.
-  That request fails, and the session file gains a `model_change` with role `fallback` to the first model.
-  The header shows the first model within 20 s of that entry, with no further user message.
+  That request fails, and the session file gains a `model-cooldown` for `rig-broken/broken-model` and a `retryRecovery` naming the first model, which serves the retry.
+  The header shows the first model within 20 s of the `model-cooldown` entry, with no further user message.
   The check prints how each request of the run ended, including the retry on the fallback model
-
-- `older-plugin-notice`
-
-  a session on `@sjawhar/pi-envoy` 10.24.0, a release before the settings frame (pinned in the script, since the newest release reports its settings once this one ships), installed with `bun add` into the run's directory, runs one prompt.
-  Its live view shows that turn's model, no picker, and the restart notice
 
 - `attribution`
 
   `bob` sends a switch with `X-Dispatch-User: bob`, the header's own body (`/model <id>` as a steer).
   Dispatch stores it as `bob`'s, the session answers it, and `alice`'s held-open page shows `bob` beside it in the thread
+
+The run starts no session on a `@sjawhar/pi-envoy` released before the settings frame.
+The listener refuses every Oh My Pi session on a pi-envoy below 14.1.0 (`consumerPluginMinimumVersion`, `packages/envoy/cmd/listener/session_delivery.go`), and every release it admits sends the settings frame, so no session can reach the state such a check would prove.
+The page's notice for a session that sends no settings frame stays proven by `packages/dispatch/web/src/features/agent-view/conversation.test.ts` ("a replay with no settings frame asks for a restart on a newer pi-envoy") and `SessionSettings.test.tsx` ("a session that cannot switch here shows what it reports, no picker, and why").
 
 ## multi-repo-acceptance.sh
 
@@ -1961,6 +2322,7 @@ Each item below names an input and its default, then what it means.
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`, where the three sessions are registered live and P and C advertise `steer`, a mention's default mode), and the server with NATS on, dev sign-in, an insecure cookie and an agent token minted for the run, in an environment holding nothing else.
+The server presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener.
 The driver, `dispatch-claimant-delivery.ts`, subscribes to `notifications.>` on that NATS, acts as the sessions P, C and Q with the agent token (each write naming its session as `actor`) and as one person through `GET /auth/_dev/signin`, finds each event's id in the issue's event log, waits up to 10 s for its envelope on the issue's own topic and 2 s more for its other destinations, and prints the agent topics that carried it.
 The mention cases listen 15 s rather than 2 s:
 while a mention's send is pending the outbox holds back the mentioned session's copy and re-checks the event on its 5 s tick.
@@ -2252,6 +2614,7 @@ Each item below names an input and its default, then what it means.
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
 The App key is what makes the delivery intake run at all, and every GitHub call it makes goes to the fake.
+The server presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener.
 The server also runs its delivery reconcile every two seconds, and its first pass as it starts (`DISPATCH_TEST_HOOKS=1`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s`, `DISPATCH_TEST_RECONCILE_AT_START=1`), in place of the five minutes a deployment runs it at:
 the attribution case waits for one pass to re-judge two stored rows.
 
@@ -3802,8 +4165,14 @@ So the control copies the base's version of each into the scratch tree, a test f
 The base's packages, and any daemon built from them, carry none of them.
 Each version's Go is a file under `scripts/e2e/lib` whose name ends `.go.txt`, so no Go tool reads it there: `approved-version-news-control-transact.go.txt`, `approved-version-news-control-task.go.txt` and `approved-version-news-control-contract.go.txt`.
 There, `seedTransact` opens a commit scope (`intake.WithCommitHooks`), runs the write in one transaction on the base's `Pool` and runs the hooks once it committed, as the seed did before #4533 moved it onto `store.Transact`, which the base lacks; `recordTaskAt` does nothing, since the base records no task place; and `versionNewsPluginContract` returns the base's constant `api.DaemonAPIVersion`, which #5399 made a function of the contract registry.
-The rest of the driver is main's own start path, and it reads and writes the told record in SQL alone, so it builds there.
-On that daemon A2's five setup checks hold and its sixth fails, since no task is ever queued for the reviewer.
+The copied files call six more seams that one base or both lack, each of another package or of the base's own test shim, which no file of package daemon can add to.
+Where the scratch tree lacks one, the control writes a function of its own for it, from a `.go.txt` file of the same kind, and points the copied files' calls at that function (`control_adapt`), and its transcript names each.
+Both bases lack `phase.Verifying` (`approved-version-news-control-verifying.go.txt`, the same phase by its name, in which no issue of the base's daemon ever stands) and `workflow.Engine`'s `PromotedScope` with its six-argument `StartPromotedWorker` (`approved-version-news-control-promoted.go.txt`, which takes the issue as its own scope and starts the worker through the base's own `StartPromotedWorker`).
+`2a6ff6c03269` also lacks `OpenFact` and `SettleFact` (`approved-version-news-control-fact.go.txt`, which opens no fact and settles nothing, since that base applies each start as it runs), `StartArchitect` (`approved-version-news-control-architect.go.txt`, which starts a root's architect as that base's admission does, but, as the head does, tells a fresh root's architect its first act and raises its entry on it, since the seed waits for each start's task at an entry of 1 or more), the test shim's `serve` and `serving` (`approved-version-news-control-serve.go.txt`), and the retro completion's `PlanRating` and `PlanReason`, which the copy leaves out.
+That base's Dispatch also refuses an issue on a repository that no mapping gives the issue's project (`REPO_NOT_MAPPED`), which the head's Dispatch no longer does, so there the control maps each boot's repository to its project just before the boot creates its trees (`approved-version-news-control-repository.go.txt`).
+A call of one of them that the copied files no longer make fails the run, naming it, since the head then calls that seam in a way the control does not adapt.
+The rest of the driver is main's own start path, and it reads and writes the told record in SQL alone, so it builds at both bases.
+On either base's daemon A2's five setup checks hold and its sixth fails, since no task is ever queued for the reviewer.
 The script reports the control as biting only for that failure in that check's own words: `waited … for a task queued for the reviewer of <key> behind its open turn`.
 A failure there in other words, such as the line the driver prints when its harness fails because the base daemon died, is `no control`.
 Either flag runs part one alone: the control is part one's, and part two carries a control of its own, its base arm.
@@ -4146,6 +4515,43 @@ The issue's own `time -` is no fault either: it is Dispatch knowing no span of t
 `scripts/e2e/lib/plan-ratings-read.test.ts` (`bun test scripts/e2e/lib`, in CI's `test` job) runs it against a `dispatch` stand-in on PATH that prints an answer the real command rendered: envoy-client's `dispatch plans` code prints typed finished issues, so a line it prints that this script cannot read fails the test.
 Among its cases: a whole answer passes, an issue rated twice passes, an issue its owner planned passes, an issue of an experiment's group passes naming its variant, a line with no count of fixes passes with or without a variant, an empty read is `UNKNOWN`, and each fault above has its row.
 [`plan-ratings.sh`](#plan-ratingssh)'s first step runs it against the Dispatch this checkout builds, with a `dispatch` on PATH that runs the same CLI, so it also reads finished issues a real Dispatch served rather than ones the test typed.
+
+## plan-guidance.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/plan-guidance.sh     # → "plan guidance control e2e: PASS in <n>s", then "plan guidance e2e: PASS in <n>s", exit 0
+LEGION_TEST_PG_DSN=… bash scripts/e2e/plan-guidance.sh --control           # the control alone → "plan guidance control e2e: PASS in <n>s", exit 0
+```
+
+The live proof that a deployment's plan guidance (`plan_guidance` in `legion.yaml`) reaches the launch of an owner and of no other agent.
+It runs where [`handoff-records.sh`](#handoff-recordssh) runs, with the same inputs and refusals but `bun`, which it does not need:
+`go`, `git`, `jj` 0.38 or later, `awk` and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
+It makes [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s run twice, each with its own broker:
+first the control, a test binary of `TestPlanGuidanceControlLive`, then the proof, one of `TestPlanGuidanceLive` (both in `internal/daemon/plan_guidance_live_test.go`, `-tags e2e`).
+The control is the script again, run as a shell of its own with `--control`, so that run's exit trap and end mark are its own ([`lib/run-verdict.sh`](#librun-verdictsh)), and a control that fails ends the script with its status before the proof starts.
+Any other argument is refused with exit 2.
+
+The rig is `step-records.sh`'s (`newStepRecordsRigWith`, in `internal/daemon/step_records_rig_test.go`):
+the real Dispatch server on a database of its own, a project of the run's own (`SR<6 hex>`) with one issue a person creates, in progress with the `legion` label, seeded in the daemon's store at `admitted` with its design gate approved, and the whole daemon booted through `run` with `dispatch_url` at that server.
+The boot launches the issue's architect and the admission pass its planner, the agent of the issue's first step.
+The runtime is the package's fake one, which records each launch's spec, and each check composes the launch's prompt from that spec with `runtime.ComposePrompt`, the function every runtime writes an agent's prompt file with.
+
+| step | read back as |
+| :--- | :--- |
+| `owner-has-guidance` | the architect's launch reads `<state_dir>/plan-guidance.md`, and its composed prompt holds `# Plan guidance of this deployment (<project>)` and the planted text once each, after the launch's own addressing |
+| `worker-has-none` | the planner's launch reads no guidance, and its composed prompt holds neither |
+| `settings-serve-the-key` | `GET /legion/v1/state`, the route `legion state --json` prints, serves `settings.plan_guidance`, the guidance file's path |
+| `check-config-names-it` | `legion config check`, built from this checkout, on a `legion.yaml` that names the same file, exits 0 and prints `plan_guidance: <path> — each owner's system prompt carries this guidance after its addressing; Legion requires none of it` |
+
+The control prints each step as `control-<step>`:
+with `plan_guidance` unset, `owner-has-guidance`, `settings-serve-the-key` and `check-config-names-it` must fail and `worker-has-none` must hold, so each of the three checks that need the key fails the control when it would hold whatever the deployment sets.
+The live proof cannot show `worker-has-none` failing, since no deployment it runs gives a worker the guidance:
+the unit test `TestOnlyAnOwnersPromptHoldsThePlanGuidance` holds that fault.
+What the proof stands in for:
+the broker is a native `nats-server`; GitHub, the Apps' tokens and Envoy's listener are `step-records.sh`'s stand-ins;
+and no agent runs, so the proof reads the prompt each launch was given, not what an agent did with it.
+`PLAN_GUIDANCE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps, under `control/` and `run/`, each run's transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
 
 ## step-models-check.sh
 
@@ -4734,13 +5140,24 @@ The script reads it into a shell variable it never exports and hands it to the t
 it never prints it, and refuses (exit 2) a file it cannot read or one that is empty.
 A caller's own `ANTHROPIC_API_KEY` reaches nothing the run starts.
 
+For browser requests under `--serve`, send `X-Dispatch-User: live-delivery`.
+In Playwright, set it in `extraHTTPHeaders`.
+The local stack trusts this header through `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`.
+
+Only `--serve` accepts `--log-model-requests`.
+This option gives both sessions a logging proxy in front of the model gateway that `ANTHROPIC_BASE_URL` specifies.
+The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
+It records header names, the model, and the thinking configuration, but no header values or messages.
+
 It runs in an issue pod: no Docker, tmux or root.
-It needs `go`, `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `pgrep`, `mkfifo` and `python3` (for [`lib/held-port.py`](#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
-Everything is built from the checkout:
+It needs `go` (only to build a Go part that no prebuilt input below names), `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `mkfifo` and `python3` (for [`lib/held-port.py`](#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
+Everything is built from the checkout, by the script itself unless a prebuilt input in the table below names its caller's build of that part:
 
 - `natsd` (`packages/envoy/internal/testnats/cmd/natsd`) with JetStream on a store directory of the run's own;
 
-- two listeners, machine id `shared`, where both sessions register, and machine id `dispatch`, the one Dispatch sends through;
+- two listeners, machine id `shared`, where both sessions register, and machine id `dispatch`, the one Dispatch sends through, which names Dispatch's principal (below);
+
+- `dev-oidc-issuer` (`packages/envoy/cmd/dev-oidc-issuer`), the local stand-in for a cluster's ServiceAccount token issuer, which runs for the whole run and writes Dispatch's token into a file of the run's own, rewriting it before it lapses;
 
 - Dispatch (`envoy-dispatch`), on a database the run creates in the Postgres `LEGION_TEST_PG_DSN` names and drops on exit.
   The script starts no Postgres; in a pod, start one as `docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md` says (Dispatch needs pgvector);
@@ -4756,6 +5173,13 @@ Everything is built from the checkout:
 
 Each session reads an `envoy.json` naming listener `shared` and, as its only NATS server, a `socat` proxy of its own, which the script can cut, with Dispatch off.
 Dispatch reaches NATS through a proxy of its own too.
+
+Listener `dispatch` names Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch`) and verifies the issuer's tokens (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`), and Dispatch presents its token (`ENVOY_ACCOUNT_TOKEN_FILE`), as a deployment gives Dispatch its identity: the listener takes a send's source `dispatch` from that principal alone, and Dispatch makes every send on its identity, so a send it makes on no identity or one the listener refuses is a Dispatch message that never arrives.
+A listener that verifies identity tokens takes a bearer on every `/v1` call, so listener `dispatch` also takes a shared token of the run's own (`ENVOY_API_TOKEN`), which the script's own sends and publishes through it carry on curl's standard input; listener `shared` takes no credential.
+Its restart in window d keeps the same settings.
+The notes quote listener `dispatch`'s start line (`listener role marks: …`), which names the principal, at each of its starts, the token's length at each start of Dispatch, and, before the table, listener `dispatch`'s request lines of sends with source `dispatch` by status.
+Cleanup removes the token file with the issuer.
+
 Each session gets one setup prompt, which makes it follow `notifications.dispatch.issue.<KEY>.>` and the run's own team topic `notifications.team.live-delivery-<run>`, and hold a role of its own;
 the listener's registry is then read to show them, and `GET /v1/sessions` to show each session's `delivery` reading `consumer` — read again with the table, and a failure either time
 — so every count below is a count of what a session's own consumer carried.
@@ -4776,13 +5200,21 @@ Every server takes its port from [`lib/held-port.py`](#libheld-portpy), never a 
 natsd binds the client and monitor ports the kernel chooses (`-p -1 -m -1`), and the script reads both from its log.
 Every other server restarts in a window, and a configuration names its port before it first starts:
 the sessions' `envoy.json` names listener `shared` and a proxy, and Dispatch's environment names listener `dispatch` and its proxy.
-So each serves on a copy of a socket a keeper (`held-port.py keep`, one per server, its socket under `ports/`) holds for the whole run:
+So each serves on a copy of a listening socket a keeper (`held-port.py keep`, one per server) holds for the whole run:
 each listener through `ENVOY_LISTEN_FD`, Dispatch through `DISPATCH_LISTEN_FD`, and each proxy as `socat ACCEPT-FD:3,fork` (the helper hands the socket over as descriptor 3).
+The keepers use Unix sockets in a short, private directory under `/tmp`, separate from the evidence path.
+The script removes that directory after the keepers stop.
 A restart serves the same port, and nothing else can take it while the server is down.
 A kept port with no server still listens: the kernel queues a connection and nothing answers it.
 A client of a server a window has stopped therefore waits rather than being refused, and the script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s).
 Only a listener of a `--build-from` revision that takes no `ENVOY_LISTEN_FD` (`c3d09eec` and `926040d9` take none) binds a number:
 it can bind only the `PORT` it is given, so it gets a port picked free below the kernel's ephemeral range, and its restart binds the same number again.
+
+The script creates a separate, short, private directory at `/tmp/envoy-cc.XXXXXXXX` and reuses it across Claude Code restarts.
+Claude Code uses this directory as `XDG_RUNTIME_DIR` for its mod socket.
+The bridge uses the same directory as its `TMPDIR` for `legion-claude-*/inbox.sock`.
+Claude Code and its children still use `sessions/cc/tmp` under the evidence directory as their `TMPDIR`.
+The script stops its processes and removes the private directory and both sockets, leaving the evidence in place.
 
 Windows a to g publish these events.
 Each event carries a marker of its own in its text:
@@ -4802,9 +5234,10 @@ An agent subject is one session's alone, so that start is never older than the s
 This is what sjawhar/legion#2720's deleted replay sweep did for a brand-new session.
 
 The listener sends go to listener `dispatch`, and to listener `shared` in window d.
-In window d, Dispatch cannot reach its listener:
-its lookup of the session (`GET /v1/registry/<id>`) gets no answer within its five-second window on the kept port (a picked port refuses the connection), so it records its two messages as failed attempts with no envelope.
-Nothing was published for them, and they are expected 0 times (`/0` in the table).
+Every Dispatch message is expected once, whatever Dispatch answered, in every window but d: Dispatch sends it through listener `dispatch` on its own identity, so one it records failed, a send the listener refused among them, fails the run.
+Window d alone kills that listener, by the rig's design, so there Dispatch cannot reach it:
+its listener calls wait on the killed listener's kept port (a picked port refuses the connection), so its answer comes after the script's 20 s or records the attempt failed with no envelope.
+Nothing was published for such a message, and window d expects it 0 times (`/0` in the table).
 
 After each window, the script waits up to `SESSION_DELIVERY_SETTLE_S` for every marker to reach its session, then `SESSION_DELIVERY_HOLD_S` more for a repeat.
 At the end it counts each marker in every transcript the session the event was meant for has had.
@@ -4826,6 +5259,8 @@ claude-envoy is that tree's `scripts/build.ts --out` build when its `build.ts` t
 a revision whose `build.ts` does not (`c3d09eec` and `926040d9` among them) is from before pull requests stopped committing `dist/`, and its committed `dist/` and `legion/` are used.
 natsd and Dispatch stay this checkout's.
 The bridge's argv carries `--replay-user-messages` only when that revision's `claudelaunch.go` (or, before it existed, `runtime/tmux/claude.go`) does.
+`SESSION_DELIVERY_LISTENER_BIN` and `SESSION_DELIVERY_LEGION_BIN` are each, when given, the caller's build of the listener or the bridge from `<rev>`, which the run then does not build.
+The script still reads `<rev>`'s source for how the listener takes its port and for that argv, so each of the two must be built from that tree.
 `--expect-lost <kinds>` (`agent`, `issue`, `role`, `team`) turns the run into a negative control:
 it exits 0 only when every event of those kinds in window a counted 0 in both sessions.
 It prints the rest of the table and does not judge it.
@@ -4852,7 +5287,29 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_CLAUDE_CODE` | the worker image's pin (`packages/daemon/docker/claude-code/package.json`) | the Claude Code version `bunx` runs |
 | `SESSION_DELIVERY_HEARTBEAT_MS` | `10000` | the sessions' `ENVOY_HEARTBEAT_MS` |
 | `SESSION_DELIVERY_SETTLE_S`, `SESSION_DELIVERY_HOLD_S` | `60`, `15` | the per-window waits above; window e waits 60 s longer, the outbox's claim window |
-| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt`, `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, both listeners, Dispatch, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files and sockets) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
+| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt` (its first line names the listener tree and the plugins' tree, and, when a prebuilt input is given, each part's source, an input by its path and SHA-256), `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, both listeners, Dispatch, `dev-oidc-issuer`, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
+| `SESSION_DELIVERY_NATSD_BIN` | built here | a prebuilt natsd, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/natsd`) |
+| `SESSION_DELIVERY_DISPATCH_BIN` | built here | a prebuilt envoy-dispatch, which its caller builds from this checkout (`packages/envoy`, `./cmd/dispatch`) |
+| `SESSION_DELIVERY_OIDC_ISSUER_BIN` | built here | a prebuilt `dev-oidc-issuer`, which its caller builds from this checkout (`packages/envoy`, `./cmd/dev-oidc-issuer`) |
+| `SESSION_DELIVERY_LISTENER_BIN` | built here | a prebuilt envoy-listener, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/envoy`, `./cmd/listener`) |
+| `SESSION_DELIVERY_LEGION_BIN` | built here | a prebuilt `legion`, the bridge, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/daemon`, `./cmd/legion`) |
+| `SESSION_DELIVERY_WEB_DIST` | built here | `--serve` only: Dispatch's web app already built, which its caller builds from this checkout, the directory `bun run build:web` in `packages/dispatch` writes (`packages/dispatch/web/dist`) |
+
+Each prebuilt input is optional.
+A part an input names is used where it is, never copied, and the script does not build it; a part with no input is built by the script from its tree.
+The script makes a relative path absolute against the caller's working directory, so a later `cd` cannot change what it names.
+Before it builds, writes or starts anything, it refuses (exit 2) a program that does not exist (a symlink to a missing path counts as missing), is a directory or another file that is not a regular file, has no execute permission or cannot be read.
+It refuses `SESSION_DELIVERY_WEB_DIST` without `--serve`, since no other mode serves a page, and one that does not exist, is not a directory, holds no regular file `index.html` or holds a file or directory the script cannot read.
+The script cannot tell which revision built an input, so it computes each one's SHA-256 in that check, and at the start of `build` it logs one `note` line per input, with its absolute path and SHA-256, for the caller to compare with the hash its own build recorded.
+With any input given, the build note, the first line of `table.txt` and the `--expect-lost` verdict name each part's source: an input by its path and SHA-256, every other part by the tree it is built from.
+The plugins they name are the ones built from the tree the plugins come from, the commit `--build-from` or `--plugins-from` names, else this checkout.
+Under `--resume-plugins-from <rev>` the sessions run those plugins only after window a's resume; they start on `<rev>`'s, which the `upgrade:` note alone names.
+A program's SHA-256 is `sha256sum` of the file.
+The web directory's is the SHA-256 of the `sha256sum` lines of its regular files sorted by path, the first field of what this prints:
+
+```sh
+(cd -- <dir> && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum
+```
 
 The run isolates caller variables for Dispatch, Envoy, NATS, Oh My Pi, Legion, Claude Code and PostgreSQL.
 In `--serve` only, it passes `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`, `DISPATCH_RUM_SITE`, `DISPATCH_RUM_ENV` and `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to the local Dispatch process.
@@ -4863,8 +5320,98 @@ The shell trace does not include the RUM values.
 `ANTHROPIC_BASE_URL` reaches the sessions alone, and `BUN_INSTALL_CACHE_DIR`, when the caller sets it, reaches `bunx`.
 On any exit the run stops everything it started by the pid it was started as (a session or proxy by its process group, and each keeper after the servers) and drops its database.
 Exit status: 0 pass, or the negative control holds;
-1 a wrong count, an order break or a failed step (`FAIL <step>: …`); 2 refused (an input or tool is missing).
+1 a wrong count, an order break or a failed step (`FAIL <step>: …`); 2 refused (an input or tool is missing, or an input is wrong).
 Do not edit the script while a run is going: bash reads it as it runs.
+
+## claude-bridge-stop.sh
+
+Run from the checkout with Linux, Go, Bun and bunx, Git and tar, and a writable, absolute `TMPDIR` short enough for the bridge's Unix socket.
+Use a model key file (default `/var/run/model-gateway-key/key`, or set `CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE`) and, for a gateway, set `ANTHROPIC_BASE_URL`.
+The key's value is not an argument or an evidence field.
+The default model is `claude-haiku-4-5`; `CLAUDE_BRIDGE_STOP_MODEL` can name the same model on another route.
+
+```bash
+base=5b588242a2ecb93bbdec78643e035dfe5dfa0dc0
+bash scripts/e2e/claude-bridge-stop.sh --base "$base"
+```
+
+The script builds `legion` from the current checkout and from a `git archive` of `--base` under `TMPDIR`, then runs both against the exact Claude Code pin in `packages/daemon/docker/claude-code/package.json`.
+The Bun tap relays the bridge's stream-json unchanged except for any occurrence of the model key.
+It records the Claude PID from `initialize` and `system:init`, not bunx's launcher PID.
+A real stdio MCP server records the two inbox variables from its own environment; it does not send messages or start a turn.
+
+- `c-bridge-stop` sends on the Unix inbox during fresh `/rename` and resumed `initialize` startup, and again on a later turn.
+  It writes Stop as soon as the turns watch names the turn; an attempt counts only when the raw capture puts the first interrupt before that step's `system:init`.
+  Each early case gets up to three attempts to reach that window, not three attempts to meet the stop bound.
+  The trace records whether the bridge sends a second interrupt at init.
+  Another turn starts with a daemon `prompt` RPC and is stopped after its foreground `sh ./slow.sh` writes a marker; left alone the script sleeps 30 times for 1 second.
+  The interrupted result and Stop answer must arrive within 2 seconds, with the answer after the result.
+  Claude may end that turn `aborted_streaming` or `aborted_tools`; 33 seconds after the marker the script must not have written `slow-finished`, and the shell PID in `slow-started` must have exited.
+  The bridge must emit one `agent_end`, plus a `prompt_result` without a provider failure for the daemon prompt.
+  The next inbox Send must receive a reply in the same session from the same native process.
+
+- `c-bridge-queue` queues two messages with distinct Dispatch IDs behind a running delivery and checks their withdrawal codes, the stop answer's order, and that neither prompt appears in Claude's input or transcript, including after the next Send.
+
+- `c-bridge-nothing` checks that stopping an idle session changes neither the stream nor the transcript and that a stale turn ID leaves a new 30-second tool turn to finish.
+
+- The real-bridge part of `c-bridge-sign` checks that only the checkout's bridge advertises the stop socket to MCP.
+  The base bridge must accept a kind-less delivery carrying the new `message` field exactly once.
+
+The script prints the private evidence directory and keeps it on exit, including failed or unmeasured attempts.
+`build-inputs.txt` records the base commit, archive path, Claude Code pin and build input hashes.
+Each launch saves `trace.jsonl` (shared timestamped timeline of raw stdin/stdout, RPC, inbox, and measured facts), `transcript.jsonl` and `mcp-environment.json` when available.
+`verdicts.jsonl` records per-case verdicts; exit 0 means every case passed, 1 means a case or run failed, and 2 means a prerequisite was refused.
+Keep the evidence out of the checkout.
+
+### Negative controls
+
+The command above also runs the unchanged base bridge control.
+To run each deliberately broken head, run the block below from the same checkout, with the bridge changes committed at `head`.
+The copies share only the Git object store for reading `--base`; they are not worktrees.
+The test driver and its assertions stay the same.
+
+```bash
+base=5b588242a2ecb93bbdec78643e035dfe5dfa0dc0
+head=$(git rev-parse HEAD) # In a Legion jj checkout use: jj log -r @- --no-graph -T commit_id
+git_dir=$(git rev-parse --absolute-git-dir)
+controls=$(mktemp -d "$TMPDIR/bridge-controls.XXXXXXXX")
+for control in no-init-retry premature-answer no-withdrawal; do
+  tree="$controls/$control"
+  mkdir -p "$tree/scripts/e2e"
+  (set -o pipefail; git archive "$head" go.work go.work.sum packages/daemon packages/envoy | tar -x -C "$tree") || break
+  cp scripts/e2e/claude-bridge-stop{.sh,.ts,-probe.ts} "$tree/scripts/e2e/" || break
+  bun -e '
+    const [control, dir] = process.argv.slice(1);
+    const [file, before, after] = {
+      "no-init-retry": ["bridge.go", "\t\t\tb.interrupt()\n", ""],
+      "premature-answer": ["stop.go", "\tcase strings.HasPrefix(id, interruptPrefix):\n",
+        "\tcase strings.HasPrefix(id, interruptPrefix):\n\t\tb.answerStop(\"stopped\", nil, nil)\n"],
+      "no-withdrawal": ["stop.go",
+        "\tn := len(slices.DeleteFunc(captured, withdraw))\n\tb.queue = slices.Delete(b.queue, n, len(captured))\n", ""],
+    }[control];
+    const path = `${dir}/packages/daemon/internal/claudebridge/${file}`;
+    const source = await Bun.file(path).text();
+    if (source.split(before).length !== 2) throw Error(`expected one mutation site in ${path}`);
+    await Bun.write(path, source.replace(before, after));
+  ' "$control" "$tree" || break
+  status=0
+  GIT_DIR="$git_dir" bash "$tree/scripts/e2e/claude-bridge-stop.sh" --base "$base" || status=$?
+  printf '%s exited %s; inspect the evidence below\n' "$control" "$status"
+  case "$control:$status" in
+    no-init-retry:0 | *:1) ;;
+    *) break ;;
+  esac
+done
+```
+
+- `no-init-retry`: read the **later turn** sample whose first interrupt preceded init.
+  On the pin that drops that interrupt, the trace must show `terminalReason: "completed"`, `toolFinished: true`, no second interrupt, and a failed stop verdict.
+  If the pin did stop on the first interrupt, report that result and the missing retry instead; neither a late sample nor a timeout demonstrates the drop.
+
+- `premature-answer`: read the stop verdict and timing showing `answerAfterResult: false`, not just the process exit code.
+
+- `no-withdrawal`: read the failed queue verdict and the two queued rows in `claude.in` and the transcript after the interrupted result.
+  An unrelated model, build or startup failure is not a negative control.
 
 ## nats-callout-sessions.sh
 
@@ -5199,7 +5746,7 @@ The worker image packs on its own, as the release does:
 `packages/daemon/docker/worker.Dockerfile`'s two plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 
 ```sh
-bun install --frozen-lockfile     # once, at the workspace root: the bundle resolves @legion/* there
+bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
 envoy=$(scripts/e2e/lib/pack-plugin.sh pi-envoy "$work/pack/pi-envoy")
 legion=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion")
 ```
@@ -5207,6 +5754,8 @@ legion=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion")
 The first argument is the package's directory under `packages/`, `pi-envoy` or `pi-legion`;
 any other is refused, since the other workspace packages are not plugins.
 `<out dir>` is created when missing, and refused inside the checkout (jj would snapshot the tarball) or when it already holds a `.tgz`.
+A checkout without the root's `node_modules` or the package's own, the two `bun install --frozen-lockfile` at the checkout's root writes, is refused with exit 2 before anything is staged, naming the missing directory and that install as the remedy:
+the prepack's build would otherwise fail on each import it cannot resolve.
 Stdout is exactly one line, the tarball's path; every step's own output goes to stderr.
 
 The steps are the release's, run in a staged copy of the checkout under the run's `mktemp -d` directory, never in the checkout itself:
@@ -5226,8 +5775,11 @@ The tarball holds the files, modes, manifest, notices and skills an in-place pac
 Only bun's source-path comments above each inlined module differ: bun writes them from the stage to the module's real path, so they name the checkout by its absolute path.
 The stage is removed on every way out, `SIGHUP`/`SIGINT`/`SIGTERM` included (each routed through `exit`), and the script ignores SIGPIPE, so this holds when whoever read its stderr has gone too.
 The run's exit status is the pack's own: a stage the script cannot remove leaves a message on stderr and does not change it.
+A staging step that fails (the stage's `mkdir`, an `ln` or a `cp`) first lists the stage and its `packages/` on stderr with `ls -la`, or prints the error of an `ls` that cannot list one;
+the run still ends with that step's own status, and the stage is removed as on every other way out.
 Nothing is written inside the checkout, so `jj status` is as it was before the run, and two runs in one checkout need no lock.
 `packages/pi-legion/scripts/prepack.test.ts`'s row "packs from a copy" holds the checkout's manifest to its bytes and its change time across a pack.
+Its row "refuses a checkout missing the root's or the package's node_modules" holds the refusal to its exit status and its words, and to nothing staged.
 
 ## lib/install-plugin-profile.sh
 
@@ -5235,7 +5787,7 @@ Installs one of this checkout's two plugins, `@sjawhar/pi-envoy` or `@sjawhar/pi
 A Legion pane needs both — the daemon's boot gate refuses `pi-legion` without `pi-envoy` — so every stage calls it twice, with a `--dest` of its own each time.
 
 ```sh
-bun install --frozen-lockfile     # once, at the workspace root: the bundle resolves @legion/* there
+bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
 . scripts/e2e/lib/omp-home.sh && make_omp_home "$work/omp-home"
 envoy_manifest=$(scripts/e2e/lib/install-plugin-profile.sh --package pi-envoy --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/pi-envoy")
 manifest=$(scripts/e2e/lib/install-plugin-profile.sh --package pi-legion --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/pi-legion")
@@ -5593,6 +6145,8 @@ measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a
 `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
 `dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other seven trap each to their teardown with it.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
+`dispatch-session-settings.sh` starts each process it stops in a process group of its own, so in an issue pod those stops hang up none of its callers ([its section](#dispatch-session-settingssh)).
+Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut its cleanup or its verdict short.
 
 Each item below names a function, then what it does.
 
@@ -6017,7 +6571,8 @@ Each item below names a function, then what it does.
 
 - `start_server NAME BINARY PORT [VAR=VALUE…]`
 
-  starts one build under `env -i` with the run's own environment and nothing else, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`
+  starts one build under `env -i` with the run's own environment and nothing else, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`.
+  Each build presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener
 
 - `call METHOD PATH [BODY]`, `json_field FIELD`, `cleanup RC`
 
@@ -6515,10 +7070,10 @@ A run that ended before its last check with status 0 says so on the line before,
 
 | argument | is |
 | :--- | :--- |
-| `LABEL` | the run's name in its last line: `busy relaunch delivery`, or `busy relaunch delivery at <sha12>` for its negative control's base run, `child adoption`, `conflict no takeover`, `behind entry fence`, `phase entry converge`, `handoff records`, `left session claims`, or `left session claims at <sha12>` for its negative control's base run, `register gate basis`, `parent waits`, `review range`, `merge wait readable`, `step records`, `plan ratings`, `owner steps`, `owner steps client`, `experiment`, `approved version news part one`, `approved version news part two`, `merger queued conflict runs`, `provider error retry`, `claim compaction`, `role prompt rule`, `late completion`, `sub architect`, `production check look id`, or `production check look id at <sha12>` for its negative control's base run |
+| `LABEL` | the run's name in its last line: `busy relaunch delivery`, or `busy relaunch delivery at <sha12>` for its negative control's base run, `child adoption`, `conflict no takeover`, `behind entry fence`, `phase entry converge`, `handoff records`, `left session claims`, or `left session claims at <sha12>` for its negative control's base run, `register gate basis`, `parent waits`, `review range`, `merge wait readable`, `step records`, `plan ratings`, `plan guidance control` and then `plan guidance`, `owner steps`, `owner steps client`, `experiment`, `approved version news part one`, `approved version news part two`, `merger queued conflict runs`, `provider error retry`, `claim compaction`, `role prompt rule`, `late completion`, `sub architect`, `production check look id`, or `production check look id at <sha12>` for its negative control's base run |
 | `SLUG` | the name of the run's own files under `TMPDIR` (or `/tmp` when it is unset): the work directory `legion-e2e-SLUG.<pid>.*`, which holds the broker's store and, where the `driver` check builds one, the driver binary `SLUG.test`, and the evidence directory `legion-e2e-SLUG-evidence.*` when `EVIDENCE` is empty |
 | `TEST` | the one test the driver runs (`-test.run '^TEST$'`); `proof` fails unless the driver prints its own `--- PASS: TEST (` line, read by `go_tests_passed` ([`lib/go-tests-passed.sh`](#libgo-tests-passedsh)), so a driver that skipped, or a pattern that matched nothing, is no pass |
-| `EVIDENCE` | the evidence directory the script's own variable names (`BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`, `REGISTER_GATE_BASIS_EVIDENCE_DIR`, `PARENT_WAITS_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`, `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`, a `part-one.*` or `part-two.*` directory inside `APPROVED_VERSION_NEWS_EVIDENCE_DIR`, and a `runs.*` directory inside `MERGER_QUEUED_CONFLICT_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the broker's `nats.log`, the daemon's own `daemon.log`, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's `proof.log` |
+| `EVIDENCE` | the evidence directory the script's own variable names (`BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`, `REGISTER_GATE_BASIS_EVIDENCE_DIR`, `PARENT_WAITS_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `PLAN_GUIDANCE_EVIDENCE_DIR`'s `control/` and `run/`, `OWNER_STEPS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`, `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`, a `part-one.*` or `part-two.*` directory inside `APPROVED_VERSION_NEWS_EVIDENCE_DIR`, and a `runs.*` directory inside `MERGER_QUEUED_CONFLICT_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the broker's `nats.log`, the daemon's own `daemon.log`, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's `proof.log` |
 | `TIMEOUT` | the driver's own deadline (`-test.timeout`), `20m` when it is not given or is empty; `approved-version-news.sh` gives part two 9 minutes for each run its pick makes and 20 more, since the driver bounds each run at eight minutes, and counts no base run of `a4` or `answers` in a run that picks no arm; `merger-queued-conflict.sh` gives 22 minutes for each run its pick makes and 20 more, since the driver bounds each run at twenty minutes |
 | `DRIVER` | a driver the caller built with `build_daemon_driver` before the run, which the `driver` check notes and does not build again, and which the run does not remove; not given, or empty, the check builds one into the work directory; `approved-version-news.sh` hands both its parts the driver its `plan` check built, in a run of both parts, `merger-queued-conflict.sh` hands its run the driver its `plan` check built, and every other entry script gives none |
 | `STAMP` | the merge order the check builds the driver with (`build_daemon_driver OUT STAMP`); not given, or empty, the driver numbers its entries by id; [`owner-steps-client.sh`](#owner-steps-clientsh) alone gives one, and a handed `DRIVER` is built with the order its caller chose |
@@ -6527,7 +7082,7 @@ The drivers share their Go harness the same way:
 `internal/daemon/live_proof_test.go` (no build tag, so the package's ordinary `go test` builds it too) holds the broker and log variables (`LEGION_E2E_NATS_URL`, `LEGION_E2E_DAEMON_LOG`);
 the configuration the daemon boots with (`newLiveProof` reads `LEGION_E2E_NATS_URL`, skips when it is unset, and builds the workflow configuration around it);
 the stream the daemon's intake consumes;
-the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `owner-steps.sh`, `owner-steps-client.sh`, `approved-version-news.sh` and `merger-queued-conflict.sh` replace with the real Dispatch server;
+the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `plan-guidance.sh`, `owner-steps.sh`, `owner-steps-client.sh`, `approved-version-news.sh` and `merger-queued-conflict.sh` replace with the real Dispatch server;
 the store; the seeding of a tree into the next free admission slots (`admit`);
 and the envelope, `processed_events` and notice reads and writes a step makes, the notices read by the issue whose architect they tell (`architectNotices`), and GitHub's merge of a pull request (`publishMergeOf`).
 `register-gate-basis.sh`'s driver takes the two variables alone from that file and runs on the person-handover rig of `internal/daemon/person_handover_scratch_dispatch_test.go` instead, which `newPersonHandoverRigOn` points at the script's broker and checkout.
