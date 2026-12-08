@@ -168,15 +168,19 @@ A tab that, with no crash, receives no frame of a window's marker or no heartbea
 A tab whose renderer stops answering, with no crash, holds every call of the run's that waits on it, and each call of the page clock waits on every tab, so each such call after the load is bounded by the load's 600 s.
 Where the bound passes, each tab that answers no probe of its own in 120 s stopped answering: the run names it, where it stopped and the call, closes it and goes on.
 A tab that went silent or stopped answering breaks no bound: its unmeasured classes and groups are UNKNOWN with that loss, not a crash, as their cause.
-Where every tab answers but the call does not, the run records one stop with the operation, step or class and error, with no page attributed.
+Where every tab answers but the call does not, the run records one stop with the operation, step or class and error, with no page attributed unless the call ran on one page.
 A failure from the pages' load through the hidden step and final capture settles also stops the run, naming the page where established.
 A failure or an expired bound while closing the captures, tabs' context or observer also records a stop.
-The run prints the full error, measures nothing more, attempts each close once on a bounded wait and writes its captured observations and UNKNOWNs for all unmeasured work, including never-run windows and sign-in where checked.
+The run prints the full error, measures nothing more, waits at most 600 s for the sizes of the requests that ended before the stop, attempts each close once on a bounded wait and writes its captured observations and UNKNOWNs for all unmeasured work, including never-run windows and sign-in where checked.
 A stop attributes no page where none is established, keeps earlier tab losses separate and exits 2.
+A class window refused before it opens, and each class window after it, is UNKNOWN for `requests` on each page with that refusal as its cause, whether or not a later step stops the run.
+A request's bytes are the response body size Playwright reports for it (`request.sizes()`), a failed request's included, kept where that size answers after a stop; a request whose size could not be read, or whose end the log never holds, counts in its read's `unknownSizes` rather than as 0 bytes.
+Each such read of a span its page measured to its end is also the run's own UNKNOWN, naming the page, the class or step and the read, so the run exits 2 while its request counts, the bytes that were read and its breaches stand.
 A report file that cannot be written still fails the row.
-A failed owner-issue lookup leaves the affected completed hook window UNKNOWN instead of treating its read as another owner's.
+A failed owner-issue lookup, or one that has no answer, its body included, in the load's 600 s on any path, leaves the affected completed hook window UNKNOWN instead of treating its read as another owner's.
 A normal answer naming no issue keeps its existing other-owner judgment.
 A failed sign-in operation leaves `sign-in` UNKNOWN with the operation and error, without discarding completed tab observations.
+Each open and close of the sign-in step's contexts, and each of its other lifecycle calls and navigations, waits on the load's 600 s, one call at a time: the step's first failure is the one named, and a close that fails after it is printed apart.
 The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
 The sign-in step runs its signed-out clock's 5 minutes in steps of 5 s and stops early once every settled signed-out tab has sent more than 1,000 `/auth/whoami` requests (the cap) or after 180 s of real time, and then reads each tab's count as a breach of at least that count that names where the clock stopped and why, or as UNKNOWN where the tab sent none.
 Its sign-out act accepts the one `window.confirm` the page asks while the act runs, which the page asks when another tab does not answer in 300 ms of real time what the sign-out would discard there (`OTHER_TABS_ANSWER_MS`); the `sign-in` group lists each confirm it accepted apart, as no breach, and the act dismisses any other dialog, so the step fails on it.

@@ -30,13 +30,21 @@
  * each open tab that answers no probe of its own in `HANG_PROBE_MS` stopped answering. The row
  * notes the step or class window and the call, closes the tab, steps, reads and waits on it no
  * more, and goes on with the call and with every other tab. Where every tab answers, the bound's
- * passing stops the run, naming the call and attributing no page. Any other failure in the
- * measured part or its cleanup also stops it. The row measures nothing more, attempts each close
- * once on a bounded wait, and writes its observations, each loss and UNKNOWNs for all unmeasured
- * work. A stop exits 2. `judgeLost` and `judgeStop` (`e2e/tab-work/bounds.ts`) judge the losses and
- * the stop separately. A report file that cannot be written still fails the row.
+ * passing stops the run, naming the call and attributing no page unless the call ran on one page.
+ * Any other failure in the measured part or its cleanup also stops it. The row measures nothing
+ * more, attempts each close once on a bounded wait, and writes its observations, each loss and
+ * UNKNOWNs for all unmeasured work. A stop exits 2. `judgeLost` and `judgeStop`
+ * (`e2e/tab-work/bounds.ts`) judge the losses and the stop separately. A report file that cannot be
+ * written still fails the row.
  * Final owner-lookup and sign-in failures leave the affected windows or sign-in group UNKNOWN,
- * without discarding completed tab observations.
+ * without discarding completed tab observations. Each final call waits on the load's bound of its
+ * own: each owner lookup with its answer's body, and each open, close and other lifecycle call of
+ * the sign-in step's contexts. The first sign-in failure is the one reported, and a close that
+ * fails after it is diagnosed apart. A class window refused before it opens, and each class window
+ * after it, keeps that refusal as its cause, apart from any later stop. A request's size, a failed
+ * request's included, that answers after a stop is still recorded, and one that never does leaves
+ * the request's bytes UNKNOWN, never 0 (`e2e/tab-work/recorder.ts`), and the run UNKNOWN for that
+ * read (`judgeBytes`).
  *
  * @stack real the server's own answers before and after each window, its event feed, the test
  * hook that publishes an event of each type, and its sockets, which no recording can give
@@ -72,6 +80,7 @@ import {
   type RecordedTabLoss,
   readId,
   resolveOwnerIssues,
+  runClassWindows,
   runSignInStep,
   verdictOf,
   type WindowOutcome,
@@ -92,7 +101,9 @@ import {
   SILENCE_WAITS,
   type SignedOutStop,
   type SignInSteps,
+  type StepCompletion,
   unansweredPages,
+  withinDeadline,
 } from "./tab-work/bounds";
 import {
   type ClassContext,
@@ -103,10 +114,19 @@ import {
   prepareTargets,
   templatedPayload,
 } from "./tab-work/classes";
-import { summaryBlock } from "./tab-work/line";
+import { summaryBlock, unknownSizesPart } from "./tab-work/line";
 import { captureListResponses, type ListResponseCapture } from "./tab-work/list-responses";
 import { eventsBefore, openObserver } from "./tab-work/observer";
-import { boundedTabCall, type CleanupCall, completeMeasuredRun } from "./tab-work/orchestration";
+import {
+  boundedStep,
+  boundedTabCall,
+  cleanupCalls,
+  completeMeasuredRun,
+  inOwnResource,
+  type LifecycleBounds,
+  type OwnedResource,
+  readEventHead,
+} from "./tab-work/orchestration";
 import {
   lastProseLine,
   markLocator,
@@ -123,9 +143,9 @@ import {
   readKey,
   requestKind,
   type ShownRead,
-  SOCKET_PREFIX,
   type TabAnswer,
 } from "./tab-work/reads";
+import { requestRecorder } from "./tab-work/recorder";
 import type { TabWorkRun } from "./tab-work/report";
 import {
   accountSpan,
@@ -160,7 +180,7 @@ import {
   windowOpen,
   withoutOwnWrites,
 } from "./tab-work/window";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 
 const optionsFile = process.env.DISPATCH_E2E_TAB_WORK;
 
@@ -489,118 +509,126 @@ async function runSignedOutClock(
 /** The sign-in step, in contexts of its own: two tabs of the reader at `/` across three changes,
  *  then two settled signed-out tabs while a third opens and their clocks run 5 minutes, or until
  *  every settled tab is past `SIGNED_OUT_WHOAMI_CAP` or the run's real time is spent. `diagnose`
- *  names each dialog the sign-out's page opens, and what the step answered. `doing` names the
- *  operation whose failure would leave sign-in UNKNOWN. */
+ *  names each dialog the sign-out's page opens, what the step answered, and a close that failed
+ *  after an earlier failure. `doing` names the operation whose failure would leave sign-in UNKNOWN.
+ *  Each context's open and close, the sign-in and each page's open wait on the load's bound, one
+ *  call at a time (`inOwnResource`, `boundedStep`), and so does each navigation: the step as a
+ *  whole has no bound of its own. */
 async function signInStep(
   browser: Browser,
   subjects: Subjects,
   diagnose: (line: string) => void,
   doing: (what: string) => void
 ): Promise<SignInSteps> {
+  const bounds: LifecycleBounds = { diagnose, doing, ms: LOAD_TIMEOUT_MS };
   const tracker = signInTracker();
   const changes: { change: string; whoamiByTab: number[] }[] = [];
   const acceptedConfirms: AcceptedConfirm[] = [];
-  doing("opening the signed-in context");
-  const signedIn = await asUser(browser, subjects.reader, {
-    viewport: { height: 900, width: TAB_WORK_WIDTH },
-  });
+  const signedInContext: OwnedResource<BrowserContext> = {
+    close: (context) => context.close(),
+    open: () => browser.newContext({ viewport: { height: 900, width: TAB_WORK_WIDTH } }),
+    what: "the signed-in context",
+  };
+  const signedOutContext = { ...signedInContext, what: "the signed-out context" };
   try {
-    doing("opening the first signed-in tab");
-    const first = tracker.track(await signedIn.newPage());
-    doing("opening the second signed-in tab");
-    const second = tracker.track(await signedIn.newPage());
-    for (const [at, page] of [first, second].entries()) {
-      doing(`loading signed-in tab ${at + 1}`);
-      await page.goto("/");
-    }
-    doing("settling the two signed-in tabs' load");
-    await tracker.settle("the two signed-in tabs' load");
-    const watch = async (change: string, act: () => Promise<void>) => {
-      const from = [tracker.whoami(first), tracker.whoami(second)];
-      doing(`the sign-in change: ${change}`);
-      await act();
-      doing(`settling ${change}`);
-      await tracker.settle(change);
-      // The change's span is a time the claim is about: each tab's check of a lost sign-in.
-      doing(`watching ${change} for ${SIGN_IN_SPAN_MS / 1000} s`);
-      await sleep(SIGN_IN_SPAN_MS);
-      doing(`settling after watching ${change}`);
-      await tracker.settle(change);
-      changes.push({
-        change,
-        whoamiByTab: [
-          tracker.whoami(first) - (from[0] ?? 0),
-          tracker.whoami(second) - (from[1] ?? 0),
-        ],
-      });
-    };
-    const signsOut = `${subjects.reader} signs out`;
-    await watch(signsOut, async () => {
-      // The step's act is a reader who signs out, so while the act runs it accepts the one
-      // `window.confirm` the page may ask first (below), which the `sign-in` group lists apart
-      // (`judgeSignIn`). Any other dialog, and a second confirm, it dismisses, as Playwright does
-      // a dialog no listener handles, so the step fails on it as it would with no listener; once
-      // the act is over, no dialog of the page is answered unseen.
-      let asked = false;
-      const answer = (dialog: Dialog) => {
-        if (dialog.type() === "confirm" && !asked) {
-          asked = true;
-          // `first` is tab 1 of `whoamiByTab`.
-          acceptedConfirms.push({ change: signsOut, message: dialog.message(), tab: 1 });
-          diagnose(`the sign-out asked "${dialog.message()}" (confirm); the step accepts`);
-          void dialog.accept();
-        } else {
-          diagnose(
-            `the sign-out's page opened a ${dialog.type()} "${dialog.message()}"; the step dismisses it`
-          );
-          void dialog.dismiss();
-        }
-      };
-      first.on("dialog", answer);
-      try {
-        doing("clicking the signed-in tab's Sign out button");
-        await first.getByRole("button", { name: "Sign out" }).click();
-        // Before it signs out, the page asks the other tabs what the sign-out would discard there
-        // (`SignInChannel.unsentElsewhere`), and where one does not answer in 300 ms of real time
-        // (`OTHER_TABS_ANSWER_MS`; this context installs no clock) it asks the reader with
-        // `window.confirm`. Playwright dismisses a dialog no listener handles, and Cancel keeps the
-        // reader signed in.
-        doing("waiting for the signed-out tab's Sign in with Google link");
-        await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
-          timeout: LOAD_TIMEOUT_MS,
-        });
-      } finally {
-        first.off("dialog", answer);
+    await inOwnResource(bounds, signedInContext, async (signedIn) => {
+      await boundedStep(bounds, `signing the signed-in context in as ${subjects.reader}`, () =>
+        signIn(signedIn, subjects.reader)
+      );
+      const first = tracker.track(
+        await boundedStep(bounds, "opening the first signed-in tab", () => signedIn.newPage())
+      );
+      const second = tracker.track(
+        await boundedStep(bounds, "opening the second signed-in tab", () => signedIn.newPage())
+      );
+      for (const [at, page] of [first, second].entries()) {
+        doing(`loading signed-in tab ${at + 1}`);
+        await page.goto("/", { timeout: LOAD_TIMEOUT_MS });
       }
-    });
-    await watch(`${subjects.reader} signs in`, async () => {
-      doing(`loading the sign-in address for ${subjects.reader}`);
-      await first.goto(api.devSignInPath(subjects.reader));
-    });
-    await watch(`${subjects.other} signs in in her place`, async () => {
-      doing(`loading the sign-in address for ${subjects.other}`);
-      await first.goto(api.devSignInPath(subjects.other));
+      doing("settling the two signed-in tabs' load");
+      await tracker.settle("the two signed-in tabs' load");
+      const watch = async (change: string, act: () => Promise<void>) => {
+        const from = [tracker.whoami(first), tracker.whoami(second)];
+        doing(`the sign-in change: ${change}`);
+        await act();
+        doing(`settling ${change}`);
+        await tracker.settle(change);
+        // The change's span is a time the claim is about: each tab's check of a lost sign-in.
+        doing(`watching ${change} for ${SIGN_IN_SPAN_MS / 1000} s`);
+        await sleep(SIGN_IN_SPAN_MS);
+        doing(`settling after watching ${change}`);
+        await tracker.settle(change);
+        changes.push({
+          change,
+          whoamiByTab: [
+            tracker.whoami(first) - (from[0] ?? 0),
+            tracker.whoami(second) - (from[1] ?? 0),
+          ],
+        });
+      };
+      const signsOut = `${subjects.reader} signs out`;
+      await watch(signsOut, async () => {
+        // The step's act is a reader who signs out, so while the act runs it accepts the one
+        // `window.confirm` the page may ask first (below), which the `sign-in` group lists apart
+        // (`judgeSignIn`). Any other dialog, and a second confirm, it dismisses, as Playwright does
+        // a dialog no listener handles, so the step fails on it as it would with no listener; once
+        // the act is over, no dialog of the page is answered unseen.
+        let asked = false;
+        const answer = (dialog: Dialog) => {
+          if (dialog.type() === "confirm" && !asked) {
+            asked = true;
+            // `first` is tab 1 of `whoamiByTab`.
+            acceptedConfirms.push({ change: signsOut, message: dialog.message(), tab: 1 });
+            diagnose(`the sign-out asked "${dialog.message()}" (confirm); the step accepts`);
+            void dialog.accept();
+          } else {
+            diagnose(
+              `the sign-out's page opened a ${dialog.type()} "${dialog.message()}"; the step dismisses it`
+            );
+            void dialog.dismiss();
+          }
+        };
+        first.on("dialog", answer);
+        try {
+          doing("clicking the signed-in tab's Sign out button");
+          await first.getByRole("button", { name: "Sign out" }).click();
+          // Before it signs out, the page asks the other tabs what the sign-out would discard
+          // there (`SignInChannel.unsentElsewhere`), and where one does not answer in 300 ms of
+          // real time (`OTHER_TABS_ANSWER_MS`; this context installs no clock) it asks the reader
+          // with `window.confirm`. Playwright dismisses a dialog no listener handles, and Cancel
+          // keeps the reader signed in.
+          doing("waiting for the signed-out tab's Sign in with Google link");
+          await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
+            timeout: LOAD_TIMEOUT_MS,
+          });
+        } finally {
+          first.off("dialog", answer);
+        }
+      });
+      await watch(`${subjects.reader} signs in`, async () => {
+        doing(`loading the sign-in address for ${subjects.reader}`);
+        await first.goto(api.devSignInPath(subjects.reader), { timeout: LOAD_TIMEOUT_MS });
+      });
+      await watch(`${subjects.other} signs in in her place`, async () => {
+        doing(`loading the sign-in address for ${subjects.other}`);
+        await first.goto(api.devSignInPath(subjects.other), { timeout: LOAD_TIMEOUT_MS });
+      });
     });
   } finally {
-    await signedIn.close().catch((error: unknown) => {
-      doing("closing the signed-in context");
-      throw error;
-    });
     api.forgetSessions();
   }
-  doing("opening the signed-out context");
-  const signedOut = await browser.newContext({ viewport: { height: 900, width: TAB_WORK_WIDTH } });
-  try {
-    doing("installing the signed-out context's clock");
-    await signedOut.clock.install();
-    doing("opening the two settled signed-out tabs");
+  return inOwnResource(bounds, signedOutContext, async (signedOut) => {
+    await boundedStep(bounds, "installing the signed-out context's clock", () =>
+      signedOut.clock.install()
+    );
+    const opensSettled = "opening the two settled signed-out tabs";
     const settled = [
-      tracker.track(await signedOut.newPage()),
-      tracker.track(await signedOut.newPage()),
+      tracker.track(await boundedStep(bounds, opensSettled, () => signedOut.newPage())),
+      tracker.track(await boundedStep(bounds, opensSettled, () => signedOut.newPage())),
     ];
     for (const page of settled) {
       doing("loading a settled signed-out tab");
-      await page.goto("/");
+      await page.goto("/", { timeout: LOAD_TIMEOUT_MS });
       doing("waiting for a settled tab's Sign in with Google link");
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
         timeout: LOAD_TIMEOUT_MS,
@@ -610,10 +638,11 @@ async function signInStep(
     await tracker.quietWithin(10_000);
     const from = settled.map((page) => tracker.whoami(page));
     const counted = () => settled.map((page, at) => tracker.whoami(page) - (from[at] ?? 0));
-    doing("opening the third signed-out tab");
-    const third = tracker.track(await signedOut.newPage());
+    const third = tracker.track(
+      await boundedStep(bounds, "opening the third signed-out tab", () => signedOut.newPage())
+    );
     doing("loading the third signed-out tab");
-    await third.goto("/");
+    await third.goto("/", { timeout: LOAD_TIMEOUT_MS });
     doing("waiting for the third tab's Sign in with Google link");
     await expect(third.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
       timeout: LOAD_TIMEOUT_MS,
@@ -636,12 +665,7 @@ async function signInStep(
       signedOutClockMs: run.clockMs,
       signedOutStop: run.stop,
     };
-  } finally {
-    await signedOut.close().catch((error: unknown) => {
-      doing("closing the signed-out context");
-      throw error;
-    });
-  }
+  });
 }
 
 // A retry would run on the data the first attempt wrote, which the shape's check and the class
@@ -821,27 +845,20 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   // The recorder: one ordered log of what every tab did.
   const origin = new URL(api.baseUrl).origin;
   const log: TabLogEntry[] = [];
-  /** Each request a settle waits on, and the tab that sent it. */
-  const inFlight = new Map<Request, TabWorkPage>();
   /** Original list responses, owned by each page's dedicated CDP session rather than the
    *  Playwright request IDs used by the request/byte/frame log. */
   const listCaptures = new Map<TabWorkPage, ListResponseCapture>();
-  const pending: Promise<unknown>[] = [];
   const lastFrame = new Map<TabWorkPage, number>();
   const frameCount = new Map<TabWorkPage, number>();
   const openLive = new Map<TabWorkPage, Set<number>>();
   const tabs = new Map<TabWorkPage, Page>();
-  let lastActivity = Date.now();
-  let nextRequest = 0;
   let nextSocket = 0;
   let clockIndex = 0;
   let grid = { originMs: 0 };
-  // The steps and class windows the tabs have gone through, in order, the last the one they are
-  // in now; and each loss of a tab, with how and where the measure lost it and how long the log
-  // was. A tab that went silent can crash or stop answering after, so it is lost twice; its first
-  // loss cuts it short.
+  // The current step or class window, and each loss of a tab, with how and where the measure lost
+  // it and how long the log was. A tab that went silent can crash or stop answering after, so it
+  // is lost twice; its first loss cuts it short.
   let stepNow: CrashWhere = "the load";
-  const entered: CrashWhere[] = [stepNow];
   let stop: RunStop | null = null;
   let operation: { what: string; page: TabWorkPage | null } = {
     page: null,
@@ -852,7 +869,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   };
   const enter = (where: CrashWhere) => {
     stepNow = where;
-    entered.push(where);
   };
   const lost: RecordedTabLoss[] = [];
   /** Where in the log each write of a tab that went silent fell: no count reads it, and a window's
@@ -863,6 +879,16 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   /** Whether the measure lost `page` to `cause`. */
   const lostTo = (page: TabWorkPage, cause: LostTab["cause"]) =>
     lost.some((item) => item.page === page && item.cause === cause);
+  /** Each request of the tabs and its end, which the recorder writes into `log`. */
+  const tabRequests = requestRecorder({
+    log,
+    origin,
+    silent: (page) => lostTo(page, "silent"),
+    silentWrites,
+    stopped: () => stop !== null,
+  });
+  /** Each request a settle waits on, and the tab that sent it. */
+  const { inFlight } = tabRequests;
   /** The closes of the tabs the measure closed, whose renderer crashed or stopped answering,
    *  which every clock call of the context waits for. */
   const closing: Promise<unknown>[] = [];
@@ -932,7 +958,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   };
   const record = async (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
-    const ids = new WeakMap<Request, number>();
     // The crash is seen here alone. The tab is forgotten, and it is closed, since while it stays
     // open every clock call of its context fails `Target crashed`.
     page.on("crash", () => {
@@ -946,54 +971,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     });
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
     // does after its silence is no work the measure counts, as a closed crashed tab does nothing.
-    page.on("request", (request) => {
-      if (stop !== null) return;
-      // A tab that went silent is counted no more, but a write of its own still makes the reader's
-      // events: it is kept apart, so a window does not read that event as a second one.
-      if (lostTo(name, "silent")) {
-        if (
-          request.method() !== "GET" &&
-          requestKind(new URL(request.url()), origin) === "dispatch"
-        )
-          silentWrites.push(log.length);
-        return;
-      }
-      const requestId = nextRequest;
-      nextRequest += 1;
-      ids.set(request, requestId);
-      lastActivity = Date.now();
-      if (!new URL(request.url()).pathname.startsWith(SOCKET_PREFIX)) inFlight.set(request, name);
-      log.push({
-        entry: "request",
-        method: request.method(),
-        page: name,
-        requestHeaders: request.headers(),
-        requestId,
-        seq: log.length,
-        url: request.url(),
-      });
-    });
-    const finished = (failed: boolean) => (request: Request) => {
-      if (stop !== null || lostTo(name, "silent")) return;
-      lastActivity = Date.now();
-      inFlight.delete(request);
-      const requestId = ids.get(request) ?? -1;
-      const done = (async () => {
-        const sizes = failed ? undefined : await request.sizes().catch(() => undefined);
-        if (stop !== null) return;
-        log.push({
-          entry: "finished",
-          failed,
-          page: name,
-          requestId,
-          responseBytes: sizes?.responseBodySize ?? 0,
-          seq: log.length,
-        });
-      })();
-      pending.push(done);
-    };
-    page.on("requestfinished", finished(false));
-    page.on("requestfailed", finished(true));
+    tabRequests.record(page, name);
     page.on("websocket", (socket) => {
       if (stop !== null || lostTo(name, "silent")) return;
       const id = nextSocket;
@@ -1053,7 +1031,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     await expect
       .poll(
         () =>
-          Date.now() - lastActivity < QUIET_MS
+          Date.now() - tabRequests.lastActivity() < QUIET_MS
             ? ["(a request started or ended under 300 ms ago)"]
             : [...inFlight.keys()].map((request) => `${request.method()} ${request.url()}`),
         {
@@ -1179,7 +1157,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   let quietSpan: { from: number; to: number } | null = null;
   const outcomes: WindowOutcome[] = [];
   const hiddenTabs: HiddenTab[] = [];
-  const completed: CrashWhere[] = [];
+  /** Completion and refusal causes share one ledger; entering a phase alone completes nothing. */
+  const completion = new Map<CrashWhere, StepCompletion>();
   const planned: CrashWhere[] = [
     "the load",
     ...(steps.quiet ? (["the quiet step"] as const) : []),
@@ -1323,7 +1302,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     clockIndex = 0;
     await settle("the pause after the load", LOAD_TIMEOUT_MS);
     loadTo = log.length;
-    completed.push("the load");
+    completion.set("the load", { state: "completed" });
 
     // The shown reads of each tab, read again by the server as the tab's viewer.
     const shown = new Map<TabWorkPage, Map<string, ShownRead>>(
@@ -1359,10 +1338,25 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         for (const read of byKey.values()) unique.set(readId(read), read);
       return [...unique.entries()];
     };
+    /** The original server read, authentication and body included, under one absolute per-call
+     *  bound. Progress never extends it, and a timeout aborts that read without issuing another. */
+    const readTabAnswer = async (
+      path: string,
+      headers: Readonly<Record<string, string>>,
+      ms = LOAD_TIMEOUT_MS
+    ): Promise<TabAnswer> => {
+      const answered = await withinDeadline(ms, (signal) =>
+        api.readAsTheTab(path, subjects.reader, headers, signal)
+      );
+      if (!answered.settled) {
+        throw new Error(`${path}: the server read had no answer in ${ms / 1000} s`);
+      }
+      return answered.value;
+    };
     const answer = (read: ShownRead): Promise<TabAnswer> => {
       if (stop !== null) throw new Error("the run stopped before another shown read");
       doing("the server's answers to the shown reads");
-      return api.readAsTheTab(read.pathWithQuery, subjects.reader, read.tabHeaders);
+      return readTabAnswer(read.pathWithQuery, read.tabHeaders);
     };
     const digests = async (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
       const found = new Map<string, string>();
@@ -1425,7 +1419,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         diagnose(`sent once in the quiet step, at step ${once.index}: ${once.page} ${once.key}`);
       }
       phase("the quiet step");
-      completed.push("the quiet step");
+      completion.set("the quiet step", { state: "completed" });
     }
 
     /** Moves the clock to a point no timer read of any tab may fall due near; a refusal's reason. */
@@ -1499,21 +1493,14 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
      *  server answers only once it has waited for a head itself, until `deadline`; any other answer
      *  that holds no head, or one still unavailable at the deadline, answers why the head could not
      *  be read. */
-    const readHead = async (deadline: number): Promise<bigint | string> => {
-      for (;;) {
-        doing("reading the event head before a window");
-        const answered = await api.readAsTheTab("/auth/whoami", subjects.reader, {});
-        const head = field(answered.body, "event_head");
-        if (answered.status === 200 && typeof head === "string" && /^\d+$/u.test(head)) {
-          return BigInt(head);
-        }
-        const code = field(answered.body, "code");
-        const unavailable = answered.status === 503 && code === "EVENT_HEAD_UNAVAILABLE";
-        if (!unavailable || Date.now() >= deadline) {
-          return `the head could not be read before the open: GET /auth/whoami answered ${answered.status}${typeof code === "string" ? ` ${code}` : ""}`;
-        }
-      }
-    };
+    const readHead = (deadline: number): Promise<bigint | string> =>
+      readEventHead(
+        (signal) => api.readAsTheTab("/auth/whoami", subjects.reader, {}, signal),
+        deadline,
+        LOAD_TIMEOUT_MS,
+        SILENCE_WAITS.marker.ms,
+        doing
+      );
     /** Reads the head, then waits, the clock paused and at most until `deadline`, until
      *  `windowOpen` no longer has the window `what` wait for the observer: answers the head and what
      *  `windowOpen` says then, or why the wait passed its bound. */
@@ -1776,8 +1763,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       phase(
         `the calibration (${typeof calibration === "string" ? calibration : calibration.state.unknowns.map((item) => item.why).join("; ") || "silent"})`
       );
-      if (typeof calibration === "string") runUnknown(calibration);
-      else {
+      if (typeof calibration === "string") {
+        runUnknown(calibration);
+        // A refused calibration was entered and never completed: its refusal stays its cause.
+        completion.set("the calibration", { state: "skipped", why: calibration });
+      } else {
         for (const item of calibration.state.unknowns) runUnknown(item.why, item.page);
         for (const why of calibration.extra) runUnknown(why);
         const changed = pages.flatMap((page) =>
@@ -1800,20 +1790,14 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
             })
           )
         );
+        completion.set("the calibration", { state: "completed" });
       }
-      completed.push("the calibration");
-      for (const [at, classType] of options.classes.entries()) {
-        const outcome = await runWindow(classType, at + 1);
-        phase(
-          `${classType}'s window (${typeof outcome === "string" ? outcome : [...outcome.state.unknowns.map((item) => item.why), ...outcome.extra].join("; ") || `event ${outcome.state.classEvent?.eventId}`})`
-        );
-        if (typeof outcome === "string") {
-          runUnknown(`${classType}: ${outcome}`);
-          break;
-        }
-        outcomes.push(outcome);
-        completed.push(classType);
-      }
+      await runClassWindows(options.classes, runWindow, {
+        completion,
+        outcomes,
+        phase,
+        runUnknowns,
+      });
     }
 
     // The hidden step: every tab hidden, ten product writes, 5 minutes of the clock, shown again.
@@ -1879,6 +1863,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       await settle("showing the tabs");
       await flush("showing the tabs");
       const shownTo = log.length;
+      // The sizes of the reads the tabs sent as they were shown answer after the reads end.
+      await bounded("the sizes of the tabs' requests as they were shown", tabRequests.sizes());
       for (const page of pages) {
         const held = heldCounts(subscriptionsOf(log, page, fiveMinutes));
         const isRead = (kind: string) => kind === "dispatch" || kind === "auth";
@@ -1890,7 +1876,12 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           page,
           readsAfterShow: accountSpan(log, page, shownFrom, shownTo, origin)
             .reads.filter((read) => isRead(read.kind))
-            .map(({ bytes, key, requests }) => ({ bytes, key, requests })),
+            .map(({ bytes, key, requests, unknownSizes }) => ({
+              bytes,
+              key,
+              requests,
+              ...unknownSizesPart(unknownSizes),
+            })),
           requestsWhileHidden: accountSpan(log, page, hiddenFrom, fiveMinutes, origin)
             .reads.filter((read) => isRead(read.kind))
             .flatMap((read) => Array.from({ length: read.requests }, () => read.key)),
@@ -1905,13 +1896,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           viewsAtFiveMinutes: held.views,
         });
       }
-      completed.push("the hidden step");
+      completion.set("the hidden step", { state: "completed" });
     }
     await bounded(
       "the original answers of the tabs' list reads",
       Promise.all([...listCaptures.values()].map((capture) => capture.settle()))
     );
-    await bounded("the sizes of the tabs' requests", Promise.all(pending));
+    await bounded("the sizes of the tabs' requests", tabRequests.sizes());
   };
 
   let observedFrames: ServerFrameReading[] = [];
@@ -1919,7 +1910,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const finalize = async () => {
     const { ownerIssues, ownerUnknowns } = await resolveOwnerIssues(
       { log, lost, origin, outcomes, planned, stop },
-      (held) => api.readAsTheTab(held.path, subjects.reader, {}),
+      (held, signal) => api.readAsTheTab(held.path, subjects.reader, {}, signal),
       LOAD_TIMEOUT_MS,
       diagnose
     );
@@ -1932,9 +1923,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     if (signIn?.measured) phase("the sign-in step");
 
     finalizeTabWorkReport({
-      completed,
+      completion,
       drewAt,
-      entered,
       entryChunks,
       hiddenTabs,
       listReads: [...listCaptures.values()].flatMap((capture) => capture.reads()),
@@ -1961,26 +1951,25 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
 
   await completeMeasuredRun({
     at: () => ({ ...operation, where: stepNow }),
-    cleanup: () => {
-      const captures: CleanupCall = {
-        close: () => Promise.all([...listCaptures.values()].map((capture) => capture.close())),
-        page: null,
-        what: "the close of the tabs' list response captures",
-      };
-      const contextClose: CleanupCall = {
-        close: () => context.close(),
-        page: null,
-        what: "the close of the tabs' context",
-      };
-      const observerClose: CleanupCall = {
-        close: () => observer.close(),
-        page: null,
-        what: "the close of the observer",
-      };
-      return stop === null
-        ? [captures, contextClose, observerClose]
-        : [contextClose, captures, observerClose];
-    },
+    cleanup: () =>
+      cleanupCalls(stop !== null, {
+        captures: {
+          close: () => Promise.all([...listCaptures.values()].map((capture) => capture.close())),
+          what: "the close of the tabs' list response captures",
+        },
+        context: {
+          close: () => context.close(),
+          what: "the close of the tabs' context",
+        },
+        observer: {
+          close: () => observer.close(),
+          what: "the close of the observer",
+        },
+        sizes: {
+          close: () => tabRequests.sizes(),
+          what: "the sizes of the requests the tabs ended",
+        },
+      }),
     cleanupMs: LOAD_TIMEOUT_MS,
     diagnose,
     finalize,
@@ -1995,7 +1984,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     },
     stopped: (failure) => {
       stop = failure;
-      if (!completed.includes("the load")) loadTo = log.length;
+      if (completion.get("the load")?.state !== "completed") loadTo = log.length;
     },
   });
 });

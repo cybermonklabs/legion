@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import type { EventType } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Page, Request } from "@playwright/test";
 
 import type { TabWorkOptions } from "../tab-work/args";
 import {
@@ -11,26 +12,40 @@ import {
   type RecordedTabLoss,
   readId,
   resolveOwnerIssues,
+  runClassWindows,
   runSignInStep,
   type SignInOutcome,
   type WindowOutcome,
 } from "../tab-work/assembly";
 import {
   type CrashWhere,
+  type GroupUnknown,
   type HiddenTab,
   type ListRead,
   type OwnerIssueRead,
   type RunStop,
   SIGNED_OUT_CLOCK_MS,
   type SignInSteps,
+  type StepCompletion,
   TAB_WORK_GROUPS,
   unansweredPages,
+  withinBound,
 } from "../tab-work/bounds";
 import { classCall } from "../tab-work/classes";
+import { singleRunLines } from "../tab-work/compare";
 import { LINE_PREFIX, type TabWorkLine } from "../tab-work/line";
-import { boundedTabCall, completeMeasuredRun } from "../tab-work/orchestration";
+import {
+  boundedStep,
+  boundedTabCall,
+  cleanupCalls,
+  completeMeasuredRun,
+  inOwnResource,
+  type LifecycleBounds,
+  readEventHead,
+} from "../tab-work/orchestration";
 import { TAB_WORK_PAGE_NAMES, type TabWorkPage } from "../tab-work/pages";
 import type { ShownRead, TabAnswer } from "../tab-work/reads";
+import { requestRecorder } from "../tab-work/recorder";
 import { exitOf, readVerdict } from "../tab-work/report";
 import {
   accountSpan,
@@ -75,6 +90,20 @@ const loadSubscribe = JSON.stringify({
   type: "subscribe",
   view: { kind: "agent", session_id: "f550e93f-68e3-405b-bdf1-8eab89bc8637" },
 });
+/** Why the fixture's `runWindow` refuses the comment.created window, as `placeWindow` words one. */
+const refusal = "the timer read issue GET /api/v1/agents falls inside every window";
+/** A measured sign-in step, which judges with no breach and no UNKNOWN. */
+const SIGNED_IN: SignInSteps = {
+  acceptedConfirms: [],
+  changes: [
+    { change: "the reader signs out", whoamiByTab: [1, 1] },
+    { change: "the reader signs in", whoamiByTab: [1, 1] },
+    { change: "another reader signs in", whoamiByTab: [1, 0] },
+  ],
+  settledSignedOutWhoami: [0, 0],
+  signedOutClockMs: SIGNED_OUT_CLOCK_MS,
+  signedOutStop: null,
+};
 type Failure =
   | "none"
   | "load"
@@ -83,15 +112,90 @@ type Failure =
   | "context"
   | "observer"
   | "close-bound"
-  | "load-and-close";
+  | "load-and-close"
+  | "crash"
+  | "refused"
+  | "refused-then-hidden"
+  | "deferred-size"
+  | "missing-size"
+  | "unreadable-size"
+  | "crash-unreadable-size"
+  | "failed-requests";
+
+/** The failures whose runs see no renderer crash; in every other failure that reaches the first
+ *  class window, the Board crashes there. */
+const noCrash: readonly Failure[] = ["none", "unreadable-size", "failed-requests"];
+
+/** A request's response size, as Playwright's `request.sizes()` answers it. */
+type Sizes = () => Promise<{ readonly responseBodySize: number }>;
+
+/** The size of every read of the fixture but those a row names otherwise. */
+const answered: Sizes = async () => ({ responseBodySize: 137 });
+
+/** A size that cannot be read, as Playwright refuses one whose target has closed. */
+const unreadable: Sizes = () => Promise.reject(new Error("Target closed"));
 
 interface Finalization {
-  readonly ownerLookup?: (held: OwnerIssueRead) => Promise<TabAnswer>;
-  readonly signInStep?: (doing: (what: string) => void) => Promise<SignInSteps>;
+  readonly ownerLookup?: (held: OwnerIssueRead, signal: AbortSignal) => Promise<TabAnswer>;
+  readonly signInStep?: (
+    doing: (what: string) => void,
+    diagnose: (line: string) => void
+  ) => Promise<SignInSteps>;
+}
+
+/** The sign-in step of a fixture that supplies none: it measures `SIGNED_IN`. */
+const measuredSignIn: NonNullable<Finalization["signInStep"]> = async () => SIGNED_IN;
+
+/** One UNKNOWN by its group and its class. */
+type Coverage = readonly [GroupUnknown["group"], GroupUnknown["classType"]];
+
+/** The run's own UNKNOWN of the read `key` of `page`, in a class window or a step, whose response
+ *  size could not be read for any of its `requests`: placed, and with no crash as cause. */
+function unreadBytes(
+  page: TabWorkPage,
+  classType: EventType | null,
+  span: string,
+  key: string,
+  requests = 1
+): GroupUnknown {
+  return {
+    classType,
+    group: "run",
+    page,
+    why: `${key}: the response size of ${requests} of its ${requests} requests in ${span} could not be read, so those bytes are UNKNOWN`,
+  };
+}
+
+/** A page whose request events the fixture fires itself, as `e2e/__tests__/traffic.test.ts`'s
+ *  stand-in is: the only part of a page the production recorder touches. */
+function eventPage(): { page: Page; emit(event: string, request: Request): void } {
+  const handlers = new Map<string, ((request: Request) => void)[]>();
+  const page = {
+    on: (event: string, handler: (request: Request) => void) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+  } as unknown as Page;
+  return {
+    emit: (event, request) => {
+      for (const handler of handlers.get(event) ?? []) handler(request);
+    },
+    page,
+  };
+}
+
+/** A GET of `url` as the recorder reads it, whose response size `sizes` answers. */
+function tabRequest(url: string, sizes: Sizes): Request {
+  return {
+    headers: () => ({}),
+    method: () => "GET",
+    sizes,
+    url: () => url,
+  } as unknown as Request;
 }
 
 /** Emits captured state, with an optional failure at a real orchestration boundary. Both the row
- *  and these regressions use completeMeasuredRun and the concrete finalizeTabWorkReport. */
+ *  and these regressions use the production request recorder, `runClassWindows`, `cleanupCalls`,
+ *  completeMeasuredRun and the concrete finalizeTabWorkReport. */
 async function runFixture(
   out: string,
   failure: Failure,
@@ -101,8 +205,9 @@ async function runFixture(
   if (makeRaw) mkdirSync(join(out, "raw"));
   const log: TabLogEntry[] = [];
   const lost: RecordedTabLoss[] = [];
-  const completed: CrashWhere[] = [];
+  const completion = new Map<CrashWhere, StepCompletion>();
   const outcomes: WindowOutcome[] = [];
+  const runUnknowns: GroupUnknown[] = [];
   const hiddenTabs: HiddenTab[] = [];
   const listReads: ListRead[] = [];
   const loadFrom = new Map<TabWorkPage, number>();
@@ -120,32 +225,149 @@ async function runFixture(
   let loggedBeforeClose = 0;
   let quietSpan: { from: number; to: number } | null = null;
   let probes = 0;
-  const observeRead = (page: TabWorkPage, path: string) => {
-    const requestId = log.length;
-    log.push({
-      entry: "request",
-      method: "GET",
-      page,
-      requestHeaders: {},
-      requestId,
-      seq: log.length,
-      url: `${origin}${path}`,
-    });
-    log.push({
-      entry: "finished",
-      failed: false,
-      page,
-      requestId,
-      responseBytes: 137,
-      seq: log.length,
-    });
+  const recorder = requestRecorder({
+    log,
+    origin,
+    silent: (page) => lost.some((item) => item.page === page && item.cause === "silent"),
+    silentWrites: [],
+    stopped: () => stop !== null,
+  });
+  const tabs = new Map(
+    TAB_WORK_PAGE_NAMES.map((page) => {
+      const tab = eventPage();
+      recorder.record(tab.page, page);
+      return [page, tab] as const;
+    })
+  );
+  // In the deferred-size run, the issue tab's read of the first window ends with its size still to
+  // come, which answers only after a later window's call fails, and the inbox tab's size cannot be
+  // read at all. In the failed-requests run both those reads fail, the issue tab's with a size
+  // Playwright reports and the inbox tab's with none.
+  const deferredSize = Promise.withResolvers<{ readonly responseBodySize: number }>();
+  const sizesOf = new Map<string, Sizes>();
+  const failedReads = new Set<string>();
+  if (failure === "deferred-size" || failure === "missing-size") {
+    sizesOf.set("architecture.sync_failed issue", () => deferredSize.promise);
+  }
+  if (failure === "failed-requests") {
+    sizesOf.set("architecture.sync_failed issue", async () => ({ responseBodySize: 64 }));
+    failedReads.add("architecture.sync_failed issue").add("architecture.sync_failed inbox");
+  }
+  if (
+    failure === "deferred-size" ||
+    failure === "missing-size" ||
+    failure === "crash-unreadable-size" ||
+    failure === "failed-requests"
+  ) {
+    sizesOf.set("architecture.sync_failed inbox", unreadable);
+  }
+  /** The size of every other read: in the unreadable-size run, none can be read. */
+  const everySize = failure === "unreadable-size" ? unreadable : answered;
+  let sizePendingAtStop = false;
+  /** A read the tab `page` requests and that ends, or fails, with the size `sizes` answers. */
+  const observeRead = (page: TabWorkPage, path: string, sizes = everySize, failed = false) => {
+    const request = tabRequest(`${origin}${path}`, sizes);
+    tabs.get(page)?.emit("request", request);
+    tabs.get(page)?.emit(failed ? "requestfailed" : "requestfinished", request);
+  };
+  const runWindow = async (classType: EventType): Promise<WindowOutcome | string> => {
+    where = classType;
+    called.push(`window ${classType}`);
+    what = `context.clock.runFor for ${classType}'s settle`;
+    if (!noCrash.includes(failure) && classType === "architecture.sync_failed") {
+      lost.push({ cause: "crash", page: "board", seq: log.length, where, words: oom });
+    }
+    if (failure === "clock" && classType === "ask.answered") {
+      observeRead("issue", "/api/v1/asks/partial");
+      await boundedTabCall(what, new Promise<never>(() => undefined), 1, async () => {
+        const unanswered = await unansweredPages(
+          measured(),
+          async () => {
+            probes += 1;
+            return true;
+          },
+          1
+        );
+        return unanswered.length;
+      });
+    }
+    if (classType === "comment.created") {
+      if (failure === "refused" || failure === "refused-then-hidden") return refusal;
+      if (failure === "deferred-size" || failure === "missing-size") {
+        throw new Error("clock.runFor: Target page, context or browser has been closed");
+      }
+    }
+    const openedSeq = log.length;
+    const shownBefore = new Map<TabWorkPage, Map<string, ShownRead>>();
+    const before = new Map<string, string>();
+    for (const page of measured()) {
+      const read: ShownRead = {
+        key: listKey,
+        pathWithQuery: "/api/v1/inbox?limit=50",
+        route: "/api/v1/inbox",
+        tabHeaders: {},
+      };
+      shownBefore.set(page, new Map([[listKey, read]]));
+      before.set(readId(read), "the captured answer");
+      const at = `${classType} ${page}`;
+      observeRead(page, read.pathWithQuery, sizesOf.get(at) ?? everySize, failedReads.has(at));
+      listReads.push({ itemsAnswered: 1, key: listKey, page });
+      if (
+        finalization.ownerLookup !== undefined &&
+        page === "issue" &&
+        classType === "architecture.sync_failed"
+      ) {
+        const ask: ShownRead = {
+          key: "GET /api/v1/asks/ask-1",
+          pathWithQuery: "/api/v1/asks/ask-1",
+          route: "/api/v1/asks/{id}",
+          tabHeaders: {},
+        };
+        shownBefore.get(page)?.set(ask.key, ask);
+        before.set(readId(ask), "the captured ask answer");
+        observeRead(page, ask.pathWithQuery);
+      }
+    }
+    const flushedSeq = log.length;
+    return {
+      after: new Map(before),
+      before,
+      classType,
+      extra: [],
+      flushedSeq,
+      openedSeq,
+      shownBefore,
+      state: {
+        classEvent: {
+          artifactId: null,
+          eventId: String(outcomes.length + 1),
+          eventType: classType,
+          issueKey: "SHAPE-1",
+          payload: {},
+          projectKey: "SHAPE",
+        },
+        classType,
+        flushedSeq,
+        markerEventId: "marker",
+        markerProject: "MARK",
+        openedSeq,
+        phase: "judged",
+        unknowns: [],
+        waitingOn: [],
+        writeCall: classCall(classType),
+      },
+    };
   };
   await completeMeasuredRun({
     at: () => ({ page: onPage, what, where }),
-    cleanup: () =>
-      ["captures", "context", "observer"].map((kind) => ({
+    cleanup: () => {
+      const close = (kind: "captures" | "context" | "observer") => ({
         close: async () => {
           called.push(`close ${kind}`);
+          // A request a tab starts in the teardown after the stop is no work the run counts.
+          if (failure === "deferred-size" && kind === "context") {
+            observeRead("issue", "/api/v1/teardown");
+          }
           if (failure === kind || (failure === "load-and-close" && kind === "context")) {
             throw new Error(`${kind} close failed`);
           }
@@ -153,9 +375,18 @@ async function runFixture(
             return new Promise<never>(() => undefined);
           }
         },
-        page: null,
         what: `the close of ${kind}`,
-      })),
+      });
+      return cleanupCalls(stop !== null, {
+        captures: close("captures"),
+        context: close("context"),
+        observer: close("observer"),
+        sizes: {
+          close: () => recorder.sizes(),
+          what: "the sizes of the requests the tabs ended",
+        },
+      });
+    },
     cleanupMs: 1,
     diagnose: (line) => diagnostics.push(line),
     finalize: async () => {
@@ -171,27 +402,16 @@ async function runFixture(
       let signIn: SignInOutcome | null = null;
       if (stop === null) {
         called.push("sign-in");
+        const step = finalization.signInStep ?? measuredSignIn;
         signIn = await runSignInStep(
-          finalization.signInStep ??
-            (async () => ({
-              acceptedConfirms: [],
-              changes: [
-                { change: "the reader signs out", whoamiByTab: [1, 1] },
-                { change: "the reader signs in", whoamiByTab: [1, 1] },
-                { change: "another reader signs in", whoamiByTab: [1, 0] },
-              ],
-              settledSignedOutWhoami: [0, 0],
-              signedOutClockMs: SIGNED_OUT_CLOCK_MS,
-              signedOutStop: null,
-            })),
+          (doing) => step(doing, (line) => diagnostics.push(line)),
           (line) => diagnostics.push(line)
         );
       }
       finalizeTabWorkReport(
         {
-          completed,
+          completion,
           drewAt: new Map(),
-          entered: planned.filter((step) => completed.includes(step) || step === where),
           entryChunks: new Map(),
           hiddenTabs,
           listReads,
@@ -210,7 +430,7 @@ async function runFixture(
           planned,
           quietSpan,
           runMeta: { commit: "captured", dirty: true, web: "head build" },
-          runUnknowns: [],
+          runUnknowns,
           signIn,
           stop,
         },
@@ -245,96 +465,26 @@ async function runFixture(
         });
       }
       loadTo = log.length;
-      completed.push("the load");
+      completion.set("the load", { state: "completed" });
       const quietFrom = log.length;
       for (let poll = 0; poll < 10; poll += 1) observeRead("issue", githubPath);
       quietSpan = { from: quietFrom, to: log.length };
-      completed.push("the quiet step", "the calibration");
+      completion.set("the quiet step", { state: "completed" });
+      completion.set("the calibration", { state: "completed" });
       onPage = null;
-      for (const classType of classes) {
-        where = classType;
-        called.push(`window ${classType}`);
-        what = `context.clock.runFor for ${classType}'s settle`;
-        if (failure !== "none" && classType === "architecture.sync_failed") {
-          lost.push({ cause: "crash", page: "board", seq: log.length, where, words: oom });
-        }
-        if (failure === "clock" && classType === "ask.answered") {
-          observeRead("issue", "/api/v1/asks/partial");
-          await boundedTabCall(what, new Promise<never>(() => undefined), 1, async () => {
-            const unanswered = await unansweredPages(
-              measured(),
-              async () => {
-                probes += 1;
-                return true;
-              },
-              1
-            );
-            return unanswered.length;
-          });
-        }
-        const openedSeq = log.length;
-        const shownBefore = new Map<TabWorkPage, Map<string, ShownRead>>();
-        const before = new Map<string, string>();
-        for (const page of measured()) {
-          const read: ShownRead = {
-            key: listKey,
-            pathWithQuery: "/api/v1/inbox?limit=50",
-            route: "/api/v1/inbox",
-            tabHeaders: {},
-          };
-          shownBefore.set(page, new Map([[listKey, read]]));
-          before.set(readId(read), "the captured answer");
-          observeRead(page, read.pathWithQuery);
-          listReads.push({ itemsAnswered: 1, key: listKey, page });
-          if (
-            finalization.ownerLookup !== undefined &&
-            page === "issue" &&
-            classType === "architecture.sync_failed"
-          ) {
-            const ask: ShownRead = {
-              key: "GET /api/v1/asks/ask-1",
-              pathWithQuery: "/api/v1/asks/ask-1",
-              route: "/api/v1/asks/{id}",
-              tabHeaders: {},
-            };
-            shownBefore.get(page)?.set(ask.key, ask);
-            before.set(readId(ask), "the captured ask answer");
-            observeRead(page, ask.pathWithQuery);
-          }
-        }
-        const flushedSeq = log.length;
-        outcomes.push({
-          after: new Map(before),
-          before,
-          classType,
-          extra: [],
-          flushedSeq,
-          openedSeq,
-          shownBefore,
-          state: {
-            classEvent: {
-              artifactId: null,
-              eventId: String(outcomes.length + 1),
-              eventType: classType,
-              issueKey: "SHAPE-1",
-              payload: {},
-              projectKey: "SHAPE",
-            },
-            classType,
-            flushedSeq,
-            markerEventId: "marker",
-            markerProject: "MARK",
-            openedSeq,
-            phase: "judged",
-            unknowns: [],
-            waitingOn: [],
-            writeCall: classCall(classType),
-          },
-        });
-        completed.push(classType);
-      }
+      await runClassWindows(classes, runWindow, {
+        completion,
+        outcomes,
+        phase: () => undefined,
+        runUnknowns,
+      });
       where = "the hidden step";
       called.push("hidden");
+      if (failure === "refused-then-hidden") {
+        onPage = "issue";
+        what = "setHidden of the issue tab to hidden";
+        throw new Error("page.evaluate: Target page, context or browser has been closed");
+      }
       for (const page of measured()) {
         log.push({
           entry: "frame-sent",
@@ -346,17 +496,22 @@ async function runFixture(
       }
       const hiddenFrom = log.length;
       const fiveMinutes = log.length;
+      const shownFrom = log.length;
       for (const page of measured()) {
-        const held = heldCounts(subscriptionsOf(log, page, fiveMinutes));
-        const shownFrom = log.length;
         observeRead(page, commentsPath);
         listReads.push({ itemsAnswered: 1, key: commentsKey, page });
+      }
+      const shownTo = log.length;
+      // The sizes of the reads the tabs sent as they were shown answer after the reads end.
+      await recorder.sizes();
+      for (const page of measured()) {
+        const held = heldCounts(subscriptionsOf(log, page, fiveMinutes));
         hiddenTabs.push({
           agentStreamsAtFiveMinutes: held.agentStreams,
           changedWhileHidden: [commentsKey],
           page,
-          readsAfterShow: accountSpan(log, page, shownFrom, log.length, origin).reads.map(
-            ({ bytes, key, requests }) => ({ bytes, key, requests })
+          readsAfterShow: accountSpan(log, page, shownFrom, shownTo, origin).reads.map(
+            ({ bytes, key, requests, unknownSizes }) => ({ bytes, key, requests, unknownSizes })
           ),
           requestsWhileHidden: accountSpan(
             log,
@@ -376,37 +531,167 @@ async function runFixture(
           viewsAtFiveMinutes: held.views,
         });
       }
-      completed.push("the hidden step");
+      completion.set("the hidden step", { state: "completed" });
+      await recorder.sizes();
     },
     prepareCleanup: () => {
       observedFrames = frames;
       loggedBeforeClose = log.length;
     },
-    stopped: (failure) => {
-      stop = failure;
-      if (!completed.includes("the load")) loadTo = log.length;
+    stopped: (runStop) => {
+      stop = runStop;
+      if (completion.get("the load")?.state !== "completed") loadTo = log.length;
+      // In the deferred-size run, the later call has failed and only now does the first window's
+      // pending size answer.
+      sizePendingAtStop = !log.some(
+        (entry) => entry.entry === "finished" && entry.responseBytes === 4_096
+      );
+      if (failure === "deferred-size") deferredSize.resolve({ responseBodySize: 4_096 });
     },
   });
   return {
     called,
     diagnostics,
     probes,
+    sizePendingAtStop,
     verdict: readVerdict(readFileSync(join(out, "verdict.json"), "utf8")),
   };
 }
+
+/** The lines `out`'s `tab-work.jsonl` holds. */
+function linesOf(out: string): TabWorkLine[] {
+  return readFileSync(join(out, "tab-work.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line.slice(LINE_PREFIX.length)));
+}
+
+describe("reading the event head before a window", () => {
+  test("a valid event head returns its exact BigInt", async () => {
+    const operations: string[] = [];
+    const head = await readEventHead(
+      async () => ({ body: { event_head: "9007199254740993" }, status: 200 }),
+      1_000,
+      100,
+      1_000,
+      (what) => operations.push(what),
+      () => 0
+    );
+    expect(head).toBe(9_007_199_254_740_993n);
+    expect(operations).toEqual(["reading the event head before a window"]);
+  });
+
+  test("repeated unavailable heads keep their reason when the final read straddles the deadline", async () => {
+    let time = 0;
+    const signals: AbortSignal[] = [];
+    const head = await readEventHead(
+      (signal) => {
+        signals.push(signal);
+        if (signals.length <= 2) {
+          time += 1;
+          return Promise.resolve({ body: { code: "EVENT_HEAD_UNAVAILABLE" }, status: 503 });
+        }
+        signal.addEventListener(
+          "abort",
+          () => {
+            time = 3;
+          },
+          { once: true }
+        );
+        return new Promise<never>(() => undefined);
+      },
+      3,
+      1,
+      3,
+      () => undefined,
+      () => time
+    );
+    expect(head).toBe(
+      "the head could not be read before the open: GET /auth/whoami answered 503 EVENT_HEAD_UNAVAILABLE"
+    );
+    expect(signals.map((signal) => signal.aborted)).toEqual([false, false, true]);
+    expect(time).toBe(3);
+  });
+
+  test("a first read that never answers is aborted at the remaining deadline and refuses the window", async () => {
+    const signals: AbortSignal[] = [];
+    const head = await readEventHead(
+      (signal) => {
+        signals.push(signal);
+        return new Promise<never>(() => undefined);
+      },
+      1,
+      1_000,
+      1_000,
+      () => undefined,
+      () => 0
+    );
+    expect(head).toBe(
+      "the head could not be read before the open: GET /auth/whoami had no answer in 0.001 s"
+    );
+    expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+  });
+
+  test("a non-503 refusal keeps its status and code", async () => {
+    const head = await readEventHead(
+      async () => ({ body: { code: "FORBIDDEN" }, status: 403 }),
+      1_000,
+      100,
+      1_000,
+      () => undefined,
+      () => 0
+    );
+    expect(head).toBe(
+      "the head could not be read before the open: GET /auth/whoami answered 403 FORBIDDEN"
+    );
+  });
+
+  test("an expired open refuses the window without starting a read", async () => {
+    let reads = 0;
+    const head = await readEventHead(
+      async () => {
+        reads += 1;
+        return { body: { event_head: "1" }, status: 200 };
+      },
+      1_000,
+      100,
+      1_000,
+      () => undefined,
+      () => 1_000
+    );
+    expect(head).toBe(
+      "the head could not be read before the open: GET /auth/whoami had no time left in the open's 1 s"
+    );
+    expect(reads).toBe(0);
+  });
+
+  test("a transport failure still propagates", async () => {
+    const failure = new Error("head transport failed");
+    await expect(
+      readEventHead(
+        async () => {
+          throw failure;
+        },
+        1_000,
+        100,
+        1_000,
+        () => undefined,
+        () => 0
+      )
+    ).rejects.toBe(failure);
+  });
+});
 
 describe("the measured row and its concrete report finalizer", () => {
   test("a load failure writes partial raw data and UNKNOWN coverage without starting later pages", async () => {
     const out = directories();
     const { called, diagnostics, probes, verdict } = await runFixture(out, "load");
-    expect(called).toEqual(["load issue", "close captures", "close context", "close observer"]);
+    // A run that stopped closes the tabs' context before their captures, as the row does.
+    expect(called).toEqual(["load issue", "close context", "close captures", "close observer"]);
     expect(probes).toBe(0);
     expect(verdict.breaches).toEqual([]);
     expect(verdict.lines).toHaveLength(TAB_WORK_PAGE_NAMES.length);
-    const lines: TabWorkLine[] = readFileSync(join(out, "tab-work.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line.slice(LINE_PREFIX.length)));
+    const lines = linesOf(out);
     expect(lines[0]?.load).toMatchObject({ bytes: 137, requests: 1 });
     expect(
       lines.every(
@@ -424,8 +709,8 @@ describe("the measured row and its concrete report finalizer", () => {
     ]);
     for (const page of TAB_WORK_PAGE_NAMES) {
       const unknowns = verdict.unknowns.filter((item) => item.page === page);
-      expect(unknowns.map((item) => [item.group, item.classType])).toEqual([
-        ...classes.map((classType) => ["requests", classType]),
+      expect(unknowns.map((item): Coverage => [item.group, item.classType])).toEqual([
+        ...classes.map((classType): Coverage => ["requests", classType]),
         ["hidden", null],
         ["polls", null],
         ["lists", null],
@@ -458,8 +743,8 @@ describe("the measured row and its concrete report finalizer", () => {
       "window architecture.sync_failed",
       "window comment.created",
       "window ask.answered",
-      "close captures",
       "close context",
+      "close captures",
       "close observer",
     ]);
     expect(probes).toBe(TAB_WORK_PAGE_NAMES.length - 1);
@@ -474,10 +759,7 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(
       verdict.breaches.filter((item) => item.page === "issue").map((item) => item.classType)
     ).toEqual(["architecture.sync_failed", "comment.created"]);
-    const lines: TabWorkLine[] = readFileSync(join(out, "tab-work.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line.slice(LINE_PREFIX.length)));
+    const lines = linesOf(out);
     expect(lines[0]?.classes.map((item) => item.classType)).toEqual([
       "architecture.sync_failed",
       "comment.created",
@@ -497,7 +779,7 @@ describe("the measured row and its concrete report finalizer", () => {
       if (page === "board") {
         expect(
           unknowns.filter((item) => item.group === "requests").map((item) => item.classType)
-        ).toEqual(classes);
+        ).toEqual([...classes]);
         expect(
           unknowns.every(
             (item) =>
@@ -540,7 +822,7 @@ describe("the measured row and its concrete report finalizer", () => {
       const issueLine: TabWorkLine = JSON.parse(
         verdict.lines[0]?.slice(LINE_PREFIX.length) ?? "null"
       );
-      expect(issueLine.classes.map((item) => item.classType)).toEqual(classes);
+      expect(issueLine.classes.map((item) => item.classType)).toEqual([...classes]);
       expect(issueLine.hidden).not.toBeNull();
       expect(issueLine.polls).not.toBeNull();
       expect(issueLine.hidden?.readsAfterShow).toEqual([
@@ -570,7 +852,7 @@ describe("the measured row and its concrete report finalizer", () => {
   test("a cleanup failure after a load stop is diagnostic, not a second stop or a lost report", async () => {
     const out = directories();
     const { called, diagnostics, verdict } = await runFixture(out, "load-and-close");
-    expect(called).toEqual(["load issue", "close captures", "close context", "close observer"]);
+    expect(called).toEqual(["load issue", "close context", "close captures", "close observer"]);
     const stopped = verdict.unknowns.filter((item) => item.group === "run");
     expect(stopped).toHaveLength(1);
     expect(stopped[0]?.why).toContain("open-issue-details");
@@ -596,14 +878,11 @@ describe("the measured row and its concrete report finalizer", () => {
           .map((item) => [item.group, item.classType, item.read, item.count, item.crash])
       ).toEqual(classes.map((classType) => ["requests", classType, listKey, 1, undefined]));
     }
-    const lines: TabWorkLine[] = readFileSync(join(out, "tab-work.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line.slice(LINE_PREFIX.length)));
-    expect(lines.map((line) => line.page)).toEqual(TAB_WORK_PAGE_NAMES);
+    const lines = linesOf(out);
+    expect(lines.map((line) => line.page)).toEqual([...TAB_WORK_PAGE_NAMES]);
     for (const line of lines) {
       expect(line.load).toMatchObject({ bytes: 137, requests: 1 });
-      expect(line.classes.map((item) => item.classType)).toEqual(classes);
+      expect(line.classes.map((item) => item.classType)).toEqual([...classes]);
       expect(line.classes.every((item) => item.unknown === null)).toBe(true);
       expect(line.liveSockets).toBe(1);
       expect(line.docSockets).toBe(0);
@@ -703,6 +982,51 @@ describe("the measured row and its concrete report finalizer", () => {
     });
   }
 
+  for (const answer of [
+    { body: {}, status: 404 },
+    { body: { ask: {} }, status: 200 },
+  ]) {
+    test(`a stopped run's normal owner answer ${answer.status} naming no issue keeps the completed hook window's judgment`, async () => {
+      const out = directories();
+      let lookups = 0;
+      const { diagnostics, verdict } = await runFixture(out, "clock", true, {
+        ownerLookup: async () => {
+          lookups += 1;
+          return answer;
+        },
+      });
+      expect(lookups).toBe(1);
+      expect(
+        verdict.unknowns.filter(
+          (item) => item.page === "issue" && item.classType === "architecture.sync_failed"
+        )
+      ).toEqual([]);
+      expect(
+        verdict.breaches.filter((item) => item.read === "GET /api/v1/asks/ask-1")
+      ).toEqual([
+        expect.objectContaining({
+          classType: "architecture.sync_failed",
+          count: 1,
+          group: "requests",
+          page: "issue",
+        }),
+      ]);
+      const window = linesOf(out).find((line) => line.page === "issue")?.classes[0];
+      expect(window?.unknown).toBeNull();
+      expect(window?.reads.find((read) => read.key === "GET /api/v1/asks/ask-1")).toMatchObject({
+        judged: "unchanged",
+        requests: 1,
+      });
+      expect(diagnostics).toContain(
+        `ask:ask-1: the server named no issue that holds it (status ${answer.status}), so a hook window reads it as another owner's`
+      );
+      expect(
+        verdict.unknowns.some((item) => item.group === "run" && item.why.includes("ask.answered"))
+      ).toBe(true);
+      expect(exitOf(verdict)).toBe(2);
+    });
+  }
+
   test("a post-stop owner lookup that never answers stays bounded and preserves both earlier and later causes", async () => {
     const out = directories();
     const { verdict } = await runFixture(out, "clock", true, {
@@ -718,6 +1042,342 @@ describe("the measured row and its concrete report finalizer", () => {
       verdict.unknowns.some((item) => item.group === "run" && item.why.includes("ask.answered"))
     ).toBe(true);
     expect(verdict.breaches.filter((item) => item.crash !== undefined)).toHaveLength(1);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  for (const failure of ["none", "crash"] as const) {
+    test(`an owner lookup that never answers on a ${failure === "none" ? "normal" : "crash-only"} run is UNKNOWN at its own bound, its signal aborted, and the report is written`, async () => {
+      const out = directories();
+      const signals: AbortSignal[] = [];
+      const { called, verdict } = await runFixture(out, failure, true, {
+        ownerLookup: (_, signal) => {
+          signals.push(signal);
+          return new Promise<never>(() => undefined);
+        },
+      });
+      const unanswered: GroupUnknown = {
+        classType: "architecture.sync_failed",
+        group: "requests",
+        page: "issue",
+        why: "/api/v1/asks/ask-1: the owner-issue lookup had no answer in 0.001 s",
+      };
+      expect(verdict.unknowns.filter((item) => item.crashOf === undefined)).toEqual([unanswered]);
+      // The deadline ends the lookup's read, its body included, rather than leaving it running.
+      expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+      expect(verdict.unknowns.some((item) => item.group === "run")).toBe(false);
+      expect(called).toContain("sign-in");
+      expect(verdict.summary).toContain("sign-in (checked): 0 breaches, 0 UNKNOWN");
+      expect(verdict.breaches.filter((item) => item.crash !== undefined)).toHaveLength(
+        failure === "crash" ? 1 : 0
+      );
+      expect(linesOf(out)[0]?.classes[0]?.unknown).toBe(unanswered.why);
+      expect(exitOf(verdict)).toBe(2);
+    });
+  }
+
+  test("a request's size that answers only after a later call fails is kept for its completed window, an unreadable one is UNKNOWN, and a teardown request is never counted", async () => {
+    const out = directories();
+    const { called, sizePendingAtStop, verdict } = await runFixture(out, "deferred-size");
+    expect(sizePendingAtStop).toBe(true);
+    expect(called).toEqual([
+      ...TAB_WORK_PAGE_NAMES.map((page) => `load ${page}`),
+      "window architecture.sync_failed",
+      "window comment.created",
+      "close context",
+      "close captures",
+      "close observer",
+    ]);
+    const lines = linesOf(out);
+    const firstWindow = (page: TabWorkPage) =>
+      lines.find((line) => line.page === page)?.classes[0]?.reads;
+    expect(lines[0]?.classes.map((item) => item.classType)).toEqual(["architecture.sync_failed"]);
+    expect(firstWindow("issue")).toEqual([
+      expect.objectContaining({ bytes: 4_096, key: listKey, requests: 1 }),
+    ]);
+    expect(firstWindow("issue")?.[0]?.unknownSizes).toBeUndefined();
+    expect(firstWindow("inbox")).toEqual([
+      expect.objectContaining({ bytes: 0, key: listKey, requests: 1, unknownSizes: 1 }),
+    ]);
+    expect(firstWindow("agents")?.[0]).toMatchObject({ bytes: 137, requests: 1 });
+    expect(verdict.summary).toContain(
+      "issue: load 1 requests 137 bytes; 1 classes 1 requests 4096 bytes; /ws/live 1, /ws/doc 0"
+    );
+    expect(verdict.summary).toContain(
+      "inbox: load 1 requests 137 bytes; 1 classes 1 requests 0 bytes + UNKNOWN bytes of 1 requests; /ws/live 1, /ws/doc 0"
+    );
+    // The known request counts and breaches of the window stand beside the UNKNOWN bytes.
+    expect(
+      verdict.breaches
+        .filter((item) => item.classType === "architecture.sync_failed" && item.crash === undefined)
+        .map((item) => [item.page, item.read, item.count])
+    ).toEqual([
+      ["issue", listKey, 1],
+      ["inbox", listKey, 1],
+      ["agents", listKey, 1],
+      ["spec", listKey, 1],
+    ]);
+    const raw = (page: TabWorkPage): TabLogEntry[] =>
+      JSON.parse(readFileSync(join(out, "raw", `${page}.json`), "utf8"));
+    const sizeOf = (page: TabWorkPage) => {
+      const entries = raw(page);
+      const listRead = entries.find(
+        (entry) => entry.entry === "request" && entry.url === `${origin}/api/v1/inbox?limit=50`
+      );
+      return entries.find(
+        (entry) =>
+          entry.entry === "finished" &&
+          listRead?.entry === "request" &&
+          entry.requestId === listRead.requestId
+      );
+    };
+    expect(sizeOf("issue")).toMatchObject({
+      entry: "finished",
+      failed: false,
+      responseBytes: 4_096,
+    });
+    expect(sizeOf("inbox")).toMatchObject({
+      entry: "finished",
+      failed: false,
+      responseBytes: null,
+    });
+    expect(
+      raw("issue").some((entry) => entry.entry === "request" && entry.url.endsWith("/teardown"))
+    ).toBe(false);
+    // The unreadable size of the completed window is the run's own UNKNOWN beside the stop's.
+    expect(verdict.unknowns.filter((item) => item.group === "run")).toEqual([
+      expect.objectContaining({ why: expect.stringContaining("comment.created's settle") }),
+      unreadBytes("inbox", "architecture.sync_failed", "its class window", listKey),
+    ]);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a response size that never answers cannot hold stopped-row cleanup or turn its completed window's bytes into an unmarked zero", async () => {
+    const out = directories();
+    const { called, diagnostics, verdict } = await runFixture(out, "missing-size");
+    expect(called.slice(-3)).toEqual(["close context", "close captures", "close observer"]);
+    const issue = linesOf(out).find((line) => line.page === "issue");
+    expect(issue?.classes[0]?.reads).toEqual([
+      expect.objectContaining({ bytes: 0, key: listKey, requests: 1, unknownSizes: 1 }),
+    ]);
+    const known = linesOf(out).find((line) => line.page === "agents");
+    expect(known?.classes[0]?.reads).toEqual([
+      expect.objectContaining({ bytes: 137, key: listKey, requests: 1 }),
+    ]);
+    expect(verdict.breaches).toContainEqual(
+      expect.objectContaining({
+        classType: "architecture.sync_failed",
+        count: 1,
+        page: "issue",
+        read: listKey,
+      })
+    );
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics[1]).toContain("the sizes of the requests the tabs ended");
+    expect(diagnostics[1]).toContain("no answer in 0.001 s");
+    expect(verdict.unknowns.filter((item) => item.group === "run")).toEqual([
+      expect.objectContaining({ why: expect.stringContaining("comment.created's settle") }),
+      unreadBytes("issue", "architecture.sync_failed", "its class window", listKey),
+      unreadBytes("inbox", "architecture.sync_failed", "its class window", listKey),
+    ]);
+    const raw: TabLogEntry[] = JSON.parse(readFileSync(join(out, "raw", "issue.json"), "utf8"));
+    expect(
+      raw.some((entry) => entry.entry === "request" && entry.url.endsWith("inbox?limit=50"))
+    ).toBe(true);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a normal run whose response sizes cannot be read, with no other failure, places a run UNKNOWN for each such read and exits 2, its counts and breaches standing", async () => {
+    const out = directories();
+    const { called, diagnostics, verdict } = await runFixture(out, "unreadable-size");
+    expect(called).toContain("sign-in");
+    expect(diagnostics).toEqual([]);
+    const unread = verdict.unknowns.filter((item) => item.group === "run");
+    // Each page's load read, its read in each class window and its read once shown after the
+    // hidden step, and the issue tab's GitHub read of the quiet step; nothing else is UNKNOWN.
+    expect(unread).toHaveLength(TAB_WORK_PAGE_NAMES.length * (classes.length + 2) + 1);
+    expect(verdict.unknowns).toEqual(unread);
+    for (const page of TAB_WORK_PAGE_NAMES) {
+      expect(unread).toContainEqual(
+        unreadBytes(page, null, "the load", "GET /api/v1/issues/SHAPE-1")
+      );
+      for (const classType of classes) {
+        expect(unread).toContainEqual(unreadBytes(page, classType, "its class window", listKey));
+      }
+      expect(unread).toContainEqual(unreadBytes(page, null, "the hidden step", commentsKey));
+    }
+    expect(unread).toContainEqual(
+      unreadBytes("issue", null, "the quiet step", `GET ${githubPath}`, 10)
+    );
+    expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
+    for (const line of linesOf(out)) {
+      expect(line.load).toMatchObject({ bytes: 0, requests: 1, unknownSizes: 1 });
+      expect(line.classes.map((item) => item.reads)).toEqual(
+        classes.map(() => [
+          expect.objectContaining({ bytes: 0, key: listKey, requests: 1, unknownSizes: 1 }),
+        ])
+      );
+    }
+    // The verdict as written and read back keeps each UNKNOWN's placement, and the compare prints
+    // the window reads of one page and one read together, with each class.
+    const compared = singleRunLines("unreadable/verdict.json", verdict);
+    expect(compared).toContain(`run: ${unread.length} UNKNOWN`);
+    const inboxWindows = unreadBytes("inbox", null, "its class window", listKey).why;
+    expect(compared).toContain(`  UNKNOWN run: inbox: ${inboxWindows}: ${classes.join(", ")}`);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("an unreadable size stays the run's own non-crash UNKNOWN beside another page's renderer crash, and exits 2 where the crash alone exits 1", async () => {
+    const crashOnly = await runFixture(directories(), "crash");
+    expect(crashOnly.verdict.unknowns.every((item) => item.crashOf !== undefined)).toBe(true);
+    expect(exitOf(crashOnly.verdict)).toBe(1);
+    const { verdict } = await runFixture(directories(), "crash-unreadable-size");
+    expect(verdict.unknowns.filter((item) => item.crashOf === undefined)).toEqual([
+      unreadBytes("inbox", "architecture.sync_failed", "its class window", listKey),
+    ]);
+    expect(verdict.unknowns.filter((item) => item.crashOf !== undefined)).toEqual(
+      crashOnly.verdict.unknowns
+    );
+    expect(verdict.breaches).toEqual(crashOnly.verdict.breaches);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a failed request keeps the size Playwright reports for it, and one whose size cannot be read is the run's placed UNKNOWN, never a measured 0", async () => {
+    const out = directories();
+    const { verdict } = await runFixture(out, "failed-requests");
+    const lines = linesOf(out);
+    const firstWindow = (page: TabWorkPage) =>
+      lines.find((line) => line.page === page)?.classes[0]?.reads;
+    expect(firstWindow("issue")).toEqual([
+      expect.objectContaining({ bytes: 64, key: listKey, requests: 1 }),
+    ]);
+    expect(firstWindow("issue")?.[0]?.unknownSizes).toBeUndefined();
+    expect(firstWindow("inbox")).toEqual([
+      expect.objectContaining({ bytes: 0, key: listKey, requests: 1, unknownSizes: 1 }),
+    ]);
+    const failedEnds = (page: TabWorkPage) =>
+      (JSON.parse(readFileSync(join(out, "raw", `${page}.json`), "utf8")) as TabLogEntry[]).filter(
+        (entry) => entry.entry === "finished" && entry.failed
+      );
+    expect(failedEnds("issue")).toEqual([
+      expect.objectContaining({ failed: true, responseBytes: 64 }),
+    ]);
+    expect(failedEnds("inbox")).toEqual([
+      expect.objectContaining({ failed: true, responseBytes: null }),
+    ]);
+    expect(verdict.unknowns).toEqual([
+      unreadBytes("inbox", "architecture.sync_failed", "its class window", listKey),
+    ]);
+    // A failed request is still a request: every window's known breach stands.
+    expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a refused class window, and each after it, keeps the refusal as its cause though no later step fails", async () => {
+    const out = directories();
+    const { called, verdict } = await runFixture(out, "refused");
+    expect(called).toEqual([
+      ...TAB_WORK_PAGE_NAMES.map((page) => `load ${page}`),
+      "window architecture.sync_failed",
+      "window comment.created",
+      "hidden",
+      "close captures",
+      "close context",
+      "close observer",
+      "sign-in",
+    ]);
+    for (const page of TAB_WORK_PAGE_NAMES.filter((name) => name !== "board")) {
+      expect(verdict.unknowns.filter((item) => item.page === page)).toEqual([
+        {
+          classType: "comment.created",
+          group: "requests",
+          page,
+          why: `the window was refused: ${refusal}`,
+        },
+        ...(["ask.answered", "issue.created"] as const).map(
+          (classType): GroupUnknown => ({
+            classType,
+            group: "requests",
+            page,
+            why: `not run after comment.created's window was refused: ${refusal}`,
+          })
+        ),
+      ]);
+    }
+    // The Board crashed before the refusal: every window it missed keeps that crash.
+    const board = verdict.unknowns.filter((item) => item.page === "board");
+    expect(board.filter((item) => item.group === "requests").map((item) => item.classType)).toEqual(
+      [...classes]
+    );
+    expect(board.every((item) => item.crashOf?.where === "architecture.sync_failed")).toBe(true);
+    expect(verdict.unknowns.filter((item) => item.group === "run")).toEqual([
+      { classType: null, group: "run", page: null, why: `comment.created: ${refusal}` },
+    ]);
+    for (const line of linesOf(out).filter((item) => item.page !== "board")) {
+      expect(line.classes.map((item) => item.classType)).toEqual(["architecture.sync_failed"]);
+      expect(line.hidden).not.toBeNull();
+      expect(line.unknowns).toEqual([
+        `requests comment.created: the window was refused: ${refusal}`,
+        `requests ask.answered: not run after comment.created's window was refused: ${refusal}`,
+        `requests issue.created: not run after comment.created's window was refused: ${refusal}`,
+      ]);
+    }
+    expect(verdict.summary).toContain("sign-in (checked): 0 breaches, 0 UNKNOWN");
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a refused class window followed by a hidden-step failure keeps the refusal, the stop and the earlier crash each as its own cause", async () => {
+    const out = directories();
+    const { called, verdict } = await runFixture(out, "refused-then-hidden");
+    expect(called).toEqual([
+      ...TAB_WORK_PAGE_NAMES.map((page) => `load ${page}`),
+      "window architecture.sync_failed",
+      "window comment.created",
+      "hidden",
+      "close context",
+      "close captures",
+      "close observer",
+    ]);
+    const stopWhy =
+      "the run stopped at the hidden step: setHidden of the issue tab to hidden; the operation was on the issue page: page.evaluate: Target page, context or browser has been closed";
+    for (const page of TAB_WORK_PAGE_NAMES.filter((name) => name !== "board")) {
+      const unknowns = verdict.unknowns.filter((item) => item.page === page);
+      expect(unknowns.map((item): Coverage => [item.group, item.classType])).toEqual([
+        ["requests", "comment.created"],
+        ["requests", "ask.answered"],
+        ["requests", "issue.created"],
+        ["hidden", null],
+        ["lists", null],
+        ["live", null],
+        ["sockets", null],
+      ]);
+      expect(unknowns.map((item) => item.why)).toEqual([
+        `the window was refused: ${refusal}`,
+        `not run after comment.created's window was refused: ${refusal}`,
+        `not run after comment.created's window was refused: ${refusal}`,
+        stopWhy,
+        stopWhy,
+        stopWhy,
+        stopWhy,
+      ]);
+      expect(unknowns.every((item) => item.crashOf === undefined)).toBe(true);
+    }
+    const board = verdict.unknowns.filter((item) => item.page === "board");
+    expect(board.filter((item) => item.group === "requests").map((item) => item.classType)).toEqual(
+      [...classes]
+    );
+    expect(
+      board.every(
+        (item) =>
+          item.crashOf?.page === "board" && item.crashOf.where === "architecture.sync_failed"
+      )
+    ).toBe(true);
+    expect(verdict.unknowns.filter((item) => item.group === "run").map((item) => item.why)).toEqual(
+      [`comment.created: ${refusal}`, stopWhy]
+    );
+    expect(verdict.breaches.filter((item) => item.crash !== undefined)).toHaveLength(1);
+    expect(linesOf(out)[0]?.classes.map((item) => item.classType)).toEqual([
+      "architecture.sync_failed",
+    ]);
     expect(exitOf(verdict)).toBe(2);
   });
 
@@ -745,7 +1405,7 @@ describe("the measured row and its concrete report finalizer", () => {
       JSON.parse(line.slice(LINE_PREFIX.length))
     );
     for (const line of lines) {
-      expect(line.classes.map((item) => item.classType)).toEqual(classes);
+      expect(line.classes.map((item) => item.classType)).toEqual([...classes]);
       expect(line.classes.every((item) => item.unknown === null)).toBe(true);
       expect(line.hidden).not.toBeNull();
       expect(line.polls).not.toBeNull();
@@ -755,6 +1415,185 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(diagnostics[0]).toContain("waiting for navigation");
     expect(diagnostics[0]).toContain("at ");
     expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a sign-in operation and its context's close both failing report the operation's error and diagnose the close apart", async () => {
+    const out = directories();
+    const closes: string[] = [];
+    const { diagnostics, verdict } = await runFixture(out, "none", true, {
+      signInStep: (doing, diagnose) => {
+        const bounds: LifecycleBounds = { diagnose, doing, ms: 1 };
+        const context = {
+          close: async () => {
+            closes.push("the signed-in context");
+            throw new Error("browserContext.close: context close failed\nclose detail");
+          },
+          newPage: async () => {
+            throw new Error("browserContext.newPage: Target closed\nnewPage detail");
+          },
+        };
+        return inOwnResource(
+          bounds,
+          {
+            close: (held) => held.close(),
+            open: async () => context,
+            what: "the signed-in context",
+          },
+          (held) => boundedStep(bounds, "opening the first signed-in tab", () => held.newPage())
+        );
+      },
+    });
+    expect(verdict.unknowns).toEqual([
+      {
+        classType: null,
+        group: "sign-in",
+        page: null,
+        why: "the sign-in step failed during opening the first signed-in tab: browserContext.newPage: Target closed",
+      },
+    ]);
+    // The close was attempted once, and its failure is a line of its own.
+    expect(closes).toEqual(["the signed-in context"]);
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics[0]).toContain("closing the signed-in context after the step failed");
+    expect(diagnostics[0]).toContain("browserContext.close: context close failed");
+    expect(diagnostics[0]).toContain("close detail");
+    expect(diagnostics[1]).toContain(
+      "the sign-in step failed during opening the first signed-in tab"
+    );
+    expect(diagnostics[1]).toContain("newPage detail");
+    expect(diagnostics[1]).not.toContain("context close failed");
+    expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
+    expect(linesOf(out).every((line) => line.classes.length === classes.length)).toBe(true);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a sign-in context whose open never answers fails sign-in at that call's own bound and is closed once it opens", async () => {
+    const out = directories();
+    const opening = Promise.withResolvers<string>();
+    const closes: string[] = [];
+    let used = false;
+    const { verdict } = await runFixture(out, "none", true, {
+      signInStep: (doing, diagnose) =>
+        inOwnResource(
+          { diagnose, doing, ms: 1 },
+          {
+            close: async (held: string) => {
+              closes.push(held);
+            },
+            open: () => opening.promise,
+            what: "the signed-in context",
+          },
+          async () => {
+            used = true;
+            return SIGNED_IN;
+          }
+        ),
+    });
+    expect(verdict.unknowns).toEqual([
+      {
+        classType: null,
+        group: "sign-in",
+        page: null,
+        why: "the sign-in step failed during opening the signed-in context: no answer in 0.001 s; it is not awaited again",
+      },
+    ]);
+    expect(used).toBe(false);
+    expect(closes).toEqual([]);
+    expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
+    // No caller holds the context that opens after its bound, so the step closes it as it opens.
+    opening.resolve("the late context");
+    await opening.promise;
+    expect(closes).toEqual(["the late context"]);
+  });
+
+  test("a sign-in context whose close never answers after the step succeeded fails sign-in as the close, at its own bound", async () => {
+    const out = directories();
+    const { verdict } = await runFixture(out, "none", true, {
+      signInStep: (doing, diagnose) =>
+        inOwnResource(
+          { diagnose, doing, ms: 1 },
+          {
+            close: () => new Promise<never>(() => undefined),
+            open: async () => "the signed-out context",
+            what: "the signed-out context",
+          },
+          async () => SIGNED_IN
+        ),
+    });
+    expect(verdict.unknowns).toEqual([
+      {
+        classType: null,
+        group: "sign-in",
+        page: null,
+        why: "the sign-in step failed during closing the signed-out context: no answer in 0.001 s; it is not awaited again",
+      },
+    ]);
+    expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  for (const operation of [
+    "signing the signed-in context in as the reader",
+    "opening the first signed-in tab",
+    "installing the signed-out context's clock",
+  ]) {
+    test(`a sign-in lifecycle call that never answers during ${operation} is bounded and closes its owned context`, async () => {
+      const out = directories();
+      const closed: string[] = [];
+      const { verdict } = await runFixture(out, "none", true, {
+        signInStep: (doing, diagnose) => {
+          const bounds: LifecycleBounds = { diagnose, doing, ms: 1 };
+          return inOwnResource(
+            bounds,
+            {
+              close: async (context: string) => {
+                closed.push(context);
+              },
+              open: async () => "the owned context",
+              what: "the owned context",
+            },
+            () => boundedStep(bounds, operation, () => Promise.withResolvers<SignInSteps>().promise)
+          );
+        },
+      });
+      expect(verdict.unknowns).toEqual([
+        {
+          classType: null,
+          group: "sign-in",
+          page: null,
+          why: `the sign-in step failed during ${operation}: no answer in 0.001 s; it is not awaited again`,
+        },
+      ]);
+      expect(closed).toEqual(["the owned context"]);
+      expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
+      expect(exitOf(verdict)).toBe(2);
+    });
+  }
+
+  test("each lifecycle call of the sign-in step has a bound of its own, and the step as a whole has none", async () => {
+    const out = directories();
+    const { diagnostics, verdict } = await runFixture(out, "none", true, {
+      signInStep: (doing, diagnose) => {
+        const bounds: LifecycleBounds = { diagnose, doing, ms: 1 };
+        const context = {
+          close: async () => undefined,
+          open: async () => "the signed-in context",
+          what: "the signed-in context",
+        };
+        return inOwnResource(bounds, context, async () => {
+          for (const call of ["opening the first signed-in tab", "opening the second one"]) {
+            await boundedStep(bounds, call, async () => call);
+            // A call's whole bound passes between two calls, so the step outlasts any one bound.
+            await withinBound(new Promise<never>(() => undefined), 1);
+          }
+          return SIGNED_IN;
+        });
+      },
+    });
+    expect(diagnostics).toEqual([]);
+    expect(verdict.unknowns).toEqual([]);
+    expect(verdict.summary).toContain("sign-in (checked): 0 breaches, 0 UNKNOWN");
+    expect(exitOf(verdict)).toBe(1);
   });
 
   test("a filesystem serialization failure rejects rather than claiming a written verdict", async () => {

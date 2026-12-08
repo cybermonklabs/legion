@@ -7,10 +7,12 @@ import {
   crashWords,
   cutByCrash,
   eventOwnerOf,
+  type GroupUnknown,
   type GroupVerdict,
   type HiddenTab,
   isOwnersRead,
   issueOfOwnerAnswer,
+  judgeBytes,
   judgeCrash,
   judgeHidden,
   judgeLists,
@@ -19,6 +21,7 @@ import {
   judgePolls,
   judgeRequests,
   judgeSignIn,
+  judgeSkipped,
   judgeSockets,
   judgeStop,
   LIST_FAMILIES,
@@ -36,6 +39,7 @@ import {
   type RunStop,
   readJudgment,
   SIGNED_OUT_CLOCK_MS,
+  type StepCompletion,
   type StopJudgment,
   TAB_WORK_GROUPS,
   type TabCrash,
@@ -43,6 +47,7 @@ import {
   unreadAnswer,
   withCrashes,
   withinBound,
+  withinDeadline,
 } from "../tab-work/bounds";
 import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
@@ -1498,16 +1503,24 @@ describe("a stop of the measured run", () => {
     verdictVersion: 1,
   });
 
+  /** One UNKNOWN by its group, its page and its class. */
+  type Placed = readonly [GroupUnknown["group"], GroupUnknown["page"], GroupUnknown["classType"]];
+
+  const completedSteps = (...steps: readonly CrashWhere[]) =>
+    new Map<CrashWhere, StepCompletion>(
+      steps.map((step): [CrashWhere, StepCompletion] => [step, { state: "completed" }])
+    );
+
   test("a clock stop keeps an earlier crash separate and leaves every incomplete planned window UNKNOWN", () => {
-    const crash: LostTab = {
+    const crash: TabCrash & { readonly cause: "crash" } = {
       cause: "crash",
       page: "board",
       where: "architecture.sync_failed",
       words: "V8 javascript OOM (MarkCompactCollector: young object promotion failed).",
     };
-    const crashed = judgeLost(crash, planned);
-    const completed = [...beforeWindows, "architecture.sync_failed"] as const;
-    const stopped = judgeStop(clockStop, pages, planned, completed, [crash], true);
+    const crashed = judgeCrash(crash, planned);
+    const completion = completedSteps(...beforeWindows, "architecture.sync_failed");
+    const stopped = judgeStop(clockStop, pages, planned, completion, [crash], true);
     const measured = judgeRequests([
       window({
         classType: "architecture.sync_failed",
@@ -1516,7 +1529,7 @@ describe("a stop of the measured run", () => {
         reads: [{ answer: "unchanged", key: INBOX, requests: 1 }],
       }),
     ]);
-    const judgments = withCrashes([measured], [crashed, { ...stopped, breach: null }]);
+    const judgments = withCrashes([measured], [crashed, stopped]);
     expect(judgments.flatMap((item) => item.breaches)).toEqual([
       ...measured.breaches,
       crashed.breach,
@@ -1524,7 +1537,7 @@ describe("a stop of the measured run", () => {
     expect(measured.breaches).toHaveLength(1);
     expect(
       judgments.flatMap((item) => item.unknowns).filter((item) => item.page === "board")
-    ).toEqual(crashed.unknowns);
+    ).toEqual([...crashed.unknowns]);
     expect(crashed.unknowns.map((item) => [item.group, item.classType, item.crashOf])).toEqual([
       ["requests", "architecture.sync_failed", { page: "board", where: crash.where }],
       ["requests", "comment.created", { page: "board", where: crash.where }],
@@ -1571,7 +1584,7 @@ describe("a stop of the measured run", () => {
       what: "the issue page's open-issue-details step",
       where: "the load",
     };
-    const stopped = judgeStop(stop, pages, planned, [], [], true);
+    const stopped = judgeStop(stop, pages, planned, completedSteps(), [], true);
     for (const page of pages) {
       const unknowns = stopped.unknowns.filter((item) => item.page === page);
       expect(unknowns.map((item) => [item.group, item.classType])).toEqual([
@@ -1591,7 +1604,7 @@ describe("a stop of the measured run", () => {
     expect(stopped.why).toContain(stop.what);
     expect(stopped.why).toContain(stop.where);
     expect(stopped.why).toContain(stop.error);
-    const judgments = withCrashes([], [{ ...stopped, breach: null }]);
+    const judgments = withCrashes([], [stopped]);
     expect(judgments.flatMap((item) => item.breaches)).toEqual([]);
     expect(exitOf(verdict(judgments, stopped))).toBe(2);
   });
@@ -1605,7 +1618,7 @@ describe("a stop of the measured run", () => {
       { ...clockStop, where: "the quiet step" },
       pages,
       planned,
-      ["the load"],
+      completedSteps("the load"),
       lost,
       false
     );
@@ -1632,7 +1645,7 @@ describe("a stop of the measured run", () => {
     expect(
       stopped.unknowns.filter((item) => item.page === "inbox" || item.page === "agents")
     ).toEqual([]);
-    const grouped = withCrashes([], [...judgments, { ...stopped, breach: null }]);
+    const grouped = withCrashes([], [...judgments, stopped]);
     expect(exitOf(verdict(grouped, stopped))).toBe(2);
   });
 
@@ -1645,21 +1658,114 @@ describe("a stop of the measured run", () => {
       },
       pages,
       planned,
-      planned,
+      completedSteps(...planned),
       [],
       true
     );
-    expect(stopped.unknowns.map((item) => [item.group, item.page, item.classType])).toEqual([
-      ["run", null, null],
-      ...pages.flatMap((page) => [
+    expect(stopped.unknowns.map((item): Placed => [item.group, item.page, item.classType])).toEqual(
+      [
+        ["run", null, null],
+        ...pages.flatMap((page): Placed[] => [
+          ["lists", page, null],
+          ["live", page, null],
+          ["sockets", page, null],
+        ]),
+        ["sign-in", null, null],
+      ]
+    );
+    const grouped = withCrashes([], [stopped]);
+    expect(exitOf(verdict(grouped, stopped))).toBe(2);
+  });
+
+  test("a class window refused before it opens, and each after it, keeps the refusal as its cause beside a later hidden-step stop", () => {
+    const reason = "the timer read issue GET /api/v1/agents falls inside every window";
+    const refused = `the window was refused: ${reason}`;
+    const notRun = `not run after comment.created's window was refused: ${reason}`;
+    const completion = completedSteps(...beforeWindows, "architecture.sync_failed");
+    completion.set("comment.created", { state: "skipped", why: refused });
+    completion.set("issue.created", { state: "skipped", why: notRun });
+    const crash: LostTab = {
+      cause: "crash",
+      page: "board",
+      where: "architecture.sync_failed",
+      words: null,
+    };
+    const lost: readonly LostTab[] = [
+      crash,
+      { cause: "hung", page: "agents", where: "the hidden step" },
+    ];
+    const hiddenStop: RunStop = {
+      ...clockStop,
+      what: "setHidden of the issue tab to hidden",
+      where: "the hidden step",
+    };
+    const stopped = judgeStop(hiddenStop, pages, planned, completion, lost, true);
+    const passedOver = judgeSkipped(completion, pages, planned, lost);
+    // Each page the refusal kept from both windows, the one lost after them included, keeps it.
+    for (const page of ["issue", "inbox", "agents", "spec"] as const) {
+      expect(passedOver.filter((item) => item.page === page)).toEqual([
+        { classType: "comment.created", group: "requests", page, why: refused },
+        { classType: "issue.created", group: "requests", page, why: notRun },
+      ]);
+    }
+    // The board crashed before the refusal, so its skipped windows keep that crash.
+    expect(passedOver.filter((item) => item.page === "board")).toEqual([]);
+    expect(
+      judgeLost(crash, planned)
+        .unknowns.filter((item) => item.group === "requests")
+        .map((item): Placed => [item.group, item.page, item.classType])
+    ).toEqual([
+      ["requests", "board", "architecture.sync_failed"],
+      ["requests", "board", "comment.created"],
+      ["requests", "board", "issue.created"],
+    ]);
+    // The stop names only what it left unmeasured, never a skipped window.
+    expect(stopped.unknowns.some((item) => item.group === "requests")).toBe(false);
+    for (const page of ["issue", "inbox", "spec"] as const) {
+      expect(
+        stopped.unknowns
+          .filter((item) => item.page === page)
+          .map((item): Placed => [item.group, item.page, item.classType])
+      ).toEqual([
+        ["hidden", page, null],
         ["lists", page, null],
         ["live", page, null],
         ["sockets", page, null],
-      ]),
-      ["sign-in", null, null],
+      ]);
+    }
+    expect(stopped.why).toContain(hiddenStop.what);
+    expect(passedOver.every((item) => item.crashOf === undefined)).toBe(true);
+    // With no stop at all, the same windows are still each UNKNOWN with the refusal, and a
+    // skipped calibration holds no page's class window.
+    expect(judgeSkipped(completion, pages, planned, [])).toHaveLength(pages.length * 2);
+    const calibration = new Map<CrashWhere, StepCompletion>([
+      ["the calibration", { state: "skipped", why: refused }],
     ]);
-    const grouped = withCrashes([], [{ ...stopped, breach: null }]);
-    expect(exitOf(verdict(grouped, stopped))).toBe(2);
+    expect(judgeSkipped(calibration, pages, planned, [])).toEqual([]);
+  });
+
+  test("a read whose response sizes could not all be read is the run's own UNKNOWN, placed by page and class, with no crash as its cause, and exits 2 alone", () => {
+    const reads = [
+      { key: INBOX, requests: 3, unknownSizes: 2 },
+      { key: ISSUE_A, requests: 1 },
+    ];
+    const inWindow = judgeBytes("inbox", "comment.created", reads);
+    expect(inWindow).toEqual([
+      {
+        classType: "comment.created",
+        group: "run",
+        page: "inbox",
+        why: `${INBOX}: the response size of 2 of its 3 requests in its class window could not be read, so those bytes are UNKNOWN`,
+      },
+    ]);
+    expect(
+      judgeBytes("issue", "the load", reads).map(
+        (item): Placed => [item.group, item.page, item.classType]
+      )
+    ).toEqual([["run", "issue", null]]);
+    expect(judgeBytes("issue", "the quiet step", [{ key: ISSUE_A, requests: 2 }])).toEqual([]);
+    // No stop, no crash and no breach: the unreadable bytes alone leave the run UNKNOWN.
+    expect(exitOf(verdict([], { breach: null, unknowns: inWindow, why: "" }))).toBe(2);
   });
 
   test("live keeps an observed breach before the stop without inventing an end count or a crash", () => {
@@ -1697,6 +1803,32 @@ describe("a call's bound, and the probe of each page once it passes", () => {
       "Target crashed"
     );
     expect(await withinBound(never(), 1)).toEqual({ settled: false });
+  });
+
+  test("an absolute deadline answers work that settles in time, throws its failure, and ends work that keeps progressing by aborting its signal", async () => {
+    const signals: AbortSignal[] = [];
+    const answering = async (signal: AbortSignal) => {
+      signals.push(signal);
+      return 7;
+    };
+    expect(await withinDeadline(1, answering)).toEqual({ settled: true, value: 7 });
+    const failing = () => Promise.reject(new Error("Target crashed"));
+    await expect(withinDeadline(1, failing)).rejects.toThrow("Target crashed");
+    // Work that keeps making progress, a turn of the event loop at a time, as a body that keeps
+    // arriving does, is still ended at the deadline, 20 ms of real time: nothing it does restarts
+    // the deadline.
+    const progressing = async (signal: AbortSignal) => {
+      signals.push(signal);
+      while (!signal.aborted) {
+        const turn = Promise.withResolvers<void>();
+        setImmediate(turn.resolve);
+        await turn.promise;
+      }
+      throw signal.reason;
+    };
+    expect(await withinDeadline(20, progressing)).toEqual({ settled: false });
+    expect(signals.map((signal) => signal.aborted)).toEqual([false, true]);
+    expect(String(signals[1]?.reason)).toContain("no answer in 0.02 s");
   });
 
   test("the pages that stopped answering are those whose probe has no answer within its bound; a probe that fails is an answer", async () => {

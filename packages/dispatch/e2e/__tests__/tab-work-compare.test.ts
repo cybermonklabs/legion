@@ -1,10 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { type Breach, broadRuleLines, type GroupUnknown } from "../tab-work/bounds";
 import {
@@ -21,25 +20,13 @@ import {
 import { formatLine, type TabWorkLine } from "../tab-work/line";
 import { leftOutLines } from "../tab-work/reads";
 import { readGitRun, readVerdict, type TabWorkRun, type TabWorkVerdict } from "../tab-work/report";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const compareTool = fileURLToPath(new URL("../tools/tab-work-compare.ts", import.meta.url));
 
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir !== undefined) rmSync(dir, { force: true, recursive: true });
-  }
-});
+const directories = temporaryDirectories("tw-");
 
 const pageLine = (
   page: TabWorkLine["page"],
@@ -102,10 +89,12 @@ const makeVerdict = (given: Partial<TabWorkVerdict> = {}): TabWorkVerdict => ({
   ...given,
 });
 
-function runCompareCli(argv: readonly string[]) {
-  return spawnSync("bun", [compareTool, ...argv], {
+async function runCompareCli(argv: readonly string[]) {
+  return runBounded({
+    argv: ["bun", compareTool, ...argv],
+    bound: "short",
     cwd: dispatchPackage,
-    encoding: "utf8",
+    from: import.meta.url,
   });
 }
 
@@ -293,6 +282,23 @@ test("compareBreaches and compareRunsLines report only-in-each, count changes, a
   expect(output.join("\n")).not.toContain("after=41");
 });
 
+test("compare retains known byte totals and prints UNKNOWN sizes instead of silently treating them as zero", () => {
+  const page = pageLine("issue");
+  const incomplete: TabWorkLine = {
+    ...page,
+    classes: page.classes.map((window) => ({
+      ...window,
+      reads: window.reads.map((read) => ({ ...read, requests: 3, unknownSizes: 2 })),
+    })),
+    load: { ...page.load, requests: 2, unknownSizes: 1 },
+  };
+  const verdict = makeVerdict({ lines: [formatLine(incomplete)] });
+  const output = singleRunLines("incomplete/verdict.json", verdict);
+  expect(output).toContain(
+    "issue: load 2 requests 9000 bytes + UNKNOWN bytes of 1 requests; 1 classes 3 requests 700 bytes + UNKNOWN bytes of 2 requests; /ws/live 1, /ws/doc 0"
+  );
+});
+
 test("singleRunLines prints per-page entry chunks when pages disagree, plus UNKNOWNs in full", () => {
   const unknown: GroupUnknown = {
     classType: null,
@@ -368,35 +374,26 @@ test("version 1 verdict without run reads back and compares with commit printed 
   expect(readVerdict(JSON.stringify(v2))).toEqual(v2);
 });
 
-test("readGitRun reports commit and dirty state, and falls back to unknown when git is missing", () => {
+test("readGitRun reports commit and dirty state, and falls back to unknown when git is missing", async () => {
   const missingGit = readGitRun(dispatchPackage, "head build", "/nonexistent/git-binary-12345");
   expect(missingGit).toEqual({ commit: "unknown", dirty: "unknown", web: "head build" });
 
-  const outsideRepo = makeTempDir("tw-nogit-");
+  const outsideRepo = directories();
   expect(readGitRun(outsideRepo, "/some/web")).toEqual({
     commit: "unknown",
     dirty: "unknown",
     web: "/some/web",
   });
 
-  const repo = makeTempDir("tw-git-");
-  const runGit = (args: string[]) =>
-    spawnSync("git", args, {
-      cwd: repo,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_AUTHOR_EMAIL: "test@example.com",
-        GIT_AUTHOR_NAME: "Test",
-        GIT_COMMITTER_EMAIL: "test@example.com",
-        GIT_COMMITTER_NAME: "Test",
-      },
-    });
-  expect(runGit(["init", "-q"]).status).toBe(0);
-  writeFileSync(join(repo, "file.txt"), "hello\n");
-  expect(runGit(["add", "file.txt"]).status).toBe(0);
-  expect(runGit(["commit", "-q", "-m", "initial"]).status).toBe(0);
-  const sha = runGit(["rev-parse", "HEAD"]).stdout.trim();
+  const repo = committed(directories, { "file.txt": "hello\n" });
+  const head = await runBounded({
+    argv: ["git", "rev-parse", "HEAD"],
+    bound: "short",
+    cwd: repo,
+    from: import.meta.url,
+  });
+  expect(head.code).toBe(0);
+  const sha = head.stdout.trim();
   expect(readGitRun(repo, "head build")).toEqual({ commit: sha, dirty: false, web: "head build" });
 
   writeFileSync(join(repo, "file.txt"), "changed\n");
@@ -405,11 +402,11 @@ test("readGitRun reports commit and dirty state, and falls back to unknown when 
     dirty: true,
     web: "/custom/dist",
   });
-});
+}, rowLimit("short"));
 
 test("readGitRun reports unknown in a directory of no repository, whatever repository GIT_DIR names", () => {
-  const repo = committed(() => makeTempDir("tw-gitdir-"), { "file.txt": "hello\n" });
-  const outsideRepo = makeTempDir("tw-nogit-");
+  const repo = committed(directories, { "file.txt": "hello\n" });
+  const outsideRepo = directories();
   const restore = captureEnvironment(["GIT_DIR"]);
   try {
     process.env.GIT_DIR = join(repo, ".git");
@@ -447,23 +444,23 @@ test("parseCompareArgs reads positional and optional --against and refuses bad i
   expect(parseCompareArgs(["a.json", "b.json"]).parsed).toBe(false);
 });
 
-test("CLI exits 2 with UNKNOWN for missing file, non-verdict file, and empty lines; exits 0 on valid runs", () => {
-  const dir = makeTempDir("tw-cli-");
+test("CLI exits 2 with UNKNOWN for missing file, non-verdict file, and empty lines; exits 0 on valid runs", async () => {
+  const dir = directories();
   const missing = join(dir, "nope.json");
-  const missingResult = runCompareCli([missing]);
-  expect(missingResult.status).toBe(2);
+  const missingResult = await runCompareCli([missing]);
+  expect(missingResult.code).toBe(2);
   expect(missingResult.stderr).toContain("UNKNOWN:");
 
   const notVerdict = join(dir, "bad.json");
   writeFileSync(notVerdict, JSON.stringify({ hello: "world" }));
-  const badResult = runCompareCli([notVerdict]);
-  expect(badResult.status).toBe(2);
+  const badResult = await runCompareCli([notVerdict]);
+  expect(badResult.code).toBe(2);
   expect(badResult.stderr).toContain("UNKNOWN:");
 
   const emptyLines = join(dir, "empty.json");
   writeFileSync(emptyLines, JSON.stringify(makeVerdict({ lines: [] })));
-  const emptyResult = runCompareCli([emptyLines]);
-  expect(emptyResult.status).toBe(2);
+  const emptyResult = await runCompareCli([emptyLines]);
+  expect(emptyResult.code).toBe(2);
   expect(emptyResult.stderr).toContain("UNKNOWN:");
   expect(emptyResult.stderr).toContain("no page line");
 
@@ -472,14 +469,14 @@ test("CLI exits 2 with UNKNOWN for missing file, non-verdict file, and empty lin
   writeFileSync(validA, JSON.stringify(makeVerdict()));
   writeFileSync(validB, JSON.stringify(makeVerdict()));
 
-  const singleResult = runCompareCli([validA]);
-  expect(singleResult.status).toBe(0);
+  const singleResult = await runCompareCli([validA]);
+  expect(singleResult.code).toBe(0);
   expect(singleResult.stdout).toContain(`commit: ${sampleRun.commit} (clean)`);
 
-  const compareResult = runCompareCli([validA, "--against", validB]);
-  expect(compareResult.status).toBe(0);
+  const compareResult = await runCompareCli([validA, "--against", validB]);
+  expect(compareResult.code).toBe(0);
   expect(compareResult.stdout.split("\n")[0]).toBe(COMPARE_IDENTITY_RULE);
-});
+}, rowLimit("short", "short", "short", "short", "short"));
 
 test("a crashed tab's UNKNOWNs print as one line naming every class it could not measure", () => {
   const crashed = (classType: string | null, group: "requests" | "live" = "requests") => ({

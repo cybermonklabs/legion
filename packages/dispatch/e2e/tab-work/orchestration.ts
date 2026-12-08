@@ -1,11 +1,79 @@
-import { HANG_PROBE_MS, type RunStop, withinBound } from "./bounds";
-import type { TabWorkPage } from "./pages";
+import { field, HANG_PROBE_MS, type RunStop, withinBound, withinDeadline } from "./bounds";
+import type { TabAnswer } from "./reads";
 
-/** One cleanup operation, attributed only where it closes one measured page's capture. */
+/** The first line of a failure, for the judgment that names it. */
+export function failureLine(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "";
+}
+
+/** The full failure, including its stack where it has one, for diagnostics. */
+export function failureText(error: unknown): string {
+  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+}
+
+/** Reads the event head before a window opens, retrying only an unavailable head until the
+ *  deadline. An expired or unanswered read refuses the window; a transport failure still throws. */
+export async function readEventHead(
+  read: (signal: AbortSignal) => Promise<TabAnswer>,
+  deadline: number,
+  maxPerCallMs: number,
+  waitBoundMs: number,
+  doing: (what: string) => void,
+  now: () => number = Date.now
+): Promise<bigint | string> {
+  let lastUnavailable: string | null = null;
+  for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      return (
+        lastUnavailable ??
+        `the head could not be read before the open: GET /auth/whoami had no time left in the open's ${waitBoundMs / 1000} s`
+      );
+    }
+    doing("reading the event head before a window");
+    const boundMs = Math.min(maxPerCallMs, remaining);
+    const answered = await withinDeadline(boundMs, read);
+    if (!answered.settled) {
+      return (
+        lastUnavailable ??
+        `the head could not be read before the open: GET /auth/whoami had no answer in ${boundMs / 1000} s`
+      );
+    }
+    const head = field(answered.value.body, "event_head");
+    if (answered.value.status === 200 && typeof head === "string" && /^\d+$/u.test(head)) {
+      return BigInt(head);
+    }
+    const code = field(answered.value.body, "code");
+    const why = `the head could not be read before the open: GET /auth/whoami answered ${answered.value.status}${typeof code === "string" ? ` ${code}` : ""}`;
+    if (answered.value.status !== 503 || code !== "EVENT_HEAD_UNAVAILABLE") return why;
+    lastUnavailable = why;
+    if (now() >= deadline) return lastUnavailable;
+  }
+}
+
+/** One cleanup operation of the run, with no individual page attributed. */
 export interface CleanupCall {
   readonly what: string;
-  readonly page: TabWorkPage | null;
   readonly close: () => Promise<unknown>;
+}
+
+/** The row's cleanup calls, in the order `completeMeasuredRun` attempts them. The wait for the
+ *  sizes of the requests the tabs ended comes first, while their context is still open: a size
+ *  that answers after a stop is still that request's (`requestRecorder`). A run that measured to
+ *  the end then closes the list captures before the tabs' context; a run that stopped closes the
+ *  context first. The observer closes last. */
+export function cleanupCalls(
+  stopped: boolean,
+  calls: {
+    readonly sizes: CleanupCall;
+    readonly captures: CleanupCall;
+    readonly context: CleanupCall;
+    readonly observer: CleanupCall;
+  }
+): readonly CleanupCall[] {
+  return stopped
+    ? [calls.sizes, calls.context, calls.captures, calls.observer]
+    : [calls.sizes, calls.captures, calls.context, calls.observer];
 }
 
 /** The row's measured calls and the finalization that must run even when one of them fails. */
@@ -26,11 +94,10 @@ export async function completeMeasuredRun(run: MeasuredRun): Promise<void> {
   let stopped = false;
   const recordStop = (error: unknown, at: Omit<RunStop, "error">) => {
     stopped = true;
-    const message = error instanceof Error ? error.message : String(error);
-    const stop: RunStop = { ...at, error: message.split("\n", 1)[0] ?? "" };
+    const stop: RunStop = { ...at, error: failureLine(error) };
     run.stopped(stop);
     run.diagnose(
-      `the run stopped at ${stop.where} during ${stop.what}:\n${error instanceof Error ? (error.stack ?? message) : message}`
+      `the run stopped at ${stop.where} during ${stop.what}:\n${failureText(error)}`
     );
   };
   try {
@@ -42,7 +109,7 @@ export async function completeMeasuredRun(run: MeasuredRun): Promise<void> {
     run.prepareCleanup();
   } catch (error) {
     if (!stopped) recordStop(error, run.at());
-    else run.diagnose(`preparing cleanup: ${String(error)}`);
+    else run.diagnose(`preparing cleanup: ${failureText(error)}`);
   }
   for (const call of run.cleanup()) {
     try {
@@ -52,11 +119,9 @@ export async function completeMeasuredRun(run: MeasuredRun): Promise<void> {
         );
       }
     } catch (error) {
-      if (!stopped) recordStop(error, { ...run.at(), page: call.page, what: call.what });
+      if (!stopped) recordStop(error, { ...run.at(), page: null, what: call.what });
       else {
-        run.diagnose(
-          `${call.what}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
-        );
+        run.diagnose(`${call.what}: ${failureText(error)}`);
       }
     }
   }
@@ -65,7 +130,7 @@ export async function completeMeasuredRun(run: MeasuredRun): Promise<void> {
 
 /** Waits on the original call, never repeating it. Once the bound passes, only an unanswered
  *  page probe loses a tab. Responsive probes with no call answer stop the run, with no page
- *  attributed. The row supplies the unchanged load bound. */
+ *  attributed unless the call ran on one page. The row supplies the unchanged load bound. */
 export async function boundedTabCall<T>(
   what: string,
   call: Promise<T>,
@@ -83,4 +148,89 @@ export async function boundedTabCall<T>(
       );
     }
   }
+}
+
+/** The bound each lifecycle call of the sign-in step waits on, one call at a time and never the
+ *  whole step, and the step's own lines: `doing` names the operation whose failure would leave
+ *  sign-in UNKNOWN, and `diagnose` prints a failure that decides nothing. */
+export interface LifecycleBounds {
+  readonly ms: number;
+  readonly doing: (what: string) => void;
+  readonly diagnose: (line: string) => void;
+}
+
+/** What a lifecycle call whose bound passed fails with. */
+function unanswered(ms: number): Error {
+  return new Error(`no answer in ${ms / 1000} s; it is not awaited again`);
+}
+
+/** Runs `call`, the step's operation `what`, waiting at most `bounds.ms` for it: its value, its
+ *  error, or, where the bound passes first, an error that says so. The call is not repeated. */
+export async function boundedStep<T>(
+  bounds: LifecycleBounds,
+  what: string,
+  call: () => Promise<T>
+): Promise<T> {
+  bounds.doing(what);
+  const answered = await withinBound(call(), bounds.ms);
+  if (!answered.settled) throw unanswered(bounds.ms);
+  return answered.value;
+}
+
+/** A resource of the sign-in step's own, such as a browser context, by the name its open and its
+ *  close are given. */
+export interface OwnedResource<R> {
+  readonly what: string;
+  readonly open: () => Promise<R>;
+  readonly close: (resource: R) => Promise<unknown>;
+}
+
+/** Opens `resource`, runs `use` on it and closes it, the open and the close each on a bound of its
+ *  own (`bounds.ms`). The first failure is the one thrown, and `doing` still names its operation:
+ *  a close that fails after the use failed is diagnosed apart and names nothing. A close that fails
+ *  after a use that succeeded fails the step as the close. A resource whose open answers only after
+ *  its bound passed is held by no caller, so it is closed as it opens. */
+export async function inOwnResource<R, T>(
+  bounds: LifecycleBounds,
+  resource: OwnedResource<R>,
+  use: (held: R) => Promise<T>
+): Promise<T> {
+  bounds.doing(`opening ${resource.what}`);
+  const opening = resource.open();
+  const opened = await withinBound(opening, bounds.ms);
+  if (!opened.settled) {
+    void opening.then(
+      async (late) => {
+        try {
+          const closed = await withinBound(resource.close(late), bounds.ms);
+          if (!closed.settled) throw unanswered(bounds.ms);
+        } catch (error) {
+          bounds.diagnose(
+            `closing ${resource.what}, which opened after its bound: ${failureText(error)}`
+          );
+        }
+      },
+      () => undefined
+    );
+    throw unanswered(bounds.ms);
+  }
+  const held = opened.value;
+  let used: { readonly value: T } | { readonly failure: unknown };
+  try {
+    used = { value: await use(held) };
+  } catch (failure) {
+    used = { failure };
+  }
+  if ("value" in used) bounds.doing(`closing ${resource.what}`);
+  try {
+    const closed = await withinBound(resource.close(held), bounds.ms);
+    if (!closed.settled) throw unanswered(bounds.ms);
+  } catch (error) {
+    if ("value" in used) throw error;
+    bounds.diagnose(
+      `closing ${resource.what} after the step failed: ${failureText(error)}`
+    );
+  }
+  if ("failure" in used) throw used.failure;
+  return used.value;
 }

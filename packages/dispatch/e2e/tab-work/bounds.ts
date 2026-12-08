@@ -43,8 +43,9 @@
  * to no owner. The OpenAPI documents hold no GET route of one access group, so no read is a
  * group's: every read of an `access_group.changed` window is another owner's. The spec reads, once
  * for each id, the issue that holds each ask and each document a hook window's reads name, from
- * the server as the reader (`ownerIssueRead`): an id the server does not answer, or that no issue
- * holds, stays unresolved. A read is the event's own when it names the event's issue. It is the
+ * the server as the reader (`ownerIssueRead`): only a normal answer naming no issue leaves an id
+ * unresolved. A failed or unanswered lookup makes the affected hook window UNKNOWN through
+ * `ownerUnknowns`. A read is the event's own when it names the event's issue. It is the
  * event's own when it names the document the event names (`artifact_id`). It is the event's own
  * when it names an ask or a document that the server placed in the event's issue. For an event of
  * a project and no issue, it is the event's own when it names that project. For an event of a
@@ -284,8 +285,9 @@ export function eventOwnerOf(event: EventReading): EventOwner | null {
 }
 
 /** The issue that holds each ask and document the reads of hook windows name, as the server
- *  answered the reader, under `ownerIssueRead`'s `id`. An id the server did not answer, or that no
- *  issue holds, is absent. */
+ *  answered the reader, under `ownerIssueRead`'s `id`. Only a normal answer naming no issue leaves
+ *  an id unresolved as another owner's read. A failed or unanswered lookup instead makes the
+ *  affected hook window UNKNOWN through `ownerUnknowns`. */
 export type OwnerIssues = ReadonlyMap<string, string>;
 
 function heldId(kind: "ask" | "artifact", id: string): string {
@@ -548,11 +550,14 @@ export interface HiddenTab {
   readonly subscribedAtLoad: boolean;
   /** The shown reads the ten writes changed, by the server's answers before and after. */
   readonly changedWhileHidden: readonly string[];
-  /** Each read it requested once shown, how many times, and their bytes. */
+  /** Each read it requested once shown, how many times, and their bytes: `bytes` counts the
+   *  requests whose response size was read, and `unknownSizes`, absent where that is all of them,
+   *  how many are UNKNOWN (`accountSpan`). */
   readonly readsAfterShow: readonly {
     readonly key: string;
     readonly requests: number;
     readonly bytes: number;
+    readonly unknownSizes?: number;
   }[];
 }
 
@@ -1110,6 +1115,32 @@ export async function withinBound<T>(call: Promise<T>, ms: number): Promise<Boun
   }
 }
 
+/** Runs `work` under an absolute deadline of `ms` of real time, armed before the work starts and
+ *  never restarted by its progress: its value where it settles first, and its error thrown where
+ *  it fails first. Where the deadline passes first, the answer says the work did not settle, and
+ *  the signal `work` was given aborts with an error naming the deadline, so a fetch the work
+ *  carries ends with its body rather than running on. Nothing waits on the work again. */
+export async function withinDeadline<T>(
+  ms: number,
+  work: (signal: AbortSignal) => Promise<T>
+): Promise<Bounded<T>> {
+  const controller = new AbortController();
+  const passed = Promise.withResolvers<Bounded<T>>();
+  const timer = setTimeout(() => {
+    // The answer is settled before the abort, so the work's own rejection of it cannot win.
+    passed.resolve({ settled: false });
+    controller.abort(new Error(`no answer in ${ms / 1000} s`));
+  }, ms);
+  try {
+    return await Promise.race([
+      work(controller.signal).then((value): Bounded<T> => ({ settled: true, value })),
+      passed.promise,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The pages of `pages` that answer no `probe` within `ms`, in the order given, each probed at once
  *  on a bound of its own. A probe that fails is an answer: a page that is closed, crashed or
  *  navigating away answered, and only a page that answers nothing stopped answering. */
@@ -1252,33 +1283,41 @@ export interface RunStop {
 }
 
 /** What the stop prevented the still-read pages and the run from measuring. */
-export interface StopJudgment {
-  readonly why: string;
-  readonly unknowns: readonly GroupUnknown[];
+export interface StopJudgment extends LostJudgment {
+  readonly breach: null;
 }
 
-/** The UNKNOWNs of a run's stop. Completed steps stay measured. Each still-read page's incomplete
- *  planned window or step, and its whole-run groups, name the stop with no crash as their cause.
- *  Lost pages are judged separately by `judgeLost`, against the full plan rather than just the
- *  steps entered before the stop, so their never-run windows keep their own loss as their cause. */
+/** One source of truth for a phase's completion or refusal cause. Entering a phase alone records
+ *  neither: a phase absent from the map is still incomplete when a later operation stops the
+ *  run. */
+export type StepCompletion =
+  | { readonly state: "completed" }
+  | { readonly state: "skipped"; readonly why: string };
+
+/** The UNKNOWNs of a run's stop. Completed steps stay measured, and skipped steps keep their own
+ *  cause (`judgeSkipped`). Each still-read page's other planned window or step, and its whole-run
+ *  groups, name the stop with no crash as their cause. Lost pages are judged separately by
+ *  `judgeLost`, against the full plan rather than just the steps entered before the stop, so their
+ *  never-run windows keep their own loss as their cause. */
 export function judgeStop(
   stop: RunStop,
   pages: readonly TabWorkPage[],
   planned: readonly CrashWhere[],
-  completed: readonly CrashWhere[],
+  completion: ReadonlyMap<CrashWhere, StepCompletion>,
   lost: readonly LostTab[],
   signIn: boolean
 ): StopJudgment {
   const onPage =
     stop.page === null ? "no page is attributed" : `the operation was on the ${stop.page} page`;
   const why = `the run stopped at ${stop.where}: ${stop.what}; ${onPage}: ${stop.error}`;
-  const unmeasured = planned.filter((where) => !completed.includes(where));
+  const unmeasured = planned.filter((where) => !completion.has(where));
   const unknown = (
     group: GroupUnknown["group"],
     page: TabWorkPage | null,
     classType: EventType | null = null
   ): GroupUnknown => ({ classType, group, page, why });
   return {
+    breach: null,
     unknowns: [
       unknown("run", null),
       ...pages
@@ -1297,6 +1336,50 @@ export function judgeStop(
     ],
     why,
   };
+}
+
+/** Each skipped class window is UNKNOWN for requests, even without a later stop. Earlier tab
+ *  losses keep their own causes; a loss after the refusal cannot replace it. A skipped calibration
+ *  has no page's class coverage and is already reported as a run UNKNOWN. */
+export function judgeSkipped(
+  completion: ReadonlyMap<CrashWhere, StepCompletion>,
+  pages: readonly TabWorkPage[],
+  steps: readonly CrashWhere[],
+  lost: readonly LostTab[]
+): GroupUnknown[] {
+  return [...completion].flatMap(([where, result]): GroupUnknown[] => {
+    if (!isEventType(where) || result.state !== "skipped") return [];
+    const classType: EventType = where;
+    return pages
+      .filter((page) => !lost.some((item) => item.page === page && cutByCrash(item, steps, where)))
+      .map((page): GroupUnknown => ({ classType, group: "requests", page, why: result.why }));
+  });
+}
+
+/** The run's own UNKNOWN for each read of `page`, in the step or class window `where` that the
+ *  page measured to its end, whose response size could not be read for some of its requests. It
+ *  names the page, the class of a class window, the read and the step. No bound counts bytes, so
+ *  every group's judgment, and every request count and byte that was read, stands beside it; but a
+ *  printed byte count the run could not observe exits 2, a crash of another page or not, since no
+ *  crash is its cause. */
+export function judgeBytes(
+  page: TabWorkPage,
+  where: CrashWhere,
+  reads: readonly Pick<SpanRead, "key" | "requests" | "unknownSizes">[]
+): GroupUnknown[] {
+  const classType = isEventType(where) ? where : null;
+  const span = classType === null ? where : "its class window";
+  const unknowns: GroupUnknown[] = [];
+  for (const read of reads) {
+    if (read.unknownSizes === undefined) continue;
+    unknowns.push({
+      classType,
+      group: "run",
+      page,
+      why: `${read.key}: the response size of ${read.unknownSizes} of its ${read.requests} requests in ${span} could not be read, so those bytes are UNKNOWN`,
+    });
+  }
+  return unknowns;
 }
 
 /** `verdicts` with each lost tab's breach, a crash's, and its UNKNOWNs added to the verdict of its

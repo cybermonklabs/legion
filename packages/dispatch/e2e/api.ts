@@ -65,6 +65,10 @@ interface ApiOptions {
   /** Headers the call sends beside the harness's own: a text read's `Dispatch-Asks`
    *  (`asTheDashboardReadsIt`). */
   headers?: Readonly<Record<string, string>>;
+  /** Ends the call's own request, its body included, once it aborts. The sign-in the call may
+   *  wait on is shared by every call of its login (`sessionCookie`), so the signal never reaches
+   *  it: the caller's own bound covers that wait. */
+  signal?: AbortSignal;
 }
 
 /** The name of the session cookie the server issues at sign-in, dev or GitHub. */
@@ -277,11 +281,15 @@ async function request<T>(
   }
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
   if (options.headers !== undefined) Object.assign(headers, options.headers);
+  // A read may have reached its deadline while waiting on the shared session mint. Do not start
+  // its target request after that wait, and never abort the mint another read may still need.
+  options.signal?.throwIfAborted();
 
   const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
+    signal: options.signal,
   });
 
   if (answer !== undefined) return answer(response);
@@ -310,12 +318,15 @@ const TAB_READ_HEADERS = ["Dispatch-Trees", DISPATCH_ASKS_HEADER] as const;
  * header of the tab's: not its conditional `If-None-Match`, which the server would answer 304 with
  * no body, and not its cookie, which `login`'s own replaces. It answers whatever the server
  * answered, a refusal included, and does not throw on one. The tab-work measure reads each shown
- * read of a tab so, before and after each window (`e2e/tab-work/reads.ts`).
+ * read of a tab so, before and after each window (`e2e/tab-work/reads.ts`). `signal`, where given,
+ * ends the read and the wait for its body once it aborts, as the measure's final reads' deadline
+ * does (`withinDeadline`, `e2e/tab-work/bounds.ts`).
  */
 export function readAsTheTab(
   pathWithQuery: string,
   login: string,
-  tabHeaders: Readonly<Record<string, string>>
+  tabHeaders: Readonly<Record<string, string>>,
+  signal?: AbortSignal
 ): Promise<TabAnswer> {
   const headers: Record<string, string> = {};
   for (const name of TAB_READ_HEADERS) {
@@ -324,7 +335,7 @@ export function readAsTheTab(
     );
     if (sent !== undefined) headers[name] = sent[1];
   }
-  return request(pathWithQuery, "GET", undefined, { headers, login }, async (response) => {
+  return request(pathWithQuery, "GET", undefined, { headers, login, signal }, async (response) => {
     const text = await response.text();
     let body: unknown = text;
     try {

@@ -10,6 +10,10 @@
  *   measured.
  * - `load`: the page's requests from its navigation until it settled, each read by its key with its
  *   requests and their bytes.
+ * - Every read's and the load's `bytes` count the requests whose response size was read; where any
+ *   size could not be read, `unknownSizes` says how many requests' bytes are UNKNOWN. It is absent
+ *   where every size was read. Each such read of a span the page measured to its end is also the
+ *   run's own UNKNOWN, naming the page, the class or step and the read (`judgeBytes`).
  * - `classes`: one entry per event class, in `DISPATCH_EVENT_TYPES`'s order: its `source` (`write`
  *   or `hook`), its `call` (the `e2e/api.ts` helper, or `publishTestEvent` and its owner), its
  *   `eventId`, each read the page requested in the window with its requests, its bytes and how it
@@ -42,11 +46,13 @@ import type {
 import type { TabWorkPage } from "./pages";
 import type { RequestKind } from "./reads";
 
-/** One read of a span of a page, as a line prints it. */
+/** One read of a span of a page, as a line prints it: `unknownSizes` only where a request's
+ *  response size is UNKNOWN (`SpanRead`). */
 export interface LineRead {
   readonly key: string;
   readonly requests: number;
   readonly bytes: number;
+  readonly unknownSizes?: number;
 }
 
 /** One event class of a page's line. */
@@ -72,6 +78,7 @@ export interface TabWorkLine {
   readonly load: {
     readonly requests: number;
     readonly bytes: number;
+    readonly unknownSizes?: number;
     readonly reads: readonly LineRead[];
   };
   readonly classes: readonly ClassLine[];
@@ -95,6 +102,12 @@ export const LINE_PREFIX = "tab-work ";
 /** `line` as the measure prints it. */
 export function formatLine(line: TabWorkLine): string {
   return `${LINE_PREFIX}${JSON.stringify(line)}`;
+}
+
+/** The `unknownSizes` part of a line's read or total: absent where `count` is none, so a line of a
+ *  run that read every response size is printed as before. */
+export function unknownSizesPart(count: number | undefined): { readonly unknownSizes?: number } {
+  return count === undefined || count === 0 ? {} : { unknownSizes: count };
 }
 
 /** The `hidden` part of a tab's line: what the hidden step counted of the tab, each read once
@@ -132,27 +145,41 @@ export function unknownLines(unknowns: readonly GroupUnknown[]): string[] {
 /** The fields of a page's `tab-work` line that its totals line reads. */
 export interface PageTotalsInput {
   readonly page: TabWorkPage;
-  readonly load: { readonly requests: number; readonly bytes: number };
+  readonly load: {
+    readonly requests: number;
+    readonly bytes: number;
+    readonly unknownSizes?: number;
+  };
   readonly classes: readonly {
-    readonly reads: readonly { readonly requests: number; readonly bytes: number }[];
+    readonly reads: readonly {
+      readonly requests: number;
+      readonly bytes: number;
+      readonly unknownSizes?: number;
+    }[];
   }[];
   readonly liveSockets: number;
   readonly docSockets: number;
 }
 
-/** One page's totals line, as the summary block and `measure:tab-work:compare` print it. */
+/** One page's totals line, as the summary block and `measure:tab-work:compare` print it. Bytes
+ *  count the requests whose response size was read, and the others are named as UNKNOWN. */
 export function pageTotalsLine(line: PageTotalsInput): string {
-  const classRequests = line.classes.reduce(
-    (sum, item) => sum + item.reads.reduce((total, read) => total + read.requests, 0),
-    0
-  );
-  const classBytes = line.classes.reduce(
-    (sum, item) => sum + item.reads.reduce((total, read) => total + read.bytes, 0),
-    0
-  );
+  let classRequests = 0;
+  let classBytes = 0;
+  let classUnknown = 0;
+  for (const window of line.classes) {
+    for (const read of window.reads) {
+      classRequests += read.requests;
+      classBytes += read.bytes;
+      classUnknown += read.unknownSizes ?? 0;
+    }
+  }
+  const loadUnknown = line.load.unknownSizes ?? 0;
   return (
-    `${line.page}: load ${line.load.requests} requests ${line.load.bytes} bytes; ` +
-    `${line.classes.length} classes ${classRequests} requests ${classBytes} bytes; ` +
+    `${line.page}: load ${line.load.requests} requests ${line.load.bytes} bytes` +
+    `${loadUnknown === 0 ? "" : ` + UNKNOWN bytes of ${loadUnknown} requests`}; ` +
+    `${line.classes.length} classes ${classRequests} requests ${classBytes} bytes` +
+    `${classUnknown === 0 ? "" : ` + UNKNOWN bytes of ${classUnknown} requests`}; ` +
     `/ws/live ${line.liveSockets}, /ws/doc ${line.docSockets}`
   );
 }

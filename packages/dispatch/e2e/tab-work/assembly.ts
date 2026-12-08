@@ -12,6 +12,7 @@ import {
   type GroupVerdict,
   type HiddenTab,
   issueOfOwnerAnswer,
+  judgeBytes,
   judgeHidden,
   judgeLists,
   judgeLive,
@@ -19,6 +20,7 @@ import {
   judgePolls,
   judgeRequests,
   judgeSignIn,
+  judgeSkipped,
   judgeSockets,
   judgeStop,
   type ListRead,
@@ -34,12 +36,21 @@ import {
   type RunStop,
   readJudgment,
   type SignInSteps,
+  type StepCompletion,
   TAB_WORK_GROUPS,
   withCrashes,
-  withinBound,
+  withinDeadline,
 } from "./bounds";
 import { classCall, TAB_WORK_CLASSES } from "./classes";
-import { type ClassLine, formatLine, hiddenPart, summaryBlock, type TabWorkLine } from "./line";
+import {
+  type ClassLine,
+  formatLine,
+  hiddenPart,
+  summaryBlock,
+  type TabWorkLine,
+  unknownSizesPart,
+} from "./line";
+import { failureLine, failureText } from "./orchestration";
 import type { TabWorkPage } from "./pages";
 import {
   leftOutLines,
@@ -98,9 +109,8 @@ export interface TabWorkReportInput {
   readonly loggedBeforeClose: number;
   readonly lost: readonly RecordedTabLoss[];
   readonly stop: RunStop | null;
-  readonly entered: readonly CrashWhere[];
   readonly planned: readonly CrashWhere[];
-  readonly completed: readonly CrashWhere[];
+  readonly completion: ReadonlyMap<CrashWhere, StepCompletion>;
   readonly runUnknowns: readonly GroupUnknown[];
   readonly loadFrom: ReadonlyMap<TabWorkPage, number>;
   readonly loadTo: number;
@@ -144,12 +154,14 @@ export async function eachLimited<T>(
   );
 }
 
-/** Resolves only the owners read in completed hook windows. Transport failures leave affected
- *  judgments UNKNOWN on either path. A normal answer naming no issue keeps its existing meaning:
- *  it is another owner's read, not a failed lookup. After a stop, every wait stays bounded. */
+/** Resolves only the owners read in completed hook windows. Each lookup waits at most `ms`, on
+ *  every path, and its signal ends the read, its body included, once that passes. A failure or a
+ *  lookup with no answer leaves the affected judgments UNKNOWN, and the report is still written. A
+ *  normal answer naming no issue keeps its existing meaning: it is another owner's read, not a
+ *  failed lookup. */
 export async function resolveOwnerIssues(
   input: Pick<TabWorkReportInput, "log" | "outcomes" | "stop" | "planned" | "lost" | "origin">,
-  lookup: (held: OwnerIssueRead) => Promise<TabAnswer>,
+  lookup: (held: OwnerIssueRead, signal: AbortSignal) => Promise<TabAnswer>,
   ms: number,
   diagnose: (line: string) => void
 ): Promise<OwnerIssueResolution> {
@@ -171,11 +183,7 @@ export async function resolveOwnerIssues(
   const ownerUnknowns = new Map<string, string>();
   await eachLimited([...ownerReads.values()], 6, async (held) => {
     try {
-      const call = lookup(held);
-      const answered =
-        input.stop === null
-          ? { settled: true as const, value: await call }
-          : await withinBound(call, ms);
+      const answered = await withinDeadline(ms, (signal) => lookup(held, signal));
       if (!answered.settled) {
         const why = `${held.path}: the owner-issue lookup had no answer in ${ms / 1000} s`;
         ownerUnknowns.set(held.id, why);
@@ -185,23 +193,18 @@ export async function resolveOwnerIssues(
       const issue = issueOfOwnerAnswer(held.kind, answered.value);
       if (issue !== null) {
         ownerIssues.set(held.id, issue);
-      } else if (input.stop !== null) {
-        const why = `${held.path}: the owner-issue lookup named no issue (status ${answered.value.status})`;
-        ownerUnknowns.set(held.id, why);
-        diagnose(why);
       } else {
         diagnose(
           `${held.id}: the server named no issue that holds it (status ${answered.value.status}), so a hook window reads it as another owner's`
         );
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
       ownerUnknowns.set(
         held.id,
-        `${held.path}: the owner-issue lookup failed: ${message.split("\n", 1)[0] ?? ""}`
+        `${held.path}: the owner-issue lookup failed: ${failureLine(error)}`
       );
       diagnose(
-        `${held.path}: the owner-issue lookup failed:\n${error instanceof Error ? (error.stack ?? message) : message}`
+        `${held.path}: the owner-issue lookup failed:\n${failureText(error)}`
       );
     }
   });
@@ -209,7 +212,9 @@ export async function resolveOwnerIssues(
 }
 
 /** Runs sign-in once. A failed operation leaves that group UNKNOWN without discarding completed
- *  tab measurements or claiming a renderer crash. The full error remains in diagnostics. */
+ *  tab measurements or claiming a renderer crash. The operation named is the last one `doing`
+ *  named, which a close after a failure leaves alone (`inOwnResource` in `orchestration.ts`), so
+ *  the first failure is the one reported. The full error remains in diagnostics. */
 export async function runSignInStep(
   step: (doing: (what: string) => void) => Promise<SignInSteps>,
   diagnose: (line: string) => void
@@ -221,12 +226,56 @@ export async function runSignInStep(
     });
     return { measured: true, steps };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const why = `the sign-in step failed during ${what}: ${message.split("\n", 1)[0] ?? ""}`;
+    const why = `the sign-in step failed during ${what}: ${failureLine(error)}`;
     diagnose(
-      `the sign-in step failed during ${what}:\n${error instanceof Error ? (error.stack ?? message) : message}`
+      `the sign-in step failed during ${what}:\n${failureText(error)}`
     );
     return { measured: false, why };
+  }
+}
+
+/** Where the class windows write what each came to: each completed window's outcome and step, the
+ *  run's own UNKNOWNs, the windows a refusal passed over, and one line of the run's progress. */
+export interface ClassWindowRecord {
+  readonly outcomes: WindowOutcome[];
+  readonly completion: Map<CrashWhere, StepCompletion>;
+  readonly runUnknowns: GroupUnknown[];
+  readonly phase: (what: string) => void;
+}
+
+/** Runs the window of each of `classes` in order, each window's round its place after the
+ *  calibration. A window that `runWindow` refuses before it opens is the run's UNKNOWN, and the run
+ *  then opens no later class window: the refused window and each after it are skipped with that
+ *  refusal as their cause, never completed, so no later failure or stop takes its place. */
+export async function runClassWindows(
+  classes: readonly EventType[],
+  runWindow: (classType: EventType, round: number) => Promise<WindowOutcome | string>,
+  record: ClassWindowRecord
+): Promise<void> {
+  for (const [at, classType] of classes.entries()) {
+    const outcome = await runWindow(classType, at + 1);
+    record.phase(
+      `${classType}'s window (${typeof outcome === "string" ? outcome : [...outcome.state.unknowns.map((item) => item.why), ...outcome.extra].join("; ") || `event ${outcome.state.classEvent?.eventId}`})`
+    );
+    if (typeof outcome === "string") {
+      record.runUnknowns.push({
+        classType: null,
+        group: "run",
+        page: null,
+        why: `${classType}: ${outcome}`,
+      });
+      const refused = `the window was refused: ${outcome}`;
+      const notRun = `not run after ${classType}'s window was refused: ${outcome}`;
+      for (const passed of classes.slice(at)) {
+        record.completion.set(passed, {
+          state: "skipped",
+          why: passed === classType ? refused : notRun,
+        });
+      }
+      return;
+    }
+    record.outcomes.push(outcome);
+    record.completion.set(classType, { state: "completed" });
   }
 }
 
@@ -288,9 +337,8 @@ export function finalizeTabWorkReport(
     loggedBeforeClose,
     lost,
     stop,
-    entered,
     planned,
-    completed,
+    completion,
     loadFrom,
     loadTo,
     drewAt,
@@ -336,10 +384,16 @@ export function finalizeTabWorkReport(
     }
   }
 
-  const judgedSteps = stop === null ? entered : planned;
+  // A stopped run's losses are judged against the whole plan, and those of a run that ended against
+  // each step it completed or passed over, so a window skipped after a loss keeps that loss as its
+  // cause. A skipped window keeps its own cause, and a later stop names only what it left.
+  const reached = planned.filter((where) => completion.has(where));
+  const judgedSteps = stop === null ? reached : planned;
   const stopped =
-    stop === null ? null : judgeStop(stop, pages, planned, completed, lost, steps.signIn);
+    stop === null ? null : judgeStop(stop, pages, planned, completion, lost, steps.signIn);
   runUnknowns.push(...(stopped?.unknowns.filter((item) => item.group === "run") ?? []));
+  const skippedUnknowns = judgeSkipped(completion, pages, judgedSteps, lost);
+  const coverageUnknowns = [...skippedUnknowns, ...(stopped?.unknowns ?? [])];
   // A tab's losses retain their own causes, including never-run windows after the run stops.
   const lostJudgments = lost.map((item) => ({
     judgment: judgeLost(item, judgedSteps),
@@ -348,7 +402,8 @@ export function finalizeTabWorkReport(
   const lossesOf = (page: TabWorkPage) =>
     lostJudgments.filter((item) => item.page === page).map((item) => item.judgment);
   const cutShort = (page: TabWorkPage, where: CrashWhere) =>
-    cutByCrash(lossOf(page), judgedSteps, where) || (stop !== null && !completed.includes(where));
+    cutByCrash(lossOf(page), judgedSteps, where) ||
+    (stop !== null && completion.get(where)?.state !== "completed");
   const cutUnknowns: GroupUnknown[] = [];
   const judgedHidden = hiddenTabs.filter((tab) => !cutShort(tab.page, "the hidden step"));
 
@@ -364,9 +419,15 @@ export function finalizeTabWorkReport(
       quietReads.set(page, accountSpan(log, page, quietSpan.from, quietSpan.to, origin).reads);
     }
   }
+  /** The run's UNKNOWN of each printed read whose bytes could not be read, of every page. */
+  const byteUnknowns: GroupUnknown[] = [];
   const lines: TabWorkLine[] = pages.map((page): TabWorkLine => {
     const load = accountSpan(log, page, loadFrom.get(page) ?? 0, loadTo, origin);
     const loadRequests = load.reads.reduce((sum, read) => sum + read.requests, 0);
+    // A span the page's own loss or the run's stop cut short is UNKNOWN for that cause already, so
+    // only a span measured to its end makes a byte UNKNOWN of its own.
+    const pageBytes: GroupUnknown[] = [];
+    if (!cutShort(page, "the load")) pageBytes.push(...judgeBytes(page, "the load", load.reads));
     const classes = outcomes.flatMap((outcome): ClassLine[] => {
       const classType = outcome.classType;
       if (classType === null) return [];
@@ -390,10 +451,12 @@ export function finalizeTabWorkReport(
           bytes: read.bytes,
           key: read.key,
           requests: read.requests,
+          unknownSizes: read.unknownSizes,
         }));
       const changedReads = [...before.values()]
         .filter((read) => outcome.before.get(readId(read)) !== outcome.after.get(readId(read)))
         .map((read) => read.key);
+      if (!cutShort(page, classType)) pageBytes.push(...judgeBytes(page, classType, reads));
       const eventId = outcome.state.classEvent?.eventId ?? null;
       const unknowns = [
         ...outcome.state.unknowns
@@ -454,13 +517,22 @@ export function finalizeTabWorkReport(
             judged: readJudgment(window, read),
             key: read.key,
             requests: read.requests,
+            ...unknownSizesPart(read.unknownSizes),
           })),
           source,
           unknown,
         },
       ];
     });
+    if (quietSpan !== null && !cutShort(page, "the quiet step")) {
+      pageBytes.push(...judgeBytes(page, "the quiet step", quietReads.get(page) ?? []));
+    }
     const hidden = judgedHidden.find((tab) => tab.page === page);
+    if (hidden !== undefined) {
+      pageBytes.push(...judgeBytes(page, "the hidden step", hidden.readsAfterShow));
+    }
+    byteUnknowns.push(...pageBytes);
+    const placed = [...coverageUnknowns.filter((item) => item.page === page), ...pageBytes];
     const pageLog = pageLogs.get(page) ?? [];
     return {
       classes,
@@ -480,8 +552,10 @@ export function finalizeTabWorkReport(
           bytes: read.bytes,
           key: read.key,
           requests: read.requests,
+          ...unknownSizesPart(read.unknownSizes),
         })),
         requests: loadRequests,
+        ...unknownSizesPart(load.reads.reduce((sum, read) => sum + (read.unknownSizes ?? 0), 0)),
       },
       page,
       polls:
@@ -493,21 +567,22 @@ export function finalizeTabWorkReport(
                 key: read.key,
                 kind: read.kind,
                 requests: read.requests,
+                ...unknownSizesPart(read.unknownSizes),
               })),
             },
       shape: options.shape,
       unknowns: [
         ...runUnknowns.filter((item) => item.page === page).map((item) => item.why),
         ...lossesOf(page).map((judgment) => judgment.why),
-        ...(stopped?.unknowns
-          .filter((item) => item.page === page)
-          .map(
-            (item) =>
-              `${item.group}${item.classType === null ? "" : ` ${item.classType}`}: ${item.why}`
-          ) ?? []),
+        ...placed.map(
+          (item) =>
+            `${item.group}${item.classType === null ? "" : ` ${item.classType}`}: ${item.why}`
+        ),
       ],
     };
   });
+  // A printed byte count the run could not read is its own UNKNOWN, beside every judged group.
+  runUnknowns.push(...byteUnknowns);
   const printed = lines.map(formatLine);
   for (const line of printed) print(line);
   writeObservations(out, printed, pageLogs, observedFrames);
@@ -549,7 +624,10 @@ export function finalizeTabWorkReport(
   for (const group of TAB_WORK_GROUPS) {
     if (group === "requests" && steps.windows) {
       const requests = judgeRequests(requestsWindows);
-      judged.push({ ...requests, unknowns: [...requests.unknowns, ...cutUnknowns] });
+      judged.push({
+        ...requests,
+        unknowns: [...requests.unknowns, ...cutUnknowns, ...skippedUnknowns],
+      });
     }
     if (group === "hidden" && steps.hidden) judged.push(judgeHidden(judgedHidden));
     if (group === "polls" && quietSpan !== null) judged.push(judgePolls(pollsTabs));
@@ -584,7 +662,7 @@ export function finalizeTabWorkReport(
   }
   const verdicts = withCrashes(judged, [
     ...lostJudgments.map((item) => item.judgment),
-    ...(stopped === null ? [] : [{ ...stopped, breach: null }]),
+    ...(stopped === null ? [] : [stopped]),
   ]);
   const unknowns = [...runUnknowns, ...verdicts.flatMap((verdict) => verdict.unknowns)];
   const summary = summaryBlock(lines, verdicts, unknowns, options.check);
