@@ -112,7 +112,7 @@
 //     an internal URL, not a file source. A failed lookup on any remaining word mints no marker,
 //     since the gate cannot tell the word the CLI receives.
 //     An upload with mapped words and only a `--path` file is classified before source checks.
-//     The `--name` word and each file operand must resolve first; no other word is checked here.
+//     Only `--name` and file operands take mapping-refusal checks before classification.
 //     A non-Markdown upload skips those checks and needs no model role.
 //     The CLI's dry run first calls `documentFileRead`, which reads no non-Markdown source.
 //     For Markdown, it stats the source and can read it, but skips FIFO, device and socket reads.

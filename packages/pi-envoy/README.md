@@ -868,7 +868,7 @@ For example, `--name https://example.com/rows.jsonl` keeps a `--path` upload ung
 When an upload has mapped words and `--path` as its only file, AskGate classifies its dry run before checking the source.
 The mappings of the `--name` word and of each file operand must resolve first.
 A missing, unavailable, or failed mapping of one of those words is unreadable.
-AskGate checks no other URL word before it classifies the upload.
+No other URL word takes this unreadable check before classification.
 For a non-Markdown upload, the CLI reads no source file.
 AskGate then skips its source checks and needs no model role.
 
