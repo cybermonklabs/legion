@@ -1,6 +1,7 @@
 package testwait
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -235,7 +236,12 @@ func (w *watcher) latest(now time.Time) (observedBound, bool) {
 	return latest, found
 }
 
+// watcherKey identifies the lifetime a wrapper shares with its test. Doubles without a test-specific
+// Context use their comparable value, or their name where the value cannot be a map key.
 func watcherKey(t testing.TB) any {
+	if ctx := t.Context(); ctx != nil && ctx != context.Background() {
+		return ctx
+	}
 	value := reflect.ValueOf(t)
 	if value.IsValid() && value.Type().Comparable() {
 		return t
