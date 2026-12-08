@@ -1936,7 +1936,7 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifact
 	} else {
 		applyArtifacts = queueArtifactDetails(ctx, batch, artifacts)
 	}
-	applyAsks := queueAskReadDetails(ctx, batch, who, asks)
+	applyAsks := queueAskReadDetails(ctx, batch, who, asks, true)
 	if batch.Len() == 0 {
 		return nil
 	}

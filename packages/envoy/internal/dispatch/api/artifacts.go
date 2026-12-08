@@ -2386,7 +2386,7 @@ func queueBriefArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*m
 			for rows.Next() {
 				var artifactID string
 				var count int
-				version, err := scanVersion(rows, &artifactID, &count)
+				version, err := scanBriefVersion(rows, &artifactID, &count)
 				if err != nil {
 					return err
 				}
@@ -2911,22 +2911,35 @@ const artifactVersionsStatement = `
 		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
 	`
 
-// artifactNewestVersionsStatement reads the newest version of every artifact in $1, in
-// versionColumns, each followed by its artifact's id and how many versions that artifact holds: one
+// artifactNewestVersionsStatement reads the newest version's metadata without authors for each
+// artifact in $1, followed by its artifact's id and how many versions that artifact holds: one
 // row an artifact, read through artifact_versions' unique (artifact_id, number) index, so no version
 // row past the newest is read, and the count reads that index alone. An artifact with no version
 // answers no row.
 const artifactNewestVersionsStatement = `
-		select ` + versionColumns + `, listed.id::text, counted.versions
+		select v.number, v.named, v.summary, v.created_at, ` + model.VersionSize + `, v.mime, v.sha256, listed.id::text, counted.versions
 		from unnest($1::uuid[]) as listed(id)
 		cross join lateral (
 			select count(*)::int as versions from artifact_versions c where c.artifact_id = listed.id
 		) counted
 		join lateral (
-			select * from artifact_versions newest where newest.artifact_id = listed.id
+			select newest.number, newest.named, newest.summary, newest.created_at,
+				newest.size, newest.markdown, newest.mime, newest.sha256
+			from artifact_versions newest where newest.artifact_id = listed.id
 			order by newest.number desc limit 1
 		) v on true
 	`
+
+// scanBriefVersion matches artifactNewestVersionsStatement without transferring or decoding
+// authors, which versionBrief omits. applyVersions still creates file tokens before approvals.
+func scanBriefVersion(row pgx.Row, artifactID *string, count *int) (model.Version, error) {
+	var version model.Version
+	err := row.Scan(
+		&version.Number, &version.Named, &version.Summary, &version.CreatedAt,
+		&version.Size, &version.MIME, &version.SHA256, artifactID, count,
+	)
+	return version, err
+}
 
 // scanVersion reads versionColumns from row; extra receives the columns after them. It states no
 // token: the caller, which knows the artifact's kind, does (model.StateFileTokens).

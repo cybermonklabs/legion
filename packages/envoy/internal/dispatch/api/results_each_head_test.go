@@ -284,6 +284,9 @@ func TestTheRolesOfAHeadAreThePassesAtThatHead(t *testing.T) {
 			t.Fatalf("the head at %s reads %+v, want yes from %s alone, decided by %s", want.head, subject, want.role, want.result)
 		}
 	}
+	t.Run("different roles at each head under narrowed reads", func(t *testing.T) {
+		requireNarrowedResultComparisons(t, rig.handler, rig.issue, "k1")
+	})
 
 	testerAtH1 := eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
 	check = eachHeadRead(t, rig.handler, rig.issue, "k1", "")
@@ -294,4 +297,7 @@ func TestTheRolesOfAHeadAreThePassesAtThatHead(t *testing.T) {
 		!eachHeadSame(subject.Results, []string{implementerAtH1, testerAtH1}) {
 		t.Fatalf("the head at H1 reads %+v, want the roles implementer and tester, decided by %s and %s", subject, implementerAtH1, testerAtH1)
 	}
+	t.Run("a shared role under narrowed reads", func(t *testing.T) {
+		requireNarrowedResultComparisons(t, rig.handler, rig.issue, "k1")
+	})
 }

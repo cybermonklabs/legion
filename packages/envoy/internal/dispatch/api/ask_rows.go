@@ -325,28 +325,28 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 	}
 }
 
-// queueAskDetails queues in b what every listed ask carries beside its row - its identity event,
-// its inbound graph-edge count, and the part ids of its options and of its answer with its part
-// revision - and returns the apply that stamps them onto the asks once the batch is closed. The
-// three statements are queued in that order wherever an ask is read: the issue read queues them
-// beside its other reads (readIssueDetails), and a read of its own sends them as a batch of its
-// own (loadAskDetails). A read a person is shown queues the asks' rewrites after them
-// (queueAskReadDetails). No ask queues nothing and its apply stamps nothing. A node kind refs
-// declares no counting arms for is refused as the count is queued, which queues nothing and
-// answers nothing itself, so the apply reports that refusal. A read at a cut, which ctx carries,
-// queues its identity event alone and stamps nothing else: the reference graph keeps no history,
-// no record gives an ask's parts at a cut (reason P, leaveOutAskParts), and a past-time answer
-// leaves out the count and the parts (askFieldsAtTheCut, eventPageAtTheCut).
-func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
+// queueAskDetails queues each ask's identity event, its backlink count when backlinks is true,
+// and its option and answer part ids with their revision. Its apply stamps those fields once
+// the batch closes. The statements retain that order wherever an ask is read: the issue read
+// queues them beside its other reads, and loadAskDetails sends a batch of its own.
+// queueAskReadDetails adds rewrites. With no asks it queues nothing and its apply stamps
+// nothing. Backlink counts refuse a node kind with no counting arms; the apply reports that
+// refusal. At a cut it queues identity events alone: the graph keeps no history, and no
+// record gives part IDs at a cut (askFieldsAtTheCut, eventPageAtTheCut).
+func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, backlinks bool) func() error {
 	askIDs := distinctAskIDs(asks)
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
 	}
-	counts := map[string]int{}
+	var counts map[string]int
 	partIDs := make([]refs.AskIDs, len(asks))
-	countsErr := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	var countsErr error
+	if backlinks {
+		counts = map[string]int{}
+		countsErr = refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	}
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() error {
 		if countsErr != nil {
@@ -355,7 +355,9 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 		if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
 			return err
 		}
-		applyAskBacklinkCounts(asks, counts)
+		if backlinks {
+			applyAskBacklinkCounts(asks, counts)
+		}
 		applyAskPartIDs(asks, partIDs)
 		return nil
 	}
@@ -367,8 +369,8 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 // none. A read at a cut queues no rewrite either: ask_rewrites keeps only each ask's newest run
 // and whether it still runs is a read of now, so a past-time answer leaves the rewrite out
 // (askFieldsAtTheCut).
-func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
-	apply := queueAskDetails(ctx, b, who, asks)
+func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, backlinks bool) func() error {
+	apply := queueAskDetails(ctx, b, who, asks, backlinks)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return apply
 	}
@@ -388,21 +390,21 @@ func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 // batch holds q's connection until its results close, so nothing else reads the database in
 // between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
-	return sendAskDetails(ctx, q, who, asks, queueAskDetails)
+	return sendAskDetails(ctx, q, who, asks, true, queueAskDetails)
 }
 
 // loadAskReadDetails is loadAskDetails for a read a person is shown (queueAskReadDetails): an
 // owner's asks, the Inbox's rows and the /api/v2 ask reads.
-func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
-	return sendAskDetails(ctx, q, who, asks, queueAskReadDetails)
+func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, backlinks bool) error {
+	return sendAskDetails(ctx, q, who, asks, backlinks, queueAskReadDetails)
 }
 
 // sendAskDetails sends what queue queues for asks, read for who, as a batch of its own on q, and
 // applies it.
-func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask,
-	queue func(context.Context, *pgx.Batch, model.Actor, []*model.Ask) func() error) error {
+func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, backlinks bool,
+	queue func(context.Context, *pgx.Batch, model.Actor, []*model.Ask, bool) func() error) error {
 	batch := &pgx.Batch{}
-	apply := queue(ctx, batch, who, asks)
+	apply := queue(ctx, batch, who, asks, backlinks)
 	if batch.Len() == 0 {
 		return nil
 	}

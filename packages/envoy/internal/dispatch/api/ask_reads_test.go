@@ -142,6 +142,67 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 	}
 }
 
+// Even though marks omit opened_event_id, an ask with no identity event is not readable.
+func TestAskMarksRequireAnIdentityEvent(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Ask marks need an identity", "A spec")
+	path := "/api/v1/issues/" + issue.Key + "/asks"
+	response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{
+		"question": "Can this ask be read?", "actor": sessionActor(),
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, response)
+	targets := []string{path + "?state=all", path + "?state=all&words=none"}
+	for _, target := range targets {
+		if read := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); read.Code != http.StatusOK {
+			t.Fatalf("GET %s before removing the event: status=%d body=%s", target, read.Code, read.Body.String())
+		}
+	}
+	removed, err := database.Pool.Exec(t.Context(), `delete from events where issue_key = $1 and payload->>'id' = $2`, issue.Key, ask.ID)
+	if err != nil || removed.RowsAffected() == 0 {
+		t.Fatalf("remove the ask's identity events: rows=%d err=%v", removed.RowsAffected(), err)
+	}
+	for _, target := range targets {
+		if read := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); read.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s without an identity event: status=%d body=%s, want 500", target, read.Code, read.Body.String())
+		}
+	}
+}
+
+// Omitting display wrappers must not invent the option and answer IDs that no cut records.
+func TestAskMarksAtACutLeaveOutUnknownParts(t *testing.T) {
+	t.Parallel()
+	world, takeCut := newAsOfThreadWorld(t, "AMRK")
+	path := "/api/v1/issues/" + world.issue + "/asks"
+	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, path, map[string]any{
+		"question": "Which day?",
+		"options":  []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}},
+	}))
+	asOfWrite(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"selected": []string{"Monday"}}, "alice")
+	world.settle(t)
+	cut := takeCut()
+	read, absent := world.readAt(t, path+"?state=all&words=none", cut)
+	rows := firstLoadArray(t, "ask marks at the cut", read)
+	if len(rows) != 1 {
+		t.Fatalf("marks at the cut hold %d asks, want one", len(rows))
+	}
+	mark := firstLoadObject(t, "the ask mark", rows[0])
+	if mark["id"] != ask.ID || mark["state"] != "answered" || mark["words_omitted"] != true {
+		t.Fatalf("the ask mark = %s, want the answered ask marked wordless", firstLoadEncode(mark))
+	}
+	options := firstLoadArray(t, "the option marks", mark["options"])
+	if len(options) != 2 {
+		t.Fatalf("the ask mark holds %d options, want two", len(options))
+	}
+	answer := firstLoadObject(t, "the answer mark", mark["answer"])
+	requireFirstLoadShape(t, answer["selected"], []any{"Monday"})
+	requireNamedAbsent(t, "/0", mark, absent, "options/0/id", "options/1/id", "answer/id")
+}
+
 type openAsksRead struct {
 	SessionID      string `json:"session_id"`
 	AsOf           string `json:"as_of"`

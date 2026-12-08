@@ -120,7 +120,7 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 // dropping it: it is still working, still holds its claims, and is still a target a reader may
 // pick (dispatch://INFRA-392).
 //
-// ?id=<session id> and ?role=<role name> (dispatch://INFRA-6679 K4), each repeatable, answer the
+// ?id=<session id> and ?role=<role name>, each repeatable, answer the
 // list's rows of those sessions and of the sessions holding those roles alone, in the list's order
 // (namedSessions); with neither the answer is the whole list.
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
@@ -136,8 +136,8 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, rows)
 }
 
-// namedSessions is GET /api/v1/agents's first-load option (K4): the sessions id names and the
-// roles role names, whose holders the list keeps. The zero value names none, which keeps every
+// namedSessions names the sessions id selects and the roles role selects, whose holders the
+// list keeps. The zero value names none, which keeps every
 // session: the whole list, which GET /api/v2/agents answers too.
 type namedSessions struct {
 	ids, roles []string
@@ -220,7 +220,10 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request, named namedSe
 		return []agentResponse{}, true
 	}
 	// The roster's list is every read's, so the sort orders a copy of it, which the option narrows.
-	sessions := slices.DeleteFunc(slices.Clone(roster.sessions), func(session envoy.Session) bool { return !named.keeps(session) })
+	sessions := slices.Clone(roster.sessions)
+	if len(named.ids) != 0 || len(named.roles) != 0 {
+		sessions = slices.DeleteFunc(sessions, func(session envoy.Session) bool { return !named.keeps(session) })
+	}
 	if len(sessions) == 0 {
 		return []agentResponse{}, true
 	}

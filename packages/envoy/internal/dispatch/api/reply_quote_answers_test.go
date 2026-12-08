@@ -177,13 +177,13 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		// deletion removes the hydrated quote, they join the root as heads with no reply_block.
 		"GET /api/v1/issues/{key}/comments commentThreadHeadsPage 200": {getPage(issueComments + "?order=activity&replies=heads"), func(pass int) []string {
 			if pass == 0 {
-				return []string{"comment", "callback"}
+				return []string{"comment", "comment spare 0", "comment spare 1", "callback"}
 			}
 			return nil
 		}},
 		"GET /api/v1/issues/{key}/messages messageThreadHeadsPage 200": {getPage(issueMessages + "?order=activity&replies=heads"), func(pass int) []string {
 			if pass == 0 {
-				return []string{"message", "session"}
+				return []string{"message", "message spare 0", "message spare 1", "session"}
 			}
 			return nil
 		}},
@@ -326,6 +326,71 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 				t.Fatalf("pass %d: the %s reply's %s: %d, want its one", pass, own.name, own.kind, len(payloads))
 			}
 			requireQuoted(t, fmt.Sprintf("pass %d: the %s reply's own %s", pass, own.name, own.kind), payloads[0], reply(own.name), unquoted)
+		}
+	}
+}
+
+// Heads are chosen from hydrated blocks: deleting a quoted parent turns its replies into
+// heads, but deleting a reply itself does not hide the standing parent's quote.
+func TestThreadHeadsKeepDeletedReplyIdentityAndHydratedQuoteSelection(t *testing.T) {
+	t.Parallel()
+	fixture := newQuotedPosts(t)
+	world := &firstLoadWorld{handler: fixture.handler}
+	deleteThreadComment(t, fixture.handler, fixture.replies["comment spare 0"].id, "alice")
+	deleteIssueMessage(t, fixture.handler, fixture.replies["message spare 0"].id, "alice")
+	issue := "/api/v1/issues/" + fixture.issue
+	for pass := range 2 {
+		if pass == 1 {
+			deleteThreadComment(t, fixture.handler, fixture.posts["comment"], "alice")
+			deleteIssueMessage(t, fixture.handler, fixture.posts["message"], "alice")
+		}
+		for _, page := range []struct {
+			name, target string
+			whole        []string
+			ask          bool
+		}{
+			{"comments", issue + "/comments?order=activity", []string{"comment", "comment spare 0", "comment spare 1", "callback"}, false},
+			{"messages", issue + "/messages?order=activity", []string{"message", "message spare 0", "message spare 1", "session"}, false},
+			{"asks", issue + "/asks?order=activity&thread=1", []string{"ask"}, true},
+		} {
+			t.Run(fmt.Sprintf("%s pass %d", page.name, pass), func(t *testing.T) {
+				whole := map[string]bool{}
+				if pass == 0 || page.ask {
+					for _, name := range page.whole {
+						whole[fixture.replies[name].id] = true
+					}
+				}
+				base := firstLoadObject(t, "the full page", world.decoded(t, page.target))
+				heads := world.read(t, firstLoadPerson, page.target+"&replies=heads", nil)
+				narrowed := requireFirstLoadPage(t, heads, base)
+				deletedHeads := 0
+				for index, row := range firstLoadArray(t, "the full threads", base["threads"]) {
+					full := firstLoadCopy(firstLoadObject(t, "the full row", row))
+					head := firstLoadCopy(firstLoadObject(t, "the heads row", narrowed[index]))
+					fullThread, headThread := full, head
+					if page.ask {
+						fullThread = firstLoadCopy(firstLoadObject(t, "the full ask thread", full["thread"]))
+						headThread = firstLoadCopy(firstLoadObject(t, "the heads ask thread", head["thread"]))
+					}
+					replies := firstLoadArray(t, "the full replies", fullThread["replies"])
+					requireFirstLoadHeads(t, "replies", headThread["replies"], replies, whole)
+					for _, reply := range replies {
+						reply := firstLoadObject(t, "a full reply", reply)
+						if !whole[reply["id"].(string)] && reply["deleted_at"] != nil {
+							deletedHeads++
+						}
+					}
+					delete(fullThread, "replies")
+					delete(headThread, "replies")
+					if page.ask {
+						full["thread"], head["thread"] = fullThread, headThread
+					}
+					requireFirstLoadShape(t, head, full)
+				}
+				if pass == 1 && !page.ask && deletedHeads == 0 {
+					t.Fatal("the page holds no deleted reply head")
+				}
+			})
 		}
 	}
 }

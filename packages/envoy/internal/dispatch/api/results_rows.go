@@ -10,15 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// results_rows.go holds the table of results, check_results: its column list, its one writer
-// (insertCheckResult), and the read that loads the results of one Verification document's checks
-// (loadCheckResults), in one shape (scanCheckResult).
+// results_rows.go holds check_results' writer and its full and standing-only reads.
+// The full scanner also serves the v2 result and retraction routes.
 
-// checkResultColumns is the column list every check_results read scans, in scanCheckResult's
-// order.
+// checkResultColumns is the full column list, in scanCheckResult's order.
 const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo`
+
+// standingResultColumns keeps every input to comparison and standing, without the evidence
+// and authorship fields that a standing-only answer omits.
+const standingResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
+	check_version, check_sha256, role, commit_sha, verdict, created_at, event_seq, commit_repo`
 
 // insertCheckResult writes one result's row and fills in the created_at the row takes, which
 // the record route answers with: the pointer is the caller's own value, not a copy of it.
@@ -47,9 +50,13 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *model.CheckResult
 // from any issue, by the block id of the check each names, newest first within each. One query
 // serves the whole document: a Verification document holding twenty checks is one round trip,
 // not twenty.
-func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]model.CheckResult, error) {
+func loadCheckResults(ctx context.Context, q queryer, artifactID string, full bool) (map[string][]model.CheckResult, error) {
+	columns, scan := standingResultColumns, scanStandingResult
+	if full {
+		columns, scan = checkResultColumns, scanCheckResult
+	}
 	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
+		select `+columns+`
 		from check_results
 		where check_artifact_id = $1::uuid
 		order by check_block_id, created_at desc, id desc
@@ -60,7 +67,7 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 	defer rows.Close()
 	results := map[string][]model.CheckResult{}
 	for rows.Next() {
-		result, err := scanCheckResult(rows)
+		result, err := scan(rows)
 		if err != nil {
 			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 		}
@@ -88,4 +95,16 @@ func scanCheckResult(row pgx.Row) (model.CheckResult, error) {
 		return model.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
 	}
 	return result, nil
+}
+
+// scanStandingResult reads standingResultColumns, including the fields comparison needs that
+// standingOf does not serialize.
+func scanStandingResult(row pgx.Row) (model.CheckResult, error) {
+	var result model.CheckResult
+	err := row.Scan(
+		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
+		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.CommitSHA, &result.Verdict,
+		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+	)
+	return result, err
 }

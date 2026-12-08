@@ -441,6 +441,9 @@ func TestAResultStandsOnlyAtAHeadOfItsOwnRepository(t *testing.T) {
 	if got := standing.subjects[otherRepositoryS]; got != "no" {
 		t.Fatalf("#9's head reads %q, want no: the one pass at its commit is of acme/app", got)
 	}
+	t.Run("another repository's head under narrowed reads", func(t *testing.T) {
+		requireNarrowedResultComparisons(t, handler, issue.Key, "k1")
+	})
 
 	linked := recordResult(t, handler, issue.Key, resultBody("k1", "pass", otherRepositoryS, map[string]any{"role": "tester"}))
 	if linked.Code != http.StatusCreated {
@@ -455,4 +458,7 @@ func TestAResultStandsOnlyAtAHeadOfItsOwnRepository(t *testing.T) {
 	if got := standing.subjects[otherRepositoryS]; got != "yes" {
 		t.Fatalf("#9's head reads %q after the pass at its head, want yes", got)
 	}
+	t.Run("the result's own repository under narrowed reads", func(t *testing.T) {
+		requireNarrowedResultComparisons(t, handler, issue.Key, "k1")
+	})
 }

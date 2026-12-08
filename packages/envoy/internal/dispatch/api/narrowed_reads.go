@@ -13,9 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// narrowed_reads.go holds what the first-load options of dispatch://INFRA-6679 share: the read
-// of one option's value, and the row of a narrowed list that holds some rows whole and the others
-// in part. Each option is a query key a route's query struct declares (routes_shapes.go); a
+// narrowed_reads.go holds the shared query-option parser and rows that carry either a whole
+// record or a marked projection. Each option is a query key a route declares; a
 // request without it is answered exactly as before, and a request with it answers a type of its
 // own, which the route declares beside its default in Shape.Also, marked routeAnswer.Narrowed.
 
@@ -71,7 +70,7 @@ func (partRow[W, P]) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	return nil
 }
 
-// parseRepliesHeads reads replies=heads (dispatch://INFRA-6679 K7b), which shapes a page of
+// parseRepliesHeads reads replies=heads, which shapes a page of
 // threads with their replies, so it takes the page that holds them: paged says the request names
 // one, and takes says what it takes on this route. A value but heads, a repeat, and the option
 // without the page are 400 INVALID_QUERY.

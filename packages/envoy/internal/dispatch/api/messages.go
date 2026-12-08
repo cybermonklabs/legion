@@ -1169,9 +1169,9 @@ func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 	return reads[0], nil
 }
 
-// hydrateMessageThreadRows reads each side table once for all roots: the roots' deliveries,
-// the replies at every depth, and the blocks those messages answer, as visible to who.
-func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
+// hydrateMessageThreadRows reads the roots' deliveries, every reply and its visible block.
+// Heads pages defer the replies' deliveries until those blocks decide which replies stay whole.
+func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, roots []model.Message, heads bool) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
 	rootIDs := make([]string, len(roots))
 	for index, root := range roots {
 		rootIDs[index] = root.ID
@@ -1180,7 +1180,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 	if err != nil {
 		return nil, nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
+	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs, !heads)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1193,7 +1193,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 // hydrateMessageThreads shapes the batch in one display-tree reader, which fetches the trees
 // and stores back any that were missing.
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
-	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1209,7 +1209,7 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	return reads, nil
 }
 
-// messageThreadHeadsRow is a messageThreadRow under replies=heads (dispatch://INFRA-6679 K7b):
+// messageThreadHeadsRow is a messageThreadRow under replies=heads:
 // its replies whole or their heads (messageReplyRow).
 type messageThreadHeadsRow struct {
 	Message        shapedMessage     `json:"message"`
@@ -1230,30 +1230,46 @@ type messageThreadHeadsPage struct {
 // and a reply answers the message its in_reply_to names), and every other reply its head, whose
 // texts it registers no tree for. lastActivity is each row's last_activity_at, by index.
 func (s *server) hydrateMessageThreadHeads(ctx context.Context, who model.Actor, roots []model.Message, trees bool, lastActivity func(index int) string) ([]messageThreadHeadsRow, error) {
-	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots, true)
 	if err != nil {
 		return nil, err
 	}
-	reader := s.readDisplayTrees(ctx, trees)
-	rows := make([]messageThreadHeadsRow, len(roots))
-	shaped := make([][]shapedMessage, len(roots))
 	wholes := make([]map[string]bool, len(roots))
+	var keptIDs []string
 	for index, root := range roots {
-		root.Deliveries = deliveries[root.ID]
-		rows[index].Message.Message = root
-		rows[index].Message.shape(reader)
-		rows[index].LastActivityAt = lastActivity(index)
 		chain := replies[root.ID]
 		read := make([]threadReply, len(chain))
 		for position, reply := range chain {
 			read[position] = threadReply{id: reply.ID, answers: deref(reply.InReplyTo), at: reply.CreatedAt, quotes: quotes(reply.ReplyBlock)}
 		}
 		wholes[index] = wholeReplies(root.ID, false, read)
+		for _, reply := range chain {
+			if wholes[index][reply.ID] {
+				keptIDs = append(keptIDs, reply.ID)
+			}
+		}
+	}
+	replyDeliveries, err := s.loadMessageDeliveries(ctx, s.deps.Store.Pool, keptIDs)
+	if err != nil {
+		return nil, err
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	rows := make([]messageThreadHeadsRow, len(roots))
+	shaped := make([][]shapedMessage, len(roots))
+	for index, root := range roots {
+		root.Deliveries = deliveries[root.ID]
+		rows[index].Message.Message = root
+		rows[index].Message.shape(reader)
+		rows[index].LastActivityAt = lastActivity(index)
+		chain := replies[root.ID]
 		shaped[index] = make([]shapedMessage, len(chain))
 		for position, reply := range chain {
-			shaped[index][position].Message = reply
 			if wholes[index][reply.ID] {
+				reply.Deliveries = replyDeliveries[reply.ID]
+				shaped[index][position].Message = reply
 				shaped[index][position].shape(reader)
+			} else {
+				shaped[index][position].Message = reply
 			}
 		}
 	}
@@ -1292,11 +1308,11 @@ var listIssueRootMessagesQuery = `
 // any other. An activity page limits the roots before building their threads. At a cut the list
 // answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 //
-// Two first-load options of dispatch://INFRA-6679 narrow it. outline=true (K3) answers the list's
+// outline=true answers the list's
 // rows, unpaged and in its order, of the threads an issue's outline draws: those with an entry a
 // person wrote, whose root the Legion daemon of the issue's project did not write
 // (listIssueOutlineMessagesQuery), which is person=in's threads less each thread no person wrote
-// in; it takes no page. replies=heads (K7b) answers the activity page with each reply that joins
+// in; it takes no page. replies=heads answers the activity page with each reply that joins
 // its parent's record as its head (hydrateMessageThreadHeads).
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -1507,7 +1523,7 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 		return nil, err
 	}
 	rows.Close()
-	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1643,11 +1659,11 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 	return message, nil
 }
 
-// loadMessageReplyChains reads, for each seed message, every message transitively replying to
-// it, oldest first, in one recursive query; each reply carries its own deliveries. A seed with
-// no replies maps to an empty (never nil) slice. Seeds must not be replies of one another: a
-// reply is grouped under exactly one seed.
-func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string) (map[string][]model.Message, error) {
+// loadMessageReplyChains reads each seed's transitive replies oldest first in one query.
+// With details it also loads each reply's deliveries; heads pages defer that read until after
+// classification. A seed with no replies maps to an empty slice. Seeds must not be replies of
+// one another: a reply is grouped under exactly one seed.
+func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string, details bool) (map[string][]model.Message, error) {
 	chains := make(map[string][]model.Message, len(seedIDs))
 	for _, id := range seedIDs {
 		chains[id] = []model.Message{}
@@ -1679,12 +1695,17 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 			return nil, err
 		}
 		chains[seedID] = append(chains[seedID], reply)
-		replyIDs = append(replyIDs, reply.ID)
+		if details {
+			replyIDs = append(replyIDs, reply.ID)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
+	if !details {
+		return chains, nil
+	}
 	// A reply in the thread may itself have been delivered (a human's follow-up on a targeted
 	// thread); its attempts belong to the chain a reader sees.
 	deliveries, err := s.loadMessageDeliveries(ctx, q, replyIDs)

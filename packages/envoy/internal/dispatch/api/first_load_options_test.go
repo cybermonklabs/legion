@@ -29,16 +29,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The first-load options (the plan's K1 to K10): query options that narrow what the new issue
-// page's views read on their first load. The default-answer goldens are recorded at the pinned
-// main commit 605c67fb7612b3a945ad2430da92443a65069e6e, on the same fixture seed:
+// The first-load query options narrow what each view reads. The default-answer goldens were
+// recorded at main commit 605c67fb7612b3a945ad2430da92443a65069e6e on the same fixture seed:
 //
-//   - TestFirstLoadOptionsLeaveTheDefaultAnswer holds every default answer an option branches
-//     from to the bytes the base answered (R3). It passes at the base and must keep passing.
-//   - TestFirstLoadOptionsKeepTheirValidators holds each option to a key and a validator of its
-//     own beside the default's unchanged one. It fails at the base, which ignores the option.
-//   - TestFirstLoadOptionsAnswerTheirShape holds each option's answer to the fields the plan's K
-//     row keeps and leaves out, and its marks. It fails at the base, which ignores the option.
+//   - TestFirstLoadOptionsLeaveTheDefaultAnswer holds each default's complete bytes.
+//   - TestFirstLoadOptionsKeepTheirValidators keeps each option's validator and cached answer
+//     separate from the unchanged default.
+//   - TestFirstLoadOptionsAnswerTheirShape holds the retained fields and omission marks to
+//     the default, and the populated answers to their committed wire fixtures.
 //
 // All three read one seed (seedFirstLoadWorld), each on a server and a database of its own.
 //
@@ -569,8 +567,8 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 	return text.Bytes()
 }
 
-// TestFirstLoadOptionsLeaveTheDefaultAnswer is the compatibility control of the first-load options
-// (R3): each of the thirteen default answers an option branches from (firstLoadDefaults), read
+// TestFirstLoadOptionsLeaveTheDefaultAnswer is the compatibility control of the first-load options:
+// each of the thirteen default answers an option branches from (firstLoadDefaults), read
 // over the seed as the page reads it (Dispatch-Trees: 1, as alice), answers what the base
 // answered (testdata/first_load/<name>.json): its status, its ETag, and its body, ordering, paging
 // fields and display trees included, every value that varies by run held as normalizeFirstLoad
@@ -611,21 +609,28 @@ func TestFirstLoadOptionsLeaveTheDefaultAnswer(t *testing.T) {
 // holds.
 func requireFirstLoadGolden(t *testing.T, row firstLoadDefault, answer firstLoadAnswer) {
 	t.Helper()
-	path := filepath.Join(firstLoadGoldens, row.name+".json")
+	requireFirstLoadFixture(t, row.name, row.target, firstLoadPerson, answer)
+}
+
+// requireFirstLoadFixture compares the exact normalized wire bytes and reports the first
+// semantic difference separately from a change in encoding.
+func requireFirstLoadFixture(t *testing.T, name, target string, caller firstLoadCaller, answer firstLoadAnswer) {
+	t.Helper()
+	path := filepath.Join(firstLoadGoldens, name+".json")
 	want, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read %s, recorded at the base (the file's doc comment says how): %v", path, err)
+		t.Fatalf("read the committed fixture %s: %v", path, err)
 	}
-	got := firstLoadGoldenText(t, row.target, firstLoadPerson, answer)
+	got := firstLoadGoldenText(t, target, caller, answer)
 	if bytes.Equal(got, want) {
 		return
 	}
 	gotGolden := firstLoadDecode(t, "this run's answer", got)
 	wantGolden := firstLoadDecode(t, path, want)
 	if difference := firstLoadDiff("$", gotGolden, wantGolden); difference != "" {
-		t.Fatalf("GET %s is not the answer the base gave (%s): %s", row.target, path, difference)
+		t.Fatalf("GET %s differs from its committed fixture (%s): %s", target, path, difference)
 	}
-	t.Fatalf("GET %s answers the values the base gave in other bytes (%s):\ngot:\n%s\nwant:\n%s", row.target, path, got, want)
+	t.Fatalf("GET %s answers its fixture's values in other bytes (%s):\ngot:\n%s\nwant:\n%s", target, path, got, want)
 }
 
 // firstLoadValidatorRow is one option beside the default it branches from.
@@ -730,9 +735,9 @@ func TestFirstLoadOptionsKeepTheirValidators(t *testing.T) {
 	t.Run("the option first", func(t *testing.T) { pass(t, true) })
 }
 
-// firstLoadOptionRow is one row of TestFirstLoadOptionsAnswerTheirShape: one option on one branch,
-// the request that sends it, and what its answer must be. A row whose fixture is set writes its
-// answer to testdata/first_load/<fixture>.json under -update, once its checks pass.
+// firstLoadOptionRow is one option on one branch, its request and expected answer. A row with
+// a fixture compares its bytes on an ordinary run; -update writes only that option's fixture
+// after its behavioral checks pass.
 type firstLoadOptionRow struct {
 	name    string
 	fixture string
@@ -741,14 +746,11 @@ type firstLoadOptionRow struct {
 	check   func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer)
 }
 
-// TestFirstLoadOptionsAnswerTheirShape holds each option, on each branch it starts from, to the
-// plan's K row (firstLoadOptionRows): the fields it keeps, each equal to the default's, the fields
-// it leaves out, and its marks (standing_only, words_omitted, version_count); a bad value of each is
-// refused 400 INVALID_QUERY. Each row also writes its answer, normalized as the goldens are, to
-// testdata/first_load/<route>.<option>.json under -update (updateFixtures), once its checks pass,
-// since the web tests read those files as fixtures; a plain run writes nothing.
-// `go -C packages/envoy test -count=1 -run '^TestFirstLoadOptionsAnswerTheirShape$' ./internal/dispatch/api -update`
-// writes them.
+// TestFirstLoadOptionsAnswerTheirShape holds each option's retained values and omission marks
+// to the default answer, refuses bad values, and compares populated answers with their committed
+// wire fixtures. A separate -update run writes only option fixtures after their checks pass.
+//
+//	go -C packages/envoy test -count=1 -run '^TestFirstLoadOptionsAnswerTheirShape$' ./internal/dispatch/api -update
 func TestFirstLoadOptionsAnswerTheirShape(t *testing.T) {
 	t.Parallel()
 	w := seedFirstLoadWorld(t)
@@ -756,8 +758,17 @@ func TestFirstLoadOptionsAnswerTheirShape(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			got := w.read(t, row.caller, row.target, nil)
 			row.check(t, w, got)
-			if row.fixture == "" || !*updateFixtures || t.Failed() {
+			if row.fixture == "" || t.Failed() {
 				return
+			}
+			if !*updateFixtures {
+				requireFirstLoadFixture(t, row.fixture, row.target, row.caller, got)
+				return
+			}
+			for _, pinned := range firstLoadDefaults {
+				if row.fixture == pinned.name {
+					t.Fatalf("an option fixture cannot overwrite the pinned default %s", pinned.name)
+				}
 			}
 			path := filepath.Join(firstLoadGoldens, row.fixture+".json")
 			if err := os.MkdirAll(firstLoadGoldens, 0o755); err != nil {
@@ -775,7 +786,7 @@ func TestFirstLoadOptionsAnswerTheirShape(t *testing.T) {
 func firstLoadOptionRows() []firstLoadOptionRow {
 	results := firstLoadIssuePath("/results")
 	rows := []firstLoadOptionRow{
-		// K1: the results.
+		// The results.
 		{name: "results=drawn", fixture: "results.drawn", target: results + "?results=drawn", check: firstLoadResultsCheck(results, firstLoadDrawnResults)},
 		{name: "results=standing", fixture: "results.standing", target: results + "?results=standing", check: firstLoadResultsCheck(results, firstLoadStandingResults)},
 		{name: "results=none", fixture: "results.none", target: results + "?results=none", check: firstLoadResultsCheck(results, firstLoadNoResults)},
@@ -788,11 +799,11 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		},
 		{name: "check=<block id>", fixture: "results.check", target: results + "?check=" + firstLoadDrawn, check: firstLoadResultsCheck(results, firstLoadOneCheck(false))},
 		{name: "check=<block id>&results=none", fixture: "results.check.none", target: results + "?check=" + firstLoadDrawn + "&results=none", check: firstLoadResultsCheck(results, firstLoadOneCheck(true))},
-		// K2: the issue read.
+		// The issue read.
 		{name: "artifacts=brief", fixture: "issue.artifacts-brief", target: firstLoadIssuePath("?artifacts=brief"), check: firstLoadBriefIssue},
-		// K3: the messages outline.
+		// The messages outline.
 		{name: "messages outline=true", fixture: "messages.outline", target: firstLoadIssuePath("/messages?outline=true"), check: firstLoadOutline},
-		// K4: the named sessions and roles.
+		// Named sessions and roles.
 		{name: "agents id=", fixture: "agents.id", target: "/api/v1/agents?id=" + firstLoadPlanner, check: firstLoadAgents(firstLoadPlanner)},
 		{name: "agents role=", fixture: "agents.role", target: "/api/v1/agents?role=implementer", check: firstLoadAgents(firstLoadImplementer, firstLoadStalled)},
 		{name: "agents id= and role=", fixture: "agents.id-role", target: "/api/v1/agents?id=" + firstLoadPlanner + "&role=reviewer", check: firstLoadAgents(firstLoadReviewer, firstLoadPlanner)},
@@ -810,17 +821,17 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		{name: "agents 100 ids and roles", target: "/api/v1/agents?" + firstLoadNamedSessions(99, 1).Encode(), check: firstLoadAgents(firstLoadPlanner, firstLoadStalled, firstLoadImplementer)},
 		{name: "agents 101 ids", target: "/api/v1/agents?" + firstLoadNamedSessions(101, 0).Encode(), check: firstLoadRefused},
 		{name: "agents 100 ids and a role", target: "/api/v1/agents?" + firstLoadNamedSessions(100, 1).Encode(), check: firstLoadRefused},
-		// K7a: the events' marks.
+		// Event marks.
 		{name: "events fields=marks", fixture: "events.fields-marks", target: firstLoadIssuePath("/events?limit=200&order=desc&fields=marks"), check: firstLoadEventMarks(firstLoadIssuePath("/events?limit=200&order=desc"))},
 		{name: "events head fields=marks", fixture: "events-head.fields-marks", target: firstLoadIssuePath("/events?limit=1&order=desc&fields=marks"), check: firstLoadEventMarks(firstLoadIssuePath("/events?limit=1&order=desc"))},
-		// K7b: Threads' pages with their replies' heads.
+		// Thread pages with reply heads.
 		{name: "comments thread page replies=heads", fixture: "comments-threads.replies-heads", target: firstLoadIssuePath("/comments?limit=20&person=in&order=activity&replies=heads"), check: firstLoadCommentHeads},
 		{name: "messages thread page replies=heads", fixture: "messages-threads.replies-heads", target: firstLoadIssuePath("/messages?limit=20&person=in&order=activity&replies=heads"), check: firstLoadMessageHeads},
 		{name: "asks thread page replies=heads", fixture: "asks-threads.replies-heads", target: firstLoadIssuePath("/asks?limit=20&thread=1&order=activity&replies=heads"), check: firstLoadAskHeads},
-		// K8: the counts-sized reads.
+		// Counts-sized reads.
 		{name: "asks words=none", fixture: "asks.words-none", target: firstLoadIssuePath("/asks?state=all&words=none"), check: firstLoadAsksWithoutWords},
 		{name: "coverage words=none", fixture: "coverage.words-none", target: firstLoadIssuePath("/coverage?words=none"), check: firstLoadCoverageWithoutWords},
-		// K9: the decisions outline.
+		// The decisions outline.
 		{name: "decisions outline=true", fixture: "decisions.outline", target: firstLoadIssuePath("/decisions?outline=true"), check: firstLoadDecisionsOutline},
 	}
 	// A bad value of each option.
@@ -883,8 +894,8 @@ func firstLoadNamedSessions(ids, roles int) url.Values {
 	return query
 }
 
-// firstLoadStandingFields are a result's standing fields, which a standing-only result keeps
-// (K1): what checkStanding, standsAtBasis and namedCommit read.
+// firstLoadStandingFields are the standing fields a narrowed result keeps:
+// what checkStanding, standsAtBasis and namedCommit read.
 var firstLoadStandingFields = []string{
 	"id", "issue_key", "check_issue_key", "check_artifact_id", "check_block_id", "check_version", "check_sha256",
 	"commit_stands", "commit_sha", "check_words_moved", "verdict", "created_at", "retracted", "event_seq", "not_counted",
@@ -1026,7 +1037,7 @@ func TestFirstLoadWordlessReadsKeepNodeStates(t *testing.T) {
 	}
 }
 
-// firstLoadResultsCheck is a K1 row's check: the option's answer is the default's
+// firstLoadResultsCheck holds an option's answer to the default's
 // (GET results) with its checks as expect makes them of the default's.
 func firstLoadResultsCheck(results string, expect func(t *testing.T, w *firstLoadWorld, checks []any) []any) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
 	return func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
@@ -1051,6 +1062,26 @@ func firstLoadResultsCheck(results string, expect func(t *testing.T, w *firstLoa
 	}
 }
 
+// requireNarrowedResultComparisons reads one check through the full-evidence, standing and
+// no-results paths. Rich result fixtures use it to keep repository and role comparisons equal.
+func requireNarrowedResultComparisons(t *testing.T, handler http.Handler, issue, check string) {
+	t.Helper()
+	world := &firstLoadWorld{handler: handler}
+	target := "/api/v1/issues/" + issue + "/results?check=" + url.QueryEscape(check)
+	for _, mode := range []struct {
+		name   string
+		expect func(*testing.T, *firstLoadWorld, []any) []any
+	}{
+		{"standing", firstLoadStandingResults},
+		{"none", firstLoadNoResults},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			answer := world.read(t, firstLoadPerson, target+"&results="+mode.name, nil)
+			firstLoadResultsCheck(target, mode.expect)(t, world, answer)
+		})
+	}
+}
+
 // firstLoadHeld is whether check is one of want's checks that holds no results key.
 func firstLoadHeld(want map[string]any, check map[string]any) bool {
 	for _, expected := range firstLoadArrayOr(want["checks"]) {
@@ -1064,7 +1095,7 @@ func firstLoadHeld(want map[string]any, check map[string]any) bool {
 }
 
 // firstLoadDrawnResults is results=drawn's checks: each check's drawn result whole and every
-// other result standing-only. It first holds the seed to the cases K1's rule turns on.
+// other result standing-only. It first holds the seed to each case the selection rule reads.
 func firstLoadDrawnResults(t *testing.T, w *firstLoadWorld, checks []any) []any {
 	t.Helper()
 	for block, want := range map[string]string{
@@ -1187,7 +1218,7 @@ func firstLoadResultNamed(t *testing.T, check map[string]any, id string) map[str
 	return nil
 }
 
-// firstLoadBriefIssue is artifacts=brief's check (K2, K10): the issue read with each artifact as
+// firstLoadBriefIssue is artifacts=brief's check: the issue read with each artifact as
 // firstLoadBriefArtifact makes it of the whole read's. The seed's artifacts are documents alone;
 // TestTheBriefIssueReadAnswersAFileAndAPictureWithWhatThePageDrawsAlone holds a file and a picture.
 func firstLoadBriefIssue(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
@@ -1218,15 +1249,14 @@ func firstLoadBriefIssue(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
 	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), want)
 }
 
-// firstLoadFileBriefFields are a file's and a picture's fields artifacts=brief keeps (K10), each
+// firstLoadFileBriefFields are a file's and a picture's fields artifacts=brief keeps, each
 // the whole read's, beside its newest version's number and version_count.
 var firstLoadFileBriefFields = []string{"id", "slug", "name", "kind", "primary"}
 
 // firstLoadBriefArtifact is artifact, of the whole issue read, as artifacts=brief answers it: a
 // document (kind doc) without created_by, its versions its newest version alone with no authors,
-// and version_count, how many versions the whole read lists (K2); a file or a picture with its
-// firstLoadFileBriefFields, its versions its newest version's number alone, and version_count
-// (K10).
+// and version_count, how many versions the whole read lists; a file or a picture with its
+// firstLoadFileBriefFields, its versions its newest version's number alone, and version_count.
 func firstLoadBriefArtifact(t *testing.T, artifact map[string]any) map[string]any {
 	t.Helper()
 	versions := firstLoadArray(t, "versions", artifact["versions"])
@@ -1317,7 +1347,7 @@ func TestTheBriefIssueReadAnswersAFileAndAPictureWithWhatThePageDrawsAlone(t *te
 	newFirstLoadContract(t).holdBody(t, path+"?artifacts=brief", body)
 }
 
-// firstLoadOutline is messages?outline=true's check (K3): unpaged, the threads person=in keeps
+// firstLoadOutline is messages?outline=true's check: unpaged, the threads person=in keeps
 // less each Threads-only thread (agents-only.ts's isThreadsOnly), each as the default list
 // answers it, in its order. The seed's person=in page holds the thread a person wrote in and
 // both agent notes, and not the daemon's; of the notes, the one a person answered is kept and
@@ -1369,7 +1399,7 @@ func firstLoadThreadRoot(t *testing.T, row any, key string) string {
 	return id
 }
 
-// firstLoadAgents is a K4 row's check: the default list's rows of the named sessions alone, in the
+// firstLoadAgents checks the default list's rows of the named sessions alone, in the
 // default's order.
 func firstLoadAgents(sessions ...string) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
 	return func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
@@ -1412,10 +1442,10 @@ func firstLoadWholeAgents(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) 
 	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), w.decoded(t, "/api/v1/agents"))
 }
 
-// firstLoadEventMarkFields are an event's fields fields=marks keeps (K7a), beside payload.id.
+// firstLoadEventMarkFields are an event's fields fields=marks keeps, beside payload.id.
 var firstLoadEventMarkFields = []string{"id", "seq", "type", "actor", "issue_key", "project", "artifact_id", "created_at"}
 
-// firstLoadEventMarks is a K7a row's check: the default page's events, in its order, each with its
+// firstLoadEventMarks checks the default page's events, in its order, each with its
 // mark fields alone, each the default's, and of its payload its id alone.
 func firstLoadEventMarks(whole string) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
 	return func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
@@ -1470,7 +1500,7 @@ type firstLoadThreadPart struct{ onText bool }
 // by the rule of thread-records.ts's partsOf: the replies read oldest first, a reply whose
 // reply_block holds a quote and whose parent's record is on no text begins one, and every other
 // reply joins its parent's record, a reply whose parent the thread does not hold joining the
-// root's. Those are the replies replies=heads keeps whole (K7b).
+// root's. Those are the replies replies=heads keeps whole.
 func firstLoadWholeReplies(t *testing.T, rootID string, rootOnText bool, replies []any, answered func(map[string]any) string) map[string]bool {
 	t.Helper()
 	ordered := slices.Clone(replies)
@@ -1525,11 +1555,11 @@ func firstLoadTime(t *testing.T, value any) time.Time {
 
 // firstLoadReplyIdentity are the fields of a reply replies=heads keeps whatever it leaves out of
 // the reply's words: what thread-marks.ts and thread-row.ts read of each entry.
-var firstLoadReplyIdentity = []string{"id", "author", "created_at", "reply_to", "answers", "ask_id", "in_reply_to", "issue_key"}
+var firstLoadReplyIdentity = []string{"id", "author", "created_at", "deleted_at", "reply_to", "answers", "ask_id", "in_reply_to", "issue_key"}
 
 // requireFirstLoadHeads fails t unless got, the replies of one thread under replies=heads, are
-// replies, the default's: those in whole the same, and each other with its identity fields the
-// default's and none of its words (its body, in any field).
+// replies, the default's: those in whole the same, and each other with exactly its retained
+// identity and deletion fields and words_omitted:true.
 func requireFirstLoadHeads(t *testing.T, place string, got any, replies []any, whole map[string]bool) {
 	t.Helper()
 	narrowed := firstLoadArray(t, place, got)
@@ -1545,27 +1575,19 @@ func requireFirstLoadHeads(t *testing.T, place string, got any, replies []any, w
 			}
 			continue
 		}
-		kept := firstLoadObject(t, at, narrowed[index])
+		want := map[string]any{"words_omitted": true}
 		for _, field := range firstLoadReplyIdentity {
 			if value, held := reply[field]; held {
-				if difference := firstLoadDiff(at+"."+field, kept[field], value); difference != "" {
-					t.Fatalf("replies=heads keeps a reply's identity: %s", difference)
-				}
+				want[field] = value
 			}
 		}
-		body, _ := reply["body"].(string)
-		if body == "" {
-			t.Fatalf("the seed's reply %s has no words", at)
-		}
-		if strings.Contains(firstLoadEncode(kept), body) {
-			t.Fatalf("%s keeps its words %q under replies=heads, which leaves out the words of a reply that joins its parent's record: the option is ignored", at, body)
-		}
+		requireFirstLoadShape(t, narrowed[index], want)
 	}
 }
 
 // requireFirstLoadSeedWhole fails t unless the replies the rule keeps whole in the seed's threads
 // (wholes, one set for each of threads, whose replies repliesOf reads) are as named holds them:
-// the seed holds the cases K7b's rule turns on, each on the default page.
+// the seed holds each case of the heads rule, on the default page.
 func requireFirstLoadSeedWhole(t *testing.T, threads []any, wholes []map[string]bool, repliesOf func(map[string]any) []any, named map[string]bool) {
 	t.Helper()
 	seen := map[string]bool{}
@@ -1607,7 +1629,7 @@ func requireFirstLoadPage(t *testing.T, got firstLoadAnswer, page map[string]any
 	return narrowed
 }
 
-// firstLoadCommentHeads is replies=heads' check on the comment thread page (K7b): each thread's
+// firstLoadCommentHeads is replies=heads' check on the comment thread page: each thread's
 // root and activity the default's, and its replies by requireFirstLoadHeads, a root on text when it
 // is anchored or quotes (thread-records.ts's commentRecords).
 func firstLoadCommentHeads(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
@@ -1641,7 +1663,7 @@ func firstLoadCommentHeads(t *testing.T, w *firstLoadWorld, got firstLoadAnswer)
 	}
 }
 
-// firstLoadMessageHeads is replies=heads' check on the message thread page (K7b): a message
+// firstLoadMessageHeads is replies=heads' check on the message thread page: a message
 // thread's root is on no text (thread-records.ts's messageRecords), and a reply answers the
 // message its in_reply_to names.
 func firstLoadMessageHeads(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
@@ -1675,7 +1697,7 @@ func firstLoadMessageHeads(t *testing.T, w *firstLoadWorld, got firstLoadAnswer)
 	}
 }
 
-// firstLoadAskHeads is replies=heads' check on the ask thread page (K7b): an ask's record is on
+// firstLoadAskHeads is replies=heads' check on the ask thread page: an ask's record is on
 // text when the ask is anchored, and a comment answers the comment its answers names, else the ask
 // (thread-records.ts's askRecords). Every member of each row but its thread's replies is the
 // default's.
@@ -1716,11 +1738,11 @@ func firstLoadAskHeads(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
 	}
 }
 
-// firstLoadAskKept are an ask's fields words=none keeps (K8), each the default's, beside its
+// firstLoadAskKept are an ask's fields words=none keeps, each the default's, beside its
 // answer's presence and option ids, its resolution's kind, and words_omitted.
 var firstLoadAskKept = []string{"id", "issue_key", "kind", "state", "block_id", "block_artifact", "created_at"}
 
-// firstLoadAsksWithoutWords is asks?words=none's check (K8): the default's asks, in its order,
+// firstLoadAsksWithoutWords is asks?words=none's check: the default's asks, in its order,
 // each with the fields it keeps the default's, words_omitted, no other field, and none of the
 // words the default row holds: its question, its answer's text, its resolution's reason and its
 // last reply's body.
@@ -1730,67 +1752,43 @@ func firstLoadAsksWithoutWords(t *testing.T, w *firstLoadWorld, got firstLoadAns
 		t.Fatalf("answered %d %s, want 200", got.status, firstLoadAbbreviate(got.body))
 	}
 	asks := firstLoadArray(t, "the default asks", w.decoded(t, firstLoadIssuePath("/asks?state=all")))
-	narrowed := firstLoadArray(t, "the option's asks", firstLoadDecode(t, "the option's answer", got.body))
-	if len(narrowed) != len(asks) {
-		t.Fatalf("words=none answers %d asks, want the default's %d", len(narrowed), len(asks))
-	}
+	want := make([]any, len(asks))
 	for index, ask := range asks {
-		ask := ask.(map[string]any)
-		place := fmt.Sprintf("$[%d]", index)
-		kept := firstLoadObject(t, place, narrowed[index])
-		if kept["words_omitted"] != true {
-			t.Fatalf("%s carries words_omitted %v, want true: the option is ignored", place, kept["words_omitted"])
-		}
-		for _, field := range slices.Sorted(maps.Keys(kept)) {
-			if !slices.Contains(firstLoadAskKept, field) && !slices.Contains([]string{"answer", "resolution", "options", "words_omitted"}, field) {
-				t.Fatalf("%s keeps %s, which words=none leaves out", place, field)
-			}
-		}
+		ask := firstLoadObject(t, "a default ask", ask)
+		marked := map[string]any{"words_omitted": true, "options": nil, "answer": nil}
 		for _, field := range firstLoadAskKept {
-			if difference := firstLoadDiff(place+"."+field, kept[field], ask[field]); difference != "" {
-				t.Fatalf("words=none keeps each ask's %s: %s", field, difference)
+			if value, held := ask[field]; held {
+				marked[field] = value
 			}
 		}
-		if (ask["answer"] == nil) != (kept["answer"] == nil) {
-			t.Fatalf("%s's answer under words=none is %v where the default's is %v: words=none keeps its presence", place, kept["answer"], ask["answer"])
-		}
-		if answer, held := kept["answer"].(map[string]any); held {
-			for _, field := range slices.Sorted(maps.Keys(answer)) {
-				if field != "id" && field != "selected" {
-					t.Fatalf("%s.answer keeps %s, where words=none keeps its presence and option ids alone", place, field)
+		if ask["options"] != nil {
+			options := firstLoadArray(t, "the default ask's options", ask["options"])
+			ids := make([]any, len(options))
+			for position, option := range options {
+				id := map[string]any{}
+				if value, held := firstLoadObject(t, "a default option", option)["id"]; held {
+					id["id"] = value
 				}
+				ids[position] = id
 			}
+			marked["options"] = ids
 		}
-		for _, option := range firstLoadArrayOr(kept["options"]) {
-			for _, field := range slices.Sorted(maps.Keys(firstLoadObject(t, place+".options[]", option))) {
-				if field != "id" {
-					t.Fatalf("%s.options keeps %s, where words=none keeps the option ids alone", place, field)
-				}
+		if answer, held := ask["answer"].(map[string]any); held {
+			kept := map[string]any{"selected": answer["selected"]}
+			if id, held := answer["id"]; held {
+				kept["id"] = id
 			}
+			marked["answer"] = kept
 		}
-		resolution, _ := ask["resolution"].(map[string]any)
-		keptResolution, _ := kept["resolution"].(map[string]any)
-		if (resolution == nil) != (keptResolution == nil) || (resolution != nil && (keptResolution["kind"] != resolution["kind"] || len(keptResolution) != 1)) {
-			t.Fatalf("%s's resolution under words=none is %v, want its kind %v alone", place, kept["resolution"], resolution["kind"])
+		if resolution, held := ask["resolution"].(map[string]any); held {
+			marked["resolution"] = map[string]any{"kind": resolution["kind"]}
 		}
-		words := []string{firstLoadStringOr(ask["question"], "")}
-		if answer, _ := ask["answer"].(map[string]any); answer != nil {
-			words = append(words, firstLoadStringOr(answer["text"], ""))
-		}
-		words = append(words, firstLoadStringOr(resolution["reason"], ""))
-		if last, _ := ask["last_reply"].(map[string]any); last != nil {
-			words = append(words, firstLoadStringOr(last["body"], ""))
-		}
-		encoded := firstLoadEncode(kept)
-		for _, word := range words {
-			if word != "" && strings.Contains(encoded, word) {
-				t.Fatalf("%s keeps the words %q under words=none", place, word)
-			}
-		}
+		want[index] = marked
 	}
+	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), want)
 }
 
-// firstLoadCoverageWithoutWords is coverage?words=none's check (K8): the default's coverage with
+// firstLoadCoverageWithoutWords is coverage?words=none's check: the default's coverage with
 // each requirement without text and text_tree, marked words_omitted.
 func firstLoadCoverageWithoutWords(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
 	t.Helper()
@@ -1816,11 +1814,11 @@ func firstLoadCoverageWithoutWords(t *testing.T, w *firstLoadWorld, got firstLoa
 }
 
 // firstLoadEntryWords are an entry's words, which outline=true leaves out of an ask's entry that
-// shaped no spec node and holds no reading (K9).
+// shaped no spec node and holds no reading.
 var firstLoadEntryWords = []string{"text", "text_tree", "question", "options", "answer", "answer_tree", "selected", "resolution", "declined_note"}
 
 // firstLoadDecisionsOutlineOf is the decisions read under outline=true as the default read whole
-// makes it (K9): its entries alone, no open_questions, document or decisions, in their order, each
+// makes it: its entries alone, no open_questions, document or decisions, in their order, each
 // whole but an ask's entry with no shaped link and no reading, which keeps every field but
 // firstLoadEntryWords and carries words_omitted: true. It answers too how many entries it left the
 // words of out.
@@ -1844,7 +1842,7 @@ func firstLoadDecisionsOutlineOf(t *testing.T, whole map[string]any) (map[string
 	return map[string]any{"entries": outlined}, omitted
 }
 
-// firstLoadDecisionsOutline is decisions?outline=true's check (K9): the default read's entries as
+// firstLoadDecisionsOutline is decisions?outline=true's check: the default read's entries as
 // firstLoadDecisionsOutlineOf makes them. The seed's three entries are its asks - the open, the
 // answered and the declined one - none of which shaped a spec node or holds a reading, so each
 // comes without its words; TestTheDecisionsOutlineKeepsWholeEachEntryAViewDrawsByItsOwnWords holds

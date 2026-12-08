@@ -245,7 +245,7 @@ var commentThreadPageQuery = `
 // kept list in answerCommentList, it reads as everyReader so a cached answer cannot expose
 // a reply block reserved for one caller.
 func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
-	selected, comments, err := s.selectCommentThreads(ctx, key, artifact, page)
+	selected, comments, err := s.selectCommentThreads(ctx, key, artifact, page, false)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -274,8 +274,9 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 }
 
 // selectCommentThreads is the page of comment threads commentThreadPageQuery selects, and every
-// comment of those threads, oldest first, hydrated as everyReader reads them.
-func (s *server) selectCommentThreads(ctx context.Context, key, artifact string, page threadPage) (selectedThreads, []model.Comment, error) {
+// comment of those threads, oldest first. Heads pages first read only the visible blocks;
+// other pages hydrate every side table. Both read as everyReader, as the cached list does.
+func (s *server) selectCommentThreads(ctx context.Context, key, artifact string, page threadPage, heads bool) (selectedThreads, []model.Comment, error) {
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
 	if err != nil || len(selected.positions) == 0 {
@@ -292,14 +293,18 @@ func (s *server) selectCommentThreads(ctx context.Context, key, artifact string,
 	if err != nil {
 		return selectedThreads{}, nil, err
 	}
-	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
+	if heads {
+		err = hydrateCommentReplyBlocks(ctx, pool, everyReader, commentPointers(comments)...)
+	} else {
+		comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
+	}
 	if err != nil {
 		return selectedThreads{}, nil, err
 	}
 	return selected, comments, nil
 }
 
-// commentThreadHeadsRow is a commentThreadRow under replies=heads (dispatch://INFRA-6679 K7b):
+// commentThreadHeadsRow is a commentThreadRow under replies=heads:
 // its replies whole or their heads (commentReplyRow).
 type commentThreadHeadsRow struct {
 	Comment        shapedComment     `json:"comment"`
@@ -319,7 +324,7 @@ type commentThreadHeadsPage struct {
 // text where its first comment is anchored or quotes), and every other reply its head, whose texts
 // it registers no tree for.
 func (s *server) readCommentThreadHeadsPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadHeadsPage, error) {
-	selected, comments, err := s.selectCommentThreads(ctx, key, artifact, page)
+	selected, comments, err := s.selectCommentThreads(ctx, key, artifact, page, true)
 	if err != nil {
 		return commentThreadHeadsPage{}, err
 	}
@@ -339,6 +344,15 @@ func (s *server) readCommentThreadHeadsPage(ctx context.Context, key, artifact s
 	whole := map[string]bool{}
 	for id, root := range roots {
 		maps.Copy(whole, wholeReplies(id, root.Anchor != nil || quotes(root.ReplyBlock), commentThreadReplies(replies[id])))
+	}
+	var kept []*model.Comment
+	for index := range comments {
+		if comments[index].ReplyTo == nil || whole[comments[index].ID] {
+			kept = append(kept, &comments[index])
+		}
+	}
+	if err := s.hydrateCommentMetadata(ctx, s.deps.Store.Pool, kept); err != nil {
+		return commentThreadHeadsPage{}, err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := make([]shapedComment, len(comments))
@@ -571,14 +585,14 @@ func (s *server) selectAskThreads(ctx context.Context, who model.Actor, key, sta
 	if err != nil || len(selected.positions) == 0 {
 		return selected, nil, nil, err
 	}
-	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
+	asks, lastReplies, err := queryAskReads(ctx, pool, who, true, askThreadRowsQuery, selected.ids())
 	if err != nil {
 		return selectedThreads{}, nil, nil, err
 	}
 	return selected, asks, lastReplies, nil
 }
 
-// askThreadHeads is an askThread under replies=heads (dispatch://INFRA-6679 K7b): its replies
+// askThreadHeads is an askThread under replies=heads: its replies
 // whole or their heads (commentReplyRow).
 type askThreadHeads struct {
 	Replies   []commentReplyRow         `json:"replies"`
@@ -624,13 +638,8 @@ func (s *server) readAskThreadHeadsPage(ctx context.Context, who model.Actor, ke
 	for i, read := range reads {
 		row := askThreadHeadsRow{shapedAsk: read.shapedAsk, LastReply: read.LastReply, LastActivityAt: selected.positions[i].activity()}
 		if thread := read.Thread; thread != nil {
-			comments := make([]model.Comment, len(thread.Replies))
-			for index, reply := range thread.Replies {
-				comments[index] = reply.Comment
-			}
-			whole := wholeReplies(read.ID, read.Anchor != nil, commentThreadReplies(comments))
 			row.Thread = &askThreadHeads{
-				Replies: commentReplyRows(thread.Replies, whole), Edits: thread.Edits, Answers: thread.Answers,
+				Replies: commentReplyRows(thread.Replies, read.wholeReplies), Edits: thread.Edits, Answers: thread.Answers,
 				Followers: thread.Followers, askReach: thread.askReach,
 			}
 		}

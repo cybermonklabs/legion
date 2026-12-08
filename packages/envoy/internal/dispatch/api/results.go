@@ -710,11 +710,9 @@ type issueCheckResults struct {
 	VerificationArtifactID string             `json:"verification_artifact_id"`
 }
 
-// resultsOptions are the first-load options of GET /api/v1/issues/{key}/results
-// (issueResultsQuery, dispatch://INFRA-6679 K1): which results the read answers whole (results),
-// whether it answers each check's words (check_words), and the one check it answers (check). The
-// zero value is the default read, answered as issueCheckResults; every other is answered as
-// narrowedCheckResults.
+// resultsOptions selects which results the read answers whole (results), whether it answers
+// each check's words (check_words), and the one check it answers (check). The zero value is the
+// default read, answered as issueCheckResults; every other is answered as narrowedCheckResults.
 type resultsOptions struct {
 	// results is "" for every result whole; drawn for each check's drawn result whole
 	// (drawnResult) and every other standing-only; standing for every result standing-only; and
@@ -749,14 +747,7 @@ func parseResultsOptions(query url.Values) (resultsOptions, error) {
 
 // narrowing is what readIssueChecks is spared under options (checkReadNarrowing).
 func (options resultsOptions) narrowing() checkReadNarrowing {
-	narrowing := checkReadNarrowing{block: options.check, noWords: options.checkWords == "none"}
-	switch options.results {
-	case "drawn":
-		narrowing.whole = func(results []model.CheckResult, index int) bool { return index == drawnResult(results) }
-	case "standing", "none":
-		narrowing.whole = func([]model.CheckResult, int) bool { return false }
-	}
-	return narrowing
+	return checkReadNarrowing{block: options.check, noWords: options.checkWords == "none", results: options.results}
 }
 
 // narrow is body, the default read's answer, as options answer it.
@@ -788,10 +779,10 @@ func (options resultsOptions) narrowCheck(check model.CheckBlock) narrowedCheckB
 	if options.results == "none" {
 		return narrowed
 	}
-	drawn := drawnResult(check.Results)
+	from, through := options.narrowing().wholeResults(check.Results)
 	results := make([]checkResultRow, len(check.Results))
 	for index, result := range check.Results {
-		if options.results == "" || (options.results == "drawn" && index == drawn) {
+		if index >= from && index < through {
 			results[index] = wholeRow[model.CheckResult, standingResult](result)
 			continue
 		}
@@ -892,15 +883,29 @@ type standingResult struct {
 	StandingOnly    bool                        `json:"standing_only" const:"true"`
 }
 
-// checkReadNarrowing is what a narrowed results read (resultsOptions.narrowing) spares
-// readIssueChecks: it registers no tree of a check's words where the read leaves them out
-// (noWords), none of any check but block where it names one, and none of the observed text of a
-// result whole does not keep whole (nil keeps every result whole). The zero value spares nothing,
-// which is the default read's and GET /api/v2/issues/{key}/checks's.
+// checkReadNarrowing spares trees of omitted check words (noWords), checks other than block,
+// and evidence outside wholeResults. The zero value spares nothing, which is the default
+// read's and GET /api/v2/issues/{key}/checks's.
 type checkReadNarrowing struct {
 	block   string
 	noWords bool
-	whole   func(results []model.CheckResult, index int) bool
+	results string
+}
+
+// wholeResults is the half-open range of results whose evidence the answer keeps. It is
+// computed after retractions and CI replacement, once per check rather than once per result.
+func (narrowing checkReadNarrowing) wholeResults(results []model.CheckResult) (int, int) {
+	switch narrowing.results {
+	case "drawn":
+		if index := drawnResult(results); index >= 0 {
+			return index, index + 1
+		}
+		return 0, 0
+	case "standing", "none":
+		return 0, 0
+	default:
+		return 0, len(results)
+	}
 }
 
 // GET /api/v1/issues/{key}/results  (any authenticated caller)
@@ -949,13 +954,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if refuseResultsCommitAtCut(w, r) {
 		return
 	}
-	at := r.URL.Query().Get("at")
+	query := r.URL.Query()
+	at := query.Get("at")
 	if at != noCommitNamed && !resultCommitSHA.MatchString(at) {
 		writeError(w, r, apicode.InvalidQuery,
 			"at must be a commit of 40 lowercase hex characters")
 		return
 	}
-	options, err := parseResultsOptions(r.URL.Query())
+	options, err := parseResultsOptions(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1017,7 +1023,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
+	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID, narrowing.results != "standing" && narrowing.results != "none")
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
@@ -1064,10 +1070,8 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		if narrowing.block != "" && checks[index].BlockID != narrowing.block {
 			continue
 		}
-		for result := range checks[index].Results {
-			if narrowing.whole != nil && !narrowing.whole(checks[index].Results, result) {
-				continue
-			}
+		from, through := narrowing.wholeResults(checks[index].Results)
+		for result := from; result < through; result++ {
 			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
 		}
 	}

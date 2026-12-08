@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,10 +37,20 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+const eventColumns = `e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, `
+const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+const eventSelect = `select ` + eventColumns + `e.payload` + eventFrom
+
+// eventMarksSelect keeps the ID keys exactly as jsonb writes them, so eventPayloadID still
+// decides case-folded duplicates, nulls and non-string values. Non-object payloads name no ID.
+const eventMarksSelect = `select ` + eventColumns + `(
+	select coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
+	from jsonb_each(case when jsonb_typeof(e.payload) = 'object' then e.payload else '{}'::jsonb end)
+	where key in ('id', 'ID', 'Id', 'iD')
+)` + eventFrom
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
@@ -97,7 +108,7 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
 //
-// ?fields=marks (dispatch://INFRA-6679 K7a) answers each event of the page as eventFeedMark: its id,
+// ?fields=marks answers each event of the page as eventFeedMark: its id,
 // sequence, type, actor, owner and time, and of its payload the id alone. Its validator and the
 // key its bytes are kept under name the option (eventFeedETag), and it reads none of what a read
 // attaches to a payload (readEvents) and no display tree. Any other value is 400 INVALID_QUERY.
@@ -106,12 +117,13 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	options, err := parseEventListOptions(r)
+	query := r.URL.Query()
+	options, err := parseEventListOptions(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	fields, err := queryOption("fields", r.URL.Query()["fields"], "marks")
+	fields, err := queryOption("fields", query["fields"], "marks")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -168,7 +180,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, key, encoded, issueHeld)
 }
 
-// eventFeedMark is one event of an issue's activity feed under fields=marks (K7a): what a reader
+// eventFeedMark is one event of an issue's activity feed under fields=marks: what a reader
 // of the feed's marks reads of it (the dashboard's thread-marks.ts and IssueReadMark.tsx), and of
 // its payload the id of the entry it names, where it names one by a string id; it carries none of
 // the payload's texts and no tree.
@@ -336,8 +348,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, events)
 }
 
-func parseEventListOptions(r *http.Request) (eventListOptions, error) {
-	query := r.URL.Query()
+func parseEventListOptions(query url.Values) (eventListOptions, error) {
 	hasBefore := query.Has("before")
 	if hasBefore && strings.TrimSpace(query.Get("before")) == "" {
 		return eventListOptions{}, errorf(apicode.InvalidQuery, "before must be an integer from 0 to %d", maxIntegerColumn)
@@ -420,14 +431,18 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	}
 	// A page of marks keeps none of what readEventRows attaches to a payload, so it reads none.
 	read := s.readEventRows
+	selectEvents := eventSelect
 	if options.marks {
 		read = func(ctx context.Context, _ model.Actor, query string, arguments ...any) ([]model.Event, error) {
 			return s.scanEventRows(ctx, query, arguments...)
 		}
+		if _, atCut := asof.CutFrom(ctx); !atCut {
+			selectEvents = eventMarksSelect
+		}
 	}
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
-		return read(ctx, who, eventSelect+`
+		return read(ctx, who, selectEvents+`
 			where `+predicate+` and e.id = any($2)`+exclude+`
 			order by e.seq asc
 		`, arguments...)
@@ -435,19 +450,19 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	if options.descending {
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
-			return read(ctx, who, eventSelect+`
+			return read(ctx, who, selectEvents+`
 				where `+predicate+` and e.seq < $2`+exclude+`
 				order by e.seq desc limit $3
 			`, arguments...)
 		}
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
-		return read(ctx, who, eventSelect+`
+		return read(ctx, who, selectEvents+`
 			where `+predicate+exclude+`
 			order by e.seq desc limit $2
 		`, arguments...)
 	}
 	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
-	return read(ctx, who, eventSelect+`
+	return read(ctx, who, selectEvents+`
 		where `+predicate+` and e.seq > $2`+exclude+`
 		order by e.seq asc limit $3
 	`, arguments...)

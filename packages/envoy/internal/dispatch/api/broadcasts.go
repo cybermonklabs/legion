@@ -825,7 +825,7 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
+	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids, true)
 	if err != nil {
 		return nil, err
 	}

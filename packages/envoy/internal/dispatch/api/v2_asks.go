@@ -384,7 +384,7 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 // rewrite a list of asks batches (loadAskReadDetails), and the anchor's block position on the read
 // of one ask (single).
 func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV2, single bool) error {
-	if err := loadAskReadDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows)); err != nil {
+	if err := loadAskReadDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows), true); err != nil {
 		return err
 	}
 	if single {
