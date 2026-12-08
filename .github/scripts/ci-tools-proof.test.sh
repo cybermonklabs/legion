@@ -12,7 +12,8 @@
 # local faults even with a colour-enabled parent. The permission fixture denies file creation
 # in mise's observed invocation-private directories, then restores their modes in finally.
 # CI_TOOLS_TEST_REQUIRE_MOUNTS=1 requires the hosted CI VM's owned small tmpfs mounts.
-# The EROFS fixture starts writable, then remounts read-only when the native request arrives.
+# The EROFS fixture starts writable; when the native request arrives it binds the tmpfs onto
+# itself and remounts only that bind read-only. Cleanup unmounts the bind before the tmpfs.
 # Without that variable those cases report NOT RUN.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -988,6 +989,27 @@ def run_command(case, label, command, env, timeout, pass_fds=(), separate_stderr
     result.timed_out = record.get("timed_out", False)
     return result
 
+def mounts_at(case, label, path, env):
+    """Return the mounts at path that findmnt reads from the kernel's table, the top one first.
+
+    findmnt lists every mount at the mountpoint, one over another included (only --uniq drops
+    those). It exits 1 both when nothing matches and when it cannot read the table, so each call
+    is made where the owned tmpfs must be mounted, and any nonzero exit fails the case rather
+    than reading as an unmounted path.
+    """
+    point = os.path.realpath(path)
+    inspected = run_command(case, label, [
+        "findmnt", "--kernel", "--all", "--list", "--json", "--mountpoint", point,
+        "--output", "ID,PARENT,TARGET,VFS-OPTIONS,FSTYPE,FS-OPTIONS"], env, 10,
+        separate_stderr=True)
+    assert inspected.returncode == 0 and not inspected.timed_out, (
+        f"findmnt exit={inspected.returncode} timed_out={inspected.timed_out}: {inspected.stderr}")
+    entries = json.loads(inspected.stdout)["filesystems"]
+    assert entries and all(entry["target"] == point for entry in entries), entries
+    # A mount made over another at the same path has that mount as its parent.
+    parents = {entry["parent"] for entry in entries}
+    return sorted(entries, key=lambda entry: entry["id"] in parents)
+
 require_mounts = os.environ.get("CI_TOOLS_TEST_REQUIRE_MOUNTS", "0")
 assert require_mounts in ("0", "1"), "CI_TOOLS_TEST_REQUIRE_MOUNTS takes 0 or 1"
 mount_cases = ("enospc", "erofs")
@@ -1078,11 +1100,15 @@ for name in cases:
                     json.dumps(permission_observation, indent=2) + "\n")
             if (name == "erofs" and path.startswith("/github/") and
                     request["request_client"] == "native-mise" and
-                    "remount" not in mount_observation):
-                # Keep the response pending until the private directories exist on a
-                # physically read-only filesystem; mise has not opened its target yet.
-                transition = dict(request_path=path, directories=[])
-                mount_observation["remount"] = transition
+                    "overlay" not in mount_observation):
+                # Keep the response pending while a read-only bind of the owned tmpfs covers the
+                # private directories mise has made. A read-only remount of the tmpfs itself is
+                # refused while a file on it is open for writing; the bind's read-only flag belongs
+                # to the bind's own mount, which holds no writer. A path mise opens or renames
+                # after this resolves through the bind, while a file it already holds stays writable.
+                transition = dict(request_path=path, request_client=request["request_client"],
+                                  directories=[])
+                mount_observation["overlay"] = transition
                 try:
                     assert mounted and os.path.ismount(mount), "the owned tmpfs is not mounted"
                     directories = [directory for directory in mount.rglob("*")
@@ -1090,9 +1116,25 @@ for name in cases:
                     transition["directories"] = [
                         dict(path=str(directory), write_errno=None) for directory in directories]
                     assert directories, "the native request preceded its private directories"
+                    below = {entry["id"] for entry in mounts_at(case, "mounts-before-bind", mount, env)}
+                    try:
+                        bound = run_command(case, "overlay", [
+                            "sudo", "-n", "mount", "--bind", str(mount), str(mount)], env, 10)
+                    finally:
+                        # Record a bind that took effect even when its command failed or timed
+                        # out. The record precedes the remount, so cleanup removes the bind first
+                        # whatever the remount does.
+                        stack = mounts_at(case, "mounts-after-bind", mount, env)
+                        if stack[0]["id"] not in below:
+                            transition["mount_id"] = stack[0]["id"]
+                    transition.update(bind_exit=bound.returncode, bind_timed_out=bound.timed_out)
+                    assert bound.returncode == 0 and not bound.timed_out, bound.stdout
+                    assert "mount_id" in transition, f"the bind added no mount at the path: {stack}"
                     remounted = run_command(case, "remount", [
-                        "sudo", "-n", "mount", "-o", "remount,ro", str(mount)], env, 10)
-                    transition.update(exit=remounted.returncode, timed_out=remounted.timed_out)
+                        "sudo", "-n", "mount", "-o", "remount,bind,ro", str(mount)], env, 10)
+                    transition.update(remount_exit=remounted.returncode,
+                                      remount_timed_out=remounted.timed_out)
+                    stack = transition["mounts"] = mounts_at(case, "mounts-after-remount", mount, env)
                     stat = os.statvfs(mount)
                     transition.update(bytes=stat.f_blocks * stat.f_frsize,
                                       read_only=bool(stat.f_flag & os.ST_RDONLY))
@@ -1106,6 +1148,8 @@ for name in cases:
                         else:
                             probe.unlink()
                     assert remounted.returncode == 0 and not remounted.timed_out, remounted.stdout
+                    assert (stack[0]["id"] == transition["mount_id"] and
+                            "ro" in stack[0]["vfs-options"].split(",")), stack
                     assert transition["read_only"], transition
                     assert transition["bytes"] <= 128 * 1024, transition
                     assert all(entry["write_errno"] == errno.EROFS
@@ -1271,6 +1315,40 @@ for name in cases:
                     json.dumps(permission_observation, indent=2) + "\n")
             # Restore the owned mount before observing installation, including on a failure.
             if mount is not None:
+                # Each umount of the path removes its top mount, so the overlay goes first; while it
+                # remains, the tmpfs beneath it is left mounted.
+                overlay = mount_observation.get("overlay", {})
+                if overlay.get("mount_id") is not None:
+                    try:
+                        stack = mounts_at(case, "mounts-before-overlay-unmount", mount, env)
+                        if stack[0]["id"] == overlay["mount_id"]:
+                            removed = run_command(case, "overlay-unmount",
+                                ["sudo", "-n", "umount", str(mount)], env, 10)
+                            overlay.update(unmount_exit=removed.returncode,
+                                           unmount_timed_out=removed.timed_out)
+                            stack = mounts_at(case, "mounts-after-overlay-unmount", mount, env)
+                            if removed.returncode != 0 or any(
+                                    entry["id"] == overlay["mount_id"] for entry in stack):
+                                failures.append(f"{name}: overlay unmount failed: {removed.stdout}")
+                    except Exception as error:
+                        overlay["unmount_error"] = str(error)
+                        failures.append(f"{name}: overlay unmount failed: {error}")
+                    finally:
+                        stack = mounts_at(case, "mounts-overlay-cleanup", mount, env)
+                        if stack[0]["id"] == overlay["mount_id"]:
+                            try:
+                                detached = run_command(case, "overlay-detach",
+                                    ["sudo", "-n", "umount", "-l", str(mount)], env, 10)
+                                overlay.update(detach_exit=detached.returncode,
+                                               detach_timed_out=detached.timed_out)
+                            except Exception as error:
+                                overlay["detach_error"] = str(error)
+                            stack = mounts_at(case, "mounts-after-overlay-detach", mount, env)
+                        overlay["unmounted"] = all(
+                            entry["id"] != overlay["mount_id"] for entry in stack)
+                        (case / "mount.json").write_text(
+                            json.dumps(mount_observation, indent=2) + "\n")
+                        assert overlay["unmounted"], "the overlay remains above the owned tmpfs after cleanup"
                 try:
                     mounted = os.path.ismount(mount)
                     if mounted:
@@ -1317,7 +1395,7 @@ for name in cases:
             assert lock_after == lock_before, "the action changed mise.lock"
             assert result is not None, "the native action did not run"
             if name == "erofs":
-                transition = mount_observation.get("remount")
+                transition = mount_observation.get("overlay")
                 assert transition and "error" not in transition, mount_observation
                 assert mount_observation.get("unmounted"), mount_observation
             if name == "healthy":
