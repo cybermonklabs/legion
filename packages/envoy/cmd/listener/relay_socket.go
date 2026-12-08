@@ -397,9 +397,8 @@ func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {
 }
 
 // stop closes every open socket with 1012, so each client opens it again at once on another
-// replica, refuses every upgrade after it 503, and then closes the sockets' own NATS connection.
-// It returns once each close frame is written, or its connection dropped for a client that reads
-// nothing, within relaySocketCloseGrace (end). It is safe to call more than once.
+// replica, and refuses every later upgrade with 503. It waits for each end call to return, then
+// closes the sockets' own NATS connection. It is safe to call more than once.
 func (s *relaySockets) stop() {
 	if s == nil {
 		return
@@ -913,10 +912,11 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // end ends the socket once: it forwards nothing more, drops every subscription and the frames it
 // held and had not begun to write (drop; the pump settles the one it is writing once its write
 // returns).
-// With code 0 - a read or a write that failed - it drops the connection at once. Otherwise it
-// writes the close frame of code and drops the connection once the client has answered it or
-// relaySocketCloseGrace has passed since end began, so a close and a stop are bounded by the grace
-// whatever the client reads.
+// With code 0 - a read or a write that failed - it then drops the connection.
+// Otherwise, after the unsubscribes, drop and logging, it sets the close-write deadline to
+// relaySockets.closeGrace from then. A failed write drops the connection at once. A successful
+// write schedules the connection to close at the same deadline, leaving only the remaining grace
+// for the client's answer (read).
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
 		socket.ended.Store(true)

@@ -219,6 +219,7 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 	client.subscribeOwn(session)
 
 	publisher := testnats.Connect(t, rig.owner.url)
+	t.Cleanup(publisher.Close)
 	// The strays carry the same relay header subject of the token's project as the session's own
 	// frame, so the frame rule passes them and only the receipt check (relayReceiptOf) keeps them
 	// from the client: without it the strays would be withheld by the frame rule whether or not

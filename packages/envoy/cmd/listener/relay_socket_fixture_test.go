@@ -122,8 +122,8 @@ type relaySocketRigConfig struct {
 	// socketClock, when set, is the clock the sockets' check ticker runs on (withSocketClock),
 	// clock.Real() otherwise.
 	socketClock *clocktest.Fake
-	// controlWrites, when set, stands between each socket and gorilla/websocket's WriteControl
-	// (withControlWrites).
+	// controlWrites, when set, records the closes relaySocket.end writes and the pings
+	// relaySocket.ping writes through relaySockets.writeControl (withControlWrites).
 	controlWrites *controlWrites
 	// checkContext, when set, gives each check's ask of the broker its context (withCheckContext),
 	// relaySocketCheckWait from now otherwise.
@@ -191,9 +191,9 @@ func withSocketClock(fake *clocktest.Fake) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.socketClock = fake }
 }
 
-// withControlWrites has every socket write its closes and pings through rec
-// (relaySockets.writeControl, gorilla/websocket's WriteControl by default), so a row reads each one
-// as it is made, and its error once gorilla returns it.
+// withControlWrites records the closes relaySocket.end writes and the pings relaySocket.ping
+// writes through rec (relaySockets.writeControl, gorilla/websocket's WriteControl by default).
+// A row reads each call as it is made, and its error once gorilla returns it.
 func withControlWrites(rec *controlWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.controlWrites = rec }
 }
@@ -932,8 +932,9 @@ func awaitControlWriteWaiting(t *testing.T, what string) {
 	})
 }
 
-// controlWrites stands between a socket and gorilla/websocket's WriteControl (withControlWrites),
-// so a row reads each close and ping a socket writes as it is made: for each call it sends on calls
+// controlWrites records the closes relaySocket.end writes and the pings relaySocket.ping writes
+// through relaySockets.writeControl (withControlWrites), not serve's direct attach-failure close.
+// A row reads each recorded call as it is made: for each call it sends on calls
 // what the call asks and the real time it was made, then passes the call on to gorilla, then sends
 // the call's error on that call's own err. calls holds more calls than a row's socket makes, so no
 // control write waits for the row to read it.
