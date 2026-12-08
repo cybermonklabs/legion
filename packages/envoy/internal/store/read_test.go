@@ -136,8 +136,11 @@ func (kv *delayingKV) Get(key string) (natsgo.KeyValueEntry, error) {
 // read to complete, and rebuilds its watcher, not yet started, over a delayingKV and with a
 // holdingCache in front of its cache, so the test can hold that watcher's first read before it
 // starts it. The buckets are empty, so nothing more reaches the cache through the watcher replaced
-// here. The registry's clock is openRegistry's fake standing at registryClockStart, which nothing
-// moves, so a case states a row's age against it (Registry.now).
+// here. The rebuilt watcher's Rewatch looks the bucket up with the time left to the shared give-up
+// as its wait (kvwatch.WithRequestWait, untilGiveUp), as the watcher Open built has it
+// (openOnScanClock), so a lookup the server answers late is not ended at kvwatch's own 10 s. The
+// registry's clock is openRegistry's fake standing at registryClockStart, which nothing moves, so a
+// case states a row's age against it (Registry.now).
 func rebuiltRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, *holdingCache, *delayingKV) {
 	t.Helper()
 	reg := openRegistry(t, conn)
@@ -145,7 +148,7 @@ func rebuiltRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, *holdingCache,
 	reg.watcher.End(testwait.Context(t))
 	delayed := &delayingKV{KeyValue: reg.watcher.KV().Legacy()}
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(delayed, reg.watcher.KV().WatchHandle(), reg.watcher.KV().Streams()), held)
+	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(delayed, reg.watcher.KV().WatchHandle(), reg.watcher.KV().Streams()), held, kvwatch.WithRequestWait(untilGiveUp(t)))
 	return reg, held, delayed
 }
 

@@ -25,18 +25,15 @@ func HeldClient(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Cli
 }
 
 // Client is a client (bus.Connect) of the server at uri, named after the test, on options, closed
-// when the test ends (Close). It returns once JetStream answers an account info on the client's
-// connection, the readiness testnats.Connect waits for: a relay, or a server whose JetStream is
-// still starting, can complete the client's handshake before JetStream answers. A test that ends
-// what runs on the connection, as a lost connection would, closes the client (Close), not the
-// connection: the client dials another connection in place of one closed under it, and its Close
-// stops it first.
+// when the test ends (Close). It returns once a start of the client has connected (started) and
+// JetStream answers an account info on the client's connection, the readiness testnats.Connect
+// waits for: a relay, or a server whose JetStream is still starting, can complete the client's
+// handshake before JetStream answers. A test that ends what runs on the connection, as a lost
+// connection would, closes the client (Close), not the connection: the client dials another
+// connection in place of one closed under it, and its Close stops it first.
 func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithName(t.Name())}, options...)...)
-	if err != nil {
-		t.Fatalf("connect a bus client: %v", err)
-	}
+	client := started(t, uri, append([]bus.ConnectOption{bus.WithName(t.Name())}, options...))
 	t.Cleanup(func() { Close(t, client) })
 	js, err := client.Connection().JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -45,6 +42,67 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 	testwait.Until(t, "JetStream to answer an account info on the bus client's connection", func() (error, bool) {
 		_, err := js.AccountInfo()
 		return err, err == nil
+	})
+	return client
+}
+
+// started is the client of the first start (bus.Connect) of the server at uri on options that
+// connects: a start that fails is made again, until the shared wait gives up (testwait.Until), as
+// testnats.Connect dials again until then. A start dials up to ten times, a second apart, each dial
+// and its handshake under the bus's own connect timeout (bus's connectTries, connectRetryWait and
+// connectTimeout), and then ends with the last dial's error, which a loaded machine or a server
+// still starting can cause: those are the bus's bounds, not the test's, so no start's end fails the
+// test. Each start runs on a goroutine of its own, and the wait reads its end without waiting on
+// it, so the wait gives up at its moment while a start still dials, naming the error of the last
+// start that ended, and a client that start returns after the give-up is closed. One start runs at
+// a time, each bus.Connect on options as they are, so the client returned is the one a start that
+// connected at once returns. It does not connect in the background (bus.WithConnectInBackground):
+// that client counts its first connection as a connection event its reconnect hooks run for, and
+// keeps retrying a refused credential for as long as its connection lives.
+func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client {
+	t.Helper()
+	type start struct {
+		client *bus.Client
+		err    error
+	}
+	var (
+		// dialling receives the end of the start under way, and is nil while none is.
+		dialling chan start
+		client   *bus.Client
+		failed   error
+	)
+	defer func() {
+		if client == nil && dialling != nil {
+			late := dialling
+			go func() {
+				if ended := <-late; ended.client != nil {
+					ended.client.Close()
+				}
+			}()
+		}
+	}()
+	testwait.Until(t, fmt.Sprintf("a start of a bus client of the server at %s to connect", uri), func() (string, bool) {
+		if dialling == nil {
+			dialling = make(chan start, 1)
+			go func(ended chan<- start) {
+				connected, err := bus.Connect([]string{uri}, options...)
+				ended <- start{client: connected, err: err}
+			}(dialling)
+		}
+		select {
+		case ended := <-dialling:
+			dialling = nil
+			if ended.err == nil {
+				client = ended.client
+				return "connected", true
+			}
+			failed = ended.err
+		default:
+		}
+		if failed == nil {
+			return "the first start still dialling", false
+		}
+		return fmt.Sprintf("the last start that ended failed: %v", failed), false
 	})
 	return client
 }

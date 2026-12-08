@@ -511,7 +511,7 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		},
 	}
 	reg.roleWatcher.Stop()
-	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache)
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)))
 	reg.roleWatcher.Start()
 	waitFor(t, reg.roleWatcher.Ready)
 	heldOnceComplete(t, reg, "ses_holder", []string{"planner", "reviewer"}, nil)

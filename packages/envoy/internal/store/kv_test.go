@@ -2798,12 +2798,15 @@ func TestWatcherEvictsMalformedValue(t *testing.T) {
 // watches through the handle's own jetstream one, so the registry writes interests through kv from
 // here on. The replaced watcher is stopped first. The new one logs where the registry does
 // (Registry.log: the logger Open was given, or a test's own on a registry built without Open), as
-// Open's own watcher does, and where slog.Default() points for a registry with none.
+// Open's own watcher does, and where slog.Default() points for a registry with none. Its Rewatch
+// looks the bucket up with the time left to the shared give-up as its wait (kvwatch.WithRequestWait,
+// untilGiveUp), as the watcher of an Open through openOnScanClock does, so a lookup the server
+// answers late is not ended at kvwatch's own 10 s.
 func useKV(t *testing.T, r *Registry, kv natsgo.KeyValue) {
 	t.Helper()
 	base := r.watcher.KV()
 	r.watcher.Stop()
-	r.watcher = kvwatch.New("interest registry", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), interestCache{r}, kvwatch.WithLogger(r.log))
+	r.watcher = kvwatch.New("interest registry", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), interestCache{r}, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithLogger(r.log))
 	r.watcher.Start()
 	if err := r.watcher.WaitReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
@@ -3358,7 +3361,7 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	kvwatchtest.AwaitFollowing(t, "the registry's first read of the interest bucket to complete", reg.watcher)
 	reg.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held)
+	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)))
 	reg.watcher.Start()
 	kvwatchtest.AwaitFollowing(t, "the started watcher to complete its read of the interest bucket", reg.watcher)
 	for i := range 20 {
