@@ -87,7 +87,10 @@ const apiTestParallelism = 8
 // would otherwise outlive the run. It then removes the counted test binary that the walks of the
 // list of terms share (removeCountedWalkBuild). Then it fails the run where a goroutine a test
 // started outlives it (goleak): the agent's loop, which the background-run checks of this package
-// run in the test process, among them.
+// run in the test process, among them. It leaves out bus's watch of a NATS connection's life
+// (connLife.watch), which reads whether its connection closed only at each tick of lifeCheckEvery,
+// 10 s, so it outlives a connection a test closed in the run's last seconds and then ends. A
+// connection a test never closes still keeps nats.go's own goroutines, which the check reads.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -97,7 +100,7 @@ func TestMain(m *testing.M) {
 		brokerstoretest.CloseAdminPool()
 		removeCountedWalkBuild()
 		return code
-	}))
+	}), goleak.IgnoreTopFunction("github.com/sjawhar/envoy/internal/bus.(*connLife).watch"))
 }
 
 // testRun is a run of the package's tests as goleak.VerifyTestMain makes one.
