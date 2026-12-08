@@ -1301,7 +1301,7 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 // is the refusal of a follow_up that is neither true nor false, which /api/v1 reads off the raw
 // query and answers after the body's own checks, as it always has; /api/v2's decoder refuses such
 // a value before the handler runs, so it passes nil. It answers the reply, an answered attempt's
-// stored reply, the failed attempt, or the refusal.
+// stored reply, the failed attempt, a withdrawn attempt as the Stop left it, or the refusal.
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -1494,7 +1494,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			events = append(events, *posted)
 			status = http.StatusCreated
 		}
-	case input.Error != nil && messageDeliverySettled(attempt):
+	case attempt.WithdrawnAt != nil, input.Error != nil && messageDeliverySettled(attempt):
+		// A Stop that withdrew the attempt committed before this answer: it takes the row lock on
+		// the attempt this route holds (recordWithdrawals), so the first of the two to commit is
+		// the Send's answer, and the session never read the message. Neither a body nor an error
+		// is stored then, nor a command outcome, and the attempt answers as it stands, as it does
+		// for an error report on an attempt already settled any other way.
 		response = attempt
 	case input.Error != nil:
 		// A host refusal settles the outcome even if native-write evidence arrived first, and it
@@ -1553,8 +1558,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
 	}
 	// Only a newly written reply or failed receipt can settle a command, never a duplicate.
-	// The attempt lock above serializes the first outcome with all other replies. now() is
-	// the transaction time used by both the reply and the receipt in the historical read.
+	// The attempt lock above serializes the first outcome with all other replies and with a
+	// Stop's withdrawal. now() is the transaction time used by both the reply and the receipt
+	// in the historical read.
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `
 			update message_deliveries set command_outcome = $3, command_outcome_at = now()

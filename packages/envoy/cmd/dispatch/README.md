@@ -7903,6 +7903,8 @@ Stop and replay do not wait for the NATS connection lock or reply subscription c
 `stopped` always includes `withdrawn`, even when empty.
 The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
 Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
+Dispatch also skips an attempt that its session already answered with a reply or a command outcome: it records no withdrawal of that attempt and leaves its message out of `withdrawn`.
+The Stop locks the attempt's row as it reads it, which is the lock a session's reply holds while it decides, so of a reply and a Stop the first to commit is the Send's outcome.
 Each new withdrawal marks the newest attempt to that session that existed when Stop was pressed, and appends one quiet `message.withdrawn` receipt.
 A retry made after the press stays unmarked, for an answer in time and for a late one.
 The press time is the database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that read.
@@ -9482,6 +9484,7 @@ Each item below names a path with its method and identity, then its purpose.
     A credential that proves no session (the shared agent token, a personal token, a service account's token) can name the attempt's own session anyway, so nothing more is asked of it.
     Dispatch asks the listener before the reply's transaction opens, and only when the attempt names another session; a lookup or a successor read the listener does not answer is `503 ENVOY_UNAVAILABLE`, and any other session, or the role's holder while it is not live, is `403 REPLY_FORBIDDEN`.
     The attempt's first stored reply stays its reply, and a later reply is answered as any second reply is (the stored reply; a message reply with `follow_up` is posted under the first).
+    On `POST /api/v1/messages/{id}/reply` and `POST /api/v2/messages/{id}/replies`, a reply or an error report on an attempt that a Stop withdrew first posts nothing, stores no command outcome and appends no event, and answers `200` with the attempt as it stands (Stopping an agent turn, above).
 
   A comment's record in its document's margin - its body and replies, or a suggestion's and its replacement - holds at most 256 KiB of text, and a document's margin 1 MiB:
   a comment, reply or suggestion that would leave either past its bound and bigger is `413 CAP_EXCEEDED`, naming the bound and both sizes.
