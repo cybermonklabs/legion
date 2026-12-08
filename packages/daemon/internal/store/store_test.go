@@ -60,8 +60,8 @@ func testDSN(t *testing.T) string {
 // emptyStore opens a store on a database of its own, so "an empty database" in a
 // test means one, and tests never see each other's rows. The create and the turn of JIT off are
 // timed as one create span of t's (testdbcost), and the drop in the cleanup as testdb.Drop times it.
-// The store is kept in emptyStores until migrateThrough's first call on it, which may replace its
-// database with a clone of a migrated template under the same name (migrateThrough).
+// The store and its initial non-system catalog fingerprint stay in emptyStores until
+// migrateThrough's first call, which replaces the database only if the test changed nothing.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -111,7 +111,11 @@ func emptyStore(t *testing.T) *Store {
 		t.Fatalf("open %s: %v", name, err)
 	}
 	t.Cleanup(store.Close)
-	emptyStores.Store(store, emptyDatabase{name: name, base: *base, admin: admin})
+	var catalog string
+	if err := store.pool.QueryRow(ctx, nonSystemCatalog).Scan(&catalog); err != nil {
+		t.Fatalf("read the initial non-system catalog of %s: %v", name, err)
+	}
+	emptyStores.Store(store, emptyDatabase{name: name, base: *base, admin: admin, catalog: catalog})
 	t.Cleanup(func() { emptyStores.Delete(store) })
 	return store
 }

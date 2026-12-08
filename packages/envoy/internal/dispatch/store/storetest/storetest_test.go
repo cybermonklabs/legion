@@ -23,6 +23,9 @@ import (
 const openSetEnv = "STORETEST_OPEN_SET"
 
 func TestMain(m *testing.M) {
+	if os.Getenv(settingsChildEnv) != "" {
+		os.Exit(settingsChildMain(m))
+	}
 	if raw := os.Getenv(openSetEnv); raw != "" {
 		if err := useRowOpenSet(raw); err != nil {
 			fmt.Fprintf(os.Stderr, "storetest: %s: %v\n", openSetEnv, err)

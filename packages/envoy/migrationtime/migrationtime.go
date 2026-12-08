@@ -6,9 +6,13 @@
 // A place that reports asks Observed first and builds nothing (no Run, no copy of its
 // connection's configuration) unless it answers true:
 //
-//	start := time.Now()
+//	var start time.Time
+//	observed := migrationtime.Observed()
+//	if observed {
+//		start = time.Now()
+//	}
 //	err := apply()
-//	if migrationtime.Observed() {
+//	if observed {
 //		migrationtime.Report(migrationtime.Run{Database: database, Version: version, Name: name,
 //			Start: start, Seconds: time.Since(start).Seconds(), Failed: err != nil})
 //	}

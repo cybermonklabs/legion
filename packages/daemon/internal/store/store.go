@@ -523,12 +523,10 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 // because apply resets the connection's session before the connection returns to the pool.
 // releaseMigrationConn says why, and what a failed reset changes.
 //
-// apply is the store's Report point: a migration it takes on, past the check that finds it
-// unrecorded, it reports to migrationtime once its transaction has ended, whether the transaction
-// committed or failed (reportMigration): how long it took from the transaction's begin, and
-// whether it failed. Migrate, migrate and every test that applies migrations through the store
-// reach it, so each migration the store applies is reported once whoever applies it, and one the
-// database already records is not reported at all.
+// apply reports each attempt that finds the migration unrecorded and reaches its statements.
+// The report ends when those statements return, with their result, not a later version record
+// or commit. An already recorded migration reports nothing. Without an observer, apply reads
+// no reporting clock and installs no reporting defer.
 func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
 	conn, unmark, err := s.pool.acquire(ctx)
 	if err != nil {
@@ -540,8 +538,7 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		releaseMigrationConn(ctx, conn, migration.Name)
 		unmark()
 	}()
-	ran, applying := false, false
-	start := time.Now()
+	ran := false
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
@@ -553,8 +550,16 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		if recorded {
 			return nil
 		}
-		applying = true
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+		var start time.Time
+		observed := migrationtime.Observed()
+		if observed {
+			start = time.Now()
+		}
+		_, err = tx.Exec(ctx, migration.SQL)
+		if observed {
+			reportMigration(conn, migration, start, err)
+		}
+		if err != nil {
 			return err
 		}
 		if migration.Version > math.MaxInt32 {
@@ -568,9 +573,6 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		ran = true
 		return nil
 	})
-	if applying {
-		reportMigration(conn, migration, start, err)
-	}
 	if err != nil {
 		return false, err
 	}

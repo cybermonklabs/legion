@@ -243,9 +243,9 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // gives the close 15 s), fill's close of one it took out, and pgconn's own close of one whose
 // statement broke or was cancelled (asyncClose). The connection store.Open pinged on was made
 // before that configuration, so fillThroughStore takes it out of throughStore's pool before fill
-// runs and ends it itself (endPinged). Where a wait gives up, at its bound or its closer's, the
-// backend can still be listed as fillThroughStore returns, and noSessionLeftOpen's poll waits for
-// it.
+// runs and ends it itself (endPinged). Each close waits at most 15 s, or until the test's earlier
+// give-up, even under -timeout 0. Expiry fails the Fill, naming the connection rather than leaving
+// noSessionLeftOpen to wait out the test binary's entire deadline.
 //
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). throughStore opens its
 // store for a Fill as for a migrate, with shared.pools' change alone and without the record or the
@@ -285,8 +285,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // server has ended that connection's session or its wait gave up (above), and for any connection
 // no one gave back that the count does not hold open, such as one that broke under a pgx.Rows fill
 // did not close, which never ends: there the wait gives up and the error names key. Once the close
-// has returned the record is whole, and each connection in it has ended on the server or given up
-// its wait.
+// has returned the record is whole. A connection whose close wait expired fails the Fill.
 func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
 	var closed closedConnections
 	var held heldConnections
@@ -294,7 +293,9 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
 			pinged := connection.Hijack()
 			closed.record(pinged)
-			endPinged(pinged)
+			if err := endPinged(pinged); err != nil {
+				return fmt.Errorf("end the pinged connection of Filled %q: %w", key, err)
+			}
 		}
 		config := opened.Pool.Config()
 		config.BeforeClose = closed.record
@@ -306,7 +307,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 			if !ok {
 				return build(r, w)
 			}
-			return build(r, endingWriter{socket: socket, reader: r})
+			return build(r, endingWriter{socket: socket, reader: r, closed: &closed})
 		}
 		// store.Open's configuration carries the store's own tracer (withArgumentRelease, never
 		// nil), which New keeps under each tracer interface it implements, so the Fill's pools keep
@@ -344,6 +345,9 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		}()
 		return fill(ctx, database)
 	})
+	if failure := closed.failure(); failure != nil {
+		err = errors.Join(err, fmt.Errorf("close the connections of Filled %q: %w", key, failure))
+	}
 	return closed.backends(), err
 }
 
@@ -352,8 +356,9 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 // goroutines of its own, and a pool the Fill left open, which copied the record, can close one
 // after the record was read, so it is locked.
 type closedConnections struct {
-	mu   sync.Mutex
-	pids []int32
+	mu       sync.Mutex
+	pids     []int32
+	endError error
 }
 
 // record keeps connection's backend pid. Postgres's pid is an int4, which pgconn hands out as a
@@ -371,6 +376,19 @@ func (c *closedConnections) backends() []int32 {
 	return slices.Clone(c.pids)
 }
 
+// failed keeps close errors that pgxpool's destructor otherwise discards.
+func (c *closedConnections) failed(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endError = errors.Join(c.endError, err)
+}
+
+func (c *closedConnections) failure() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.endError
+}
+
 // endPinged ends the session of connection, the one store.Open pinged on, which fillThroughStore
 // took out of throughStore's pool: it takes the socket from pgconn (PgConn.Hijack), writes Terminate
 // through endingWriter, which waits until the server has ended the session, and closes the socket.
@@ -380,26 +398,32 @@ func (c *closedConnections) backends() []int32 {
 // reader, which stops after the one read it is in when the flush that started it ends, reads no
 // more of it. Hijack refuses only a connection that is not idle, which AcquireAllIdle answers none
 // of; one it refused is closed as pgx closes any, without the wait.
-func endPinged(connection *pgx.Conn) {
+func endPinged(connection *pgx.Conn) error {
 	hijacked, err := connection.PgConn().Hijack()
 	if err != nil {
-		_ = connection.Close(context.Background())
-		return
+		ctx, cancel := context.WithTimeout(context.Background(), fillCloseBound)
+		defer cancel()
+		return connection.Close(ctx)
 	}
-	_, _ = endingWriter{socket: hijacked.Conn, reader: hijacked.Conn}.Write(terminateMessage)
-	_ = hijacked.Conn.Close()
+	defer hijacked.Conn.Close()
+	_, err = (endingWriter{socket: hijacked.Conn, reader: hijacked.Conn}).Write(terminateMessage)
+	return err
 }
 
 // terminateMessage is the frontend's Terminate message: its type, 'X', and its length, 4, which
 // counts only the length itself.
 var terminateMessage = []byte{'X', 0, 0, 0, 4}
 
+// fillCloseBound is pgx's original close bound, retained even when the test has no timeout.
+const fillCloseBound = 15 * time.Second
+
 // endingWriter is the writer the frontend of each connection of a Fill's pools writes through
 // (fillThroughStore): socket is the connection's own, and reader is what the frontend reads it
 // through, pgconn's background reader, which hands on what it read ahead of the frontend. A write
 // of a Terminate alone, which pgconn makes just before it closes a connection (PgConn.Close, and
-// asyncClose after a statement broke or was cancelled), returns only once the server has ended
-// the session (awaitSessionEnd), so the close after it finds the backend gone. Every other write
+// asyncClose after a statement broke or was cancelled), waits for the server to end the session
+// (awaitSessionEnd), at most fillCloseBound. On expiry it records the connection's failure,
+// because a pool's destructor discards Close's error. Every other write
 // goes straight through, a Terminate flushed behind other messages, such as those of a pipeline
 // never flushed, among them: that backend ends a moment after the close, and noSessionLeftOpen's
 // poll waits for it. No other write is those five bytes alone: the frontend writes whole messages,
@@ -408,13 +432,44 @@ var terminateMessage = []byte{'X', 0, 0, 0, 4}
 type endingWriter struct {
 	socket net.Conn
 	reader io.Reader
+	closed *closedConnections
+	// wait shortens the bound in the stand-in-server test; zero keeps fillCloseBound.
+	wait time.Duration
+}
+
+// closeWait is always positive and never exceeds the default close bound.
+func (w endingWriter) closeWait() time.Duration {
+	if w.wait > 0 && w.wait < fillCloseBound {
+		return w.wait
+	}
+	return fillCloseBound
 }
 
 // Write implements io.Writer.
 func (w endingWriter) Write(p []byte) (int, error) {
-	n, err := w.socket.Write(p)
-	if err == nil && bytes.Equal(p, terminateMessage) {
-		awaitSessionEnd(w.socket, w.reader)
+	if !bytes.Equal(p, terminateMessage) {
+		return w.socket.Write(p)
+	}
+	end := time.Now().Add(w.closeWait())
+	if giveUp, bounded := testwait.MainGiveUpAt(); bounded {
+		if wall := testwait.WallTime(giveUp); wall.Before(end) {
+			end = wall
+		}
+	}
+	err := w.socket.SetWriteDeadline(end)
+	n := 0
+	if err == nil {
+		n, err = w.socket.Write(p)
+	}
+	if err == nil {
+		err = awaitSessionEnd(w.socket, w.reader, end)
+	}
+	if err != nil {
+		err = fmt.Errorf("wait for connection %s -> %s to end after Terminate (close bound %s): %w",
+			w.socket.LocalAddr(), w.socket.RemoteAddr(), w.closeWait(), err)
+		if w.closed != nil {
+			w.closed.failed(err)
+		}
 	}
 	return n, err
 }
@@ -431,18 +486,20 @@ func (w endingWriter) Write(p []byte) (int, error) {
 // client's side once the server's has ended (setunset/proxy.go, handle), so the same holds through
 // it.
 //
-// Its bound is the one noSessionLeftOpen's poll has, the test binary's deadline less testwait's
-// margin (testwait.MainGiveUpAt), kept as socket's read deadline on the wall clock
-// (testwait.WallTime); under -timeout 0 neither has one. It replaces any read deadline the closer
-// set before the Terminate (asyncClose's 15 s), and gives way to one the closer sets after it:
-// PgConn.Close sets the socket's deadline to now once its context ends, which in a pool's close is
-// 15 s after it began. Any read error ends the wait, as the end of the stream does; where the
-// backend has not ended by then, noSessionLeftOpen's poll waits for it, up to the same bound.
-func awaitSessionEnd(socket net.Conn, from io.Reader) {
-	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		_ = socket.SetReadDeadline(testwait.WallTime(end))
+// end is at most fillCloseBound after the Terminate write began, regardless of -timeout, and
+// earlier where testwait's give-up comes first. A read deadline makes the bound hold even if the
+// peer never closes the socket. A non-timeout transport error retains the old fallback to
+// noSessionLeftOpen; a timeout is a failed close, not a successful end of the backend.
+func awaitSessionEnd(socket net.Conn, from io.Reader, end time.Time) error {
+	if err := socket.SetReadDeadline(end); err != nil {
+		return err
 	}
-	_, _ = io.Copy(io.Discard, from)
+	_, err := io.Copy(io.Discard, from)
+	var timedOut net.Error
+	if errors.As(err, &timedOut) && timedOut.Timeout() {
+		return err
+	}
+	return nil
 }
 
 // heldConnections is the tracer fillThroughStore adds to the configuration of a Fill's pools: it

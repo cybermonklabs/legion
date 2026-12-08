@@ -43,17 +43,17 @@ func unobserved(t *testing.T) {
 	t.Cleanup(func() { migrationtime.Observe(previous) })
 }
 
-// The two Report points, Locking.Exec and Locking.ExecNonTransactional, and the package functions
-// Exec and ExecNonTransactional that call them, each report the one migration they apply: with an
-// observer set, exactly one run naming the database the connection's configuration names, the
-// migration's version and name, a start within the call and whether it failed; with none set,
-// none, so a run set afterwards finds nothing of it, and the migration applies all the same. A
-// migration Exec refuses before it takes it on, a non-transactional one, reports nothing.
+// The Report points and their package wrappers report each attempt that reaches them, with the
+// database, migration and result at that point, not a caller's later record or commit. Both
+// non-transactional paths are covered: concurrent index build and concurrent drop (#6940).
+// Without an observer the same migration applies and no report is retained. Exec's early
+// refusal of a non-transactional migration reports nothing.
 func TestEachReportPointReportsTheOneMigrationItApplies(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
 	transactional := Migration{Version: 7, Name: "0007_things.up.sql", SQL: "create table things (kind text)"}
 	failing := Migration{Version: 8, Name: "0008_nothing.up.sql", SQL: "select * from no_such_table"}
 	index := Migration{Version: 20261117064152, Name: "20261117064152_things_kind.up.sql", SQL: "create index concurrently if not exists things_kind on things (kind)", NonTransactional: true}
+	drop := Migration{Version: 20261117064153, Name: "20261117064153_drop_things_kind.up.sql", SQL: "drop index concurrently if exists things_kind", NonTransactional: true}
 	inTx := func(apply func(context.Context, pgx.Tx, Migration, func(context.Context, *pgx.ConnConfig) error) error) func(*testing.T, *pgx.Conn, Migration) error {
 		return func(t *testing.T, conn *pgx.Conn, migration Migration) error {
 			ctx := context.Background()
@@ -76,17 +76,33 @@ func TestEachReportPointReportsTheOneMigrationItApplies(t *testing.T) {
 			return apply(context.Background(), conn, migration, nil)
 		}
 	}
+	onDrop := func(apply func(context.Context, *pgx.Conn, Migration, func(context.Context, *pgx.ConnConfig) error) error) func(*testing.T, *pgx.Conn, Migration) error {
+		return func(t *testing.T, conn *pgx.Conn, migration Migration) error {
+			ctx := context.Background()
+			if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind)"); err != nil {
+				t.Fatalf("make the index the migration drops: %v", err)
+			}
+			err := apply(ctx, conn, migration, nil)
+			if err == nil && relationExists(t, ctx, conn, "things_kind") {
+				t.Error("the concurrent drop left things_kind behind")
+			}
+			return err
+		}
+	}
 	for _, point := range []struct {
 		name      string
 		migration Migration
 		apply     func(*testing.T, *pgx.Conn, Migration) error
 		fails     bool
+		drops     bool
 	}{
-		{"Locking.Exec", transactional, inTx(Locking{}.Exec), false},
-		{"Exec", transactional, inTx(Exec), false},
-		{"Locking.Exec of a migration that fails", failing, inTx(Locking{}.Exec), true},
-		{"Locking.ExecNonTransactional", index, onConn(Locking{}.ExecNonTransactional), false},
-		{"ExecNonTransactional", index, onConn(ExecNonTransactional), false},
+		{"Locking.Exec", transactional, inTx(Locking{}.Exec), false, false},
+		{"Exec", transactional, inTx(Exec), false, false},
+		{"Locking.Exec of a migration that fails", failing, inTx(Locking{}.Exec), true, false},
+		{"Locking.ExecNonTransactional", index, onConn(Locking{}.ExecNonTransactional), false, false},
+		{"ExecNonTransactional", index, onConn(ExecNonTransactional), false, false},
+		{"Locking.ExecNonTransactional concurrent drop", drop, onDrop(Locking{}.ExecNonTransactional), false, true},
+		{"ExecNonTransactional concurrent drop", drop, onDrop(ExecNonTransactional), false, true},
 	} {
 		t.Run(point.name+" with an observer", func(t *testing.T) {
 			ctx := context.Background()
@@ -122,8 +138,8 @@ func TestEachReportPointReportsTheOneMigrationItApplies(t *testing.T) {
 			if point.migration.NonTransactional {
 				made = "things_kind"
 			}
-			if !point.fails && !relationExists(t, ctx, conn, made) {
-				t.Errorf("%s did not apply with no observer set", point.migration.Name)
+			if !point.fails && relationExists(t, ctx, conn, made) == point.drops {
+				t.Errorf("%s did not apply with no observer set: relation %s, want absent %v", point.migration.Name, made, point.drops)
 			}
 			if got := observeRuns(t, conn.Config().Database)(); len(got) != 0 {
 				t.Errorf("an observer set after the migration was given %+v, want nothing: a report with no observer is dropped", got)

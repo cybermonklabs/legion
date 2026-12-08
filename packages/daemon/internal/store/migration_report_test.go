@@ -74,6 +74,7 @@ func embeddedMigrations(t *testing.T) []migrations.Migration {
 // afterwards finds nothing of it, and the migration is still recorded.
 func TestApplyReportsTheOneMigrationItApplies(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
+	testDSN(t)
 	ctx := context.Background()
 	first := embeddedMigrations(t)[0]
 	t.Run("with an observer", func(t *testing.T) {
@@ -126,6 +127,7 @@ func TestApplyReportsTheOneMigrationItApplies(t *testing.T) {
 // set, an observer set afterwards finds nothing of them.
 func TestMigrateReportsEachMigrationItApplies(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
+	testDSN(t)
 	ctx := context.Background()
 	all := embeddedMigrations(t)
 	last := all[len(all)-2:]
@@ -197,6 +199,7 @@ func TestReportingAMigrationWithNoObserverAllocatesNothing(t *testing.T) {
 // row of it. With the observer set it is given one run for each, the planted one last and failed.
 func TestApplyDoesTheSameWorkWhetherObservedOrNot(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
+	testDSN(t)
 	all := embeddedMigrations(t)
 	applied := all[:3]
 	planted := migrations.Migration{Version: all[3].Version, Name: "planted_failure.up.sql", SQL: "select * from m3f_no_such_table"}

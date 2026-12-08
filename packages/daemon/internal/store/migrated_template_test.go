@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/testdbcost"
@@ -19,13 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// emptyDatabase is what emptyStore made a store on: the database's name, the URL of the server it
-// opened the store on (testDSN's), and the test's admin pool on that server's postgres database,
-// where create database and drop database run.
+// emptyDatabase is what emptyStore made a store on: its name, server URL, admin pool and the
+// fingerprint of its non-system catalog before the test could write anything.
 type emptyDatabase struct {
-	name  string
-	base  url.URL
-	admin *pgxpool.Pool
+	name    string
+	base    url.URL
+	admin   *pgxpool.Pool
+	catalog string
 }
 
 // emptyStores are the stores emptyStore made that migrateThrough has not been called on, each with
@@ -56,11 +57,38 @@ const holdsARelation = `select exists (select from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 	where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%')`
 
+// nonSystemCatalog fingerprints the catalogs a test can change without creating a relation.
+// Whole rows retain definitions and settings as well as object identities. System schemas are
+// excluded, but temporary schemas count. Extensions inherited from template1 are part of the
+// baseline, not evidence that the test wrote anything.
+const nonSystemCatalog = `select md5(coalesce(string_agg(kind || ':' || entry, E'\n' order by kind, entry), ''))
+	from (
+		select 'namespace' as kind, row_to_json(n)::text as entry from pg_catalog.pg_namespace n
+			where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
+		union all
+		select 'proc', row_to_json(p)::text from pg_catalog.pg_proc p
+			join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+			where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
+		union all
+		select 'type', row_to_json(t)::text from pg_catalog.pg_type t
+			join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+			where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
+		union all
+		select 'extension', row_to_json(e)::text from pg_catalog.pg_extension e
+		union all
+		select 'event_trigger', row_to_json(e)::text from pg_catalog.pg_event_trigger e
+		union all
+		select 'largeobject_metadata', row_to_json(l)::text from pg_catalog.pg_largeobject_metadata l
+		union all
+		select 'db_role_setting', row_to_json(s)::text from pg_catalog.pg_db_role_setting s
+			where s.setdatabase = (select oid from pg_catalog.pg_database where datname = current_database())
+	) objects`
+
 // cloneSource is the template migrateThrough clones for store through version, which it builds
 // when this binary has none (migratedTemplate), and the empty database the clone replaces. It is
 // "" where the call applies migrations instead: on a store emptyStore did not make, at a second
-// call on one, where the database holds a relation (holdsARelation), and through a version below
-// every migration, where there is nothing to apply.
+// call on one, where the database holds a relation (holdsARelation) or its non-system catalog
+// changed, and through a version below every migration, where there is nothing to apply.
 func cloneSource(t *testing.T, store *Store, all []migrations.Migration, version int) (string, emptyDatabase) {
 	t.Helper()
 	held, made := emptyStores.LoadAndDelete(store)
@@ -73,10 +101,11 @@ func cloneSource(t *testing.T, store *Store, all []migrations.Migration, version
 		return "", empty
 	}
 	var holds bool
-	if err := store.pool.QueryRow(context.Background(), holdsARelation).Scan(&holds); err != nil {
-		t.Fatalf("read whether %s holds a relation: %v", empty.name, err)
+	var catalog string
+	if err := store.pool.QueryRow(context.Background(), "select ("+holdsARelation+"), ("+nonSystemCatalog+")").Scan(&holds, &catalog); err != nil {
+		t.Fatalf("read whether %s still holds only emptyStore's catalog: %v", empty.name, err)
 	}
-	if holds {
+	if holds || catalog != empty.catalog {
 		return "", empty
 	}
 	return migratedTemplate(t, empty, all, through), empty
@@ -218,10 +247,9 @@ func cloneInto(t *testing.T, store *Store, empty emptyDatabase, template string)
 	return nil
 }
 
-// dropMigratedTemplates drops every template migratedTemplate created, once the run has ended,
-// each timed as a drop span of no test's of a template database, and answers code, or 1 where code
-// is 0 and a drop failed, so a passing run that leaves a template behind fails. A template is closed
-// to connections and holds none, so one forced drop ends it.
+// dropMigratedTemplates drops every template migratedTemplate created after the run, using the
+// same bounded retry of SQLSTATE 55006 as a test database's cleanup. A failed drop fails an
+// otherwise passing run.
 func dropMigratedTemplates(code int) int {
 	migratedTemplates.Lock()
 	made := migratedTemplates.made
@@ -247,19 +275,61 @@ func dropMigratedTemplates(code int) int {
 		failed("connect to the admin database to drop the %d template databases migrateThrough made: %v", len(made), err)
 		return code
 	}
-	defer conn.Close(context.Background())
+	defer conn.Close(ctx)
 	for _, name := range made {
-		drop := testdbcost.Start(nil, "drop", "store.TestMain", testdbcost.String("database", "template"), testdbcost.DB(name))
-		err := drop.Statement(func() error {
-			_, err := conn.Exec(ctx, "drop database if exists "+name+" with (force)")
-			return err
-		})
-		drop.End(err)
-		if err != nil {
+		if err := dropMigratedTemplate(ctx, conn, name); err != nil {
 			failed("drop the template database %s: %v", name, err)
 		}
 	}
 	return code
+}
+
+// dropMigratedTemplate keeps the template's own span key and classification while using the
+// common retry, including the Statement record for each physical drop attempt.
+func dropMigratedTemplate(ctx context.Context, admin testdb.Execer, name string) error {
+	return testdb.DropTemplate(ctx, admin, name, "store.TestMain")
+}
+
+// busyTemplateDrop refuses the first forced drop as PostgreSQL does while a terminated backend
+// is still exiting, then lets the same teardown drop finish.
+type busyTemplateDrop struct {
+	attempts int
+}
+
+func (d *busyTemplateDrop) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	d.attempts++
+	if d.attempts == 1 {
+		return pgconn.CommandTag{}, &pgconn.PgError{Code: "55006", Message: "a terminated backend has not exited"}
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func (*busyTemplateDrop) QueryRow(context.Context, string, ...any) pgx.Row {
+	return templateDropBackends{}
+}
+
+type templateDropBackends struct{}
+
+func (templateDropBackends) Scan(dest ...any) error {
+	*dest[0].(*string) = "none"
+	return nil
+}
+
+func TestDroppingAMigratedTemplateRetriesABackendThatIsStillExiting(t *testing.T) {
+	// Not parallel: fake database work must not enter the process's real cost record.
+	t.Setenv("DATABASE_COST_DIR", "")
+	t.Setenv("RUNNER_TEMP", "")
+	admin := &busyTemplateDrop{}
+	ctx, cancel := testwait.TeardownContext(t)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- dropMigratedTemplate(ctx, admin, "legion_store_template_retry") }()
+	if err := testwait.Receive(t, "the template drop to retry SQLSTATE 55006 and finish", result); err != nil {
+		t.Fatal(err)
+	}
+	if admin.attempts != 2 {
+		t.Fatalf("the template teardown made %d attempts, want the refused drop then the successful retry", admin.attempts)
+	}
 }
 
 // catalogOf is the schema of store's database and the rows its migrations wrote, each as one line,
@@ -351,24 +421,43 @@ func TestMigrateThroughAnEmptyStoreGivesTheSchemaItsMigrationsGive(t *testing.T)
 	}
 }
 
-// migrateThrough clones no template over a database that holds something: a table the test made
-// on the store emptyStore gave it, and its row, are still there after it, beside the migrations it
-// applied.
-//
-// Control: take cloneSource's read of holdsARelation out, and the table is gone.
+// migrateThrough preserves each kind of object a test can make before it, independently: a
+// relation must not mask the function-only, type-only, schema-only or extension-only cases.
 func TestMigrateThroughKeepsWhatATestWroteBeforeIt(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store := emptyStore(t)
-	execAll(t, store, `create table written_before_migrate_through (note text not null)`,
-		`insert into written_before_migrate_through (note) values ('kept')`)
-	migrateThrough(t, store, 10)
-	var note string
-	if err := store.Pool().QueryRow(ctx, `select note from written_before_migrate_through`).Scan(&note); err != nil || note != "kept" {
-		t.Fatalf("after migrateThrough the table the test made before it reads %q, %v; want its row kept", note, err)
-	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != 10 {
-		t.Fatalf("after migrateThrough(10) the schema version = %d, %v; want 10", version, err)
+	for _, row := range []struct {
+		name, setup, read, want string
+	}{
+		{"table", `create table written_before_migrate_through (note text not null);
+			insert into written_before_migrate_through values ('kept')`,
+			`select note from written_before_migrate_through`, "kept"},
+		{"function", `create function written_before_migrate_through() returns text language sql as $$select 'kept'::text$$`,
+			`select written_before_migrate_through()`, "kept"},
+		{"type", `create type written_before_migrate_through as enum ('kept')`,
+			`select 'kept'::written_before_migrate_through::text`, "kept"},
+		{"schema", `create schema written_before_migrate_through`,
+			`select nspname::text from pg_namespace where nspname = 'written_before_migrate_through'`, "written_before_migrate_through"},
+		{"extension", `drop extension if exists pg_trgm; create extension pg_trgm`,
+			`select extname::text from pg_extension where extname = 'pg_trgm'`, "pg_trgm"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store := emptyStore(t)
+			execAll(t, store, row.setup)
+			before := databaseOID(t, store)
+			migrateThrough(t, store, 10)
+			var got string
+			if err := store.Pool().QueryRow(ctx, row.read).Scan(&got); err != nil || got != row.want {
+				t.Fatalf("after migrateThrough the %s reads %q, %v; want %q", row.name, got, err, row.want)
+			}
+			if after := databaseOID(t, store); after != before {
+				t.Errorf("migrateThrough replaced the database holding the test's %s: oid %s became %s", row.name, before, after)
+			}
+			if version, err := store.SchemaVersion(ctx); err != nil || version != 10 {
+				t.Fatalf("after migrateThrough(10) the schema version = %d, %v; want 10", version, err)
+			}
+		})
 	}
 }
 

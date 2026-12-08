@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testdbcost"
 )
@@ -61,12 +62,15 @@ func spanOf(lines []map[string]any, kind, key, db string) (line, attrs map[strin
 func TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork(t *testing.T) {
 	// Not parallel: testdbcost.Divert moves the process's span lines into this test's directory with
 	// t.Setenv, and copies them into the binary's record at the test's end.
+	testDSN(t)
 	dir := testdbcost.Divert(t)
 	var database string
+	var bodyEnded float64
 	t.Run("emptyStore", func(t *testing.T) {
 		store := emptyStore(t)
 		database = store.pool.Config().ConnConfig.Database
 		migrateThrough(t, store, 3)
+		bodyEnded = float64(time.Now().UnixMicro()) / 1e6
 	})
 	lines := spanLines(t, dir)
 	for _, want := range []struct {
@@ -75,7 +79,6 @@ func TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork(t *testing.T) {
 	}{
 		{"create", "store.emptyStore", t.Name() + "/emptyStore", map[string]any{"database": "test", "from": "empty"}},
 		{"migrate", "daemon.store.migrateThrough", t.Name() + "/emptyStore", nil},
-		{"drop", "testdb.Drop", "", map[string]any{"database": "test"}},
 	} {
 		line, attrs, ok := spanOf(lines, want.kind, want.key, database)
 		if !ok {
@@ -93,6 +96,29 @@ func TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork(t *testing.T) {
 		if want.kind == "create" || want.kind == "drop" {
 			requireStatementOutcome(t, line, want.kind, true)
 		}
+	}
+	var drops []map[string]any
+	for _, line := range lines {
+		attrs, _ := line["attrs"].(map[string]any)
+		if line["kind"] == "drop" && line["key"] == "testdb.Drop" && attrs["db"] == database {
+			drops = append(drops, line)
+		}
+	}
+	if len(drops) != 2 {
+		t.Fatalf("got %d drops of replaced database %s, want cloneInto's drop and emptyStore's cleanup drop", len(drops), database)
+	}
+	if drops[0]["start"].(float64) > drops[1]["start"].(float64) {
+		drops[0], drops[1] = drops[1], drops[0]
+	}
+	replacedAt, cleanedAt := drops[0]["start"].(float64), drops[1]["start"].(float64)
+	if replacedAt >= bodyEnded || cleanedAt < bodyEnded || replacedAt+drops[0]["seconds"].(float64) > cleanedAt {
+		t.Errorf("database %s drops are not ordered around the test body's end: replacement %v, body end %.9f, cleanup %v", database, drops[0], bodyEnded, drops[1])
+	}
+	for _, drop := range drops {
+		if drop["test"] != "" || drop["error"] != false {
+			t.Errorf("drop of %s: want no test name and no error, got %v", database, drop)
+		}
+		requireStatementOutcome(t, drop, "drop", true)
 	}
 }
 

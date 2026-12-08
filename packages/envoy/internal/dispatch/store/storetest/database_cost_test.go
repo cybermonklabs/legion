@@ -4,11 +4,17 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost"
 )
@@ -231,9 +238,8 @@ var settingsFilled = Filled{
 
 // serverSettings is what a login may read of the settings of the whole server: each setting no
 // session may change for itself (pg_settings, every context but user) with its value and source;
-// each setting of a role in every database (pg_db_role_setting of no database); and, where the
-// login may run pg_show_all_file_settings, as CI's superuser may and the pod's pg_monitor login may
-// not, the configuration files' settings (pg_file_settings).
+// every role setting, both server-wide and on any database (pg_db_role_setting); and, where the
+// login may run pg_show_all_file_settings, the configuration files' settings (pg_file_settings).
 type serverSettings struct {
 	settings, roleSettings, fileSettings []string
 	filesRead                            bool
@@ -257,7 +263,8 @@ func readServerSettings(t *testing.T, conn *pgx.Conn) serverSettings {
 	}
 	var reading serverSettings
 	reading.settings = read(`select name || '=' || coalesce(setting, '') || ' (' || source || ')' from pg_settings where context <> 'user' order by name`)
-	reading.roleSettings = read(`select setrole::text || ' ' || array_to_string(setconfig, ',') from pg_db_role_setting where setdatabase = 0 order by setrole`)
+	reading.roleSettings = read(`select setdatabase::text || ' ' || setrole::text || ' ' || array_to_string(setconfig, ',')
+		from pg_db_role_setting order by setdatabase, setrole`)
 	if err := conn.QueryRow(ctx, `select has_function_privilege(current_user, 'pg_show_all_file_settings()', 'EXECUTE')`).Scan(&reading.filesRead); err != nil {
 		t.Fatalf("read whether the login may read the configuration files' settings: %v", err)
 	}
@@ -268,22 +275,125 @@ func readServerSettings(t *testing.T, conn *pgx.Conn) serverSettings {
 	return reading
 }
 
-// The harness changes no setting of the server (the package comment says why): what its login may
-// read of the server's settings (serverSettings) is the same before and after a lifecycle of the
-// harness, Open's template and a clone of it, Empty, a filled template and a clone of it, and the
-// drops of all of them, while each database it made carries its own setting, jit = off, which the
-// clone's row of pg_db_role_setting shows. The filled template is dropped here, as Run drops it at
-// the binary's end, and taken out of the templates Run drops.
+// settingsChildEnv selects the settings lifecycle in TestMain, before eager setup or flag parsing.
+const settingsChildEnv = "STORETEST_SETTINGS_CHILD"
+
+// settingsCopyRefusal prevents a copy from starting another, even without TestMain in its build.
+func settingsCopyRefusal() error {
+	if os.Getenv(settingsChildEnv) != "" {
+		return fmt.Errorf("this process carries %s: a settings copy starts no copy of itself", settingsChildEnv)
+	}
+	return nil
+}
+
+// settingsChildMain selects a fresh scheme but keeps the real migration and template steps.
+// Its -h role exits before testing parses flags, so losing TestMain fails the help proof.
+func settingsChildMain(m *testing.M) int {
+	if slices.Contains(os.Args[1:], "-h") {
+		fmt.Fprintln(os.Stdout, "storetest settings child")
+		return 0
+	}
+	tag := os.Getenv(settingsChildEnv)
+	if len(tag) != 16 || strings.Trim(tag, "0123456789abcdef") != "" {
+		fmt.Fprintln(os.Stderr, "storetest settings child: expected a fresh 16-hex scheme tag")
+		return 2
+	}
+	openSet.scheme = scheme{
+		prefix:     "settings_" + tag + "_",
+		buildClass: "storetest settings build " + tag,
+		holdClass:  "storetest settings hold " + tag,
+	}
+	return Main(m)
+}
+
+func TestTheSettingsCopyRefusesToStartAnotherCopy(t *testing.T) {
+	// Not parallel: the refusal is checked under changes to the process's marker.
+	t.Setenv(settingsChildEnv, "")
+	if err := settingsCopyRefusal(); err != nil {
+		t.Fatalf("a parent was refused: %v", err)
+	}
+	t.Setenv(settingsChildEnv, "a copy")
+	if err := settingsCopyRefusal(); err == nil {
+		t.Fatal("a marked copy was allowed to start another copy")
+	}
+}
+
+func TestTheSettingsCopyRunsItsRoleBeforeTestingReadsHelp(t *testing.T) {
+	// Not parallel: starts a copy of this test binary with its marker and -h.
+	if err := settingsCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], "-h")
+	cmd.Env = append(os.Environ(), settingsChildEnv+"="+randomHex(t, 8))
+	output, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "storetest settings child" {
+		t.Fatalf("the settings copy did not run its TestMain role under -h: %v\n%s", err, output)
+	}
+}
+
+// The parent reads every server and database setting before the child's first harness statement
+// and after its exit. The child builds a fresh server template with the real migrations, clones
+// it, makes Empty and a filled template and clone, then drops every database it made.
 func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
-	// Not parallel: it reads settings of the whole server, which it holds equal across a lifecycle.
+	// Not parallel: compares settings of the whole server across a child's complete lifecycle.
+	if err := settingsCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	raw, set, err := serverFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set {
+		t.Skip(DatabaseURLEnv + " is unset")
+	}
+	server, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal("the server URL does not parse")
+	}
+	ctx := context.Background()
+	reader, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(*server, "postgres")))
+	if err != nil {
+		t.Fatalf("connect to read the server's settings: %v", err)
+	}
+	defer reader.Close(ctx)
+	before := readServerSettings(t, reader)
+	stdout, stderr, childErr := testwait.RunChild(t, os.Args[0], storeRunsChildTimeout,
+		"^TestTheHarnessChangesNoSettingOfTheServerChild$", settingsChildEnv+"="+randomHex(t, 8))
+	after := readServerSettings(t, reader)
+	for _, part := range []struct {
+		what          string
+		before, after []string
+	}{
+		{"pg_settings (every context but user)", before.settings, after.settings},
+		{"pg_db_role_setting of every database and no database", before.roleSettings, after.roleSettings},
+		{"pg_file_settings", before.fileSettings, after.fileSettings},
+	} {
+		if !slices.Equal(part.before, part.after) {
+			t.Errorf("%s changed across the harness's lifecycle:\nbefore: %q\nafter:  %q", part.what, part.before, part.after)
+		}
+	}
+	if childErr != nil {
+		t.Errorf("the settings lifecycle copy failed: %v\n%s\nstderr:\n%s", childErr, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "--- PASS: TestTheHarnessChangesNoSettingOfTheServerChild") {
+		t.Errorf("the copy did not complete its lifecycle test:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	t.Logf("%d server settings and %d role settings read equal before and after; pg_file_settings read: %v (%d rows)",
+		len(after.settings), len(after.roleSettings), after.filesRead, len(after.fileSettings))
+}
+
+func TestTheHarnessChangesNoSettingOfTheServerChild(t *testing.T) {
+	// Not parallel: run alone by the parent's marked copy, after its eager template build.
+	if os.Getenv(settingsChildEnv) == "" {
+		t.Skip("run only in the settings lifecycle copy")
+	}
 	ready(t)
 	ctx := context.Background()
 	reader, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, "postgres")))
 	if err != nil {
-		t.Fatalf("connect to read the server's settings: %v", err)
+		t.Fatal(err)
 	}
-	defer reader.Close(context.Background())
-	before := readServerSettings(t, reader)
+	defer reader.Close(ctx)
 	t.Run("a lifecycle", func(t *testing.T) {
 		clone := Open(t).Pool.Config().ConnConfig.Database
 		Empty(t)
@@ -294,32 +404,89 @@ func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
 			t.Fatalf("read the clone's own settings: %v", err)
 		}
 		if !jitOff {
-			t.Errorf("pg_db_role_setting holds no jit=off row of the clone %s, the one setting the harness gives a database it makes", clone)
+			t.Errorf("the clone %s has no database-local jit=off setting", clone)
 		}
 	})
 	templates.Lock()
-	filled := templates.byKey[settingsFilled.Key]
-	delete(templates.byKey, settingsFilled.Key)
-	templates.Unlock()
-	if filled != nil && filled.name != "" {
-		goDrop(filled.name, true)
-	}
-	shared.drops.Wait()
-	after := readServerSettings(t, reader)
-	for _, part := range []struct {
-		what          string
-		before, after []string
-	}{
-		{"pg_settings (every context but user)", before.settings, after.settings},
-		{"pg_db_role_setting of no database", before.roleSettings, after.roleSettings},
-		{"pg_file_settings", before.fileSettings, after.fileSettings},
-	} {
-		if !slices.Equal(part.before, part.after) {
-			t.Errorf("%s changed across the harness's lifecycle:\nbefore: %q\nafter:  %q", part.what, part.before, part.after)
+	for _, key := range []string{openKey, settingsFilled.Key} {
+		if entry := templates.byKey[key]; entry != nil && entry.name != "" {
+			goDrop(entry.name, true)
 		}
+		delete(templates.byKey, key)
 	}
-	t.Logf("%d server settings and %d role settings read equal before and after; pg_file_settings read: %v (%d rows)",
-		len(after.settings), len(after.roleSettings), after.filesRead, len(after.fileSettings))
+	templates.Unlock()
+	WaitForDrops(t)
+}
+
+func TestAFillCloseThatTheServerNeverEndsFailsWithinItsBound(t *testing.T) {
+	t.Parallel()
+	if got := (endingWriter{}).closeWait(); got != 15*time.Second {
+		t.Fatalf("the default close bound is %s, want 15s even under -timeout 0", got)
+	}
+	if got := (endingWriter{wait: time.Hour}).closeWait(); got != 15*time.Second {
+		t.Fatalf("a longer configured bound became %s, want the 15s cap", got)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	type connection struct {
+		socket net.Conn
+		err    error
+	}
+	accepted := make(chan connection, 1)
+	go func() {
+		socket, err := listener.Accept()
+		accepted <- connection{socket, err}
+	}()
+	var dialer net.Dialer
+	client, err := dialer.DialContext(testwait.Context(t), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server := testwait.Receive(t, "the stand-in server to accept the close connection", accepted)
+	if server.err != nil {
+		t.Fatal(server.err)
+	}
+	defer server.socket.Close()
+	received := make(chan error, 1)
+	go func() {
+		message := make([]byte, len(terminateMessage))
+		_, err := io.ReadFull(server.socket, message)
+		if err == nil && !slices.Equal(message, terminateMessage) {
+			err = fmt.Errorf("the server received %v, want Terminate", message)
+		}
+		received <- err
+		// The test keeps this socket open until its deferred cleanup, after the verdict.
+	}()
+	const bound = 20 * time.Millisecond
+	var closed closedConnections
+	writer := endingWriter{socket: client, reader: client, wait: bound, closed: &closed}
+	result := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := writer.Write(terminateMessage)
+		result <- err
+	}()
+	if err := testwait.Receive(t, "the server to receive Terminate without closing its socket", received); err != nil {
+		t.Fatal(err)
+	}
+	err = testwait.Receive(t, "the Fill close to fail at its own bound while the server socket stays open", result)
+	var timeout net.Error
+	if !errors.As(err, &timeout) || !timeout.Timeout() {
+		t.Fatalf("the close returned %v, want its read deadline while the server still holds the socket open", err)
+	}
+	if elapsed := time.Since(start); elapsed < bound {
+		t.Errorf("the close ended after %s, before its %s bound", elapsed, bound)
+	}
+	if !strings.Contains(err.Error(), client.LocalAddr().String()) || !strings.Contains(err.Error(), client.RemoteAddr().String()) {
+		t.Errorf("the failed close does not name its connection: %v", err)
+	}
+	if !errors.Is(closed.failure(), err) {
+		t.Errorf("the Fill's close-error record lost the destructor's failure: %v", closed.failure())
+	}
 }
 
 // requireStatementOutcome reads the per-physical-statement array, not the helper's error.

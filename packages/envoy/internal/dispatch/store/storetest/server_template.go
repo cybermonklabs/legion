@@ -55,9 +55,9 @@ var openScheme = scheme{
 // openSet is what Open's template is made of: its scheme, the function that answers the digest
 // that names it, and the migrate that brings a build of it to its schema. Production's are
 // openScheme, templateDigest, run once in the process (sync.OnceValues), and migrateWithThisTree.
-// Only storetest's own TestMain changes them, in a copy of its test binary that a row starts with
-// STORETEST_OPEN_SET (storetest_test.go), so the row's copies make, find and sweep templates of the
-// row's own and never a real one.
+// Only storetest's own TestMain changes them, in a copy of its test binary started with
+// STORETEST_OPEN_SET or the server-settings copy marker (storetest_test.go), so the copy makes,
+// finds and sweeps templates of its own scheme and never a real one.
 var openSet = struct {
 	scheme  scheme
 	digest  func() (string, error)

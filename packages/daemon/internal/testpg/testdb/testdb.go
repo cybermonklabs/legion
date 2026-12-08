@@ -214,6 +214,12 @@ func Drop(ctx context.Context, admin Execer, name string) error {
 	return dropDatabase(ctx, nil, admin, name, "testdb.Drop", testdbcost.String("database", "test"))
 }
 
+// DropTemplate uses Drop's bounded retry and per-statement record for a template database.
+// key identifies its owning harness; no individual test owns the template's drop span.
+func DropTemplate(ctx context.Context, admin Execer, name, key string) error {
+	return dropDatabase(ctx, nil, admin, name, key, testdbcost.String("database", "template"))
+}
+
 // dropDatabase is Drop timed as a drop span of t's (nil for a drop no test owns) for the helper
 // key names, with attrs (database=test or template, background=true for a drop no test waits
 // for), the database's name and how many forced drops it sent (attempts): from before its first

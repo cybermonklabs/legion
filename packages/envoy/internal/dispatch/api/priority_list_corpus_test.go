@@ -574,13 +574,13 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	//     search_coverage_issues row), issues_search_items_queue and issues_search_term_queue (a
 	//     queue row of kind issue at each insert and each update of search); on artifacts,
 	//     search_coverage_artifacts_rows (the search_coverage_issues row of a primary artifact's
-	//     issue) and artifacts_search_items_queue (a search_items_queue row of kind document). They
-	//     write tables other than issues and artifacts, so the heap and TOAST of both are what they
-	//     are with the six on. They are on again after the artifacts' insert and before
-	//     settleSpeedCorpus, so every clone holds each trigger the migrations made, on.
+	//     issue) and artifacts_search_items_queue (a search_items_queue row of kind document).
+	//     They are on again after the artifacts' insert and before settleSpeedCorpus, so every
+	//     clone holds each trigger the migrations made, on.
 	//
-	// hold holds the build to this: none of the six's rows (C5a of #7215), the computed
-	// columns (C5b) and no trigger of issues, artifacts or priority_tuples left off (C5c).
+	// hold checks the census counts and width floors, the heap page range and TOAST page floor,
+	// and that none of the six's side-table rows were written (C5a of #7215). It also checks the
+	// computed columns (C5b) and that no trigger of issues, artifacts or priority_tuples is off (C5c).
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,

@@ -601,16 +601,18 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // sets anything, so Exec runs no statement of the migration and starts no watch under such a
 // Timeout.
 //
-// Once it has taken the migration on, past the refusal of a non-transactional one, Exec reports it
-// to migrationtime as it returns (reportMigration), whatever it returns: how long its pins, first
-// lock and statements took, and whether it failed. Every runner applies a transactional migration
-// through here, so each such migration is reported once whoever applies it.
+// Each attempt past the non-transactional refusal reports to migrationtime as Exec returns:
+// its pins, first locks and statements, and their result here, not a later version record or
+// commit by the caller. A retried lock timeout therefore reports each attempt. With no observer,
+// Exec reads no reporting clock, installs no reporting defer and makes no reporting tx.Conn call.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
-	start := time.Now()
-	defer func() { reportMigration(tx.Conn(), migration, start, err) }()
+	if migrationtime.Observed() {
+		start := time.Now()
+		defer func() { reportMigration(tx.Conn(), migration, start, err) }()
+	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}

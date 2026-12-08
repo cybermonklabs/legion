@@ -30,6 +30,37 @@ import (
 // which the census's tests pass as a migration's bound and expect where a migration sets none.
 var lockTimeoutSetting = Locking{}.timeoutSetting()
 
+// reportConnTx stops Exec in its first Pin, before any execution path needs the underlying
+// connection. An unobserved reporting defer must not call Conn while returning that failure.
+type reportConnTx struct {
+	pgx.Tx
+	connCalls int
+	failure   error
+}
+
+func (tx *reportConnTx) Conn() *pgx.Conn {
+	tx.connCalls++
+	return nil
+}
+
+func (tx *reportConnTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, tx.failure
+}
+
+func TestLockingExecDoesNotCallTxConnForReportingWhenUnobserved(t *testing.T) {
+	// Not parallel: unobserved clears the process's one migration observer.
+	unobserved(t)
+	failure := errors.New("the stand-in refuses the first pin")
+	tx := &reportConnTx{failure: failure}
+	err := (Locking{}).Exec(context.Background(), tx, Migration{Name: "0001_unobserved.up.sql", SQL: "select 1"}, nil)
+	if !errors.Is(err, failure) {
+		t.Fatalf("Exec = %v, want the first pin's refusal", err)
+	}
+	if tx.connCalls != 0 {
+		t.Fatalf("unobserved Exec called tx.Conn() %d times for reporting, want none", tx.connCalls)
+	}
+}
+
 // The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
 // seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
 // FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
