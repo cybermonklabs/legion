@@ -47,15 +47,17 @@ const KnownSessionRefreshAge = 10 * time.Minute
 // there to give the memory back, and an hour's delay in doing that changes no answer.
 const knownSessionSweepInterval = time.Hour
 
-// knownBucketOpenWait bounds the one JetStream request that tells an attempt to open the bucket
+// KnownBucketOpenWait bounds the one JetStream request that tells an attempt to open the bucket
 // whether this listener may open it, and so the whole of an attempt it may not: a bucket this
 // listener's NATS user may not open is refused by the server dropping the request, which costs the
 // wait in full (openKnownBucket). The listener's start can wait on this attempt, so the wait is
 // what a start pays for a bucket it cannot open; 2 seconds is far past a healthy open, whose
 // leader has already answered the JetStream requests of every bucket opened before this one, and
 // far below the 10 seconds every other store of the listener waits, which no start can afford for
-// a store no delivery depends on. An attempt this wait gives up on costs nothing but a retry.
-const knownBucketOpenWait = 2 * time.Second
+// a store no delivery depends on. An attempt this wait gives up on costs nothing but a retry. The
+// start's WARN for a bucket that did not open names the wait its attempt used, as wait
+// (OpenKnownSessions), which cmd/listener's test of that start compares with this.
+const KnownBucketOpenWait = 2 * time.Second
 
 // knownBucketServeWait is the wait every bucket call made after the open gets unless a test sets
 // another (WithKnownSessionServeWait), which no deployment does: the handle the cache watcher
@@ -138,7 +140,7 @@ type knownSessionsOpts struct {
 	retryFirst time.Duration
 	retryMax   time.Duration
 	// openWait is the wait of each attempt's one request for the bucket (knownJetStream),
-	// knownBucketOpenWait unless a test or a test build sets another (WithKnownSessionOpenWait).
+	// KnownBucketOpenWait unless a test or a test build sets another (WithKnownSessionOpenWait).
 	openWait time.Duration
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
@@ -172,12 +174,12 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
-// (openKnownBucket), knownBucketOpenWait unless a test or a test build sets another: a test whose
+// (openKnownBucket), KnownBucketOpenWait unless a test or a test build sets another: a test whose
 // user may not open the bucket shortens it to read the store that did not open without waiting out
 // the production wait; a test whose rows need the bucket open sets the time left to its shared
 // give-up (cmd/listener's untilGiveUp(t) in known_session_hook_test.go and send_state_test.go's
 // openKnownSessionsOn), and cmd/listener/main.go passes storeRequestWait() for test builds (0 in
-// every deployed build, which keeps 2 s). A d of zero or less keeps knownBucketOpenWait. No
+// every deployed build, which keeps 2 s). A d of zero or less keeps KnownBucketOpenWait. No
 // deployment sets it.
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
@@ -366,18 +368,19 @@ func (s *KnownSessions) keepUnknown(key string, unknown map[string]json.RawMessa
 //
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
-// WARN below, answers no record and writes nothing, and goes on attempting the bucket in the
-// background until one succeeds (repairUntilStopped), at once after each connection event
-// (Rewatch). The error is the JetStream context's alone, which leaves no store to open anything
-// with; the caller then runs on a nil *KnownSessions, which answers as this store does and never
-// opens. ctx bounds the first attempt, the one the start waits on (openKnownBucket).
+// WARN below, naming the bucket, the error and the wait the attempt used (wait), answers no record
+// and writes nothing, and goes on attempting the bucket in the background until one succeeds
+// (repairUntilStopped), at once after each connection event (Rewatch). The error is the JetStream
+// context's alone, which leaves no store to open anything with; the caller then runs on a nil
+// *KnownSessions, which answers as this store does and never opens. ctx bounds the first attempt,
+// the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
 	opts := knownSessionsOpts{
 		replicas:   1,
 		now:        time.Now,
 		retryFirst: knownBucketRetryFirst,
 		retryMax:   knownBucketRetryMax,
-		openWait:   knownBucketOpenWait,
+		openWait:   KnownBucketOpenWait,
 		serveWait:  knownBucketServeWait,
 	}
 	for _, o := range options {
@@ -393,7 +396,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	kv, err := openKnownBucket(ctx, conn, opts.replicas, opts.openWait, opts.serveWait)
 	if err != nil {
 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
-			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
+			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()), slog.Duration("wait", opts.openWait))
 		s.armRepair()
 	} else {
 		s.startWatch(kv)
@@ -405,7 +408,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // openKnownBucket makes one attempt to open the bucket on conn, creating it with the retention
 // and the copies the deployment asks for when it is not there.
 //
-// The attempt asks for the bucket with one request first, waiting openWait (knownBucketOpenWait
+// The attempt asks for the bucket with one request first, waiting openWait (KnownBucketOpenWait
 // unless a test or a test build set another, WithKnownSessionOpenWait), and only a bucket the
 // server says it does not hold goes through bus.EnsureKeyValue's create. That function sends a
 // lookup the server leaves unanswered again until ctx ends or the start's hang guard
