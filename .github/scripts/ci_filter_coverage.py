@@ -3279,7 +3279,7 @@ def tag_run_steps(documents: dict) -> tuple[list, list]:
                     unreadable.append((path, name, step, f"{why}; TAG_RUNS reads what a step runs only in those "
                                                          f"forms, so it cannot tell whether this step runs only what "
                                                          f"its tag adds: run the script as its entry reads it, or read "
-                                                         f"the new form into .github/scripts/audited_scripts.py"))
+                                                         f"the new form into its record in .github/scripts/audited-scripts/"))
                     continue
                 except Unclassified as why:
                     unreadable.append((path, name, step, unread_shell(why)))
@@ -3349,7 +3349,7 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
             problems.append(error(entry.source, f"TAG_RUNS names {where}, whose run: {why}; this rule "
                                                 f"reads what a step runs only in those forms, so it cannot tell "
                                                 f"whether that step passes -run: run the script as its entry reads "
-                                                f"it, or read the new form into .github/scripts/audited_scripts.py"))
+                                                f"it, or read the new form into its record in .github/scripts/audited-scripts/"))
             continue
         except Unclassified as why:
             problems.append(error(entry.source, f"TAG_RUNS names {where}, whose step {unread_shell(why)}"))

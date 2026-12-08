@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mcpbridge",
+    srcs = [
+        "bridge.go",
+        "config.go",
+        "envelope.go",
+        "http_server.go",
+        "protocol.go",
+        "server.go",
+        "session.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/mcpbridge",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+    ],
+)
+
+go_test(
+    name = "mcpbridge_test",
+    srcs = [
+        "config_test.go",
+        "envelope_test.go",
+        "http_server_test.go",
+        "mock_test.go",
+        "server_test.go",
+    ],
+    embed = [":mcpbridge"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = ["//packages/envoy/internal/cmdtest"],
+)

@@ -4,6 +4,7 @@ GATE = harness("check_ts_filters_test", "Test the TypeScript filter check", f"{S
     (f"{SCRIPTS}/ci_filter_coverage.py", "the engine it borrows the changes job's filters from, linked in beside it"),
     (f"{SCRIPTS}/audited_scripts.py", "the readings of the scripts a step runs, which the engine imports, linked in beside it"),
     (f"{SCRIPTS}/shell_commands.py", "the shell reader the engine imports, linked in beside it"),
+    (f"{SCRIPTS}/audited-scripts/*.json", "the script audit records loaded by the fixture's engine"),
     (f"{SCRIPTS}/workflow_paths.py", "the path model both import, linked in beside it"),
     (f"{SCRIPTS}/go_build_tags.py", "the Go build-tag module the engine imports, linked in beside it"),
     (f"{SCRIPTS}/ci_ts_listing.py", "the listing both the check and the changes job's generation run, linked in beside it"),

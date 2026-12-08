@@ -24,6 +24,7 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms",
     (f"{SCRIPTS}/audited_scripts.py", "the readings of the scripts a step runs, which that engine imports"),
     (f"{SCRIPTS}/shell_commands.py", "the shell reader that engine imports, which the harness copies beside the "
                                      "script"),
+    (f"{SCRIPTS}/audited-scripts/*.json", "the script audit records loaded by the fixture's engine"),
     (f"{SCRIPTS}/ci_job_reads.py", "the engine's data, which loads the gates"),
     (f"{SCRIPTS}/ci_filter_sources.py", "the loader of the gate files and //ci: lines ci_job_reads.py imports"),
     (f"{SCRIPTS}/go_legs.py", "ci_job_reads.py imports it, and its import reads .github/go-legs.yaml"),

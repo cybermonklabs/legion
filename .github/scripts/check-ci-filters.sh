@@ -217,7 +217,14 @@
 #      directory whose family no actions/cache/save of a workflow or of a composite action of
 #      .github/actions writes (a save that names its restore's cache-primary-key writes that
 #      restore's family; one whose family cannot be read is named in the refusal, which then says
-#      that no save it can read writes the family). The fill workflows fill
+#      that no save it can read writes the family). Each call of a composite action of
+#      .github/actions that restores a family ci.yaml's run reads and a fill workflow saves, in
+#      ci.yaml's run or in any other workflow, is held on its own, by the key and the paths its own
+#      inputs make (the value its with: gives an input, else the input's default): a save serves a
+#      call when the save's key is the call's, or the call's followed by `-${{ github.sha }}`, and
+#      must name that call's paths; a call whose key or paths still read an input is refused, since
+#      no save can be held to it; and so are a call no save serves and a save that serves no call.
+#      The fill workflows fill
 #      the entries ci.yaml restores, and a key or a path that drifts apart makes every restore
 #      miss silently: nothing fails, every job just rebuilds from nothing what the fill already
 #      built. A save is matched to a restore by
@@ -725,9 +732,10 @@
 # highest required Go version itself, so writing the workspace does not need that toolchain.
 # The module's go list uses the temporary workspace to resolve its toolchain.
 #
-# EXCLUDED leaves worker_image and browser_image to check-image-trigger-paths.sh, which proves
-# each covers every file its image build reads; each is a file of .github/ci-gates holding its
-# patterns. It holds dispatch_references, a file of .github/ci-gates too, to no job's reads (rule
+# EXCLUDED leaves worker_image, browser_image, pgvector_textsearch_image and merge_window_image
+# to check-image-trigger-paths.sh, which proves each covers every file its image build reads.
+# Each is a file of .github/ci-gates holding its patterns.
+# EXCLUDED holds dispatch_references, also a file of .github/ci-gates, to no job's reads (rule
 # 24 holds it to the references lane's spec files alone): that filter gates ci.yaml's
 # dispatch-references job, a pull-request preview of the reference rows that ci-ok does not need
 # (CI_OK_EXEMPT), and it names less than the job reads on purpose, since the dispatch_browser

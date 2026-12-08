@@ -7,6 +7,7 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     (f"{SCRIPTS}/audited_scripts.py", "the readings of the scripts a step runs, which the engine's TAG_RUNS rule reads a step through, linked in beside it"),
     (f"{SCRIPTS}/go-test-step-expansion.py", "the harness's semantic_consumers loads it by path and asks runs_go_test about each shell inventory row"),
     (f"{SCRIPTS}/go_test_step_exceptions.py", "go-test-step-expansion.py imports its declared exceptions"),
+    (f"{SCRIPTS}/audited-scripts/*.json", "the script audit records read by the fixture's engine"),
     (f"{SCRIPTS}/ci_workflow_rules.py", "the rules the fixtures link in beside it"),
     (f"{SCRIPTS}/ci_report_rule.py", "the report rule the fixtures link in beside it"),
     (f"{SCRIPTS}/workflow_paths.py", "the path model the fixtures link in beside it"),
