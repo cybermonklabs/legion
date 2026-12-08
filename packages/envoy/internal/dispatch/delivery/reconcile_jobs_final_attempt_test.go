@@ -19,7 +19,8 @@ func TestAReplicaUsingLegacyJobWritesCannotAuthorizeASkip(t *testing.T) {
 		t.Fatalf("store the running run: %v", err)
 	}
 
-	// An old replica writes after the new schema exists, before release is created.
+	// An old replica writes after the new schema exists, before the workflow job named release
+	// is created.
 	storeLegacyFinishedBuildListing(t, ctx, pool, runID)
 	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 	var complete bool
@@ -154,6 +155,42 @@ func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 }
 
+func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const runID = 1003
+	run := runningDeployRun(runID, 1, "2024-01-01T02:00:00Z")
+	run.CompletedAt = ptrTime("2024-01-01T02:10:00Z")
+	conclusion := DeliveryRunConclusionSuccess
+	run.Conclusion = &conclusion
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("store the completed run: %v", err)
+	}
+	storeLegacyFinishedBuildListing(t, ctx, pool, runID)
+	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
+	var complete bool
+	var finalAttempt *int
+	if err := pool.QueryRow(ctx, `select jobs_complete, jobs_final_attempt from delivery_runs where repo = 'acme/widgets' and run_id = $1`, runID).Scan(&complete, &finalAttempt); err != nil {
+		t.Fatalf("read the legacy job-listing markers: %v", err)
+	}
+	if !complete || finalAttempt != nil {
+		t.Fatalf("the legacy write left jobs_complete %v and jobs_final_attempt %v, want true and null", complete, finalAttempt)
+	}
+	jobs, err := ListRunJobs(ctx, pool, run.Repo, run.RunID)
+	if err != nil {
+		t.Fatalf("read the stored jobs: %v", err)
+	}
+	before := latestChange(t, ctx, pool)
+
+	if err := UpsertRunJobs(ctx, pool, run.Repo, run.RunID, jobs, ListedAfterEnd(run.RunAttempt)); err != nil {
+		t.Fatalf("store the final listing of the same jobs: %v", err)
+	}
+	requireStoredFinalJobAttempt(t, ctx, pool, runID, 1)
+	if changes := changesAfter(t, ctx, pool, before); len(changes) != 0 {
+		t.Fatalf("a final-listing proof with unchanged jobs logged %+v, want no delivery changes", changes)
+	}
+}
+
 // storeLegacyFinishedBuildListing uses the previous release's jobs-write SQL: it marks every
 // listed job finished, but cannot prove whether the listing preceded the run's end.
 func storeLegacyFinishedBuildListing(t *testing.T, ctx context.Context, pool *store.Pool, runID int64) {
@@ -162,7 +199,7 @@ func storeLegacyFinishedBuildListing(t *testing.T, ctx context.Context, pool *st
 	if err != nil {
 		t.Fatalf("begin the old replica's jobs write: %v", err)
 	}
-	defer previous.Rollback(ctx)
+	defer func() { _ = previous.Rollback(ctx) }()
 	if _, err := previous.Exec(ctx, `
 		update delivery_runs
 		set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = delivery_runs.jobs_complete or $3

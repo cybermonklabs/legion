@@ -633,8 +633,7 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 // the run's whole current fields, not a delta.
 //
 // A write of another attempt than the stored row's (run_attempt is distinct from it) clears
-// jobs_complete for the previous release's runs backfill during a roll. jobs_complete cannot prove
-// a final listing because the previous release writes it from a listing made while the run ran.
+// jobs_complete for the previous release's runs backfill during a roll.
 // jobs_final_attempt needs no clearing: ListRunIDsSkippingJobs compares it with the attempt the
 // listing names. GitHub keeps a run's id on a re-run, so the passes read the new attempt's jobs once
 // it ends.
@@ -731,9 +730,9 @@ func ListedAfterEnd(attempt *int) JobsListing {
 // read marks the new attempt nothing.
 //
 // The write also keeps jobs_complete for the previous release's runs backfill during a roll.
-// jobs_complete cannot prove a final listing because the previous release writes it from a listing
-// made while the run ran. A read never undoes a later one: a finished job is never replaced by an
-// unfinished one, and neither jobs_complete nor jobs_final_attempt is cleared by a jobs write.
+// See ListRunIDsSkippingJobs for why jobs_complete is not proof of a final listing.
+// A read never undoes a later one: a finished job is never replaced by an unfinished one, and
+// neither jobs_complete nor jobs_final_attempt is cleared by a jobs write.
 // A read taken while the run ran that lands after the run's end leaves the proof as it is.
 // Reaching here means ListWorkflowRunJobs just succeeded for this run, so this also clears
 // jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful listing is itself the "it is
