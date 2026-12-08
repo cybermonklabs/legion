@@ -187,11 +187,13 @@ func (in *Intake) Run(ctx context.Context) {
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
 // request's, a push's, a review's, a checks settlement's and a merge group's facts for its
-// repositories (windowRepos) and ignores every other kind and repository. It comes after the
-// handler, so the head row the window reads is this event's. None of its facts is a delivery
-// fact, so a review, a settlement and a merge group are answered not handled. A window write that
-// fails is logged and changes neither answer, so the envelope's delivery facts and freshness stand
-// and the window's reconcile repairs the facts within five minutes.
+// repositories (windowRepos), with the approval check of the intake's Attributor
+// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
+// every other kind and repository. It comes after the handler, so the head row the window reads
+// is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
+// group are answered not handled. A window write that fails is logged and changes neither answer,
+// so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
+// facts within five minutes.
 //
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
@@ -233,7 +235,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
