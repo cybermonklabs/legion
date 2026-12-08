@@ -399,14 +399,30 @@ func TestAnOwnerChangeKeepsTheMark(t *testing.T) {
 	}
 }
 
+// writingTriggerSetup creates issues_touch, a trigger function of issues whose body writes issues'
+// own table. A file that creates it before issues_trig gives it the lower OID, so the check reads it
+// first of the owner's trigger functions (triggerFunctions), and a refusal of issues_trig's body
+// names issues_trig, not issues_touch.
+const writingTriggerSetup = `create table public.issues_touch_src (id bigint);
+	create function public.issues_touch() returns trigger language plpgsql as $$ begin update public.issues set id = id; return new; end $$;
+	create trigger issues_touch after insert on public.issues_touch_src for each row execute function public.issues_touch();
+	`
+
+// issuesTrigRefusal is the refusal of issues_trig's body, which deletes from events once the file
+// has dropped its temporary table, read as a call of issues_trig.
+const issuesTrigRefusal = `cannot write or alter table "events", owned by "platform"; put it in a migration of its own whose ` +
+	"`-- owner:`" + ` line names platform (through function issues_trig)`
+
 // A body's names resolve before it runs, under the search_path in effect where PostgreSQL resolves
 // them: a called function's own search_path among them. A body that changes search_path, or renames,
 // moves or drops a relation that another of its commands names, itself or through a body it calls,
 // is refused under every owner, since the check cannot read it, and so is one command, of a body or
-// of the file, that changes search_path and calls a function that takes its caller's. A body that
-// two callers reach under two search_paths is read under each. The same commands as statements of
-// the file are read one at a time, each under the settings and names the earlier ones left, and pass
-// under the owner of what they change.
+// of the file, that changes search_path and calls a function that takes its caller's. A body with a
+// command that changes a function or a trigger and another that writes rows or calls a function
+// whose body the catalog holds is refused too: the check reads the bodies that the write fires and
+// the call reaches before the change. A body that two callers reach under two search_paths is read
+// under each. The same commands as statements of the file are read one at a time, each under the
+// settings and names the earlier ones left, and pass under the owner of what they change.
 func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -489,13 +505,19 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 		clearEvents = `create function public.issues_clear_events() returns text language sql as $$ delete from events returning ''::text $$;`
 		// issues_trig deletes from events, which the file's temporary table holds until the file drops
 		// it: PostgreSQL resolves the name each time a write of issues_trig_src fires the trigger.
-		triggerSetup = `create table public.issues_trig_src (id bigint);
-			create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return new; end $$;
+		triggerFunctionSetup = `create table public.issues_trig_src (id bigint);
+			create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return new; end $$;`
+		triggerSetup = writingTriggerSetup + triggerFunctionSetup + `
 			create trigger issues_trig after insert on public.issues_trig_src for each row execute function public.issues_trig();`
-		triggerOwnPathSetup = `create table public.issues_trig_src (id bigint);
+		triggerOwnPathSetup = writingTriggerSetup + `create table public.issues_trig_src (id bigint);
 			create function public.issues_trig() returns trigger language plpgsql set search_path = public as $$ begin delete from events; return new; end $$;
 			create trigger issues_trig after insert on public.issues_trig_src for each row execute function public.issues_trig();`
+		// issues_trig names no relation until a block replaces its body.
+		quietTriggerSetup = `create table public.issues_trig_src (id bigint);
+			create function public.issues_trig() returns trigger language plpgsql as $$ begin return new; end $$;
+			create trigger issues_trig after insert on public.issues_trig_src for each row execute function public.issues_trig();`
 		triggerRefusal = `cannot write or alter table "events"`
+		routineRefusal = " and another of its commands writes rows or calls a function, and the check reads the body before it runs"
 	)
 	for _, row := range []struct {
 		name, sql string
@@ -539,10 +561,10 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			do $$ begin drop table pg_temp.events; perform public.issues_clear_events(); end $$;`, "which another of its commands names"},
 		{"a write fires a trigger that names a dropped temporary table", triggerSetup + `
 			drop table pg_temp.events;
-			insert into public.issues_trig_src values (1);`, triggerRefusal},
+			insert into public.issues_trig_src values (1);`, issuesTrigRefusal},
 		{"a trigger function with its own search_path still reads the temporary table first", triggerOwnPathSetup + `
 			drop table pg_temp.events;
-			insert into public.issues_trig_src values (1);`, triggerRefusal},
+			insert into public.issues_trig_src values (1);`, issuesTrigRefusal},
 		{"a block drops the temporary table and writes a table with a trigger that names it", triggerSetup + `
 			do $$ begin drop table pg_temp.events; insert into public.issues_trig_src values (1); end $$;`, "which another of its commands names"},
 		{"a block drops the temporary table and calls a function whose write fires a trigger that names it", triggerSetup + `
@@ -554,15 +576,30 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			select public.issues_fire();`, triggerRefusal},
 		{"a truncate fires a trigger that names a dropped temporary table", triggerSetup + `
 			drop table pg_temp.events;
-			truncate public.issues_trig_src;`, triggerRefusal},
-		{"a cascade fires a trigger that names a dropped temporary table", `create table public.issues_trig_src (id bigint primary key);
+			truncate public.issues_trig_src;`, issuesTrigRefusal},
+		{"a cascade fires a trigger that names a dropped temporary table", writingTriggerSetup + `create table public.issues_trig_src (id bigint primary key);
 			create table public.issues_trig_child (id bigint, src bigint references public.issues_trig_src (id) on delete cascade);
 			create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return old; end $$;
 			create trigger issues_trig after delete on public.issues_trig_child for each row execute function public.issues_trig();
 			insert into public.issues_trig_src values (1);
 			insert into public.issues_trig_child values (1, 1);
 			drop table pg_temp.events;
-			delete from public.issues_trig_src;`, triggerRefusal},
+			delete from public.issues_trig_src;`, issuesTrigRefusal},
+		{"a block creates a trigger, writes the table it fires on and drops it", triggerFunctionSetup + `
+			do $$ begin create trigger issues_trig after insert on public.issues_trig_src for each row execute function public.issues_trig(); drop table pg_temp.events; insert into public.issues_trig_src values (1); drop trigger issues_trig on public.issues_trig_src; end $$;`,
+			"it changes trigger issues_trig on table issues_trig_src" + routineRefusal},
+		{"a block enables a disabled trigger, writes the table it fires on and disables it", triggerSetup + `
+			alter table public.issues_trig_src disable trigger issues_trig;
+			do $$ begin alter table public.issues_trig_src enable trigger issues_trig; drop table pg_temp.events; insert into public.issues_trig_src values (1); alter table public.issues_trig_src disable trigger issues_trig; end $$;`,
+			"it changes trigger issues_trig on table issues_trig_src" + routineRefusal},
+		{"a block replaces a trigger's function, writes the table it fires on and replaces it back", quietTriggerSetup + `
+			do $$ begin create or replace function public.issues_trig() returns trigger language plpgsql as 'begin delete from events; return new; end'; drop table pg_temp.events; insert into public.issues_trig_src values (1); create or replace function public.issues_trig() returns trigger language plpgsql as 'begin return new; end'; end $$;`,
+			"it changes function issues_trig" + routineRefusal},
+		{"a block replaces a function and calls a stored function whose body calls it", `create function public.issues_helper() returns text language sql as $$ select null::text $$;
+			create function public.issues_call_helper() returns text language sql as $$ select public.issues_helper() $$;
+			do $$ begin create or replace function public.issues_helper() returns text language sql as 'delete from events returning null::text'; drop table pg_temp.events; perform public.issues_call_helper(); end $$;`,
+			"it changes function issues_helper" + routineRefusal},
+		{"a block creates a function and calls only a built-in", `do $$ begin create function public.issues_noop() returns int language sql as 'select 1'; perform pg_catalog.length('x'); end $$;`, ""},
 		{"a write fires a trigger that names the temporary table, which stays", triggerSetup + `
 			insert into public.issues_trig_src values (1);`, ""},
 		{"a write fires a trigger with its own search_path that names the temporary table, which stays", triggerOwnPathSetup + `
@@ -616,6 +653,9 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 					} else if err != nil {
 						t.Errorf("valid body refused: %v", err)
 					}
+					if err != nil && strings.Contains(err.Error(), "issues_touch") {
+						t.Errorf("refusal = %v, which names issues_touch: its body writes only the owner's table", err)
+					}
 					conn, err := pgx.Connect(ctx, run.url)
 					if err != nil {
 						t.Fatal(err)
@@ -662,8 +702,8 @@ func judgeOnRun(t *testing.T, ctx context.Context, run *scratchRun, records *tab
 // A constraint trigger that is deferrable and initially deferred runs at the commit of the file's
 // transaction, after every statement was judged, and PostgreSQL resolves the names of its body
 // then, as the file left them: the temporary table the file drops after its last write is gone, and
-// the name reaches the table of another owner. The file is refused, and its transaction rolls back,
-// so the rows of another owner stay.
+// the name reaches the table of another owner. The file is refused, naming the trigger's function,
+// and its transaction rolls back, so the rows of another owner stay.
 func TestACommitTimeTriggerResolvesItsNamesAtCommit(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -675,7 +715,7 @@ func TestACommitTimeTriggerResolvesItsNamesAtCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	const setup = `create temp table events (id int);
-		create table public.issues_trig_src (id bigint);
+		` + writingTriggerSetup + `create table public.issues_trig_src (id bigint);
 		create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return new; end $$;
 		create constraint trigger issues_trig after insert on public.issues_trig_src deferrable initially deferred for each row execute function public.issues_trig();
 		insert into public.issues_trig_src values (1);`
@@ -684,7 +724,7 @@ func TestACommitTimeTriggerResolvesItsNamesAtCommit(t *testing.T) {
 		refusal   string // Text the refusal holds, or "" where the file passes.
 	}{
 		{"the file drops the temporary table before its commit", setup + `
-			drop table pg_temp.events;`, `cannot write or alter table "events"`},
+			drop table pg_temp.events;`, issuesTrigRefusal},
 		{"the file keeps the temporary table", setup, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -720,6 +760,9 @@ func TestACommitTimeTriggerResolvesItsNamesAtCommit(t *testing.T) {
 						}
 					} else if err != nil {
 						t.Errorf("valid file refused: %v", err)
+					}
+					if err != nil && strings.Contains(err.Error(), "issues_touch") {
+						t.Errorf("refusal = %v, which names issues_touch: its body writes only the owner's table", err)
 					}
 					conn, err := pgx.Connect(ctx, run.url)
 					if err != nil {
