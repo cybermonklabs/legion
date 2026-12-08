@@ -650,9 +650,9 @@ func (s *server) createStoredMessage(
 		}
 		switch dismissal {
 		case dismissAgent:
-			b.Queue("dismiss the writer's Agent thread", ownAgentDismissal, login, actor.ID, nil, root, createdAt)
+			queueOwnAgentDismissal(ctx, b, login, actor.ID, root, createdAt)
 		case dismissReply:
-			b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, login, root, createdAt)
+			queueOwnReplyDismissal(ctx, b, "dismiss the writer's Reply thread", login, root, createdAt)
 		}
 		if err := indexWrite(b); err != nil {
 			return err

@@ -1773,7 +1773,16 @@ type ArtifactReview struct {
 	// Kind is who gave the review: "person" for one a person gave, "plan_review" for a plan
 	// review's approval of a plan version. A review Dispatch carried forward to a later version
 	// keeps the kind of the review it carried.
-	Kind                string    `json:"kind"`
+	Kind string `json:"kind"`
+	// CarriesVersion is the version of the person's approval that Dispatch carried to this one:
+	// the version the person approved, however many carries stand between, so a carry of a
+	// carried approval records the version first approved. Its carry alone sets it
+	// (docs.writeCarriedReview), and that carry's reason names the same version
+	// (docs.approvalOrigin); a carry stored before the column can name a later version of its
+	// chain. It is nil on every other review, whatever its Reason says.
+	// The key is on every review, null included, so a reader tells a Dispatch that records the
+	// carry from one released before it.
+	CarriesVersion      *int      `json:"carries_version"`
 	Actor               Actor     `json:"actor"`
 	Reason              *string   `json:"reason"`
 	AskID               *string   `json:"ask_id"`
@@ -1813,6 +1822,9 @@ type ArtifactApproval struct {
 	// Kind is the latest review's Kind, so a reader can say an approval is a plan review's
 	// rather than a person's; empty while no review stands.
 	Kind string `json:"kind,omitempty"`
+	// CarriesVersion is the latest review's CarriesVersion, nil where that review is no carry
+	// or no review stands. The key is on every approval, null included, as on every review.
+	CarriesVersion *int `json:"carries_version"`
 	// Documents names every document the open request covers when it covers more than this
 	// one, each at the version the request names, this document included; empty otherwise. It
 	// is the request's own list (AskApprovalDocument), carried to the reader of a document
@@ -1828,12 +1840,14 @@ type ArtifactApproval struct {
 // ArtifactReviewEventPayload is the payload of artifact.approved and
 // artifact.changes_requested: the review pinned to its version, and the approval
 // ask it answered (nil when given from the document header with no request open at
-// that version).
+// that version). CarriesVersion is the review's own (ArtifactReview.CarriesVersion),
+// beside its Kind; a payload a release before it wrote holds no such key.
 type ArtifactReviewEventPayload struct {
 	ArtifactID          string  `json:"artifact_id"`
 	Name                string  `json:"name"`
 	Version             int     `json:"version"`
 	Kind                string  `json:"kind"`
+	CarriesVersion      *int    `json:"carries_version"`
 	Actor               Actor   `json:"actor"`
 	Reason              *string `json:"reason"`
 	AskID               *string `json:"ask_id"`
