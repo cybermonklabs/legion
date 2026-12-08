@@ -102,8 +102,7 @@ func (f *TypedFacts) readHeld(ctx context.Context, q Queryer, sources TypedSourc
 		}
 		f.authored[id] = actor
 		if f.supertags[id] == decisionType {
-			// PLANTED FAULT R28: a decision this build introduces is decided by a session that did not write it, which every later write keeps, since a node holding its author keeps it.
-			f.setDecidedBy(id, Target{Kind: kind, ID: "planted-r28"})
+			f.setDecidedBy(id, Target{Kind: kind, ID: authorID})
 		}
 	}
 	return nil
