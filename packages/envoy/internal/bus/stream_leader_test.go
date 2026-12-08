@@ -398,7 +398,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 // connected to answers the stream's read with no leader for as long as the row runs, and no
 // election can end while it does: a run that waited for one ends at its hang guard with an error
 // and runs no hook after the ensure, or, waiting with no guard, does not end before the row's
-// deadline, where the wait for the run gives up (testwait.Receive).
+// deadline, where the wait for the run gives up (testwait.Returns).
 func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -422,9 +422,7 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	})
 
 	conn := client.Conn
-	ran := make(chan error, 1)
-	go func() { ran <- client.runReconnectHooks(conn) }()
-	err = testwait.Receive(t, "the run of the reconnect hooks to end", ran)
+	testwait.Returns(t, "the run of the reconnect hooks to end", func() { err = client.runReconnectHooks(conn) })
 	if err != nil || !after.Load() {
 		t.Fatalf("a run that found the stream with no leader = %v, the hook after the ensure ran: %t; want nil and the hook run", err, after.Load())
 	}
