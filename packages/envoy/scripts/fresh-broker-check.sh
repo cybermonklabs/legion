@@ -109,6 +109,7 @@ STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ROW_COUNT=0 FAILED=0 UNJUDGED=0
 GROUP_PIDS=()
 GROUP_PID=""
+WATCH_PID=""
 DRIVER_DATABASES=()
 HEAD_BROKER="" HEAD_SHA256=""
 EXIT_STATUS=0
@@ -129,6 +130,11 @@ EMBEDDED_COUNT="$(find "$MIGRATIONS_DIR" -maxdepth 1 -name '*.up.sql' | wc -l)"
 
 cleanup() {
 	local pid name
+	if [ -n "${WATCH_PID:-}" ]; then
+		kill -TERM "$WATCH_PID" 2>/dev/null || true
+		wait "$WATCH_PID" 2>/dev/null || true
+		WATCH_PID=""
+	fi
 	for pid in "${GROUP_PIDS[@]+"${GROUP_PIDS[@]}"}"; do
 		stop_group "$pid" >/dev/null 2>&1 || true
 	done
@@ -782,13 +788,16 @@ run_ci_results() {
 	fi
 	databases="$(ci_results_databases)" || unjudged "database" "could not list the server's CI results databases"
 	mkdir -p "$tmp" "$copy" || return 1
-	(cd "$root/packages/envoy-client" && TMPDIR="$tmp" LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$DSN" \
-		bun test src/__tests__/ci-results.live.test.ts -t "$CI_RESULTS_TEST") >"$WORK/ci-results.log" 2>&1 &
-	pid=$!
+	TMPDIR="$tmp" LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$DSN" \
+		start_group "$WORK/ci-results.log" bash -c 'cd "$1" && exec bun test src/__tests__/ci-results.live.test.ts -t "$2"' _ "$root/packages/envoy-client" "$CI_RESULTS_TEST"
+	pid=$GROUP_PID
 	ci_results_watch "$tmp" "$copy" "$pid" &
+	WATCH_PID=$!
 	wait "$pid"
 	status=$?
-	wait
+	wait "$WATCH_PID" 2>/dev/null || true
+	WATCH_PID=""
+	stop_group "$pid" >/dev/null 2>&1 || true
 	if [ "$CONTROL" = none ]; then
 		judge "stored CI result" "the named live row passed: every replica served and the result was stored through the proxy" test "$status" = 0
 		n=0
@@ -858,7 +867,7 @@ go_launcher() {
 		edit_launcher "$module/cmd/cipherd/$file" "$start" '^	}$' "$start" "$plant" before || finish
 		[ "$CONTROL" != fail-migrate ] || go_plant_file "$module/cmd/cipherd/fresh_broker_check_plant_test.go" "$tags" || return 1
 	fi
-	(cd "$module" && BROKER_TEST_DATABASE_URL="$DSN" GOWORK=off go "${args[@]}" ./cmd/cipherd) >"$events" 2>"$WORK/go-test.err"
+	(cd "$module" && BROKER_TEST_DATABASE_URL="$DSN" GOWORK=off env -u AUDIT_BINARIES go "${args[@]}" ./cmd/cipherd) >"$events" 2>"$WORK/go-test.err"
 	GO_STATUS=$?
 	GO_OUTPUT="$(jq -r 'select(.Output != null) | .Output' "$events" 2>/dev/null)"
 	if [ "$CONTROL" = none ]; then
