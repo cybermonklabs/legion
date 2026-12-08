@@ -55,35 +55,24 @@ var errDOStatement = errors.New("a DO statement whose body can build and execute
 // readsTable judges a send's outer SQL by its relations where wholeSQL
 // parses it, and by its name tokens otherwise. It also reads every string
 // constant recursively as SQL (readsString). A scanner refusal of the outer
-// text, or a parsed DO statement, refuses the send.
+// text, or a statement-leading DO token, refuses the send.
 func (r *tableRelation) readsTable(text string) (bool, error) {
 	if answer, ok := r.reads[text]; ok {
 		return answer.reads, answer.err
 	}
 	// A quote can join adjacent string literals into a name that the source
-	// does not hold. DO must be parsed even where no constant names the table.
+	// does not hold. DO must be scanned even where no constant names the table.
 	if !mayName(text, r.table) && !strings.Contains(text, "'") && !holdsFolded(text, "do") {
 		r.reads[text] = tableRead{}
 		return false, nil
 	}
 	tree, whole := wholeSQL(text)
-	if holdsDO(tree) {
-		r.reads[text] = tableRead{err: errDOStatement}
-		return false, errDOStatement
-	}
 	var answer tableRead
 	if whole {
 		answer.reads = holdsRelation(tree.ProtoReflect(), r.table)
 	}
 	for _, reading := range readings(text) {
-		if !whole && holdsFolded(reading, "do") {
-			tree, err := parse(reading)
-			if err == nil && holdsDO(tree) {
-				answer.err = errDOStatement
-				break
-			}
-		}
-		if !mayName(reading, r.table) && !strings.Contains(reading, "'") {
+		if !mayName(reading, r.table) && !strings.Contains(reading, "'") && !holdsFolded(reading, "do") {
 			continue
 		}
 		tokens, err := scan(reading)
@@ -91,22 +80,38 @@ func (r *tableRelation) readsTable(text string) (bool, error) {
 			answer.err = err
 			break
 		}
-		for _, token := range tokens {
-			if !whole && namesTable(reading, token, r.table) || stringNames(reading, token, r.readsString) {
-				answer.reads = true
-			}
+		if holdsDO(tokens) {
+			answer.err = errDOStatement
+			break
 		}
+		if !whole {
+			answer.reads = answer.reads || slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
+				return namesTable(reading, token, r.table)
+			})
+		}
+		answer.reads = answer.reads || stringNames(reading, tokens, r.readsString)
 	}
 	r.reads[text] = answer
 	return answer.reads, answer.err
 }
 
-// holdsDO says whether any node of tree is a DO statement.
-func holdsDO(tree *pg_query.ParseResult) bool {
-	return tree != nil && holdsMessage(tree.ProtoReflect(), func(message protoreflect.Message) bool {
-		_, do := message.Interface().(*pg_query.DoStmt)
-		return do
-	})
+// holdsDO says whether tokens hold DO at the start of any statement,
+// comments aside. Semicolons inside strings and comments are not tokens, so
+// only a semicolon token starts another statement. No parse is needed.
+func holdsDO(tokens []*pg_query.ScanToken) bool {
+	start := true
+	for _, token := range tokens {
+		switch token.GetToken() {
+		case pg_query.Token_SQL_COMMENT, pg_query.Token_C_COMMENT:
+			continue
+		case pg_query.Token_DO:
+			if start {
+				return true
+			}
+		}
+		start = token.GetToken() == pg_query.Token_ASCII_59
+	}
+	return false
 }
 
 // readsString judges a decoded string by its name tokens and its own string
@@ -124,9 +129,10 @@ func (r *tableRelation) readsString(text string) bool {
 			if err != nil {
 				reads = mayName(reading, r.table)
 			} else {
-				reads = slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
-					return namesTable(reading, token, r.table) || stringNames(reading, token, r.readsString)
-				})
+				reads = stringNames(reading, tokens, r.readsString) ||
+					slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
+						return namesTable(reading, token, r.table)
+					})
 			}
 			if reads {
 				break
@@ -137,23 +143,59 @@ func (r *tableRelation) readsString(text string) bool {
 	return reads
 }
 
-// stringNames reads a string-constant token again with names. The parser
-// decodes the token as PostgreSQL would; where that fails, its text between
-// delimiters is a superset. Escaped strings and UESCAPE count conservatively
-// without needing to decode an escape character supplied by another token.
-func stringNames(reading string, token *pg_query.ScanToken, names func(string) bool) bool {
-	switch token.GetToken() {
-	case pg_query.Token_USCONST, pg_query.Token_UESCAPE:
-		return true
-	case pg_query.Token_SCONST:
-	default:
-		return false
+// stringNames reads the string constants of tokens again with names.
+// Adjacent single-quoted tokens, with whitespace or comments between them,
+// are joined first: a superset of PostgreSQL's newline continuations, even
+// where the bundled parser rejects them. An initial E prefix applies to
+// every piece, so a later piece's backslash still counts as an escape.
+func stringNames(reading string, tokens []*pg_query.ScanToken, names func(string) bool) bool {
+	for i := 0; i < len(tokens); i++ {
+		token := tokens[i]
+		switch token.GetToken() {
+		case pg_query.Token_USCONST, pg_query.Token_UESCAPE:
+			return true
+		case pg_query.Token_SCONST:
+		default:
+			continue
+		}
+		start, end := int(token.GetStart()), int(token.GetEnd())
+		if start < 0 || start >= end || end > len(reading) {
+			continue
+		}
+		source := reading[start:end]
+		if source[0] == '\'' || lowerASCII(source[0]) == 'e' {
+			var joined strings.Builder
+			for next := i + 1; next < len(tokens); next++ {
+				token := tokens[next]
+				if token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT {
+					continue
+				}
+				start, end := int(token.GetStart()), int(token.GetEnd())
+				if token.GetToken() != pg_query.Token_SCONST || start < 0 || start >= end || end > len(reading) || reading[start] != '\'' {
+					break
+				}
+				if joined.Len() == 0 {
+					joined.WriteString(source[:len(source)-1])
+				}
+				joined.WriteString(reading[start+1 : end-1])
+				i = next
+			}
+			if joined.Len() != 0 {
+				joined.WriteByte('\'')
+				source = joined.String()
+			}
+		}
+		if literalNames(source, names) {
+			return true
+		}
 	}
-	start, end := int(token.GetStart()), int(token.GetEnd())
-	if start < 0 || start >= end || end > len(reading) {
-		return false
-	}
-	source := reading[start:end]
+	return false
+}
+
+// literalNames decodes one string literal before reading it with names.
+// Where parsing fails, its text between delimiters is a superset. Escaped
+// strings count conservatively without decoding an escape character.
+func literalNames(source string, names func(string) bool) bool {
 	if lowerASCII(source[0]) == 'e' {
 		if strings.Contains(source, `\`) {
 			return true
@@ -218,26 +260,31 @@ func (r *tableRelation) namesRelation(text string) bool {
 // names the table right after a relation word (relationWords), comments
 // aside, a schema, or a catalog and a schema, before the name aside, and a
 // parenthesis after ONLY aside. It also reads string constants recursively
-// by namesRelation. Where the scanner refuses reading, it reads the text
-// before the refused token and the text after that token's first byte, each
-// alone: a constant can be a fragment that opens or closes a string literal,
-// a quoted name or a comment that another fragment ends.
+// by namesRelation. Where the scanner refuses reading, an E string with a
+// backslash still counts conservatively: splitting at the refusal could
+// separate its prefix from a continued piece's escape. Otherwise it reads
+// the text before the refused token and the text after that token's first
+// byte, each alone: a constant can be a fragment that opens or closes a
+// string literal, a quoted name or a comment that another fragment ends.
 func (r *tableRelation) afterRelationWord(reading string) bool {
 	if !mayName(reading, r.table) && !strings.Contains(reading, "'") {
 		return false
 	}
 	scanned, err := scan(reading)
 	if err != nil {
+		if holdsFolded(reading, "e'") && strings.Contains(reading, `\`) {
+			return true
+		}
 		at := errorOffset(reading, err)
 		return r.afterRelationWord(reading[:at]) || r.afterRelationWord(reading[at+1:])
 	}
 	tokens := slices.DeleteFunc(scanned, func(token *pg_query.ScanToken) bool {
 		return token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT
 	})
+	if stringNames(reading, tokens, r.namesRelation) {
+		return true
+	}
 	for i, token := range tokens {
-		if stringNames(reading, token, r.namesRelation) {
-			return true
-		}
 		if !namesTable(reading, token, r.table) {
 			continue
 		}

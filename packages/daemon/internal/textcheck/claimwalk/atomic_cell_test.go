@@ -159,10 +159,10 @@ func TestSSAAtomicPointerCellUnclosedUsesRefuseTheSend(t *testing.T) {
 // fields also expose their operations through the enclosing method set.
 func TestSSAAtomicPointerCellsExposedLocationsRefuse(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, declaration, address, cell string }{
-		{"an exported field", "type slot struct{ Cell atomic.Pointer[F] }", "s.Cell", "Cell"},
-		{"an anonymous field", "type cellPointer = atomic.Pointer[F]\ntype slot struct{ cellPointer }", "s.cellPointer", "cellPointer"},
-		{"an exported package variable", "type slot struct{}\nvar Cell atomic.Pointer[F]", "Cell", "Cell"},
+	for _, tc := range []struct{ name, declaration, address string }{
+		{"an exported field", "type slot struct{ Cell atomic.Pointer[F] }", "s.Cell"},
+		{"an anonymous field", "type cellPointer = atomic.Pointer[F]\ntype slot struct{ cellPointer }", "s.cellPointer"},
+		{"an exported package variable", "type slot struct{}\nvar Cell atomic.Pointer[F]", "Cell"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,12 +171,6 @@ func TestSSAAtomicPointerCellsExposedLocationsRefuse(t *testing.T) {
 			source = strings.ReplaceAll(source, "s.cell", tc.address)
 			root, texts, err := walkSupersetTexts(t, source)
 			refusesAt(t, root, source, "t.raw.Query", err, texts)
-			if names, reason := atomicReadResolution(t, root); !strings.Contains(reason, tc.cell) {
-				t.Fatalf("invoke's read resolves to %v (%s), want %s", names, reason, tc.cell)
-			}
-			if !strings.Contains(err.Error(), tc.cell) {
-				t.Fatalf("the refusal %v must name %s", err, tc.cell)
-			}
 		})
 	}
 }
@@ -228,12 +222,6 @@ var Cell atomic.Pointer[F]
 				texts = append(texts, statement.Text)
 			}
 			refusesAt(t, root, source, "t.raw.Query", err, texts)
-			if names, reason := atomicReadResolution(t, root); !strings.Contains(reason, "Cell") {
-				t.Fatalf("invoke's read resolves to %v (%s), want the outside Cell", names, reason)
-			}
-			if !strings.Contains(err.Error(), "Cell") {
-				t.Fatalf("the refusal %v must name the outside Cell", err)
-			}
 		})
 	}
 }

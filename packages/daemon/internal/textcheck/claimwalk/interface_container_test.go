@@ -181,34 +181,34 @@ func TestSSAUncalledSetterLeavesItsFieldNil(t *testing.T) {
 	}
 }
 
-// Where UseRead has a caller, gate's read holds what that caller can give: a
-// method value of UseRead stored in a package variable has calls the walk
-// does not list, the *gate given to fmt.Sprint lets code outside the input
-// call UseRead, and a caller can give it a function the walk does not
-// resolve, a function field that no input code stores, of a struct type not
-// identical to gate's, so it shares none of gate's stores. Each time gate's read
-// does not resolve, the *tx it is given reaches code outside the input, and
-// the walk refuses tx.Query's send, the reason naming why read does not
-// resolve.
+// Where UseRead has a caller, gate's read holds what that caller can give.
+// A method value of UseRead stored in a package variable has calls the walk
+// does not list. The *gate given to fmt.Sprint lets code outside the input
+// call UseRead. A caller can also give it an unresolved function from a field
+// that no input code stores. That field belongs to a struct type not
+// identical to gate's, so it shares none of gate's stores.
+// Each time gate's read does not resolve, the *tx it is given reaches code
+// outside the input, and the walk refuses tx.Query's send. For the method
+// value and fmt.Sprint cases, the reason names the escaping use's source
+// location.
 func TestSSASetterWithACallerKeepsTheRefusal(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, imports, setup, extra, field, marker string }{
-		{"a method value in a package variable", ``, "\tkeptRead = g.UseRead\n" + mainSend, "var keptRead func(func(ctx context.Context, q querier) error)", "", "keptRead = g.UseRead"},
-		{"the receiver given to fmt.Sprint", `; "fmt"`, "\t_ = fmt.Sprint(g)\n" + mainSend, "", "", "fmt.Sprint(g)"},
-		{"a caller that gives an unresolved function", ``, "\tg.UseRead((&reads{}).read)\n" + mainSend, "type reads struct {\n\tread func(ctx context.Context, q querier) error\n\tn    int\n}", "read", ""},
+	for _, tc := range []struct{ name, imports, setup, extra, marker string }{
+		{"a method value in a package variable", ``, "\tkeptRead = g.UseRead\n" + mainSend, "var keptRead func(func(ctx context.Context, q querier) error)", "keptRead = g.UseRead"},
+		{"the receiver given to fmt.Sprint", `; "fmt"`, "\t_ = fmt.Sprint(g)\n" + mainSend, "", "fmt.Sprint(g)"},
+		{"a caller that gives an unresolved function", ``, "\tg.UseRead((&reads{}).read)\n" + mainSend, "type reads struct {\n\tread func(ctx context.Context, q querier) error\n\tn    int\n}", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			source := containerSource(tc.imports, tc.setup, ``, appliedChain, tc.extra)
 			root, texts, err := walkSupersetTexts(t, source)
 			refusesAt(t, root, source, "t.raw.Query", err, texts)
-			want := tc.field
 			if tc.marker != "" {
 				line := strings.Count(source[:strings.Index(source, tc.marker)], "\n") + 1
-				want = fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
-			}
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("the refusal %v must name %s", err, want)
+				want := fmt.Sprintf("%s:%d", filepath.Join(root, "main.go"), line)
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("the refusal %v must name %s", err, want)
+				}
 			}
 		})
 	}

@@ -395,8 +395,11 @@
 // TRUNCATE. A reference to a CTE named as the table is such a RangeVar too,
 // and counts: that over-counts, which lists more and drops nothing. A column,
 // alias, type or function of the table's name alone is no relation. Every
-// parsed DO statement refuses at its send, even where no constant names the
-// table: its body can construct and execute SQL that no constant names.
+// statement-leading DO token refuses at its send, even where parsing fails
+// or no constant names the table: its body can construct and execute SQL
+// that no constant names. Comments do not hide a statement start, either at
+// the beginning of the text or after a semicolon token. ON CONFLICT DO is
+// not a statement start.
 // A statement can also read the table through a view, a function or a trigger
 // that reads it, and its tree names only the view, the function or the table
 // the trigger is on, so the walk does not see that read. No view exists, and
@@ -418,12 +421,16 @@
 // before it, a column or an alias of the table's name too. A comment names
 // nothing. In every reading, including text that parses as whole SQL, every
 // string constant is read recursively as SQL; a name token or a relation
-// inside it lists the outer text, even a JSON key named "claims". A string
-// that the scanner refuses counts where it may name the table, but never
-// refuses the send, since a string need not be SQL. E strings holding a
-// backslash, U& strings and UESCAPE count conservatively as possibly naming
-// the table, so an escape cannot hide a name. The scanner reads the text with
-// each placeholder replaced by a numeric literal set
+// inside it lists the outer text, even a JSON key named "claims". Adjacent
+// single-quoted tokens, with only whitespace or comments between them, are
+// joined before reading, including nested strings and an initial E prefix
+// whose escapes apply to later pieces. This conservatively includes
+// PostgreSQL's newline continuations even where the bundled parser rejects
+// them. A string that the scanner refuses counts where it may name the
+// table, but never refuses the send, since a string need not be SQL. E strings
+// holding a backslash, U& strings and UESCAPE count conservatively as possibly
+// naming the table, so an escape cannot hide a name. The scanner reads the
+// text with each placeholder replaced by a numeric literal set
 // apart by spaces, so that a placeholder, which stands for digits, a sign,
 // true or false, neither hides a name beside it nor forms one; and, where the
 // text holds a placeholder, as written too, since braces of SQL's own, in a
@@ -431,8 +438,9 @@
 // reading: libpg_query reads a C string, which ends at it, and PostgreSQL
 // reads no statement text past it. Text with no possible table name or
 // escape and no string constant needs no table scan; DO detection still
-// parses text that may hold that statement. Where the scanner refuses an
-// outer reading, the walk refuses the send at its line, naming the text.
+// scans text that may hold that statement, without requiring a parse.
+// Where the scanner refuses an outer reading, the walk refuses the send at
+// its line, naming the text.
 // The walk calls libpg_query one call at a time: each call points the process's
 // standard error at a pipe of its own until it returns. pg_query_go builds
 // libpg_query only with cgo, so the walk runs only where cgo is on; a build
