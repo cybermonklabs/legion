@@ -255,17 +255,19 @@ func identityRefusal(err error, reason string) error {
 
 // refuseIdentityToken answers an identity token this listener did not admit. A token the verifier
 // reached no verdict on, because the issuer's discovery or key set could not be read
-// (oidc.ErrIssuerUnavailable), is the 503 with Retry-After: 1 a broker token the broker could not
-// be asked about gets (refuseBrokerToken): the listener could not run the check, which is its own
-// failure rather than the token's. A 401 would tell Dispatch's client its account token was
-// refused, and that client makes a refused call again on the shared token with no role mark
-// (cmd/dispatch's listener client), so an issuer outage would send Dispatch's role-route messages
-// unmarked, where no takeover copies them for the role's next holder. Every other outcome is the
-// 401 every other refused credential gets here.
+// (oidc.ErrIssuerUnavailable), gets a 503 with Retry-After: 1: the listener could not run the
+// check, which is its own failure rather than the token's. A 401 would tell Dispatch's client
+// that its identity token was refused (internal/dispatch/envoy, Client.do). The 503 carries
+// listenerwire.CodeIdentityUnchecked, which tells Dispatch's client that nothing was done and
+// that it may make the call again after the Retry-After, where that wait ends within the call's
+// window counted from its first try (Client.do). Every other outcome is a 401.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
-		writeJSONError(w, http.StatusServiceUnavailable, "this identity token could not be checked; try again in a minute")
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+			Code:  listenerwire.CodeIdentityUnchecked,
+			Error: "this identity token could not be checked; try again in a minute",
+		})
 		return
 	}
 	writeJSONError(w, http.StatusUnauthorized, "unauthorized")
