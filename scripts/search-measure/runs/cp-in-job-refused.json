@@ -21,7 +21,7 @@
       },
       "scripts": [
         {
-          "path": "scripts/search-measure/copy_run_file_probe.py",
+          "path": "scripts/search-measure/copy_run_absent_probe.py",
           "args": ["--variable", "COPY_RUN_PROBE_INPUT"],
           "files": {
             "COPY_RUN_PROBE_INPUT": "scripts/search-measure/testdata/copy-run-probe-input.txt"

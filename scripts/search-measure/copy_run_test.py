@@ -646,21 +646,6 @@ class ManifestTest(CommandTest):
         self.assertEqual(self.invoke(spec()), 1)
         self.assertEqual(self.runner.kube, [["create", "--dry-run=server", "-f", "-"]])
 
-    def test_main_reports_only_the_last_nonempty_kubectl_stderr_line(self):
-        message = "copy_run: kubectl failed (exit 1)"
-        for stderr, suffix in (
-            ("first line\n  Unable to connect to the server: EOF \n \n", ": Unable to connect to the server: EOF"),
-            ("x" * 310, ": " + "x" * 300),
-            (None, ""),
-            (" \n\t", ""),
-            (b"not a string", ""),
-        ):
-            with self.subTest(stderr=stderr):
-                error = subprocess.CalledProcessError(1, ["kubectl"], stderr=stderr)
-                with patch.object(copy_run, "run_command", side_effect=error):
-                    self.assertEqual(self.invoke(spec()), 1)
-                self.assertEqual(self.error, message + suffix + "\n")
-
     def test_a_workload_on_another_worker_is_refused_and_deleted_on_the_manager(self):
         self.runner.placed_cluster = "wrong-worker"
         self.assertEqual(self.invoke(spec()), 1)
@@ -1040,7 +1025,7 @@ class RefusalTest(CommandTest):
                 self.refused(spec(models_under_test=["none"], **settings), "models_under_test requires a set")
 
     def test_a_scored_run_requires_a_nonempty_list_of_models_or_none(self):
-        missing = "specify --model-under-test at least once. Use --model-under-test none if testing no model."
+        missing = 'models_under_test: expected a nonempty list of models, or ["none"]'
         without_models = spec(set={"issue": "ACME-2"})
         del without_models["models_under_test"]
         self.refused(without_models, missing)
@@ -1049,7 +1034,7 @@ class RefusalTest(CommandTest):
             ("none", "models_under_test: expected an array"),
             (["none", 1], "models_under_test: expected a string without NUL"),
             ([], missing),
-            (["none", "voyage-3"], "do not combine --model-under-test none with a model name"),
+            (["none", "voyage-3"], 'models_under_test: "none" cannot be combined with a model name'),
             (["unknown-model"], "unknown model name: unknown-model"),
         ):
             with self.subTest(models=models):

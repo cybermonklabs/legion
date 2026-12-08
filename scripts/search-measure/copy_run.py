@@ -43,7 +43,7 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
-SET_PART_SIZE = 100_000
+ENVIRONMENT_PART_SIZE = 100_000
 ENVIRONMENT_LIMIT = 1_000_000
 JOB_ROWS = frozenset("""
     DATABASE_URL DISPATCH_AGENT_TOKEN DISPATCH_PORT DISPATCH_LISTEN_HOST DISPATCH_LISTEN_FD
@@ -64,7 +64,6 @@ TOKEN_FILES = {
 }
 SUBSTITUTION = re.compile(r"\$\{(profile|env)\.([^{}]+)\}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
-_CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"
 
 
 class Refused(ValueError):
@@ -385,9 +384,13 @@ def load_spec(path, profile, *, env=None):
             _int(spec["set"]["version"], "set.version")
         models = spec.get("models_under_test", [])
         _strings(models, "models_under_test")
+        if not models:
+            raise Refused('models_under_test: expected a nonempty list of models, or ["none"]')
+        if "none" in models and any(model != "none" for model in models):
+            raise Refused('models_under_test: "none" cannot be combined with a model name')
         try:
             quality_judge.parse_models_under_test(models)
-        except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
+        except ScoreRefused as exc:
             raise Refused(str(exc)) from None
     elif "models_under_test" in raw:
         raise Refused("models_under_test requires a set")
@@ -569,24 +572,24 @@ def strip_set(query_set, *, seeded):
 
 def environment_parts(data, prefix=SET_PART):
     packed = base64.b64encode(data).decode("ascii")
-    return [{"name": f"{prefix}{index}", "value": packed[start:start + SET_PART_SIZE]}
-            for index, start in enumerate(range(0, len(packed), SET_PART_SIZE))]
+    return [{"name": f"{prefix}{index}", "value": packed[start:start + ENVIRONMENT_PART_SIZE]}
+            for index, start in enumerate(range(0, len(packed), ENVIRONMENT_PART_SIZE))]
 
 
-def pack_script_files(builds, environment):
-    plan_builds = []
+def pack_script_files(builds):
+    plan_builds, file_parts = [], []
     index = 0
     for build in builds:
         scripts = []
         for script in build["scripts"]:
             files = {}
             for name, (packed, size, digest) in script.get("files", {}).items():
-                environment.extend(environment_parts(packed, file_part_prefix(index)))
+                file_parts.extend(environment_parts(packed, file_part_prefix(index)))
                 files[name] = {"index": index, "size": size, "sha256": digest}
                 index += 1
             scripts.append(script | {"files": files} if files else script)
         plan_builds.append(build | {"scripts": scripts})
-    return plan_builds
+    return plan_builds, file_parts
 
 
 def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, title):
@@ -673,8 +676,7 @@ def estimate_run(spec, builds, tree, runner, client):
 
 def _local_cluster(run):
     try:
-        cluster = run(["curl", "--disable", "--silent", "--fail", "--max-time", "5", "--noproxy", "*",
-                       "-H", "Metadata-Flavor: Google", _CLUSTER_NAME_URL],
+        cluster = run(copy_frames.metadata_curl("attributes/cluster-name"),
                       capture_output=True, text=True, check=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         raise Refused("could not read this pod's worker name from the metadata server") from None
@@ -1205,27 +1207,23 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     if not session:
         raise Refused("set --session, PI_SESSION_ID or DISPATCH_SESSION_ID before starting a Job")
     query_set = select_set(spec, builds, main, read_dispatch)
-    environment = []
+    set_parts = []
     if query_set is not None:
         spec["set"]["version"] = query_set.version
-        environment = environment_parts(strip_set(query_set, seeded=spec["source"]["kind"] == "seeded"))
-    plan = build_run_plan(profile, spec, pack_script_files(builds, environment), estimate,
+        set_parts = environment_parts(strip_set(query_set, seeded=spec["source"]["kind"] == "seeded"))
+    plan_builds, file_parts = pack_script_files(builds)
+    environment = set_parts + file_parts
+    plan = build_run_plan(profile, spec, plan_builds, estimate,
                           tool_commit=tool, main_commit=main,
                           session_id=session, run_id=uuid.uuid4().hex)
     entry = Path(entry_path or HERE / "copy_run_entry.sh").read_text(encoding="utf-8")
     manifest = build_manifest(profile, spec, plan, estimate, environment=environment, entry_script=entry,
                               title=args.title or "Dispatch search copy run")
-    jobs = []
-    placement = None
-
-    def remember_placement(observed):
-        nonlocal placement
-        placement = observed
-
+    jobs, placements = [], []
     records = run_job(profile, manifest, runner, manager_kubeconfig=args.manager_kubeconfig,
-                      out=out, started=jobs.append, placed=remember_placement)
+                      out=out, started=jobs.append, placed=placements.append)
     return _finish_run(spec, plan, estimate, profile_source, manifest, jobs[0], records,
-                       query_set, runner, publish, out, placement=placement)
+                       query_set, runner, publish, out, placement=placements[0] if placements else None)
 
 
 def main(argv=None, **options):
@@ -1275,10 +1273,7 @@ def main(argv=None, **options):
     except subprocess.CalledProcessError as exc:
         # Never print the command's input or environment, which can contain run data.
         tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
-        message = f"copy_run: {tool} failed (exit {exc.returncode})"
-        if tool == "kubectl" and (line := _last_stderr_line(exc.stderr)):
-            message += f": {line}"
-        print(message, file=sys.stderr)
+        print(f"copy_run: {tool} failed (exit {exc.returncode})", file=sys.stderr)
         return 1
     except (ValueError, OSError, KeyError, RuntimeError, URLError, DispatchRefused, copy_frames.FollowError,
             subprocess.TimeoutExpired) as exc:

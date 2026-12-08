@@ -11,6 +11,9 @@ with a Job name, the container `copy-run`, and a fresh or empty file under $TMPD
 An optional job_finished callback checks the manager if no pod has appeared, and
 an optional job_failure callback gives the Job's own failure reason, such as
 DeadlineExceeded, which the Job controller writes on the Job and not on the pod.
+Follow reads no pod and no Cloud Logging page until an optional job_placed
+callback returns True. An optional worker_cluster narrows the Cloud Logging
+filter to that worker.
 Follow saves validated frames without timestamps or repeats and returns the decoded
 records. check_log(path) validates an existing raw log and returns the same records.
 read_frames(lines) validates any text line iterator. FrameError identifies a log
@@ -46,8 +49,7 @@ _END = re.compile(r"CRF1 END (0|[1-9][0-9]{0,19}) ([0-9a-f]{64})")
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
                         r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
 _JOB_LABEL = "batch.kubernetes.io/job-name="
-_TOKEN_URL = ("http://metadata.google.internal/computeMetadata/v1/instance/"
-              "service-accounts/default/token")
+_METADATA_URL = "http://metadata.google.internal/computeMetadata/v1/instance/"
 _LOGGING_URL = "https://logging.googleapis.com/v2/entries:list"
 
 
@@ -302,10 +304,14 @@ def _run_json(run, args, description, *, input=None, allow_empty=False, timeout=
     raise FollowError(f"could not read {description}")
 
 
+def metadata_curl(path):
+    """Return the curl argv that reads this instance's metadata value at path."""
+    return ["curl", "--disable", "--silent", "--fail", "--max-time", "5", "--noproxy", "*",
+            "-H", "Metadata-Flavor: Google", _METADATA_URL + path]
+
+
 def _logging_page(request, *, run):
-    metadata = _run_json(
-        run, ["curl", "--disable", "--silent", "--fail", "--max-time", "5", "--noproxy", "*",
-              "-H", "Metadata-Flavor: Google", _TOKEN_URL], "metadata access token", timeout=10)
+    metadata = _run_json(run, metadata_curl("service-accounts/default/token"), "metadata access token", timeout=10)
     token = metadata.get("access_token")
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
         raise FollowError("invalid metadata access token")

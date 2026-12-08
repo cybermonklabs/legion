@@ -319,14 +319,14 @@ class BunTest(JobFixture):
         for build in self.plan["builds"]:
             build["scripts"] = [{"path": self.script.name, "args": []}]
 
-    def row(self, name, *, version=None, digest=None):
+    def row(self, name, *, version=None, digest=None, comment=""):
         return (f"  - name: {name}\n"
-                f"    version: {version or self.version}\n"
-                f"    digest: {digest or hashlib.sha256(self.binary).hexdigest()}\n"
-                '    primary: ""\n'
+                f"    version: {version or self.version}{comment}\n"
+                f"    digest: {digest or hashlib.sha256(self.binary).hexdigest()}{comment}\n"
+                f'    primary: ""{comment}\n'
                 "    # The registry package holds the binary.\n"
-                f'    npm_package: "@example/{name}"\n'
-                f"    npm_member: {self.member}\n")
+                f'    npm_package: "@example/{name}"{comment}\n'
+                f"    npm_member: {self.member}{comment}\n")
 
     def write_manifest(self, *rows):
         self.manifest.write_text("tools:\n" + "".join(rows), encoding="utf-8")
@@ -361,9 +361,12 @@ class BunTest(JobFixture):
         return status, read_frames(output.getvalue().splitlines()), serve
 
     def test_installs_the_machine_pin_and_puts_it_first_on_each_scripts_path(self):
-        self.write_manifest(self.row("bun-linux-x64"), self.row("bun-linux-aarch64"))
-        for machine, row in (("x86_64", "bun-linux-x64"), ("aarch64", "bun-linux-aarch64")):
-            with self.subTest(machine=machine):
+        rows = self.row("bun-linux-x64") + self.row("bun-linux-aarch64")
+        commented = self.row("bun-linux-x64", comment="  # a trailing comment ")
+        for machine, row, manifest in (("x86_64", "bun-linux-x64", rows), ("aarch64", "bun-linux-aarch64", rows),
+                                       ("x86_64", "bun-linux-x64", commented)):
+            with self.subTest(machine=machine, commented=manifest is commented):
+                self.write_manifest(manifest)
                 run = self.job()
                 run.database = job.local_database(job.PG_PORT, "dispatch_seed")
                 destination = run.work / "bin" / "bun"
@@ -852,7 +855,10 @@ class ScriptTest(JobFixture):
         run.database = job.local_database(job.PG_PORT, "dispatch_seed")
         url = "http://127.0.0.1:12345"
         script = {"path": path.name, "args": ["{url}", "{database_url}", "{token_file}", "{binary}", "{tree}", "{out}"]}
-        run.run_script(script, build, run.work, self.tool, self.server, url)
+        with patch.object(run, "command", wraps=run.command) as command:
+            run.run_script(script, build, run.work, self.tool, self.server, url)
+        # A key run_script sets that SCRIPT_ENV_ROWS lacks would let a script file variable replace it.
+        self.assertEqual(command.call_args.kwargs["env"].keys() - job.SCRIPT_ENV_ROWS, set())
         [record] = self.records()
         self.assertEqual(record["exit_status"], 9)
         payload = json.loads(record["output"])

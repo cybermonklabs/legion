@@ -204,8 +204,10 @@ def bun_pin(tool_tree):
                     raise JobError(f"{row}: duplicate row in .github/ci-tools.yaml")
                 fields = {"name": row}
         elif selected:
+            # A value may carry a YAML trailing comment: whitespace, then `#` to the end of the line.
             field = re.fullmatch(
-                r"""    ([a-z][a-z0-9_]*): (?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9@/._-][^#]*))""", line)
+                r"""    ([a-z][a-z0-9_]*): (?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9@/._-](?:[^#]*[^#\s])?))"""
+                r"""(?:\s+#.*)?\s*""", line)
             if field is None or field[1] in fields:
                 raise JobError(f"{row}: cannot read row in .github/ci-tools.yaml")
             fields[field[1]] = next(value for value in field.groups()[1:] if value is not None)
@@ -679,7 +681,7 @@ class CopyJob:
                         ["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
                          "--proto", "=https", "--proto-redir", "=https", "--max-time", "60",
                          "--output", archive, url], check=False)
-                except (JobError, OSError):
+                except OSError:
                     raise JobError(f"{row}: npm package fetch failed") from None
                 if status:
                     raise JobError(f"{row}: npm package fetch failed (curl status {status})")
