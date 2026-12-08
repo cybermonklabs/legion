@@ -178,7 +178,6 @@ async function removeProbe(state: string, end: number): Promise<void> {
 
 /** Runs one server's two stops in this row, then removes by name whatever a failed probe left. */
 async function stopProbe(scenario: StopProbeScenario): Promise<StopProbeResult> {
-  const end = performance.now() + LEAK_CONTROL_ROW_MS;
   const deadline = natsHookDeadline(LEAK_CONTROL_ROW_MS);
   const state = makeStopProbeDirectory(scenario);
   const restore = captureEnvironment(STOP_PROBE_ENVIRONMENT_NAMES);
@@ -209,7 +208,7 @@ async function stopProbe(scenario: StopProbeScenario): Promise<StopProbeResult> 
         last === undefined ||
         !containerAbsent(last.container)
       ) {
-        await removeProbe(state, end);
+        await removeProbe(state, deadline);
       }
     } finally {
       restore();
