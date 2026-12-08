@@ -539,6 +539,26 @@
       "refused": true
     },
     {
+      "markdown": "> - [ ]  \n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]   \n>   :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]  \n> >   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - a\n>   - [ ]  \n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> 1. [x]  \n>    ::1 answers on port 80\n",
+      "refused": true
+    },
+    {
       "markdown": "> - [ ]\n>       :0{x}\n",
       "refused": false
     },
