@@ -124,6 +124,8 @@ export function fixtureRuns(options: {
       const childEnv: Env = {
         ...process.env,
         CI: undefined,
+        // Playwright's JSON reporter writes to this file instead of stdout, which `run` reads.
+        PLAYWRIGHT_JSON_OUTPUT_NAME: undefined,
         JEST_WORKER_ID: undefined,
         FORCE_COLOR: "0",
         NO_COLOR: undefined,
