@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,12 +18,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int { return pgcluster.Main(m) }))
+}
 
 // Inventory every catalog object before testing any ACL. An unclassified relation,
 // routine, type, extension member, index or automatic type is a policy failure.
@@ -278,8 +281,9 @@ func requireRightsSQLState(t *testing.T, err error, want string) {
 }
 
 type databaseRightsFixture struct {
-	admin                      *pgx.Conn
-	dsn, old, migrate, serving string
+	admin                            *pgx.Conn
+	dsn, old, migrate, serving       string
+	migrationDSN, servingDSN, oldDSN string
 }
 
 func (f databaseRightsFixture) prepare(t *testing.T, inventory []byte) *exec.Cmd {
@@ -308,7 +312,7 @@ func rightsFixture(t *testing.T) databaseRightsFixture {
 	f := databaseRightsFixture{old: "rights_old_" + suffix, migrate: "rights_migrate_" + suffix, serving: "rights_serving_" + suffix}
 	roles := []string{f.old, f.migrate, f.serving}
 	for _, role := range roles {
-		if _, err := control.Exec(t.Context(), "create role "+pgx.Identifier{role}.Sanitize()+" login"); err != nil {
+		if _, err := control.Exec(t.Context(), "create role "+pgx.Identifier{role}.Sanitize()+" login password '"+suffix+"'"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -327,6 +331,14 @@ func rightsFixture(t *testing.T) databaseRightsFixture {
 		}
 	})
 	f.dsn = testdb.DatabaseOn(t, raw, "", "cipher_roles_fixture")
+	for role, dest := range map[string]*string{f.migrate: &f.migrationDSN, f.serving: &f.servingDSN, f.old: &f.oldDSN} {
+		parsed, err := url.Parse(f.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.User = url.UserPassword(role, suffix)
+		*dest = parsed.String()
+	}
 	f.admin, err = pgx.Connect(t.Context(), f.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -366,8 +378,9 @@ func rightsFixture(t *testing.T) databaseRightsFixture {
 	if err := CheckDatabaseRights(t.Context(), f.admin, "public"); err != nil {
 		t.Fatalf("preparation reader catalog: %v", err)
 	}
-	// Run the actual embedded runner, with its role selected at connection startup.
-	st, err := Open(t.Context(), f.dsn, func(c *pgxpool.Config) { c.ConnConfig.RuntimeParams["role"] = "cipher_migrate" })
+	// Prove authentication/CONNECT as the NOINHERIT migration LOGIN, not an
+	// administrator session with a later role switch.
+	st, err := OpenPreparedMigrations(t.Context(), f.migrationDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,16 +448,21 @@ func TestEachServingGrantHasARequiredOperation(t *testing.T) {
 func TestServingCannotAssumeMigrationAuthority(t *testing.T) {
 	t.Parallel()
 	fixture := rightsFixture(t)
-	for _, login := range []string{fixture.old, fixture.serving} {
-		t.Run(login, func(t *testing.T) {
-			tx, err := fixture.admin.Begin(t.Context())
+	for name, dsn := range map[string]string{"old login": fixture.oldDSN, "serving login": fixture.servingDSN} {
+		t.Run(name, func(t *testing.T) {
+			st, err := Open(t.Context(), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if err := st.CheckServingAuthority(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := st.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(context.Background())
-			if _, err := tx.Exec(t.Context(), "set local session authorization "+pgx.Identifier{login}.Sanitize()); err != nil {
-				t.Fatal(err)
-			}
 			var unsafe bool
 			if err := tx.QueryRow(t.Context(), `select has_schema_privilege(current_user,'public','CREATE')
 				or has_database_privilege(current_user,current_database(),'CREATE,TEMPORARY')
@@ -463,6 +481,7 @@ func TestServingCannotAssumeMigrationAuthority(t *testing.T) {
 			requireRightsSQLState(t, err, "42501")
 		})
 	}
+	t.Run("reachable authority matrix", testServingAuthorityMatrix)
 }
 
 func rightsCatalogSnapshot(t *testing.T, db rightsQuerier) []byte {

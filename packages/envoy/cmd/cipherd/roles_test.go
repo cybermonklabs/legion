@@ -2,16 +2,23 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // This is the repository's pinned Ubuntu 26.04 CI mirror, not a moving tag.
@@ -64,4 +71,287 @@ func TestDatabaseRightsCommandIsOffline(t *testing.T) {
 	}
 	hash := sha256.Sum256(data)
 	t.Logf("inventory_sha256=%s migration_set_digest=%s", hex.EncodeToString(hash[:]), digest)
+}
+
+// commandAuthorityFixture uses the shared native-cluster lifecycle, rather than
+// cloning a database on a server whose roles other test binaries also use.
+type commandAuthorityFixture struct {
+	admin                            *pgx.Conn
+	adminURL, migrateURL, servingURL string
+}
+
+func newCommandAuthorityFixture(t *testing.T) commandAuthorityFixture {
+	t.Helper()
+	server := pgcluster.Start(t, true)
+	f := commandAuthorityFixture{adminURL: testdb.DatabaseOn(t, server.String(), "", "cipher_roles_fixture")}
+	var err error
+	f.admin, err = pgx.Connect(t.Context(), f.adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.admin.Close(context.Background()) })
+	data, err := store.DatabaseRightsJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		Database struct {
+			Migration []string `json:"migration"`
+		} `json:"database"`
+		Schema struct {
+			Migration []string `json:"migration"`
+			Serving   []string `json:"serving"`
+		} `json:"schema"`
+	}
+	if err := json.Unmarshal(data, &policy); err != nil {
+		t.Fatal(err)
+	}
+	var database string
+	var version int
+	if err := f.admin.QueryRow(t.Context(), `select current_database(),current_setting('server_version_num')::integer`).Scan(&database, &version); err != nil || version/10000 != 18 {
+		t.Fatalf("required PostgreSQL 18 command fixture: version=%d error=%v", version, err)
+	}
+	if _, err := f.admin.Exec(t.Context(), `create role cipher_migrate nologin; create role cipher_serving nologin;
+		create role command_migration login password 'isolated-command-password';
+		create role command_serving login password 'isolated-command-password';
+		grant cipher_migrate to command_migration with inherit false,set true,admin false;
+		grant cipher_serving to command_serving with inherit true,set true,admin false;
+		revoke all on schema public from public;
+		grant `+strings.Join(policy.Schema.Migration, ",")+` on schema public to cipher_migrate;
+		grant `+strings.Join(policy.Schema.Serving, ",")+` on schema public to cipher_serving;
+		revoke all on database `+pgx.Identifier{database}.Sanitize()+` from public;
+		grant `+strings.Join(policy.Database.Migration, ",")+` on database `+pgx.Identifier{database}.Sanitize()+` to cipher_migrate,cipher_serving,command_migration`); err != nil {
+		t.Fatal(err)
+	}
+	for role, dest := range map[string]*string{"command_migration": &f.migrateURL, "command_serving": &f.servingURL} {
+		parsed, err := url.Parse(f.adminURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.User = url.UserPassword(role, "isolated-command-password")
+		q := parsed.Query()
+		q.Set("pool_max_conns", "2")
+		parsed.RawQuery = q.Encode()
+		*dest = parsed.String()
+	}
+	return f
+}
+
+// migrate applies every embedded migration through the prepared opener, as the migrate command
+// does.
+func (f commandAuthorityFixture) migrate(t *testing.T) {
+	t.Helper()
+	m, err := store.OpenPreparedMigrations(t.Context(), f.migrateURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.MigrateAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrateCommandUsesPreparedAuthority(t *testing.T) {
+	t.Parallel()
+	f := newCommandAuthorityFixture(t)
+	binary := buildBroker(t)
+	parsed, err := url.Parse(f.migrateURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	q.Set("role", "absent_incoming_role")
+	parsed.RawQuery = q.Encode()
+	for _, phase := range []string{"first prepared migrate", "repeat prepared migrate"} {
+		t.Run(phase, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), binary, migrateCommand)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "BROKER_DATABASE_URL=" + parsed.String(), "PGOPTIONS=-c role=absent_options_role"}
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "migrate: all migrations applied") {
+				t.Fatalf("prepared migrate: %v\n%s", err, out)
+			}
+			if err := store.CheckDatabaseRights(t.Context(), f.admin, "public"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if _, err := f.admin.Exec(t.Context(), `alter table public.audit owner to command_serving`); err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	if err := f.admin.QueryRow(t.Context(), `select count(*) from public.broker_schema_migrations`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, migrateCommand)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "BROKER_DATABASE_URL=" + f.migrateURL}
+	out, err := cmd.CombinedOutput()
+	if exitCodeOf(t, err) != 1 || !strings.Contains(string(out), "cipher migration bootstrap required:") || !strings.Contains(string(out), "public.audit") {
+		t.Fatalf("wrong-owner migrate refusal: %v\n%s", err, out)
+	}
+	var after int
+	if err := f.admin.QueryRow(t.Context(), `select count(*) from public.broker_schema_migrations`).Scan(&after); err != nil || after != before {
+		t.Fatalf("refused migration changed history: before=%d after=%d error=%v", before, after, err)
+	}
+}
+
+// TestOperatorWritesUseServingRights runs each operator write command as the administrator, which
+// its authority check refuses before it writes, and then as the restricted serving login, whose
+// rights are enough for each write and its audit rows.
+func TestOperatorWritesUseServingRights(t *testing.T) {
+	t.Parallel()
+	f := newCommandAuthorityFixture(t)
+	f.migrate(t)
+	if _, err := f.admin.Exec(t.Context(), seedDispatchSignIns+`
+		insert into public.browser_sessions(secret_hash,login,issuer,subject,expires_at)
+		values(decode(repeat('ab',32),'hex'),'ada@example.com','https://signin.example','operator-proof',now()+interval '1 hour')`); err != nil {
+		t.Fatal(err)
+	}
+	binary := buildBroker(t)
+	// end-sessions loads the serving configuration, so it runs with a broker pod's settings
+	// (runBrokerCommand); revoke-dispatch-signins reads no setting but the database's.
+	const publicURL = "http://127.0.0.1:9"
+	for _, refused := range []struct{ command, out string }{
+		{endSessionsCommand, runBrokerCommand(t, binary, f.adminURL, publicURL, 1, endSessionsCommand, "ada@example.com")},
+		{revokeDispatchSignInsCommand, runRevokeDispatchSignIns(t, binary, f.adminURL, 1)},
+	} {
+		if !strings.Contains(refused.out, "cipher serving authority refused:") || !strings.Contains(refused.out, "SUPERUSER") {
+			t.Fatalf("unsafe operator command %s: %s", refused.command, refused.out)
+		}
+	}
+	var sessions, revoked int
+	if err := f.admin.QueryRow(t.Context(), `select (select count(*) from public.browser_sessions),(select count(*) from public.launcher_credentials where revoked_at is not null)`).Scan(&sessions, &revoked); err != nil || sessions != 1 || revoked != 0 {
+		t.Fatalf("refused operator wrote: sessions=%d revoked=%d error=%v", sessions, revoked, err)
+	}
+	if out := runBrokerCommand(t, binary, f.servingURL, publicURL, 0, endSessionsCommand, "ada@example.com"); !strings.Contains(out, "ended 1 session") {
+		t.Fatalf("restricted end-sessions: %s", out)
+	}
+	out := runRevokeDispatchSignIns(t, binary, f.servingURL, 0)
+	if !strings.Contains(out, "revoked 3 Dispatch sign-ins") {
+		t.Fatalf("restricted revoke-dispatch-signins: %s", out)
+	}
+	var audited int
+	if err := f.admin.QueryRow(t.Context(), `select count(*) from public.audit where kind='launcher_credential.revoked'`).Scan(&audited); err != nil || audited != 3 {
+		t.Fatalf("restricted operator audit rows=%d error=%v", audited, err)
+	}
+}
+
+// TestServeRefusesARoleThatMayChangeTheSchema starts the real broker as the serving login on a
+// fully migrated schema, each row on a cluster of its own, since a row changes cluster-wide roles.
+// Each unsafe row gives that login one path to authority over the schema. Its broker must exit
+// nonzero with an authority refusal that names the right and the object or role, log no listening
+// line, and leave the application catalogs as they were.
+func TestServeRefusesARoleThatMayChangeTheSchema(t *testing.T) {
+	t.Parallel()
+	binary := buildBroker(t)
+	for _, row := range []struct {
+		name, defect string
+		refusal      []string
+	}{
+		{"direct owner", `alter table public.audit owner to command_serving`, []string{`identity/path "command_serving" has OWNER on `, "public.audit"}},
+		{"inherited owner", `grant cipher_migrate to command_serving with inherit true,set false,admin false`, []string{`identity/path "command_serving" has CREATE on schema public`}},
+		{"SET ROLE to owner", `grant cipher_migrate to command_serving with inherit false,set true,admin false`, []string{`identity/path "command_serving" --SET--> "cipher_migrate" has CREATE on schema public`}},
+		{"PUBLIC schema CREATE", `grant create on schema public to public`, []string{`identity/path "command_serving" has CREATE on schema public`}},
+		{"direct schema CREATE", `grant create on schema public to command_serving`, []string{`identity/path "command_serving" has CREATE on schema public`}},
+		{"database owner", `alter database $database owner to command_serving`, []string{`identity/path "command_serving" has CREATE`, " on database "}},
+		{"administrator bypass", `alter role command_serving superuser`, []string{`identity/path "command_serving" has SUPERUSER`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandAuthorityFixture(t)
+			f.migrate(t)
+			var database string
+			if err := f.admin.QueryRow(t.Context(), `select current_database()`).Scan(&database); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.admin.Exec(t.Context(), strings.ReplaceAll(row.defect, "$database", pgx.Identifier{database}.Sanitize())); err != nil {
+				t.Fatal(err)
+			}
+			before := applicationCatalog(t, f.admin)
+			broker := serveUntilExitOrListening(t, binary, f.servingURL)
+			log := broker.Log()
+			select {
+			case <-broker.Exited:
+			default:
+				t.Fatalf("the broker serves as a login that may change the schema:\n%s", log)
+			}
+			if code := broker.Cmd.ProcessState.ExitCode(); code == 0 || strings.Contains(log, "listening") {
+				t.Fatalf("the unsafe broker exited %d; want nonzero with no listening line:\n%s", code, log)
+			}
+			var refusal string
+			if fatal := recordsWith(log, "broker: fatal", nil); len(fatal) == 1 {
+				refusal, _ = fatal[0]["error"].(string)
+			}
+			if !strings.HasPrefix(refusal, "cipher serving authority refused: ") {
+				t.Fatalf("the broker's one fatal line is no authority refusal:\n%s", log)
+			}
+			for _, want := range row.refusal {
+				if !strings.Contains(refusal, want) {
+					t.Fatalf("the authority refusal %q does not name %q", refusal, want)
+				}
+			}
+			if after := applicationCatalog(t, f.admin); after != before {
+				t.Fatalf("the refused broker changed the application catalogs:\nbefore %s\nafter  %s", before, after)
+			}
+		})
+	}
+	// This row asserts only that the authority check refuses the restricted serving login nothing:
+	// its broker logs its database sign-in, opens its database, and logs no authority refusal
+	// before it exits or listens.
+	t.Run("restricted serving login", func(t *testing.T) {
+		t.Parallel()
+		f := newCommandAuthorityFixture(t)
+		f.migrate(t)
+		log := serveUntilExitOrListening(t, binary, f.servingURL).Log()
+		if len(recordsWith(log, "database sign-in", nil)) == 0 || strings.Contains(log, "open the database") || strings.Contains(log, "cipher serving authority refused") {
+			t.Fatalf("the restricted serving login did not pass the authority check:\n%s", log)
+		}
+	})
+}
+
+// serveUntilExitOrListening starts binary as a serving broker on databaseURL with the memory
+// secret store, and answers it once it has exited or logged that it listens, whichever is first.
+func serveUntilExitOrListening(t *testing.T, binary, databaseURL string) *brokerProcess {
+	t.Helper()
+	secrets := writeTempFile(t, "secrets.json", []byte(`{"secrets":[]}`))
+	broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: []string{
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_SECRETS_STORE=memory", "BROKER_MEMORY_SECRETS_FILE=" + secrets,
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0", "BROKER_LISTEN_ADDR=127.0.0.1:0",
+	}})
+	testwait.Until(t, "the broker to exit or to log that it listens", func() (string, bool) {
+		select {
+		case <-broker.Exited:
+			return broker.Log(), true
+		default:
+		}
+		_, _, listening := listeningIn(broker.Log())
+		return broker.Log(), listening
+	})
+	return broker
+}
+
+// applicationCatalog is what a change of the schema would move in the fixture's database: each
+// relation, column, routine, type and trigger of schema public with its owner and ACL, the
+// schema's and the database's owner and ACL, every default ACL and the recorded versions.
+func applicationCatalog(t *testing.T, admin *pgx.Conn) string {
+	t.Helper()
+	var snapshot string
+	if err := admin.QueryRow(t.Context(), `select jsonb_build_object(
+		'relations',(select jsonb_agg(jsonb_build_object('oid',c.oid,'name',c.relname,'kind',c.relkind,'owner',c.relowner,'acl',c.relacl::text[],'options',c.reloptions) order by c.oid)
+			from pg_catalog.pg_class c where c.relnamespace='public'::regnamespace),
+		'columns',(select jsonb_agg(jsonb_build_object('relation',a.attrelid,'name',a.attname,'type',a.atttypid,'dropped',a.attisdropped,'acl',a.attacl::text[]) order by a.attrelid,a.attnum)
+			from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid=a.attrelid where c.relnamespace='public'::regnamespace),
+		'routines',(select jsonb_agg(jsonb_build_object('oid',p.oid,'name',p.proname,'owner',p.proowner,'acl',p.proacl::text[],'definer',p.prosecdef,'source',md5(p.prosrc)) order by p.oid)
+			from pg_catalog.pg_proc p where p.pronamespace='public'::regnamespace),
+		'types',(select jsonb_agg(jsonb_build_object('oid',y.oid,'name',y.typname,'owner',y.typowner,'acl',y.typacl::text[]) order by y.oid)
+			from pg_catalog.pg_type y where y.typnamespace='public'::regnamespace),
+		'triggers',(select jsonb_agg(jsonb_build_object('relation',g.tgrelid,'name',g.tgname,'function',g.tgfoid,'enabled',g.tgenabled) order by g.oid)
+			from pg_catalog.pg_trigger g join pg_catalog.pg_class c on c.oid=g.tgrelid where c.relnamespace='public'::regnamespace),
+		'schema',(select jsonb_build_object('owner',n.nspowner,'acl',n.nspacl::text[]) from pg_catalog.pg_namespace n where n.nspname='public'),
+		'database',(select jsonb_build_object('owner',d.datdba,'acl',d.datacl::text[]) from pg_catalog.pg_database d where d.datname=current_database()),
+		'defaults',(select jsonb_agg(jsonb_build_object('role',d.defaclrole,'schema',d.defaclnamespace,'kind',d.defaclobjtype,'acl',d.defaclacl::text[]) order by d.oid) from pg_catalog.pg_default_acl d),
+		'versions',(select jsonb_agg(to_jsonb(v) order by v.version) from public.broker_schema_migrations v))::text`).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
 }

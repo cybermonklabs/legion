@@ -65,6 +65,37 @@ Exit codes are 0 for success (including nothing pending), 1 for connection or mi
 and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
+### Database authority
+
+`BROKER_DATABASE_URL` selects the authenticated LOGIN, not the object owner.
+Deployment prepares two fixed NOLOGIN roles: `cipher_migrate` owns Cipher objects, while `cipher_serving` holds only the inventory's data rights.
+An administrator retains database and schema ownership and prepares their ACL boundary.
+The migration LOGIN can SET ROLE to `cipher_migrate` without inheriting it.
+It also needs the inventory's `database.migration` rights directly: PostgreSQL checks CONNECT as the LOGIN before applying a startup role.
+This login binding grants no additional database right beyond the canonical policy.
+
+`migrate` first opens a LOGIN-only read-only preflight, ignoring incoming URL or `PGOPTIONS` role selectors.
+It checks both fixed roles' attributes and memberships, permitted SET ROLE, every existing application object's owner (including migration history), and the administrator-prepared schema/database ACLs.
+An empty prepared application schema is valid.
+Missing prerequisites fail with `cipher migration bootstrap required:` and the role, right or qualified object, before DDL, grants, defaults or version writes.
+The command does not create roles, transfer ownership or repair the prepared boundary.
+
+After preflight, `store.OpenPreparedMigrations` opens dedicated execution connections with `cipher_migrate` selected at connection startup.
+That fixed selector overrides conflicting incoming role options for migration only.
+It survives runner pinning, session resets, lock-watch redials and version recording.
+These execution connections never supply serving requests, LISTEN or background work.
+The existing password/passfile and per-connection RDS token hooks remain in use.
+
+Serving, `end-sessions` and `revoke-dispatch-signins` run the same authority check immediately after opening their data Store, before listeners or writes.
+The check uses both `session_user` and `current_user`, SET/INHERIT paths, usable inherited or transitive ADMIN recovery, and the implicit database-owner role.
+It refuses reachable administrator attributes, migration/provider/builtin bypass roles, ownership, schema/database CREATE or recoverable grant options, and delegated `session_replication_role` bypass.
+Inert no-option memberships and authentication-only `rds_iam` membership are not authority by themselves.
+An unbound Cipher schema, PostgreSQL older than 16 or a failed inspection refuses the command.
+
+`versions` keeps its existing read-only transaction and incoming `PGOPTIONS`; it neither selects the migration role nor runs the serving authority check.
+`profiles check` and `database-rights` open no database.
+
+
 ### Offline database-rights inventory
 
 `envoy-broker database-rights` writes canonical `cipher-database-rights/1` JSON to stdout.

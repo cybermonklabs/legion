@@ -362,6 +362,7 @@ func main() {
 	// connections sign in with RDS IAM tokens minted from it.
 	st, err := openStore(ctx, cfg)
 	fatal(err)
+	fatal(st.CheckServingAuthority(ctx))
 	fatal(st.Migrate(ctx))
 	workPool, err := st.WorkPool(ctx)
 	fatal(err)
@@ -1073,25 +1074,31 @@ func fatal(err error) {
 	}
 }
 
-// openStore opens the broker's database as cfg says, signing each new connection in with the
-// minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
-// configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and database-only subcommands choose whether to migrate. All database
-// callers open the store here so they use the same connection and sign-in hooks.
+// openStore opens the broker's data connection with databaseOptions' sign-in hooks.
+// Serving and data-writing commands check its authority before use. Versions keeps
+// its separate read-only check and startup options. Migration-class commands use
+// store.OpenPreparedMigrations with the same options instead.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
-	mint, err := databaseSignIn(ctx, cfg)
+	opts, err := databaseOptions(ctx, cfg)
 	if err != nil {
 		return nil, err
-	}
-	var opts []store.Option
-	if mint != nil {
-		opts = append(opts, store.WithTokenMinter(mint))
 	}
 	st, err := store.Open(ctx, cfg.DatabaseURL, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
 	return st, nil
+}
+
+// databaseOptions is the store options every database connection of the broker signs in with:
+// the RDS IAM token minter databaseSignIn answers for an IAM-form BROKER_DATABASE_URL, and none
+// for any other URL.
+func databaseOptions(ctx context.Context, cfg config.Config) ([]store.Option, error) {
+	mint, err := databaseSignIn(ctx, cfg)
+	if err != nil || mint == nil {
+		return nil, err
+	}
+	return []store.Option{store.WithTokenMinter(mint)}, nil
 }
 
 // databaseSignIn is the minter of cfg's database: for an IAM-form BROKER_DATABASE_URL, the RDS IAM
@@ -2106,6 +2113,10 @@ func endSessions(ctx context.Context, login string, stdout, stderr io.Writer) in
 		return 1
 	}
 	defer st.Close()
+	if err := st.CheckServingAuthority(ctx); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", endSessionsCommand, err)
+		return 1
+	}
 	ended, err := st.DeleteBrowserSessionsForLogin(ctx, login)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", endSessionsCommand, err)

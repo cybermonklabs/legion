@@ -60,11 +60,18 @@ type RightsPolicy struct {
 	SourceSchema  string                 `json:"source_schema"`
 	MigrationRole string                 `json:"migration_role"`
 	ServingRole   string                 `json:"serving_role"`
+	Database      databaseScopeRights    `json:"database"`
+	Schema        databaseScopeRights    `json:"schema"`
 	Objects       []DatabaseObjectRights `json:"objects"`
 }
 
-// DatabaseRightsPolicy is the typed application-object part of the offline
-// contract. The JSON document also holds the schema/database/default boundaries.
+type databaseScopeRights struct {
+	Migration []string `json:"migration"`
+	Serving   []string `json:"serving"`
+}
+
+// DatabaseRightsPolicy is the typed application-object and administrator
+// boundary part of the offline contract, read from the sole rights registry.
 func DatabaseRightsPolicy() (RightsPolicy, error) {
 	var policy RightsPolicy
 	if err := json.Unmarshal(databaseRightsSource, &policy); err != nil {

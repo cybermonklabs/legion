@@ -183,6 +183,13 @@ $fixture_boundary$;
 grant usage,create on schema public to cipher_migrate;
 grant usage on schema public to cipher_serving;
 """ % ",".join(map(literal,names)))
+    # CONNECT is checked as the authenticated LOGIN before startup role selection.
+    # The NOINHERIT migration mapping cannot supply it. Use the policy's existing
+    # migration database rights for this login binding, not another grant list.
+    database_rights = ", ".join(expected["database"]["migration"])
+    sql.append(f"""do $fixture_login$ begin
+  execute format('grant %s on database %I to %I', {literal(database_rights)}, current_database(), {literal(args.migrate_login)});
+end $fixture_login$;""")
     # Ownership transfer names only application roots from the inventory. Index
     # and row/array ownership follows its parent in PostgreSQL; unknown objects
     # are rejected by the shared complete census before the transaction commits.

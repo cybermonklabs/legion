@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
 )
 
 // cipherdTestParallelism is how many of this package's tests run at once when the command line
@@ -29,5 +30,5 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(cmdtest.Main(m))
+	os.Exit(cmdtest.Run(func() int { return pgcluster.Main(m) }))
 }

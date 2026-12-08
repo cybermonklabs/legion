@@ -3,7 +3,7 @@ package store
 // Every object in the application namespace is returned, including unsupported
 // relation/routine/type kinds. Unrecognized kinds are errors, not filters. ACLs
 // use aclexplode, never display-table or textual ACL-array parsing.
-const databaseRightsCatalog = `
+const databaseRightsObjects = `
 with ns as (select oid from pg_catalog.pg_namespace where nspname=$1), roots as (
  select c.oid,c.reltoastrelid from pg_catalog.pg_class c join ns on ns.oid=c.relnamespace
 ), relations as (
@@ -76,6 +76,9 @@ with ns as (select oid from pg_catalog.pg_namespace where nspname=$1), roots as 
  where (d.refclassid='pg_catalog.pg_type'::regclass and exists(select from pg_catalog.pg_type t join ns on ns.oid=t.typnamespace where t.oid=d.refobjid))
    or (d.refclassid='pg_catalog.pg_proc'::regclass and exists(select from pg_catalog.pg_proc p join ns on ns.oid=p.pronamespace where p.oid=d.refobjid))
 )
+`
+
+const databaseRightsCatalog = databaseRightsObjects + `
 select jsonb_build_object('kind',o.kind,'name',o.name,'arguments',o.arguments,
  'schema',identified.schema,'identity',identified.identity,
  'owner',pg_catalog.pg_get_userbyid(o.owner),'parent',o.parent,'security_definer',o.security_definer,

@@ -48,6 +48,9 @@ PUBLIC delegated parameter privileges make the fixture server unsafe and cause a
 It removes excess object, column, schema, database and default ACLs.
 The old and serving logins inherit `cipher_serving` without ADMIN OPTION.
 The migration login can SET ROLE to `cipher_migrate`, but does not inherit it.
+The migration LOGIN also receives `database.migration` rights directly from the canonical inventory.
+This is CONNECT on the current policy: PostgreSQL checks it before applying the startup role, so the NOINHERIT membership alone cannot authenticate to the prepared database.
+No second login grant list is maintained.
 Serving gets only the exact inventoried DML, sequence USAGE and callable-function EXECUTE.
 Future objects receive restrictive defaults and require explicit grants from their creating migration.
 The script does not take ownership of `public` for the migration role or add a SECURITY DEFINER helper.

@@ -38,7 +38,12 @@ func migrate(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", migrateCommand, pgdsn.ConnectError(store.DSNSetting, cfg.DatabaseURL, err))
 		return 2
 	}
-	st, err := openStore(ctx, cfg)
+	opts, err := databaseOptions(ctx, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", migrateCommand, err)
+		return 1
+	}
+	st, err := store.OpenPreparedMigrations(ctx, cfg.DatabaseURL, opts...)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", migrateCommand, err)
 		return 1
