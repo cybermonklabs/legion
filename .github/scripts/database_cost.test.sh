@@ -2896,7 +2896,7 @@ fails_naming "over the historical artifact, check names the row of internal/disp
   "row $planted_row \($envoy/internal/dispatch/api, api.test\): a binary with no events"
 
 echo "M5ah: the pod run of database-skips.test.sh passes; each case's lost evidence fails, by case"
-check "the coherent run's skip counter passes (above), and events-ci, marked stand-in, adds no lack" "$(lacks "$out" 'events-ci')"
+check "the coherent run's skip counter passes (above), and events-ci, marked stand-in, adds no lack" "$(lacks "$baseline_failures" 'events-ci')"
 into=$(variant m5ah-none)
 skip_dir="$into/go-test-events-$skips"
 rm -r "$skip_dir/controls/database-skips.test.sh/planted-internal-cipher-api-none"

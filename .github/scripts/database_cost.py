@@ -1052,12 +1052,13 @@ def api_step_of(job_steps: list[dict], step: dict) -> dict | None:
     a run: (`Run <first line>`), or None where the jobs page shows none."""
     name = step.get("name")
     run = step.get("run")
+    pattern = display_pattern(name) if isinstance(name, str) and name else None
+    first = run.strip().split("\n", 1)[0].strip() if pattern is None and isinstance(run, str) else None
     for api_step in job_steps:
         api_name = str(api_step.get("name") or "")
-        if isinstance(name, str) and name:
-            matched = display_pattern(name).match(api_name)
-        elif isinstance(run, str):
-            first = run.strip().split("\n", 1)[0].strip()
+        if pattern is not None:
+            matched = pattern.match(api_name)
+        elif first is not None:
             matched = api_name.startswith("Run ") and first.startswith(api_name[4:].rstrip(". ")[:60])
         else:
             matched = False
@@ -2221,11 +2222,12 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
                 and befores[0][1] <= afters[0][1] and server != "own:unread"):
             own[server] = (befores[0][1], afters[0][1], befores[0][2])
     service, out = row_service(execution.row), {}
+    services = service_keys(execution.row)
     for span in execution.spans:
         attrs = span.get("attrs") or {}
         if attrs.get("server"):
             key = str(attrs["server"])
-            out[span["_index"]] = (key if (key.startswith("own:") and key != "own:unread") or key in service_keys(execution.row)
+            out[span["_index"]] = (key if (key.startswith("own:") and key != "own:unread") or key in services
                                    else "not read: explicit server has no matching identity")
             continue
         candidates = owners.get(attrs.get("db") or attrs.get("old_db"), set())
@@ -4283,11 +4285,11 @@ def phase_figures(ex: Execution, tests: set[str], which: str,
         test = top_test(span.get("test") or "") or creator.get(attrs.get("db"), "")
         if test not in tests or (which == "plans" and kind != "seed"):
             continue
+        if not intersects(span["start"], span_end(span), windows):
+            continue
         own = [(max(a, x), min(b, y)) for a, b in windows for x, y in exclusive.get(span["_index"], [])
                if a < y and b > x]
         seconds = union_length(own)
-        if not intersects(span["start"], span_end(span), windows):
-            continue
         column = {"take": "clone s", "prepare": "template s", "rename": "template s", "seed": "seed s",
                   "migrate": "scratch boot s" if span.get("key") == SCRATCH_BOOT_KEY else "migration s"}.get(kind)
         if kind == "create":
@@ -4618,12 +4620,11 @@ def trial_figures(name: str, jobs: list[str], records: dict) -> list[list[str]]:
 
 
 def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dict]:
-    """Each --cut measured from its runs, as the header's paragraph of cuts says. Each attempt
-    directory is read once, keyed by its canonical path however a --before or --after spells it: one
-    Run, which loads the artifacts of the jobs that the cuts naming the directory select there and of
-    no other job (of every job, where a whole-suite trial names it, since events and workflow
-    expectations identify its required jobs), serves each of those cuts and is dropped after the last of them. A cut
-    measures a job only where it is a measurement, job_evidence finds it lacks nothing and each of its
+    """Each --cut measured from its runs, as the header's paragraph of cuts says.
+    Each canonical attempt directory uses one Run, however --before or --after spells its path.
+    That Run loads the selected jobs' artifacts and stays cached until its last selected use.
+    A whole-suite trial selects every job because events and workflow expectations identify its required jobs.
+    A cut measures a job only where it is a measurement, job_evidence finds it lacks nothing and each of its
     executions of the package ran its binary; its evidence counts only where kept's comparison of each
     before attempt with each after attempt finds no difference."""
     cuts = args.cut or []

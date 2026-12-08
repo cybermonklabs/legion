@@ -27,16 +27,18 @@ The wrapper reads a binary's servers only for a `.test` binary that runs its tes
 It gives `pg-counters` the names of the variables that are set, never their values.
 It reads once before it starts the binary and, where that reading read a server, once more after it reaps the binary.
 The row's `postgres` then holds, for each server, the counters, the server's version text (`server_version`, which names its build) and the WAL insertion position (`wal_insert_lsn`) of both readings, the counters from `pg_stat_checkpointer` on PostgreSQL 17 and later or from the checkpoint columns of `pg_stat_bgwriter` on PostgreSQL 16, or the fixed reason a reading was not taken (`unread`).
-Each reading also holds when it started and ended (`read_start`, `read_end`, in Unix seconds), since a reading lies outside the binary's window, and `database_cost.py` shows them in the counter columns beside that window; a row from before the wrapper wrote them reads `not read` for them.
-A `.test` binary that runs its tests and whose environment names none of the four variables gets `postgres: []`, which the reader reads as observed with no server; a row with a `pid` and no `postgres` key reads `not read: no reading recorded`.
-A reading never changes the binary's run, its exit or its output.
-
-Each reading also holds `read_start` and `read_end`, the wrapper's wall-clock times around the reader invocation.
-They are separate from the binary's `start`/`wall_s` and from the duration `read_s`.
+Each reading holds the wrapper's wall-clock times around the reader invocation (`read_start`, `read_end`, in Unix seconds).
+These times are separate from the binary's `start`/`wall_s` and the duration `read_s`, since a reading lies outside the binary's window.
+`database_cost.py` shows them in the counter columns beside that window.
+A row from before the wrapper wrote them reads `not read` for them.
 All servers read by one invocation share that invocation's window.
-An invocation that failed still has its attempted window; an after invocation that did not run has none.
-A test binary that runs with none of the four database variables configured records `postgres: []`.
+A failed invocation still has its attempted window, but an after invocation that did not run has none.
+
+A `.test` binary that runs its tests and whose environment names none of the four variables gets `postgres: []`.
+The reader reads this as observed with no server.
 A row that omits `postgres` is an unknown observation, not evidence of no server.
+A row with a `pid` and no `postgres` key reads `not read: no reading recorded`.
+A reading never changes the binary's run, its exit or its output.
 
 The reader refuses counter subtraction across different `instance_id` values, a changed or missing `stats_reset`, a regressing counter, or an invalid/non-finite number.
 PostgreSQL 16 and 17 have no `num_done`; that column stays explicitly unknown.

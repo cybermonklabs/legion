@@ -6,7 +6,8 @@ paths: [packages/daemon/internal/store, packages/daemon/internal/registry]
 ---
 Stages 1 and 2 on `main` provide Postgres migrations and boot history (`internal/store`), the local daemon registry, durable role claims, and pending task delivery (`internal/registry`). Stage 3 (LEGION-219) plans the per-issue record, admission slots, phase and gate facts, transactional outbox, and `internal/projection`; the coordinator never mirrors Dispatch or GitHub.
 
-`internal/store`'s `apply` reports each migration it applies, past the check that finds it unrecorded, to `packages/envoy/migrationtime` once its transaction ends, with how long it took and whether it failed (`reportMigration`).
+`internal/store`'s `apply` reports each migration it applies, past the check that finds it unrecorded, to `packages/envoy/migrationtime`.
+It reports when the migration's statements return, before the version record or commit, with their duration and failure status (`reportMigration`).
 No production process sets an observer, so there the report is one atomic load and a nil check, reads no connection configuration and allocates nothing (`TestReportingAMigrationWithNoObserverAllocatesNothing`).
 The store's own migration tests bring an empty database to migration N through `migrateThrough`, whose first call on a store that `emptyStore` made, while the database's non-system catalog fingerprint is unchanged since `emptyStore` made it, replaces that database with a file copy of a template migrated through N.
 A test binary builds one such template for each version its tests ask for, each from the nearest one below it (`migratedTemplate`), and its `TestMain` drops them when the run ends.

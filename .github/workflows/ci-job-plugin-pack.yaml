@@ -339,7 +339,7 @@ jobs:
           if-no-files-found: warn
 
       # Keep the chain's test2json events, including on failure, and fail a job that kept none.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Check the job kept go test events
         if: always()
         uses: ./.github/actions/go-test-events-check

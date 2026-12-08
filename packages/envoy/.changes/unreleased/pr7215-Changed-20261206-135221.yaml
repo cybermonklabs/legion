@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
-  CI's Postgres services keep their data in memory: each of the 22 services in 16 workflow files adds `--tmpfs /var/lib/postgresql` to its Docker options, a memory-backed tmpfs that holds the image's data directory.
+  In 16 CI workflow files, 22 Postgres services add `--tmpfs /var/lib/postgresql` to their Docker options.
+  This memory-backed tmpfs holds each image's data directory.
   Only CI's own throwaway databases are on it, and Docker frees its memory when the service's container stops.
   The change sets no server setting and changes no test helper.
 time: 2026-12-06T13:52:21Z

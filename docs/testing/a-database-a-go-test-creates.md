@@ -223,8 +223,10 @@ The span ends with `statement: "ran"` when entries exist, or `statement: "not ru
 The helper's `attempts` count is diagnostic and supplies no missing outcomes.
 
 Each place that applies one migration reports it to `packages/envoy/migrationtime`: `packages/envoy/internal/pgmigrate`'s `Exec` and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`.
-A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false: only once it answers true does the point read the clock, build its deferred report and evaluate `tx.Conn()`.
-It reports once for each attempt that reaches the report point, so a retried lock timeout gives one report for each attempt, and a report's failure is the result of the migration's statements at that point, not of a later record or commit.
+A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false: only once it answers true does the point read the clock and build its report.
+In `pgmigrate`, `Exec` defers its report and evaluates `tx.Conn()` for it, and `ExecNonTransactional` reports on the connection its caller passed.
+The daemon's `apply` passes its pooled connection, and its `reportMigration` reads that connection's configuration (`conn.Conn().Config()`) only behind its own observer check.
+Each report point reports once for each attempt that reaches it, so a retried lock timeout gives one report for each attempt, and a report's failure is the result of the migration's statements at that point, not of a later record or commit.
 No production process sets an observer.
 There a migration costs one atomic load and a nil check, allocates nothing and sends no statement, which `TestReportingAMigrationWithNoObserverAllocatesNothing` holds in `pgmigrate` and in the daemon's store.
 A test binary that records spans writes each migration it applies as a `migrate` span of key `store`, whoever applies it.
@@ -350,6 +352,10 @@ The scenario still compares the full returned error text, every statement and ev
 Its cleanup clears the mark and drops any leftover even when setup or the helper fails.
 It no longer covers the `55006` retry-and-give-up path.
 An assertion that fails inside a scenario's copy is a failure of that test, not proof that the comparator found a value or statement difference.
+The `api/apitest` scenario runs `SeedRoleDocumentAsFile` after migrating its own database and seeding an issue.
+It uses the returned id to read and compare the artifact and its first version's persisted values, and requires the helper's seed span.
+The `textversions/textversionstest` scenario directly calls `WriteDifferingSpecVector` after `WriteIssue` and compares its first spec version's vector before and after.
+It checks that only the first lexeme was deleted and requires the `seed textversionstest.WriteDifferingSpecVector` span.
 The `textversions/textversionstest` scenario also writes `WriteProductionShape` at its minimum scale in a separate database; its writes record one seed span.
 The `graphstore/graphseedtest` scenario runs `SeedAuthorOnly` and `SeedSupertags` on new and existing rows, prints the nodes and tuples, and compares their errors from a bad second node and a read-only transaction.
 Their seed spans take the known database from the caller's transaction without sending a statement, and copy its connection configuration only with the recorder set.

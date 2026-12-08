@@ -175,7 +175,7 @@ jobs:
       # the check and the upload, a marked batch whose events directory is gone fails the step
       # naming the batch, and a marked batch with the directory runs both, where one that ran a
       # binary but kept no events fails the check (.github/scripts/label-texts-kept.sh).
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: See whether a label-texts run kept go test events
         id: go-test-events
         if: always()
