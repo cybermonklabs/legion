@@ -23,7 +23,7 @@ import (
 // record on the compiled windows (session.LiveWindow, session.GoneHorizon) at a clock the test
 // holds and moves (a clocktest fake, which reads the moment the rig was built until the test
 // advances it), with the publish route's confirmation record and the role lane's own
-// connection as main opens them (rolelane.ConnectRoleLane over the harness's role-lane handler), so a
+// connection as main opens them (bus.ConnectRoleLane over the harness's role-lane handler), so a
 // core publish on a role topic reaches the lane as it does in production. A record's age is that
 // clock against the registry's own stamp, so no real time passes on it however long a row takes.
 //
