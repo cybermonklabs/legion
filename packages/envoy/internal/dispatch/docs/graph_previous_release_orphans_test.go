@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,19 +54,25 @@ func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testi
 func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
-	for n := range orphanedNodesSwept + 5 {
-		writeDocumentWithItsNode(t, database, fmt.Sprintf("orphan-%02d-md", n))
+	slugs := make([]string, orphanedNodesSwept+5)
+	removed := make([]string, len(slugs))
+	for n := range slugs {
+		slugs[n] = fmt.Sprintf("orphan-%02d-md", n)
+		removed[n] = "CORE-1/" + slugs[n]
 	}
-	for n := range orphanedNodesSwept + 5 {
-		removeAsThePreviousRelease(t, database, fmt.Sprintf("CORE-1/orphan-%02d-md", n))
-	}
+	writeDocumentWithItsNode(t, database, slugs...)
+	removeAsThePreviousRelease(t, database, removed...)
 	joined := awaitedBlockIndexTick(t, first)
 	if joined.OrphansGone != orphanedNodesSwept || !joined.Full || objectNodesOwed(t, database) == nil {
 		t.Fatalf("the first tick stated %d orphan(s) gone, full %t, owed %v; want the bound of %d, a full tick and the debt kept",
 			joined.OrphansGone, joined.Full, objectNodesOwed(t, database), orphanedNodesSwept)
 	}
 	second := blockIndexProcess(t, database, "")
-	second.objectPassFinished.Store(time.Now().UnixNano())
+	// The second process's clock stands still, so by it no time passes after the pass it finished:
+	// only the debt owes its tick the pass.
+	serviceClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	second.now = serviceClock.Now
+	second.objectPassFinished.Store(serviceClock.Now().UnixNano())
 	if tick := awaitedBlockIndexTick(t, second); tick.OrphansGone != 5 || objectNodesOwed(t, database) != nil {
 		t.Errorf("the other process's tick stated %d orphan(s) gone and left the debt at %v, want the 5 left and the debt cleared",
 			tick.OrphansGone, objectNodesOwed(t, database))
@@ -97,8 +104,8 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
-	stopped := time.Now()
-	service.now = func() time.Time { return stopped }
+	serviceClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	service.now = serviceClock.Now
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 	ref := uploadAsThePreviousRelease(t, database, "rolled-md", "Rolled.md")
 
@@ -140,23 +147,28 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	requireProjectComplete(t, database, nil, "after the first tick with a proven horizon stated the orphan gone")
 }
 
-// writeDocumentWithItsNode writes a document of CORE-1 at slug with its node, as this build's
-// upload writes them.
-func writeDocumentWithItsNode(t *testing.T, database *store.Store, slug string) {
+// writeDocumentWithItsNode writes a document of CORE-1 at each of slugs with its node, as this
+// build's upload writes them, all in one transaction.
+func writeDocumentWithItsNode(t *testing.T, database *store.Store, slugs ...string) {
 	t.Helper()
 	ctx := context.Background()
+	nodes := make([]graphstore.Node, 0, len(slugs))
+	for _, slug := range slugs {
+		nodes = append(nodes, graphstore.ArtifactNode(
+			"CORE-1/"+slug, "CORE", "", model.Actor{Kind: "user", ID: "alice"}, time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(
-			"CORE-1/"+slug, "CORE", "", model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())}, nil); err != nil {
+		if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			values ('CORE-1', 'CORE', $1, $1, 'doc', '{"kind":"user","id":"alice"}')
-		`, slug)
+			select 'CORE-1', 'CORE', slug, slug, 'doc', '{"kind":"user","id":"alice"}'
+			from unnest($1::text[]) as slug
+		`, slugs)
 		return err
 	}); err != nil {
-		t.Fatalf("write the document %s with its node: %v", slug, err)
+		t.Fatalf("write the documents %v with their nodes: %v", slugs, err)
 	}
 }
 
@@ -175,32 +187,37 @@ func uploadAsThePreviousRelease(t *testing.T, database *store.Store, slug, name 
 	return ref
 }
 
-// removeAsThePreviousRelease removes the document at ref as the release before this one does: the
-// issue's row first, then the row goes and an artifact.removed event naming it is appended, and
-// nothing states its node gone.
-func removeAsThePreviousRelease(t *testing.T, database *store.Store, ref string) {
+// removeAsThePreviousRelease removes the documents at refs, in one transaction, as the release
+// before this one removes a document: the issue's row first, then for each ref in order its row
+// goes and an artifact.removed event naming it is appended at the issue's next seq, and nothing
+// states its node gone.
+func removeAsThePreviousRelease(t *testing.T, database *store.Store, refs ...string) {
 	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select 1 from issues where key = 'CORE-1' for no key update`); err != nil {
 			return err
 		}
-		var artifact []byte
-		if err := tx.QueryRow(ctx, `
-			delete from artifacts where ref_key = $1
-			returning jsonb_build_object('id', id::text, 'issue_key', issue_key, 'slug', slug, 'ref_key', ref_key)
-		`, ref).Scan(&artifact); err != nil {
-			return err
+		for _, ref := range refs {
+			var artifact []byte
+			if err := tx.QueryRow(ctx, `
+				delete from artifacts where ref_key = $1
+				returning jsonb_build_object('id', id::text, 'issue_key', issue_key, 'slug', slug, 'ref_key', ref_key)
+			`, ref).Scan(&artifact); err != nil {
+				return fmt.Errorf("remove %s: %w", ref, err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select 'CORE-1', coalesce(max(seq), 0) + 1, 'artifact.removed', '{"kind":"user","id":"alice"}',
+				       jsonb_build_object('artifact', $1::jsonb), false
+				from events where issue_key = 'CORE-1'
+			`, artifact); err != nil {
+				return fmt.Errorf("record the removal of %s: %w", ref, err)
+			}
 		}
-		_, err := tx.Exec(ctx, `
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			select 'CORE-1', coalesce(max(seq), 0) + 1, 'artifact.removed', '{"kind":"user","id":"alice"}',
-			       jsonb_build_object('artifact', $1::jsonb), false
-			from events where issue_key = 'CORE-1'
-		`, artifact)
-		return err
+		return nil
 	}); err != nil {
-		t.Fatalf("remove %s as the release before does: %v", ref, err)
+		t.Fatalf("remove %v as the release before does: %v", refs, err)
 	}
 }
 

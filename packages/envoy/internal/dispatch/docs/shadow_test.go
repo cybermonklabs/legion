@@ -3,16 +3,17 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // residentShadow is the shadow room's current state holds, nil for none.
@@ -76,7 +77,7 @@ func storedContentChanges(t *testing.T, database *store.Store, artifactID string
 // update is stored as the room measured it, and credits nobody.
 func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	if residentShadow(service, artifactID) != nil {
 		t.Fatal("a shadow is resident before the write under test, so the drop below is not its")
 	}
@@ -130,7 +131,7 @@ func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T
 // resident.
 func TestAShadowIsFreedOnceTheRoomHasStoredWhatItMeasures(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	var installed bool
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		installed = residentShadow(service, artifactID) != nil
@@ -153,19 +154,25 @@ func TestAShadowIsFreedOnceTheRoomHasStoredWhatItMeasures(t *testing.T) {
 // from its first commit on, measures.
 func TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	closeDocumentRoom(t, service, artifactID)
 	opened := false
+	// Bob's edit runs inside the write, which holds the room's advisory lock, so an error that
+	// stops it is kept here and fails the test once the write has returned (editInWarmedRoom).
+	var editErr error
 	service.afterForkRead = func(room string) {
 		if room != artifactID || opened || service.srv.GetDoc(artifactID) != nil {
 			return
 		}
 		opened = true
-		editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
+		editErr = editInWarmedRoom(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
 	}
 	defer func() { service.afterForkRead = nil }()
 	if _, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent); err != nil {
 		t.Fatalf("agent's replacement: %v", err)
+	}
+	if editErr != nil {
+		t.Fatal(editErr)
 	}
 	if !opened {
 		t.Fatal("the write found a room at its read, so it was not cold")
@@ -176,12 +183,43 @@ func TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt(t *testing.T) {
 	}
 }
 
+// editInWarmedRoom is editAsConnectedPeer for a hook that runs inside a write holding the room's
+// advisory lock, as afterForkRead does: it makes edit as actor's browser, connected on connection,
+// in the room instance its warm loaded and in no other. Should that room retire before the edit
+// reaches it, ygo would store the edit at once, on context.Background() (persistStranded), and that
+// store waits forever on the lock the hook's own write holds. What keeps the room from retiring is
+// the test's hold on its rooms (holdRoomsResident). This helper checks it once the edit is built:
+// when the room is no longer the instance it warmed, it applies nothing and returns an error that
+// says so, for the test to fail on after the write returns. A retire between that check and the
+// apply would still hang.
+func editInWarmedRoom(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) error {
+	t.Helper()
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		return fmt.Errorf("warm the room for %s's edit: %w", actor.ID, err)
+	}
+	warmed := service.srv.GetDoc(artifactID)
+	if warmed == nil {
+		return fmt.Errorf("the room of %s retired as its warm for %s's edit returned, so the edit was not made", artifactID, actor.ID)
+	}
+	service.addConnection(artifactID, connection, actor)
+	defer service.removeConnection(artifactID, connection)
+	_, update := peerEdit(t, warmed, edit)
+	if service.srv.GetDoc(artifactID) != warmed {
+		return fmt.Errorf("the room of %s that loaded for %s's edit retired before the edit reached it, so the edit was not applied: "+
+			"a retired room stores an edit at once (persistStranded), and that store waits on the advisory lock this write holds", artifactID, actor.ID)
+	}
+	if err := crdt.ApplyUpdateV1(warmed, update, "peer"); err != nil {
+		return fmt.Errorf("apply %s's edit to the room: %w", actor.ID, err)
+	}
+	return nil
+}
+
 // A shadow whose provisional update is still unstored is freed when its room fails: Bob's append
 // is held before the store, so his update is left for the shadow after the write's publish, and
 // the failure, then its eviction's hand-over, leave no shadow on any record of the room.
 func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	t.Parallel()
-	service, artifactID, entered, release := heldAppendService(t)
+	service, artifactID, entered, release := heldAppendServiceResident(t, true)
 	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	awaitHeldAppend(t, entered)
 	failed := service.room(artifactID)
@@ -199,8 +237,9 @@ func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 		t.Fatal("the failed room still holds its shadow")
 	}
 	release()
-	waitFor(t, 10*time.Second, "the failed room's eviction to settle its record", func() bool {
-		return service.roomFailure(artifactID) == nil
+	testwait.Until(t, "the failed room's eviction to settle its record (the room's failure, last read)", func() (error, bool) {
+		failure := service.roomFailure(artifactID)
+		return failure, failure == nil
 	})
 	if residentShadow(service, artifactID) != nil {
 		t.Fatal("the record that replaced the failed room's holds a shadow")
