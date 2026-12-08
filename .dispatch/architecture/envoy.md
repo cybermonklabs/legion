@@ -14,6 +14,12 @@ If Stop or replay ends with an error or deadline, Dispatch removes the reply sub
 Dispatch records the withdrawals from a `stopped` answer before it replies to the caller.
 Withdrawal receipts stay in Dispatch's event log and live feed. They do not go through Envoy.
 
+`gcp:Dispatch` renders `ENVOY_NATS_REPLICAS` from `natsReplicas` on the app and listener containers when set.
+The app uses it only for the webhook redelivery bucket.
+`streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener container alone.
+`testnatsstream.Provision` is the notification stream fixture for tests without a shared listener, including tests in the daemon module.
+It provisions the same stream as a shared listener, reads back its configuration and closes its client before returning.
+
 `gcp:Dispatch`'s input `conversationFrameOrigins` renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, refusing as Dispatch's boot refuses an entry that is not an `https` origin or that is on the host of one of Dispatch's own addresses (`newDispatchFrameOrigins`).
 
 The address Pulumi downloads the `envoy-infra` plugin from is stamped in at build time, from the repository the release ran in: `release-envoy-infra.yaml` derives it with `.github/scripts/repo-paths.sh plugin_download_url` and builds the plugin with `-ldflags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=<that URL>'`, so the schema the plugin serves points at the releases of whatever repository published it, and the job's smoke test compares `pluginDownloadURL` against the same derived value rather than a literal. That is why `provider.go` holds `downloadURL` as a `var` and no longer a `const` — `-X` writes a variable and never a constant — with today's `https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}` as its default, which a build carrying no such flag, a developer's and the package's own tests', serves unchanged; the `${VERSION}` in it is Pulumi's placeholder, filled in at install, and nothing on the way through may expand it.
