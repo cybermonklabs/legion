@@ -463,14 +463,23 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
-// ends: the one a filled template's Fill stands up (storetest.Filled), whose template must hold no
-// session of the server's once Fill returns, long before t's cleanups run. It runs on a lifetime
-// of its own, ended by stop, which then runs the steps newRegisteredTestServer leaves to t's
-// cleanups, in the order those run: the wait for the server's background work
-// (waitBackgroundOf), its removal from the quiet wait's registry and its document service's
-// Shutdown. stop runs them once, however often it is called. It closes no pool: the server runs on
-// options.store, whose owner closes it once stop has returned.
+// ends: the one a filled template's Fill or a built template's Build stands up (storetest.Filled,
+// storetest.Built), whose template must hold no session of the server's once that step returns,
+// long before t's cleanups run. It runs on a lifetime of its own, ended by stop, which then runs
+// the steps newRegisteredTestServer leaves to t's cleanups, in the order those run: the wait for
+// the server's background work (waitBackgroundOf), its removal from the quiet wait's registry and
+// its document service's Shutdown. stop runs them once, however often it is called. It closes no
+// pool: the server runs on options.store, whose owner closes it once stop has returned.
 func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, stop func()) {
+	t.Helper()
+	handler, deps, _, stop = newStoppableRegisteredTestServer(t, options)
+	return handler, deps, stop
+}
+
+// newStoppableRegisteredTestServer is newStoppableTestServer, answering also the server Register
+// mounted, whose detached work and event horizon a template's writes wait for
+// (awaitBackgroundWrites, safeHorizon) before the template's step stops it.
+func newStoppableRegisteredTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, served *server, stop func()) {
 	t.Helper()
 	if options.lifetime == nil {
 		options.lifetime = t.Context()
@@ -478,11 +487,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
-	return handler, deps, func() {
+	return handler, deps, served, func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -492,9 +501,9 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	}
 }
 
-// buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
-// handing each step that has to run once the server is done to atEnd, in the order they register:
-// t.Cleanup for newRegisteredTestServer, which runs them last first.
+// buildTestServer builds the server newRegisteredTestServer and newStoppableRegisteredTestServer
+// answer, handing each step that has to run once the server is done to atEnd, in the order they
+// register: t.Cleanup for newRegisteredTestServer, which runs them last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {

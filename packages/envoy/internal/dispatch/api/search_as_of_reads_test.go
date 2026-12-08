@@ -175,7 +175,7 @@ const cutReadsWindowStream = 3 << 32
 // count is the plan's work and not the cache's state.
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := newCutReadsCorpus(t, storetest.Open(t), cutReadsCounts, false)
 	database, cut, project := built.database, built.cut, built.project
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	t.Logf("the project searched, %s, holds these windows: %s", project, cutReadsWindowCounts(t, database, project))
@@ -296,6 +296,9 @@ var cutReadsChangedIssueChecked = map[string]int{"comment": 1000, "document": 10
 // with no filter must (cutReadsMeaningStatement). The bounds of the comment and document arms'
 // windows checked, walk and blocks are the search with no filter's alone. Each search is one row of
 // the test's table, which holds what the test expects of that search and the control it plants.
+// The route sends the three searches one after another; each row's reads and control then run in
+// a subtest of its own (with_no_filter, narrowed_by_status, narrowed_by_updated_since), beside the
+// other two.
 //
 // On production most of these arms' windows belong to an issue whose updated_at is after the cut,
 // so asof.IssueUnchangedAfter fails for it and each read of such an issue at the cut goes to the
@@ -318,7 +321,7 @@ var cutReadsChangedIssueChecked = map[string]int{"comment": 1000, "document": 10
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	built := newCutReadsCorpus(t, cutReadsSharedIssuesCounts, false)
+	built := newCutReadsCorpus(t, storetest.Open(t), cutReadsSharedIssuesCounts, false)
 	database, cut, project, issues := built.database, built.cut, built.project, built.issues
 	if _, err := database.Pool.Exec(ctx, `update public.issues set updated_at = $1`, cut.Time().Add(time.Minute)); err != nil {
 		t.Fatalf("set every issue's updated_at after the cut: %v", err)
@@ -347,78 +350,94 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 			issueless)
 	}
 	status, since := cutReadsFilters(t, database, project, cut)
-	// Each row is one search and what the test expects of it: name names it in the log and in a
-	// failure; narrowed is the filter it adds to the search of project, none in the first row;
-	// perWindowBounded holds its comment and document arms to cutReadsChangedIssueChecked,
-	// cutReadsChangedIssueWalk and cutReadsChangedIssuePerWindow; statusRead is whether its filter
-	// reads the issue of each window an arm checks as it stood at the cut (searchAsOfIssueStatus); and
-	// control, where it is set, plants a fault of the item maps' bounds on a copy of its meaning
-	// statement.
-	for _, search := range []struct {
-		name             string
+	// Each row is one search and what the test expects of it: subtest names the subtest that reads
+	// it; name names it in the log and in a failure; narrowed is the filter it adds to the search of
+	// project, none in the first row; perWindowBounded holds its comment and document arms to
+	// cutReadsChangedIssueChecked, cutReadsChangedIssueWalk and cutReadsChangedIssuePerWindow;
+	// statusRead is whether its filter reads the issue of each window an arm checks as it stood at
+	// the cut (searchAsOfIssueStatus); and control, where it is set, plants a fault of the item maps'
+	// bounds on a copy of its meaning statement.
+	searches := []struct {
+		subtest, name    string
 		narrowed         url.Values
 		perWindowBounded bool
 		statusRead       bool
-		control          func(statement explaintest.Statement)
+		control          func(t *testing.T, statement explaintest.Statement)
 	}{
-		{name: "the search with no filter", perWindowBounded: true,
-			control: func(statement explaintest.Statement) { cutReadsMapControl(t, database, statement, posts, project) }},
-		{name: "the search narrowed by the status " + status, narrowed: url.Values{"status": {status}}, statusRead: true,
-			control: func(statement explaintest.Statement) {
+		{subtest: "with_no_filter", name: "the search with no filter", perWindowBounded: true,
+			control: func(t *testing.T, statement explaintest.Statement) {
+				cutReadsMapControl(t, database, statement, posts, project)
+			}},
+		{subtest: "narrowed_by_status", name: "the search narrowed by the status " + status, narrowed: url.Values{"status": {status}}, statusRead: true,
+			control: func(t *testing.T, statement explaintest.Statement) {
 				cutReadsMapReadControl(t, database, statement, cut, posts["ask"], project)
 			}},
-		{name: "the search narrowed by the updated_since " + since.Format(time.RFC3339Nano),
+		{subtest: "narrowed_by_updated_since", name: "the search narrowed by the updated_since " + since.Format(time.RFC3339Nano),
 			narrowed: url.Values{"updated_since": {since.Format(time.RFC3339Nano)}}},
-	} {
+	}
+	// The route sends each search's meaning statement through the one server, whose one counter
+	// records what it sends (cutReadsMeaningStatement), so the three are captured one after another
+	// here, before any subtest starts. Each subtest reads only its own captured statement, on the
+	// corpus, which nothing writes once the three are captured: no subtest writes, and the server's
+	// record of each search goes to search_records, which no arm reads. So the measurements and
+	// controls of the three run beside each other once this test's body has returned.
+	sent := make([]explaintest.Statement, len(searches))
+	for at, search := range searches {
 		query := url.Values{"q": {searchAtCutQuery}, "project": {project}}
 		maps.Copy(query, search.narrowed)
-		statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?"+query.Encode(), cut)
-		arms := cutReadsArmBlocks(t, database, statement)
-		for _, kind := range []string{"comment", "document", "ask", "message"} {
-			arm := cutReadsArmOf(t, arms, kind)
-			bound, bounded := cutReadsChangedIssuePerWindow[kind]
-			bounded = bounded && search.perWindowBounded
-			walkBound, want := cutReadsChangedIssueWalk[kind], cutReadsChangedIssueChecked[kind]
-			own, mapped := posts[kind]
-			bounds, mapReads := "no bound", ""
-			if bounded {
-				bounds = fmt.Sprintf("bounds: a walk of %v blocks, %d windows checked and %v blocks a window", walkBound, want, bound)
-			}
-			if mapped {
-				mapReads = fmt.Sprintf("; its item map tested %.0f posts, of the %.0f %s holds, and read an issue as it stood then %.0f times and a shadow's events %.0f times",
-					arm.postRows, own, project, arm.mapIssueReads, arm.mapEventReads)
-			}
-			t.Logf("%s: at the cut the %s arm read %.0f blocks, %.0f of them in its walk, for %.0f windows checked, %.2f blocks a window beyond its walk (%s)%s; it read an issue as it stood then %.0f times in all, for the %d issues of %s; by scan:\n%s",
-				search.name, kind, arm.blocks, arm.walk, arm.checked, arm.perWindow(), bounds, mapReads, arm.issueReads, issues, project, arm.reads)
-			// Each arm reads the issue of the windows it keeps once, and the status filter reads the
-			// issue of each window the test checks once more.
-			most, each := float64(issues), fmt.Sprintf("the %d issues of %s", issues, project)
-			if search.statusRead {
-				most += arm.checked
-				each += fmt.Sprintf(" and the %.0f windows it checked", arm.checked)
-			}
-			if arm.issueReads > most {
-				t.Errorf("%s: at the cut the %s arm read an issue as it stood then %.0f times for the %.0f windows it checked, more than once for each of %s: it read the issue once for each window or each post",
-					search.name, kind, arm.issueReads, arm.checked, each)
-			}
-			if arm.issueReads == 0 {
-				t.Errorf("%s: at the cut the %s arm read no issue as it stood then for the %.0f windows it checked, though every issue of %s changed after the cut: it took each issue's present row",
-					search.name, kind, arm.checked, project)
-			}
-			if bounded {
-				for _, problem := range arm.problems(kind, want, walkBound, bound) {
-					t.Errorf("%s: at the cut %s", search.name, problem)
+		sent[at] = cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?"+query.Encode(), cut)
+	}
+	for at, search := range searches {
+		statement := sent[at]
+		t.Run(search.subtest, func(t *testing.T) {
+			t.Parallel()
+			arms := cutReadsArmBlocks(t, database, statement)
+			for _, kind := range []string{"comment", "document", "ask", "message"} {
+				arm := cutReadsArmOf(t, arms, kind)
+				bound, bounded := cutReadsChangedIssuePerWindow[kind]
+				bounded = bounded && search.perWindowBounded
+				walkBound, want := cutReadsChangedIssueWalk[kind], cutReadsChangedIssueChecked[kind]
+				own, mapped := posts[kind]
+				bounds, mapReads := "no bound", ""
+				if bounded {
+					bounds = fmt.Sprintf("bounds: a walk of %v blocks, %d windows checked and %v blocks a window", walkBound, want, bound)
+				}
+				if mapped {
+					mapReads = fmt.Sprintf("; its item map tested %.0f posts, of the %.0f %s holds, and read an issue as it stood then %.0f times and a shadow's events %.0f times",
+						arm.postRows, own, project, arm.mapIssueReads, arm.mapEventReads)
+				}
+				t.Logf("%s: at the cut the %s arm read %.0f blocks, %.0f of them in its walk, for %.0f windows checked, %.2f blocks a window beyond its walk (%s)%s; it read an issue as it stood then %.0f times in all, for the %d issues of %s; by scan:\n%s",
+					search.name, kind, arm.blocks, arm.walk, arm.checked, arm.perWindow(), bounds, mapReads, arm.issueReads, issues, project, arm.reads)
+				// Each arm reads the issue of the windows it keeps once, and the status filter reads
+				// the issue of each window the test checks once more.
+				most, each := float64(issues), fmt.Sprintf("the %d issues of %s", issues, project)
+				if search.statusRead {
+					most += arm.checked
+					each += fmt.Sprintf(" and the %.0f windows it checked", arm.checked)
+				}
+				if arm.issueReads > most {
+					t.Errorf("%s: at the cut the %s arm read an issue as it stood then %.0f times for the %.0f windows it checked, more than once for each of %s: it read the issue once for each window or each post",
+						search.name, kind, arm.issueReads, arm.checked, each)
+				}
+				if arm.issueReads == 0 {
+					t.Errorf("%s: at the cut the %s arm read no issue as it stood then for the %.0f windows it checked, though every issue of %s changed after the cut: it took each issue's present row",
+						search.name, kind, arm.checked, project)
+				}
+				if bounded {
+					for _, problem := range arm.problems(kind, want, walkBound, bound) {
+						t.Errorf("%s: at the cut %s", search.name, problem)
+					}
+				}
+				if mapped {
+					for _, problem := range cutReadsMapProblems(kind, arm, own, project) {
+						t.Errorf("%s: at the cut %s", search.name, problem)
+					}
 				}
 			}
-			if mapped {
-				for _, problem := range cutReadsMapProblems(kind, arm, own, project) {
-					t.Errorf("%s: at the cut %s", search.name, problem)
-				}
+			if search.control != nil {
+				search.control(t, statement)
 			}
-		}
-		if search.control != nil {
-			search.control(statement)
-		}
+		})
 	}
 }
 
@@ -694,7 +713,7 @@ type cutReadsCorpus struct {
 	issues   int
 }
 
-// newCutReadsCorpus builds, in a database of its own, the corpus the tests of this file and of
+// newCutReadsCorpus builds, in database, the corpus the tests of this file and of
 // search_as_of_oracle_test.go read: the synthetic corpus (newAsOfSyntheticCorpus) at counts, its
 // present tables derived from its event log, and every window of it embedded before the cut, an
 // hour after the corpus's newest event, so that no item changed after the cut, under the stand-in
@@ -705,10 +724,11 @@ type cutReadsCorpus struct {
 // the keyword table's fill. It then fills the keyword table past the cut (fillTextVersionsPast),
 // builds the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill
 // done, then vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
-func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
+// database is the test's own (storetest.Open), or the template a test's cases clone (cutReadsBase),
+// and first takes the as-of searches' reach margin, which the fill reads.
+func newCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
 	ctx := t.Context()
-	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
