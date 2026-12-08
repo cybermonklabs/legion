@@ -7,7 +7,7 @@
         "proven": true
       },
       "artifact_id": null,
-      "created_at": "2026-12-08T17:41:13.667633Z",
+      "created_at": "2026-12-08T19:23:16.92872Z",
       "id": 21,
       "issue_key": "ACME-4",
       "notify": true,
@@ -37,7 +37,7 @@
           "reason": null,
           "unknown": []
         },
-        "created_at": "2026-12-08T17:41:13.667633Z",
+        "created_at": "2026-12-08T19:23:16.92872Z",
         "created_by": {
           "id": "smoke",
           "kind": "user",
@@ -54,7 +54,7 @@
         "number": 4,
         "parent": "ACME-3",
         "plan_artifact_id": "",
-        "primary_artifact_id": "e8ed6221-c80f-4138-82b4-962b7f8e9688",
+        "primary_artifact_id": "36b7bbbe-fbed-475e-9bed-5d8fcef9f36c",
         "priority": null,
         "priority_from": null,
         "project": "ACME",
@@ -65,7 +65,7 @@
         "route": null,
         "status": "triage",
         "title": "Storage encoding",
-        "updated_at": "2026-12-08T17:41:13.667633Z",
+        "updated_at": "2026-12-08T19:23:16.92872Z",
         "verification_artifact_id": ""
       },
       "project": "ACME",
@@ -79,7 +79,7 @@
         "proven": true
       },
       "artifact_id": null,
-      "created_at": "2026-12-08T17:41:13.733663Z",
+      "created_at": "2026-12-08T19:23:16.986167Z",
       "id": 22,
       "issue_key": "ACME-4",
       "notify": true,
@@ -103,7 +103,7 @@
           "reason": null,
           "unknown": []
         },
-        "created_at": "2026-12-08T17:41:13.667633Z",
+        "created_at": "2026-12-08T19:23:16.92872Z",
         "created_by": {
           "id": "smoke",
           "kind": "user",
@@ -120,7 +120,7 @@
         "number": 4,
         "parent": "ACME-3",
         "plan_artifact_id": "",
-        "primary_artifact_id": "e8ed6221-c80f-4138-82b4-962b7f8e9688",
+        "primary_artifact_id": "36b7bbbe-fbed-475e-9bed-5d8fcef9f36c",
         "priority": null,
         "priority_from": null,
         "project": "ACME",
@@ -132,7 +132,7 @@
         "status": "backlog",
         "thread_logins": [],
         "title": "Storage encoding",
-        "updated_at": "2026-12-08T17:41:13.737018Z",
+        "updated_at": "2026-12-08T19:23:16.989681Z",
         "verification_artifact_id": ""
       },
       "project": "ACME",
@@ -145,7 +145,7 @@
         "kind": "session"
       },
       "artifact_id": null,
-      "created_at": "2026-12-08T17:41:13.746609Z",
+      "created_at": "2026-12-08T19:23:17.003865Z",
       "id": 24,
       "issue_key": "ACME-4",
       "notify": false,
@@ -169,7 +169,7 @@
           "reason": null,
           "unknown": []
         },
-        "created_at": "2026-12-08T17:41:13.667633Z",
+        "created_at": "2026-12-08T19:23:16.92872Z",
         "created_by": {
           "id": "smoke",
           "kind": "user",
@@ -186,7 +186,7 @@
         "number": 4,
         "parent": "ACME-3",
         "plan_artifact_id": "",
-        "primary_artifact_id": "e8ed6221-c80f-4138-82b4-962b7f8e9688",
+        "primary_artifact_id": "36b7bbbe-fbed-475e-9bed-5d8fcef9f36c",
         "priority": null,
         "priority_from": null,
         "project": "ACME",
@@ -198,7 +198,7 @@
         "status": "todo",
         "thread_logins": [],
         "title": "Storage encoding",
-        "updated_at": "2026-12-08T17:41:13.751114Z",
+        "updated_at": "2026-12-08T19:23:17.00803Z",
         "verification_artifact_id": ""
       },
       "project": "ACME",
@@ -211,7 +211,7 @@
         "kind": "session"
       },
       "artifact_id": null,
-      "created_at": "2026-12-08T17:41:13.803247Z",
+      "created_at": "2026-12-08T19:23:17.066272Z",
       "id": 26,
       "issue_key": "ACME-4",
       "notify": false,
@@ -235,7 +235,7 @@
           "reason": null,
           "unknown": []
         },
-        "created_at": "2026-12-08T17:41:13.667633Z",
+        "created_at": "2026-12-08T19:23:16.92872Z",
         "created_by": {
           "id": "smoke",
           "kind": "user",
@@ -252,7 +252,7 @@
         "number": 4,
         "parent": "ACME-3",
         "plan_artifact_id": "",
-        "primary_artifact_id": "e8ed6221-c80f-4138-82b4-962b7f8e9688",
+        "primary_artifact_id": "36b7bbbe-fbed-475e-9bed-5d8fcef9f36c",
         "priority": null,
         "priority_from": null,
         "project": "ACME",
@@ -264,7 +264,7 @@
         "status": "in_progress",
         "thread_logins": [],
         "title": "Storage encoding",
-        "updated_at": "2026-12-08T17:41:13.808432Z",
+        "updated_at": "2026-12-08T19:23:17.071184Z",
         "verification_artifact_id": ""
       },
       "project": "ACME",

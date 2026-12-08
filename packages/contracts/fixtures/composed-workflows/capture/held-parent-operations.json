@@ -7,8 +7,8 @@
     "PATCH /api/v1/issues/ACME-3 (status todo, person smoke)",
     "POST /legion/v1/claims/register (actual launched architect's boot token)",
     "POST /legion/v1/claims/ready (registered architect)",
-    "POST /legion/v1/gates/register (issue ACME-3, artifact 74e733af-e9a4-428c-a13e-4f82ee8c9028, version 1)",
-    "POST /api/v1/artifacts/74e733af-e9a4-428c-a13e-4f82ee8c9028/reviews (state approved, person smoke)",
+    "POST /legion/v1/gates/register (issue ACME-3, artifact 8f802bf5-1395-4661-905c-d1a0c514f327, version 1)",
+    "POST /api/v1/artifacts/8f802bf5-1395-4661-905c-d1a0c514f327/reviews (state approved, person smoke)",
     "POST /api/v1/issues (parent ACME-3, labels [legion], person smoke)",
     "PATCH /api/v1/issues/ACME-4 (status backlog, person smoke)",
     "POST /legion/v1/waves/release (issues [ACME-4], actual architect grant)"

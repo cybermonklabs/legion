@@ -7,7 +7,7 @@
         "proven": true
       },
       "artifact_id": null,
-      "created_at": "2026-12-08T17:41:12.333215Z",
+      "created_at": "2026-12-08T19:23:15.475256Z",
       "id": 8,
       "issue_key": "ACME-2",
       "notify": true,
@@ -37,7 +37,7 @@
           "reason": null,
           "unknown": []
         },
-        "created_at": "2026-12-08T17:41:12.333215Z",
+        "created_at": "2026-12-08T19:23:15.475256Z",
         "created_by": {
           "id": "smoke",
           "kind": "user",
@@ -54,7 +54,7 @@
         "number": 2,
         "parent": "ACME-1",
         "plan_artifact_id": "",
-        "primary_artifact_id": "47290974-a624-4f02-9307-d7b37942651b",
+        "primary_artifact_id": "7c1857a1-c48f-4ab1-a1f1-e16e3d84c820",
         "priority": null,
         "priority_from": null,
         "project": "ACME",
@@ -65,7 +65,7 @@
         "route": null,
         "status": "triage",
         "title": "Parser implementation",
-        "updated_at": "2026-12-08T17:41:12.333215Z",
+        "updated_at": "2026-12-08T19:23:15.475256Z",
         "verification_artifact_id": ""
       },
       "project": "ACME",
@@ -79,7 +79,7 @@
         "proven": true
       },
       "artifact_id": null,
-      "created_at": "2026-12-08T17:41:12.404059Z",
+      "created_at": "2026-12-08T19:23:15.580853Z",
       "id": 9,
       "issue_key": "ACME-2",
       "notify": true,
@@ -103,7 +103,7 @@
           "reason": null,
           "unknown": []
         },
-        "created_at": "2026-12-08T17:41:12.333215Z",
+        "created_at": "2026-12-08T19:23:15.475256Z",
         "created_by": {
           "id": "smoke",
           "kind": "user",
@@ -120,7 +120,7 @@
         "number": 2,
         "parent": "ACME-1",
         "plan_artifact_id": "",
-        "primary_artifact_id": "47290974-a624-4f02-9307-d7b37942651b",
+        "primary_artifact_id": "7c1857a1-c48f-4ab1-a1f1-e16e3d84c820",
         "priority": null,
         "priority_from": null,
         "project": "ACME",
@@ -132,7 +132,7 @@
         "status": "backlog",
         "thread_logins": [],
         "title": "Parser implementation",
-        "updated_at": "2026-12-08T17:41:12.412207Z",
+        "updated_at": "2026-12-08T19:23:15.586363Z",
         "verification_artifact_id": ""
       },
       "project": "ACME",
@@ -145,7 +145,7 @@
         "kind": "session"
       },
       "artifact_id": null,
-      "created_at": "2026-12-08T17:41:12.448906Z",
+      "created_at": "2026-12-08T19:23:15.60994Z",
       "id": 12,
       "issue_key": "ACME-2",
       "notify": false,
@@ -169,7 +169,7 @@
           "reason": null,
           "unknown": []
         },
-        "created_at": "2026-12-08T17:41:12.333215Z",
+        "created_at": "2026-12-08T19:23:15.475256Z",
         "created_by": {
           "id": "smoke",
           "kind": "user",
@@ -186,7 +186,7 @@
         "number": 2,
         "parent": "ACME-1",
         "plan_artifact_id": "",
-        "primary_artifact_id": "47290974-a624-4f02-9307-d7b37942651b",
+        "primary_artifact_id": "7c1857a1-c48f-4ab1-a1f1-e16e3d84c820",
         "priority": null,
         "priority_from": null,
         "project": "ACME",
@@ -198,11 +198,77 @@
         "status": "todo",
         "thread_logins": [],
         "title": "Parser implementation",
-        "updated_at": "2026-12-08T17:41:12.459227Z",
+        "updated_at": "2026-12-08T19:23:15.616535Z",
         "verification_artifact_id": ""
       },
       "project": "ACME",
       "seq": 3,
+      "type": "issue.updated"
+    },
+    {
+      "actor": {
+        "id": "legion-daemon:ACME",
+        "kind": "session"
+      },
+      "artifact_id": null,
+      "created_at": "2026-12-08T19:23:15.750191Z",
+      "id": 14,
+      "issue_key": "ACME-2",
+      "notify": false,
+      "payload": {
+        "advances": [],
+        "advances_revision": 0,
+        "ancestors": [
+          "ACME-1"
+        ],
+        "assignee": "smoke",
+        "blocked_by": [],
+        "changed": [
+          "status"
+        ],
+        "claim": null,
+        "closed_at": null,
+        "components": {
+          "ids": [],
+          "inherited_from": null,
+          "mode": "inherit",
+          "reason": null,
+          "unknown": []
+        },
+        "created_at": "2026-12-08T19:23:15.475256Z",
+        "created_by": {
+          "id": "smoke",
+          "kind": "user",
+          "proven": true
+        },
+        "decisions_artifact_id": "",
+        "due_date": null,
+        "external_links": [],
+        "key": "ACME-2",
+        "labels": [
+          "legion"
+        ],
+        "last_seq": 4,
+        "number": 2,
+        "parent": "ACME-1",
+        "plan_artifact_id": "",
+        "primary_artifact_id": "7c1857a1-c48f-4ab1-a1f1-e16e3d84c820",
+        "priority": null,
+        "priority_from": null,
+        "project": "ACME",
+        "rank": "V",
+        "repo": null,
+        "resolved_priority": null,
+        "resolved_repo": "acme/widgets",
+        "route": null,
+        "status": "in_progress",
+        "thread_logins": [],
+        "title": "Parser implementation",
+        "updated_at": "2026-12-08T19:23:15.761641Z",
+        "verification_artifact_id": ""
+      },
+      "project": "ACME",
+      "seq": 4,
       "type": "issue.updated"
     }
   ],

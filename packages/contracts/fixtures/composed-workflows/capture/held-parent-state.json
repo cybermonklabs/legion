@@ -45,14 +45,14 @@
       "issue": {
         "count": 0
       },
-      "line": "slots: 2 of 4 in use (0 P0): 2 working (oldest 2026-12-08T17:41Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 2 in all (oldest 2026-12-08T17:41Z). No issue waits for a slot.",
+      "line": "slots: 2 of 4 in use (0 P0): 2 working (oldest 2026-12-08T19:23Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 2 in all (oldest 2026-12-08T19:23Z). No issue waits for a slot.",
       "p0": 0,
       "person": {
         "count": 0
       },
       "startedWithoutSlot": {
         "count": 2,
-        "oldest": "2026-12-08T17:41:12.464191Z"
+        "oldest": "2026-12-08T19:23:15.643614Z"
       },
       "stopped": {
         "count": 0
@@ -62,7 +62,7 @@
       },
       "working": {
         "count": 2,
-        "oldest": "2026-12-08T17:41:12.637184Z"
+        "oldest": "2026-12-08T19:23:15.839939Z"
       }
     },
     "trees": [
@@ -196,10 +196,10 @@
   "claimsToRefresh": 0,
   "consumers": [
     {
-      "lastHandledAt": "2026-12-08T17:41:13.796811355Z",
+      "lastHandledAt": "2026-12-08T19:23:17.060479655Z",
       "name": "legion-go-ACME-dispatch",
       "oldestAgeSeconds": 0,
-      "oldestAt": "2026-12-08T17:41:13.813941345Z",
+      "oldestAt": "2026-12-08T19:23:17.077507125Z",
       "stalled": false,
       "waiting": 2
     },
@@ -226,12 +226,12 @@
   },
   "daemon": {
     "boots": 1,
-    "firstBootAt": "2026-12-08T17:41:11.899672Z",
+    "firstBootAt": "2026-12-08T19:23:14.974158Z",
     "project": "ACME",
     "schemaVersion": 20261205174728,
-    "startedAt": "2026-12-08T17:41:11.972715459Z",
-    "stateId": "35f50af8-2435-401a-8989-b586ef15cc2e",
-    "stateRun": "cdaec80d-713e-44e9-9cf2-991338857273",
+    "startedAt": "2026-12-08T19:23:15.045391424Z",
+    "stateId": "8314d7ac-8928-43eb-97a1-b90c37ba345e",
+    "stateRun": "81059ee6-cbd6-4cb5-9650-2d21fa0e9956",
     "stateSeq": 36
   },
   "heldOutboxRows": [],
@@ -242,7 +242,7 @@
   "issues": {
     "ACME-1": {
       "architect": {
-        "lastReady": "2026-12-08T17:41:12.259223Z",
+        "lastReady": "2026-12-08T19:23:15.392389Z",
         "locator": {
           "claim": "legion-acme-acme-1-architect",
           "incarnation": "31001:900001",
@@ -253,7 +253,7 @@
           }
         },
         "pendingTask": {
-          "queuedAt": "2026-12-08T17:41:12.228578Z"
+          "queuedAt": "2026-12-08T19:23:15.343191Z"
         },
         "pluginContract": 312,
         "session": "ses_legion-acme-acme-1-architect",
@@ -262,7 +262,7 @@
       },
       "assignments": [
         {
-          "drawnAt": "2026-12-08T17:41:12.130039Z",
+          "drawnAt": "2026-12-08T19:23:15.212247Z",
           "experiment": "memory",
           "mode": "off",
           "variant": ""
@@ -271,14 +271,14 @@
       "defaultBranch": "main",
       "designGate": {
         "approvedVersion": 1,
-        "artifactId": "13770229-3db1-464d-86fd-8962158347d2",
+        "artifactId": "370439bf-aeca-4701-a347-1cf4381cb82c",
         "currentVersion": 1
       },
-      "entryQueuedAt": "2026-12-08T17:41:12.228578Z",
+      "entryQueuedAt": "2026-12-08T19:23:15.343191Z",
       "gatedSteps": [
         {
           "approvedVersion": 1,
-          "artifactId": "13770229-3db1-464d-86fd-8962158347d2",
+          "artifactId": "370439bf-aeca-4701-a347-1cf4381cb82c",
           "currentVersion": 1,
           "status": "approved",
           "step": "spec"
@@ -288,19 +288,19 @@
       "givenEntry": 1,
       "key": "ACME-1",
       "memoryDrawMode": "off",
-      "memoryDrawnAt": "2026-12-08T17:41:12.130039Z",
+      "memoryDrawnAt": "2026-12-08T19:23:15.212247Z",
       "memoryGroup": "none",
       "phase": "admitted",
       "phaseEntry": 1,
       "priority": null,
-      "quietHours": 0.0003560308161111111,
+      "quietHours": 0.0003763971652777778,
       "rank": "U",
       "repo": "acme/widgets",
       "resolvedPriority": null,
       "rootRank": "U",
       "status": "in_progress",
       "tree": "ACME-1",
-      "treeMovedAt": "2026-12-08T17:41:12.516067Z",
+      "treeMovedAt": "2026-12-08T19:23:15.706026Z",
       "treeRuns": true,
       "waitingLine": {
         "holdsSlot": false,
@@ -311,11 +311,11 @@
         "partPlace": 1,
         "place": 1,
         "priority": null,
-        "reason": "It gave its admission slot back to wait on ACME-2 at 2026-12-08T17:41:12Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself.",
-        "since": "2026-12-08T17:41:12.464191Z"
+        "reason": "It gave its admission slot back to wait on ACME-2 at 2026-12-08T19:23:15Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself.",
+        "since": "2026-12-08T19:23:15.643614Z"
       },
       "why": {
-        "reason": "It gave its admission slot back to wait on ACME-2 at 2026-12-08T17:41:12Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself. It waits on ACME-2, which is not done.",
+        "reason": "It gave its admission slot back to wait on ACME-2 at 2026-12-08T19:23:15Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself. It waits on ACME-2, which is not done.",
         "state": "waiting"
       },
       "workers": {}
@@ -338,37 +338,37 @@
       },
       "assignments": [
         {
-          "drawnAt": "2026-12-08T17:41:12.130039Z",
+          "drawnAt": "2026-12-08T19:23:15.212247Z",
           "experiment": "memory",
           "mode": "off",
           "variant": ""
         }
       ],
       "defaultBranch": "main",
-      "entryQueuedAt": "2026-12-08T17:41:12.637184Z",
+      "entryQueuedAt": "2026-12-08T19:23:15.839939Z",
       "generation": 1,
       "givenEntry": 1,
       "key": "ACME-2",
       "memoryDrawMode": "off",
-      "memoryDrawnAt": "2026-12-08T17:41:12.130039Z",
+      "memoryDrawnAt": "2026-12-08T19:23:15.212247Z",
       "memoryGroup": "none",
       "phase": "planning",
       "phaseEntry": 1,
       "priority": null,
-      "quietHours": 0.0003560308161111111,
+      "quietHours": 0.0003763971652777778,
       "rank": "V",
       "repo": "acme/widgets",
       "resolvedPriority": null,
       "rootRank": "U",
       "slot": {
-        "admittedAt": "2026-12-08T17:41:12.495095Z",
+        "admittedAt": "2026-12-08T19:23:15.6721Z",
         "index": 0,
-        "since": "2026-12-08T17:41:12.637184Z",
+        "since": "2026-12-08T19:23:15.839939Z",
         "state": "working"
       },
       "status": "in_progress",
       "tree": "ACME-1",
-      "treeMovedAt": "2026-12-08T17:41:12.516067Z",
+      "treeMovedAt": "2026-12-08T19:23:15.706026Z",
       "workers": {
         "planner": {
           "claim": {
@@ -383,7 +383,7 @@
             },
             "pendingTask": {
               "phase": "planning",
-              "queuedAt": "2026-12-08T17:41:12.637184Z"
+              "queuedAt": "2026-12-08T19:23:15.839939Z"
             },
             "pluginContract": 0,
             "session": "",
@@ -397,7 +397,7 @@
     },
     "ACME-3": {
       "architect": {
-        "lastReady": "2026-12-08T17:41:13.501914Z",
+        "lastReady": "2026-12-08T19:23:16.761041Z",
         "locator": {
           "claim": "legion-acme-acme-3-architect",
           "incarnation": "31004:900004",
@@ -408,7 +408,7 @@
           }
         },
         "pendingTask": {
-          "queuedAt": "2026-12-08T17:41:13.477789Z"
+          "queuedAt": "2026-12-08T19:23:16.731246Z"
         },
         "pluginContract": 312,
         "session": "ses_legion-acme-acme-3-architect",
@@ -417,7 +417,7 @@
       },
       "assignments": [
         {
-          "drawnAt": "2026-12-08T17:41:13.412123Z",
+          "drawnAt": "2026-12-08T19:23:16.65574Z",
           "experiment": "memory",
           "mode": "off",
           "variant": ""
@@ -426,14 +426,14 @@
       "defaultBranch": "main",
       "designGate": {
         "approvedVersion": 1,
-        "artifactId": "74e733af-e9a4-428c-a13e-4f82ee8c9028",
+        "artifactId": "8f802bf5-1395-4661-905c-d1a0c514f327",
         "currentVersion": 1
       },
-      "entryQueuedAt": "2026-12-08T17:41:13.477789Z",
+      "entryQueuedAt": "2026-12-08T19:23:16.731246Z",
       "gatedSteps": [
         {
           "approvedVersion": 1,
-          "artifactId": "74e733af-e9a4-428c-a13e-4f82ee8c9028",
+          "artifactId": "8f802bf5-1395-4661-905c-d1a0c514f327",
           "currentVersion": 1,
           "status": "approved",
           "step": "spec"
@@ -442,18 +442,18 @@
       "generation": 1,
       "key": "ACME-3",
       "memoryDrawMode": "off",
-      "memoryDrawnAt": "2026-12-08T17:41:13.412123Z",
+      "memoryDrawnAt": "2026-12-08T19:23:16.65574Z",
       "memoryGroup": "none",
       "phase": "awaiting_children",
       "priority": null,
-      "quietHours": 0.000004641927222222222,
+      "quietHours": 0.000005347720833333333,
       "rank": "W",
       "repo": "acme/widgets",
       "resolvedPriority": null,
       "rootRank": "W",
       "status": "in_progress",
       "tree": "ACME-3",
-      "treeMovedAt": "2026-12-08T17:41:13.781067Z",
+      "treeMovedAt": "2026-12-08T19:23:17.041804Z",
       "treeRuns": true,
       "why": {
         "reason": "It waits on its open children: the daemon runs no phase of its own work, and holds the start it had, while a child of it is open.",
@@ -484,7 +484,7 @@
     "ACME-4": {
       "assignments": [
         {
-          "drawnAt": "2026-12-08T17:41:13.412123Z",
+          "drawnAt": "2026-12-08T19:23:16.65574Z",
           "experiment": "memory",
           "mode": "off",
           "variant": ""
@@ -494,25 +494,25 @@
       "generation": 1,
       "key": "ACME-4",
       "memoryDrawMode": "off",
-      "memoryDrawnAt": "2026-12-08T17:41:13.412123Z",
+      "memoryDrawnAt": "2026-12-08T19:23:16.65574Z",
       "memoryGroup": "none",
       "phase": "planning",
       "phaseEntry": 1,
       "priority": null,
-      "quietHours": 0.000004641927222222222,
+      "quietHours": 0.000005347720833333333,
       "rank": "X",
       "repo": "acme/widgets",
       "resolvedPriority": null,
       "rootRank": "W",
       "slot": {
-        "admittedAt": "2026-12-08T17:41:13.767252Z",
+        "admittedAt": "2026-12-08T19:23:17.026547Z",
         "index": 1,
-        "since": "2026-12-08T17:41:13.760084Z",
+        "since": "2026-12-08T19:23:17.017686Z",
         "state": "working"
       },
       "status": "in_progress",
       "tree": "ACME-3",
-      "treeMovedAt": "2026-12-08T17:41:13.781067Z",
+      "treeMovedAt": "2026-12-08T19:23:17.041804Z",
       "workers": {}
     }
   },
@@ -520,7 +520,7 @@
     {
       "attempts": 0,
       "issue": "ACME-4",
-      "nextAt": "2026-12-08T17:41:13.772794Z",
+      "nextAt": "2026-12-08T19:23:17.033484Z",
       "payload": {
         "kind": "ordinary",
         "observedStatus": "todo",
@@ -558,7 +558,7 @@
     "controller_wake_interval_seconds": 3600,
     "daemon_url": "http://daemon.example",
     "dispatch_url": "http://dispatch.example",
-    "envoy_url": "http://127.0.0.1:36029",
+    "envoy_url": "http://127.0.0.1:40287",
     "gates": {
       "design": [
         "spec"
@@ -568,13 +568,13 @@
     "launch_failure_limit": 3,
     "linger_hours": 0,
     "nats_urls": [
-      "nats://127.0.0.1:38661"
+      "nats://127.0.0.1:42001"
     ],
     "omp_launch_prefix": [],
     "pod_update_grace_minutes": 0,
     "pod_update_max_open_rounds": null,
     "pod_update_rounds_per_minute": null,
-    "port": 45463,
+    "port": 38287,
     "probe_interval_seconds": 30,
     "production_check_hours": 0,
     "project": "ACME",
@@ -607,7 +607,7 @@
     },
     "slow_command_timeout_seconds": 300,
     "stalled_tree_notice_hours": 0,
-    "state_dir": "\u003cscratch\u003e/lg326949473",
+    "state_dir": "\u003cscratch\u003e/lg2689530828",
     "tree_stop_timeout_seconds": 60,
     "worker_backends": {},
     "worker_background_hours": 0,
