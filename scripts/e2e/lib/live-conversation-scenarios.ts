@@ -11,6 +11,7 @@ import {
   checkPhase,
   DISPATCH_ANSWER,
   DISPATCH_ANSWERS_SOURCE,
+  failureStatus,
   type HeldTurnWitness,
   type Report,
 } from "./live-conversation-check";
@@ -455,6 +456,23 @@ function holdsCard(row: TranscriptRow, eventId: string): boolean {
   );
 }
 
+/** Send `message` to `runtime` as a `prompt` once it is idle, and wait for its `prompt_result`. */
+async function promptWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
+  await waitIdle(runtime, signal);
+  await sendRpc(runtime, { message, type: "prompt" }, "prompt_result", signal);
+}
+
+/** A wait of up to 60000 ms, under `label`, for the first row of a read of `journal`, kept by
+ *  `scope`, that `predicate` selects. */
+function scopedSeen(
+  journal: Journal,
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  signal: AbortSignal
+) {
+  return (label: string, predicate: Selector) =>
+    waitFor(label, async () => scope(await journal.read()).find(predicate), 60000, signal);
+}
+
 async function addAnswer(rig: Rig, signal: AbortSignal): Promise<void> {
   const config = fields(await Bun.file(join(rig.pi.home, "home/.config/legion/envoy.json")).json());
   const token = text(fields(config.dispatch).token);
@@ -711,12 +729,6 @@ function piCustomChecks(customOperation: string): Check[] {
       id: piSource,
     },
   ];
-}
-
-/** What a failed operation reports: the first line of its error, or `failed` where that line is
- *  empty or the operation threw something other than an error. */
-function failureStatus(error: unknown): string {
-  return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
 }
 
 /** Record that `operation` of `phase` failed, and say so, unless the run itself was stopped,
@@ -2434,10 +2446,6 @@ export async function historyPageScenario(
   const piPhase = "Oh My Pi earlier turns";
   const pi = rig.pi;
   const piJournal = new Journal(pi.transcript);
-  const piPrompt = async (message: string) => {
-    await waitIdle(pi, signal);
-    await sendRpc(pi, { message, type: "prompt" }, "prompt_result", signal);
-  };
   await waitIdle(pi, signal);
   const piFloor = (await piJournal.read()).length;
   const piScope = (rows: TranscriptRow[]) => rows.filter((row) => row.line > piFloor);
@@ -2445,10 +2453,10 @@ export async function historyPageScenario(
   const customOperation = "Pi /conversation-custom-events";
   const piReply = "CONVERSATION-PI-HISTORY-ACK";
   const customInput = `The custom notices are fixture data. Reply ${piReply} only.`;
-  await attempt(piPhase, pythonOperation, () => piPrompt("/conversation-python"));
+  await attempt(piPhase, pythonOperation, () => promptWhenIdle(pi, "/conversation-python", signal));
   await attempt(piPhase, customOperation, async () => {
-    await piPrompt("/conversation-custom-events");
-    await piPrompt(customInput);
+    await promptWhenIdle(pi, "/conversation-custom-events", signal);
+    await promptWhenIdle(pi, customInput, signal);
     await waitIdle(pi, signal);
   });
   // One card more than the replay keeps messages, so the session's ring holds none of the rows.
@@ -2457,7 +2465,7 @@ export async function historyPageScenario(
   const cardOperation = `Pi ${cards} visible Envoy cards with no turn`;
   let piPadding: Report["padding"];
   await attempt(piPhase, cardOperation, async () => {
-    await piPrompt(`/conversation-history-cards ${cards} ${cardMarker}`);
+    await promptWhenIdle(pi, `/conversation-history-cards ${cards} ${cardMarker}`, signal);
     const card = (row: TranscriptRow) =>
       custom("envoy-message")(row) &&
       row.display === true &&
@@ -2516,17 +2524,12 @@ export async function historyPageScenario(
   const paneFloor = (await paneJournal.read()).length;
   const paneScope = (rows: TranscriptRow[]) =>
     only("cc", rows, pane.id).filter((row) => row.line > paneFloor);
-  const paneSeen = (label: string, predicate: Selector) =>
-    waitFor(label, async () => paneScope(await paneJournal.read()).find(predicate), 60000, signal);
-  const panePrompt = async (message: string) => {
-    await waitIdle(pane, signal);
-    await sendRpc(pane, { message, type: "prompt" }, "prompt_result", signal);
-  };
+  const paneSeen = scopedSeen(paneJournal, paneScope, signal);
   const promptOperation = "Claude Code pane prompt";
   const paneReply = "CONVERSATION-CLAUDE-HISTORY-ACK";
   const paneInput = `CONVERSATION-CLAUDE-HISTORY-PROMPT. Reply ${paneReply} only.`;
   await attempt(panePhase, promptOperation, async () => {
-    await panePrompt(paneInput);
+    await promptWhenIdle(pane, paneInput, signal);
     await waitIdle(pane, signal);
   });
   const paneCardOperation = "Envoy card to the Claude Code pane";
@@ -2555,7 +2558,7 @@ export async function historyPageScenario(
     const padFloor = (await paneJournal.read()).length;
     // Each command moves the level, so none leaves it where it was.
     for (let index = 1; index <= paneCommands; index++) {
-      await panePrompt(`/effort ${index % 2 === 0 ? "medium" : "high"}`);
+      await promptWhenIdle(pane, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
     }
     const echo = (row: TranscriptRow) => includes(row, "<command-name>/effort</command-name>");
     const rows = await waitFor(
@@ -2648,13 +2651,7 @@ export async function historyPageScenario(
     try {
       const scope = (rows: TranscriptRow[]) =>
         rows.filter((row) => row.sessionId === session.id && row.isSidechain !== true);
-      const seen = (label: string, predicate: Selector) =>
-        waitFor(
-          label,
-          async () => scope(await session.journal.read()).find(predicate),
-          60000,
-          signal
-        );
+      const seen = scopedSeen(session.journal, scope, signal);
       const printed = (row: TranscriptRow, words: string) =>
         row.type === "user" && messageBody(row).join("\n").startsWith(`<bash-stdout>${words}`);
       const bashOperation = "Claude Code terminal ! command";

@@ -593,6 +593,12 @@ function stringLeaves(value: unknown): string {
     : "";
 }
 
+/** What a failed operation reports: the first line of its error, or `failed` where that line is
+ *  empty or the operation threw something other than an error. */
+export function failureStatus(error: unknown): string {
+  return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+}
+
 export async function checkPhase({
   view,
   journal,
@@ -899,7 +905,7 @@ export async function checkPhase({
       }
     } catch (error) {
       view.signal.throwIfAborted();
-      earlier.failure = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+      earlier.failure = failureStatus(error);
     }
     return { ...earlier, opening };
   };
