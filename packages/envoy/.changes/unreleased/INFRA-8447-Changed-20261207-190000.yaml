@@ -5,6 +5,13 @@ body: |-
   client's connection is the same loss, not the lasting `nats.ErrConnectionClosed` of a stopped
   client. Callers release their session locks or role keep guards before waiting for the new
   connection, then retry their reads, writes or registration plans within their existing bounds.
+  The relay recovers its main and session-consumer connections separately, without adding failure
+  backoff when one reconnects before the other. Edge startup still waits out authorization
+  refusals reported during reconnect and includes the refusal in its log and health answer.
+  Delivery exceptions carry no `Nats-Msg-Id`, so each report remains a distinct event.
+  A duration-based forward whose flush uses its window retains `nats.ErrTimeout`; a caller's
+  cancellation or deadline keeps its own error. A conditional delete returns a failed fallback
+  leader read instead of treating it as another compare-and-swap conflict.
 
   `envoybus.Rooms.Request` ends with the new `envoybus.ErrLostWithConnection` when its connection
   is replaced, or closed while `Rooms` runs, as the close is reported: a replacement does not carry

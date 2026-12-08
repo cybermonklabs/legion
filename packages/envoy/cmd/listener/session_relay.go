@@ -199,9 +199,10 @@ const (
 	// (bus.Reconnected), and restarts at the ack floor once it is back, with its retry backoff
 	// started again from relayRetryFirst: the failures before this reconnect say nothing about the
 	// calls and the pull the new connection makes (sessionRelays.relay), but for a quick second
-	// loss in a row, which waits out the backoff first and doubles it. A run whose pull ended so
-	// keeps that pull and its frames until a restart starts its next pull or the run returns
-	// (relayRun.lost), so a run that loses its session meanwhile still hands them over.
+	// loss of the same connection in a row, which waits out the backoff first and doubles it. A run
+	// whose pull ended so keeps that pull and its frames until a restart starts its next pull or
+	// the run returns (relayRun.lost), so a run that loses its session meanwhile still hands them
+	// over.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -572,6 +573,9 @@ type relayRun struct {
 	// which the relay's wait for that connection reads (bus.Reconnected); nil otherwise. Only the
 	// run's own goroutine reads or writes it.
 	connLost error
+	// connLostOnMain distinguishes the interests/settle connection from the consumer connection:
+	// recovering one and then finding the other down is not a repeated loss of the same connection.
+	connLostOnMain bool
 	// lockedAt is when the run's latest restart took the session's lock, on the relay's clock,
 	// after its waits for a restart turn and for that lock, and served is whether the run has sent
 	// the session a frame since then (relayNATS): a loss of the run's connection is quick (relay)
@@ -1129,9 +1133,10 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		run.lost = nil
 	}()
 	retry, pause, paused, resumed := relayRetryFirst, m.pauseFirst, false, false
-	// lostAgain is whether the last run ended relayReconnected: a quick loss after it is the
-	// second in a row, and waits out the retry backoff.
-	lostAgain := false
+	// Only a quick second loss of the same connection waits out the retry backoff. The main and
+	// consumer connections reconnect independently, so moving from one outage to the other starts
+	// no failure backoff.
+	lostAgain, lastLossOnMain := false, false
 	for {
 		clk := m.clk()
 		began := clk.Now()
@@ -1149,13 +1154,15 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		case relayEnded:
 			return
 		case relayReconnected:
-			lost := run.connLost
+			lost, onMain := run.connLost, run.connLostOnMain
 			run.connLost = nil
+			previousOnMain := lastLossOnMain
+			lastLossOnMain = onMain
 			if m.beforeReconnectWait != nil {
 				m.beforeReconnectWait(run.sessionID)
 			}
 			if bus.Reconnected(ctx, lost) {
-				if !lostAgain || !quickLoss {
+				if !lostAgain || !quickLoss || onMain != previousOnMain {
 					retry = relayRetryFirst
 					break
 				}
@@ -1346,7 +1353,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// until this call returns, and a wait for the connection made with it held would keep the
 	// restarts queued behind it waiting through the outage.
 	if err == nil && settleLost != nil {
-		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost)
+		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
 	if err == nil {
 		run.restartedAt.Store(at)
@@ -1412,18 +1419,18 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 // connection was lost, and relayRetry, which storedFilter has logged, otherwise.
 func (m *sessionRelays) storedFilterFailed(run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	if errors.Is(err, bus.ErrRequestLostWithConnection) {
-		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "read the session's interests", err)
+		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "read the session's interests", err, true)
 	}
 	return bus.SessionConsumerStart{}, nil, relayRetry
 }
 
 // connectionLost records err, a request of run whose connection was lost while it did what doing
 // names, for the relay's wait for that connection (relayReconnected, relayRun.connLost), and logs
-// it.
-func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error) relayOutcome {
+// it. onMain identifies the interests/settle connection rather than the session-consumer connection.
+func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, onMain bool) relayOutcome {
 	m.logger.Info("session relay lost its NATS connection to "+doing+"; it restarts at the ack floor once the connection is back",
 		slog.String("session_id", run.sessionID), slog.String("error", err.Error()))
-	run.connLost = err
+	run.connLost, run.connLostOnMain = err, onMain
 	return relayReconnected
 }
 
@@ -1479,7 +1486,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 		m.logger.Info("session relay paused: the session has no consumer; its next registration creates one", slog.String("session_id", sessionID))
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrRequestLostWithConnection):
-		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "restart the session's consumer", err)
+		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "restart the session's consumer", err, false)
 	case consumerGrantRefused(err):
 		m.delivery.refused(sessionID, err)
 		return bus.SessionConsumerStart{}, nil, relayEnded
@@ -1951,7 +1958,7 @@ func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
 // until its next restart starts a pull or the run returns (relayNATS, relayRun.lost).
 func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	if errors.Is(err, bus.ErrSessionPullReconnected) {
-		return m.connectionLost(run, "pull the session's consumer", err)
+		return m.connectionLost(run, "pull the session's consumer", err, false)
 	}
 	m.logger.Warn("session relay pull ended; restarting at the ack floor", slog.String("session_id", run.sessionID), slog.String("error", err.Error()))
 	return relayRetry

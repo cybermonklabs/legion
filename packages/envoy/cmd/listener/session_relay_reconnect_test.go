@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A reconnect of the session-consumer connection costs the sessions this listener relays nothing
@@ -86,8 +87,17 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	}
 	t.Cleanup(client.Close)
 	rig := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
-	rig.relays.setOwned(true)
 	sessionID := "ses_relay_main_reconnect_" + id.New()
+	waiting := make(chan struct{}, 1)
+	rig.relays.beforeReconnectWait = func(id string) {
+		if id == sessionID && strings.Contains(rig.harness.logs.String(), "session relay lost its NATS connection to read the session's interests") {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}
+	}
+	rig.relays.setOwned(true)
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -102,29 +112,26 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
-	// The reconnect ends the pull and the relay restarts: the restart holds its turn
-	// (relayRestartLimit) until it returns, so a turn held is a restart under way, and one that
-	// failed on the main connection has written its line.
-	waitFor(t, "the relay to restart after the session-consumer reconnect", func() bool {
-		return len(rig.relays.restarts) == 1 || strings.Contains(since(), interestsUnread)
-	})
+	// The restart returns for the main connection's loss before entering this wait, holding
+	// neither its turn nor the session's lock.
+	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
 	infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelInfo()
 	if _, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID); err != nil {
 		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
 	}
-	// The cut holds a while longer, so a restart that fails on the main connection has long
-	// failed before it is let back.
-	time.Sleep(500 * time.Millisecond)
-	if client.Connected() {
+	if client.Connection().IsConnected() {
 		t.Fatal("the main connection is back while the proxy is cut")
 	}
 	if strings.Contains(since(), interestsUnread) {
 		t.Fatalf("the restart failed reading the session's interests while the main connection was reconnecting, want it waiting for that connection:\n%s", since())
 	}
-	if len(rig.relays.restarts) != 1 {
-		t.Fatalf("the restart is no longer under way while the main connection is down:\n%s", since())
+	if held := len(rig.relays.restarts); held != 0 {
+		t.Fatalf("the relay holds %d restart turn(s) while waiting for the main connection, want 0:\n%s", held, since())
 	}
+	testwait.Returns(t, "the session lock to be free while the relay waits for the main connection", func() {
+		rig.deps.consumers.locks.lock(sessionID)()
+	})
 
 	// Stored while the main connection is down, by a connection of the test's own: only the
 	// restart's pull can deliver it.

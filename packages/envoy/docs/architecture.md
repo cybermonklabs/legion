@@ -453,15 +453,16 @@ write inside the same 3.5 s budget taken from the request's own context, where a
 each for the 10 s JetStream wait: nats.go's KV reads, writes and deletes take no context, so each
 bucket call waits through `bus.BoundedOn` (`internal/bus/kv.go`), which stops waiting when the
 context ends, and ends the call at the drop of the connection it went out on, with
-`bus.ErrRequestLostWithConnection`. While NATS reconnects, `bus.BoundedOn` first waits for the
-bucket's connection within the same context, since with the reconnect buffer off nats.go refuses
-every send at once then. Store work that did not answer, whatever it names, is
-`503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1`
-(`writeStoreError`, `cmd/listener/api.go`). The reason of a call whose context ended in that
-wait, or had ended before the call started while NATS reconnects, or that the connection dropped
-under after the wait, says `bus: NATS is reconnecting` (`bus.ErrReconnecting`), and never
-nats.go's `nats: outbound buffer limit exceeded`. The store's
-own answers keep the answers they had: a refused key its 413 or 400, a held role its 409, and no
+`bus.ErrRequestLostWithConnection`.
+While NATS reconnects, `bus.BoundedOn` normally waits for the bucket's connection within the same context.
+Calls marked `bus.WithLockHeld`, and every session-consumer request, instead answer an unsent connection loss immediately.
+Their callers release session locks, relay restart turns and role keep guards before waiting through `bus.Reconnected`.
+A pull's caller waits there before starting its next `SessionConsumers.Pull`.
+A legacy JetStream request begun while reconnecting still answers `bus.ErrReconnecting` immediately.
+Store work that did not answer is `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` (`writeStoreError`, `cmd/listener/api.go`).
+A context that ends while waiting for the connection keeps its own error beneath `bus.ErrReconnecting`.
+A request whose reply the drop lost answers `bus.ErrRequestLostWithConnection`, not the refusal of an unsent request.
+The store's own answers keep the answers they had: a refused key its 413 or 400, a held role its 409, and no
 key, an undecodable record or a lost compare-and-swap the status the route always gave it; an
 error a claim joins from several is one only when every part of it is. A write still waiting for
 the connection when the budget ended was never sent and never lands. A write the budget abandoned

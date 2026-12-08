@@ -3772,8 +3772,12 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 // envelopeMsgID names an envelope on its own topic for publishJetStream and a window's
 // PublishAsync. A key naming its upstream event deduplicates every envelope of that event.
 // Any other key can name distinct events, so only this envelope's event id and topic deduplicate
-// its repeated sends. An envelope with no such id gets none and is sent once (sendStored).
+// its repeated sends. An envelope with no such id, and every delivery exception, gets none and is
+// sent once (sendStored): exceptions are distinct reports, not deduplicated copies.
 func envelopeMsgID(item contracts.Envelope) string {
+	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
+		return ""
+	}
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
 		return ForwardMsgID(item.DedupeKey, item.Topic)
 	}
@@ -4166,7 +4170,7 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // This form, with its window as a duration on the machine's clock, stays for the tests of this
 // package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeoutCause(context.Background(), timeout, nats.ErrTimeout)
 	defer cancel()
 	forward, err := c.startStoredForward(ctx, subject, item, msgID)
 	if err != nil {

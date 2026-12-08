@@ -170,7 +170,7 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
-			client, proxy := proxiedClient(t, WithClock(fake), WithReconnectWait(time.Millisecond))
+			client, proxy := proxiedClient(t, WithReconnectWait(time.Millisecond))
 			proxy.Cut()
 			testwait.Until(t, "nats.go to read its connection down", func() (bool, bool) {
 				connected := client.Connection().IsConnected()
@@ -187,6 +187,8 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 			ctx, cancel := hangGuard(withWaitClock(t.Context(), fake), startHangGuard)
 			defer cancel()
 			ctx = withReadLimit(ctx)
+			// The wait's clock is separate from the client's: the connection's life check also
+			// arms a RequestTimeout-sized timer, which cannot establish this wait's cap.
 			js := requestsUnder(ctx, readsRefusals(client.Connection(), reads))
 			waited := make(chan error, 1)
 			go func() {
@@ -195,7 +197,7 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 			}()
 
 			firstCap := start.Add(RequestTimeout)
-			fake.AwaitArmedAt(t, "the first reconnect wait's cap on the client's clock", firstCap)
+			fake.AwaitArmedAt(t, "the first reconnect wait's cap on the wait's clock", firstCap)
 			if got := reads.reads.Load(); got != 1 {
 				t.Fatalf("the wait made %d reads before its first reconnect cap, want 1", got)
 			}

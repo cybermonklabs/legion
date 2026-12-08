@@ -187,7 +187,8 @@ func (e flushFailed) Unwrap() error { return e.err }
 // ctx can never end and whose client sets no window clock - a window's probe and its request's
 // flush (window.Probe, window.request) - waits with nats.go's FlushTimeout, whose timeout starts
 // once the flush holds nats.go's connection lock. A nil c is a connection no client owns
-// (RequestConfirmedOnConn), whose flush runs on the wall clock.
+// (RequestConfirmedOnConn), whose flush runs on the wall clock. The flush's own timeout and a
+// duration-based forward's window answer nats.ErrTimeout; a caller's context keeps its own error.
 func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
 	var flushClock clock.Clock
 	if c != nil {
@@ -201,7 +202,11 @@ func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.
 	}
 	flushing, cancel := clock.WithShownTimeout(flushClock, ctx, timeout)
 	defer cancel()
-	return conn.FlushWithContext(flushing)
+	err := conn.FlushWithContext(flushing)
+	if errors.Is(err, context.DeadlineExceeded) && (ctx.Err() == nil || errors.Is(context.Cause(ctx), nats.ErrTimeout)) {
+		return nats.ErrTimeout
+	}
+	return err
 }
 
 // errWindowElapsed is the error of a core publish to subject whose window ran out before it could

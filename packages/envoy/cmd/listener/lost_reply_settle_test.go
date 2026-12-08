@@ -68,7 +68,7 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	dropped := time.Now()
 	hold.Cut()
 	got := testwait.Receive(t, "the return of the restart whose settle lost its connection", answered)
-	if client.Connected() {
+	if client.Connection().IsConnected() {
 		t.Fatalf("the restart returned %s after the drop only once the listener was connected again", time.Since(dropped))
 	}
 	const settleLost, pullLost = "session relay lost its NATS connection to settle the session's filter", "session relay lost its NATS connection to pull the session's consumer"
@@ -79,6 +79,12 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 			got.outcome, got.pull != nil, run.connLost, time.Since(dropped), settleLost, pullLost)
 	}
 	t.Logf("the restart returned relayReconnected for its settle's loss %s after the drop, the listener still disconnected", time.Since(dropped))
+	if held := len(relays.restarts); held != 0 {
+		t.Fatalf("the returned restart holds %d turn(s), want 0 before reconnect", held)
+	}
+	testwait.Returns(t, "the session lock to be free before the settle's connection returns", func() {
+		rig.deps.consumers.locks.lock(sessionID)()
+	})
 
 	// Once the connection is back, the relay's next restart settles and pulls. The listener's own
 	// client and the session consumers' client reconnect each on its own wait, so the row restarts

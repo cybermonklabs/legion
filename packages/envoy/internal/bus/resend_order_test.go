@@ -103,23 +103,22 @@ func TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T
 // row names (TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack), which is a pull's
 // most of all: a pull sent again while the server still held the one the drop cut off draws a
 // message onto that lost pull, and the message then waits out the consumer's ack wait. A pull the
-// drop ended answers ErrSessionPullReconnected, and its caller (the relay, through its restart)
-// pulls again with a new pull (SessionConsumers.Pull), which waits for the client's connection
-// before it sends its pull request (Client.ensureConnWithContext, the wait Reconnected makes): by
-// then the server has dropped the old connection and the pull request it held.
+// drop ended answers ErrSessionPullReconnected, and its caller waits through Reconnected with
+// nothing held before it starts a new pull (SessionConsumers.Pull). Pull itself answers an unsent
+// loss at once while down. By the reconnect the server has dropped the old connection and the
+// pull request it held.
 //
 // The row pulls an empty session consumer through a reply hold, a proxy and a relay nearest the
 // server that counts the sends of the consumer's pull request subject; the stream's owner connects
 // to the server directly. Once Next waits for the server, the hold drops the connection and refuses
 // every reconnect (Cut), which ends the pull with ErrSessionPullReconnected. The proxy withholds
-// every pull request from then on (Withhold), and the row pulls again. While the new pull waits for
-// the connection, nothing of it has reached the proxy or the server; once the hold lets the
-// connection back, the proxy holds back the new pull's one request, and once that is let through
+// every pull request from then on (Withhold), and the caller waits through Reconnected before it
+// pulls again. While that caller waits, nothing has reached the proxy or the server. Once the hold
+// lets the connection back, the proxy holds back the new pull's one request, and once that is let through
 // the server has had that one request.
 //
-// The control is this row with SessionConsumers.Pull's wait for the connection taken out: the new
-// pull's request goes out while the connection is down, nats.go refuses it (the client keeps no
-// reconnect buffer), and the pull answers that refusal and never sends once the connection is back.
+// The control removes only the caller's Reconnected wait. The new Pull then answers an unsent
+// loss at once, before any request reaches the proxy, and nothing is sent after reconnect.
 func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -174,8 +173,9 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	})
 	hold.Cut()
 	defer hold.Restore()
-	if err := testwait.Receive(t, "the end of the pull the drop ended", ended); !errors.Is(err, ErrSessionPullReconnected) {
-		t.Fatalf("the pull the drop ended answered %v, want ErrSessionPullReconnected", err)
+	lost := testwait.Receive(t, "the end of the pull the drop ended", ended)
+	if !errors.Is(lost, ErrSessionPullReconnected) {
+		t.Fatalf("the pull the drop ended answered %v, want ErrSessionPullReconnected", lost)
 	}
 
 	sends.Arm(0)
@@ -188,6 +188,10 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	}
 	again := make(chan pulled, 1)
 	go func() {
+		if !Reconnected(ctx, lost) {
+			again <- pulled{err: fmt.Errorf("Reconnected reported false for %w", lost)}
+			return
+		}
 		pull, err := consumers.Pull(ctx, sessionID)
 		again <- pulled{pull: pull, err: err}
 	}()

@@ -1230,8 +1230,9 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, e
 // leader: a record the server wrote (ReadFromLeader, LeaderServerWritten), which a direct get reports at another
 // stream's sequence however its value reads, is deleted at the sequence it is stored at and that
 // sequence returned; any other compare-and-swap refusal is returned as its error with revision, a
-// write that landed between the read and the delete being kept. A delete refused for any other
-// reason is that error.
+// write that landed between the read and the delete being kept. A failed leader read returns its
+// own error, not the preceding CAS refusal: its caller cannot judge a conflict it could not read.
+// A delete refused for any other reason is that error.
 func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (uint64, error) {
 	err := kv.Delete(key, nats.LastRevision(revision))
 	if err == nil || !IsCASConflict(err) {
@@ -1240,8 +1241,13 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (u
 	// A record the server wrote, which a direct get reports at another stream's sequence however
 	// its value reads (ReadFromLeader, LeaderServerWritten), is deleted at the sequence the leader
 	// reports it stored at, fenced there. Any other newest message - a writer's record, a marker,
-	// none - and a leader read that failed, leave the refusal standing for the caller to answer.
-	if leader, readErr := kv.ReadFromLeader(ctx, key); readErr == nil && leader.WrittenByServer() {
+	// none - leaves the refusal standing for the caller to answer. A failed read says nothing of
+	// that newest message, and its failure must reach the caller rather than trigger a CAS retry.
+	leader, readErr := kv.ReadFromLeader(ctx, key)
+	if readErr != nil {
+		return revision, readErr
+	}
+	if leader.WrittenByServer() {
 		return leader.Revision, kv.Delete(key, nats.LastRevision(leader.Revision))
 	}
 	return revision, err
