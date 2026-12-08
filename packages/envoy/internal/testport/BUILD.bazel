@@ -3,8 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testport",
     srcs = [
+        "claim.go",
+        "claim_linux.go",
+        "claim_other.go",
         "loopback.go",
         "reserve.go",
+        "retry.go",
         "testport.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testport",
@@ -14,11 +18,19 @@ go_library(
 go_test(
     name = "testport_test",
     srcs = [
+        "claim_linux_test.go",
+        "claim_platform_linux_test.go",
+        "claim_recovery_linux_test.go",
         "loopback_test.go",
         "parallel_rule_test.go",
+        "retry_test.go",
         "testport_test.go",
     ],
     embed = [":testport"],
+    # Its claim tests take loopback addresses through the claim registry in the host's /tmp
+    # (ClaimDir), which every other claiming process reads; a sandbox's /tmp of its own would
+    # hide their claims from one another.
+    tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/envoy/testparallel",
     ] + select({
@@ -44,6 +56,7 @@ go_test(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
