@@ -33,6 +33,10 @@ body: |-
   Admission and the slot-wait backstop use the same task/run fence for queued starts, including
   the stored run's actual claim and the task's hold, while keeping each queued row's lease and
   position in the admission line.
+  The claim-qualified record route (`GET /legion/v1/issues/<key>/record?claim=<token>`) serves
+  `completionPhase`, the phase of that claim's current or latest run in the issue's generation.
+  The completion pane reads that field instead of deriving a phase from the role and the issue.
+  Contract entry `20261207105549_completion-phase` adds the field and omits it for older clients.
 time: 2026-12-07T09:00:00Z
 custom:
   Issue: pr7811
