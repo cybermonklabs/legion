@@ -1660,6 +1660,37 @@ func TestCensusRefusesANewRoutineNameAnUnreviewedTriggerOfTheWriteSetCanCall(t *
 		", which applies before "+later.Name+", creates or replaces the function census_later, and a write of the migration can write question_owner_revisions, whose trigger census_owner_calls is not on the census's reviewed list, so the census cannot tell which routines its writes call by name"))
 }
 
+// A declaration of a routine of a new name is refused where a later statement of the same earlier
+// pending migration can run catalog code that calls that name when it runs, in two forms the
+// census must not miss: an update of a column that an earlier statement renamed, where an enabled
+// trigger off the reviewed list is AFTER UPDATE OF that column under its old name, which Postgres
+// keeps by the column's number; and an insert into a table whose default, or whose check, calls
+// pg_catalog's query_to_xml with SQL that calls that name. Run on the catalog, each can run the
+// declared routine before the migration's insert, so the refusal names the earlier migration and
+// the routine.
+func TestCensusRefusesANewRoutineNameRenamedOrSQLTextCatalogCodeCanCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	store.setUp(t, ctx, "create function census_calls_later() returns trigger language plpgsql as $$ begin perform census_later(); return new; end $$",
+		"create table census_renamed (id integer, flag integer)",
+		"create trigger census_renamed_calls after update of flag on census_renamed for each row execute function census_calls_later()",
+		"create table census_xml_default (id integer, payload xml default pg_catalog.query_to_xml('select census_later()', false, false, ''))",
+		"create table census_xml_check (id integer, constraint census_xml_check_runs check (pg_catalog.query_to_xml('select census_later()', false, false, '') is not null))")
+	for _, row := range []struct{ name, earlier string }{
+		{"an update of a column renamed after an update-of trigger read it",
+			censusLaterDeclaration + ";\nalter table census_renamed rename column flag to renamed_flag;\nupdate census_renamed set renamed_flag = 1 where id = 1"},
+		{"an insert into a table whose default runs query_to_xml with SQL that calls it", censusLaterDeclaration + ";\ninsert into census_xml_default (id) values (1)"},
+		{"an insert into a table whose check runs query_to_xml with SQL that calls it", censusLaterDeclaration + ";\ninsert into census_xml_check (id) values (1)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			earlier := earlierMigration("graph_tuples_runtime_name", row.earlier)
+			later := caseMigration("graph_tuples_after_runtime_name", safeTupleInsert+";\n"+calloutUpdate)
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement "), earlier.Name, "census_later")
+		})
+	}
+}
+
 // A declaration of a routine of a new name is refused where the catalog holds an enabled event
 // trigger whose function calls that name when it runs, and the refusal names the declaration and
 // the event trigger: one on ddl_command_end for CREATE FUNCTION, which the declaration itself runs,
