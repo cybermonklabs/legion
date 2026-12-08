@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/programfile"
 )
 
 // Even five sequential held reads spend at most half the real reread route's bound
@@ -127,7 +128,7 @@ func (e *rereadEvidence) finish(t *testing.T) {
 // Build-only mode emits reusable input identities; run mode consumes those identities or builds
 // the same six programs once through cmdtest. No mode changes a product timer or endpoint API.
 func TestCipherdRereadProcess(t *testing.T) {
-	// Serial: this row measures completion while a provider operation is held on the wall clock.
+	// Not parallel: rereadBeforeReleaseGuard measures completion while a provider operation is held on the wall clock.
 	capture, root := os.Getenv("REREAD_CAPTURE"), os.Getenv("REREAD_SOURCE_ROOT")
 	if !filepath.IsAbs(capture) || !filepath.IsAbs(root) || !filepath.IsAbs(os.Getenv("TMPDIR")) {
 		t.Fatal("REREAD_CAPTURE, REREAD_SOURCE_ROOT and TMPDIR must be absolute paths")
@@ -338,13 +339,7 @@ func rereadCopy(t *testing.T, from, to string) {
 		t.Fatal(err)
 	}
 	defer source.Close()
-	target, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, copyErr := io.Copy(target, source)
-	closeErr := target.Close()
-	if copyErr != nil || closeErr != nil {
+	if err := programfile.Write(to, os.O_EXCL, 0o700, source); err != nil {
 		t.Fatal("copy built executable failed")
 	}
 }

@@ -124,6 +124,7 @@ func (g *heldStartupGroups) Want(names []string) {
 }
 
 func TestTheFirstGroupReadBudgetIncludesPublicationEffects(t *testing.T) {
+	t.Parallel()
 	for _, expires := range []bool{false, true} {
 		t.Run(fmt.Sprint(expires), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

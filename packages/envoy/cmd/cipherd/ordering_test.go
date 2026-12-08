@@ -878,6 +878,7 @@ func (d *bootHeldDirectory) Want(names []string) {
 }
 
 func TestBootWaitsForCatchupEffectsAndStopsWaitingOnShutdown(t *testing.T) {
+	t.Parallel()
 	for _, shutdown := range []bool{false, true} {
 		t.Run(fmt.Sprint(shutdown), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

@@ -37,7 +37,7 @@ type Current struct {
 	loader Loader
 	state  atomic.Pointer[publication]
 	// Only full metadata loads serialize. Rereads, value outcomes and mint refusals never
-	// acquire this channel, nor do they wait for the effect drainer.
+	// acquire this channel. Neither refresh path waits for the effect drainer.
 	full     chan struct{}
 	nowFn    atomic.Pointer[func() time.Time]
 	draining atomic.Bool
@@ -905,7 +905,9 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 // the one listed - a load or reread has listed a new value since, or a retag a new type for the
 // same value - is not refused, since that key is decoded afresh; nor is a name Current holds no
 // type secret for. It publishes only while ctx lives, revalidating identity after every CAS
-// conflict. A release supplies its request's bound without its caller's cancellation.
+// conflict. After publication it waits for that publication's ordered effects until ctx ends;
+// later publications do not extend the wait. Ending the wait leaves the refusal and its effects
+// published. A release supplies its request's bound without its caller's cancellation.
 func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
 	// A profile or access word has no value of its own: what a release of it decoded is its
 	// source's, so the refusal is the source's, as a load's would be, and every profile or word
@@ -942,6 +944,12 @@ func (c *Current) RefuseValue(ctx context.Context, name, version, secretType str
 		}
 		if c.state.CompareAndSwap(before, &next) {
 			c.startEffects()
+			if next.drained != next.generation {
+				select {
+				case <-next.lastEffect:
+				case <-ctx.Done():
+				}
+			}
 			return
 		}
 	}
