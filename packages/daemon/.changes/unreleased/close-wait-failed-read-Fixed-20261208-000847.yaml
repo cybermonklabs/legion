@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  After a counted read of a merged issue's checks, one failed read no longer writes a version of
+  `close-wait.md`. The stored wait keeps the checks, open children and unapproved checks from the
+  counted read. A second distinct failed read still shows `Unread`. Recovery preserves each
+  unchanged item's `since` time, even after a lasting failure. Other changes to the close's facts
+  are still published at once. The close decision does not change.
+time: 2026-12-08T00:08:47Z
+custom:
+    Issue: close-wait-failed-read

@@ -51,6 +51,9 @@ type StoredWait struct {
 	Ended            *WaitChangeEnd   `json:"ended,omitempty"`
 	Withdrawn        []WaitWithdrawal `json:"withdrawn,omitempty"`
 	Closed           *time.Time       `json:"closed,omitempty"`
+	// Failed keeps when the first failed read in a row began and the terms only a read gives,
+	// as the read before it left them, each with its since. close-wait.md does not render it.
+	Failed *WaitFailed `json:"failed,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -135,6 +138,15 @@ type WaitUnread struct {
 type WaitUnapproved struct {
 	Checks []string  `json:"checks"`
 	Since  time.Time `json:"since"`
+}
+
+// WaitFailed keeps the first failed read's moment and the checks, open children and unapproved
+// set from the read before it, so each term keeps its since across failed reads.
+type WaitFailed struct {
+	ReadAt       time.Time       `json:"readAt"`
+	Checks       []WaitCheck     `json:"checks,omitempty"`
+	OpenChildren []WaitIssue     `json:"openChildren,omitempty"`
+	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
 }
 
 // WaitChangeEnd is a next change that ended, and how: merged as its pull request (PullRequest is

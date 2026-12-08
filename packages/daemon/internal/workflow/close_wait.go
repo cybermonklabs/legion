@@ -145,7 +145,10 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 }
 
 // waitOf is the stored wait of view: each item the close waits for, with since when it stands.
-// An item that stood in old in the same state keeps its since. Every other item stands from now.
+// An item that stood in old in the same state keeps its since. Checks, open children and the
+// unapproved set keep the terms of the last counted read through one failed read, and take their
+// since from those kept terms after failed reads. The second failed read in a row shows Unread.
+// Every other item is built from view and stands from now unless old held it in the same state.
 // Entered is old's: only an entry into verifying sets it (enterVerifying, endChange). Ended and
 // Closed are set by the change's end and the close alone, so each is said in one version.
 //
@@ -157,6 +160,12 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, Withdrawn: slices.Clone(old.Withdrawn)}
+	var keeps bool
+	stored.Failed, keeps = failedRead(view, old)
+	prior := record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved}
+	if old.Failed != nil {
+		prior = *old.Failed
+	}
 	blocks := map[string]dispatch.CheckBlock{}
 	if view.answer != nil {
 		for _, block := range view.answer.Results.Checks {
@@ -165,7 +174,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	}
 	for _, check := range wait.Checks {
 		item := record.WaitCheck{ID: check.Check, When: blocks[check.Check].When, Answer: check.Answer, Reason: check.Reason, Since: now}
-		for _, was := range old.Checks {
+		for _, was := range prior.Checks {
 			if was.ID == item.ID && was.Answer == item.Answer && was.Reason == item.Reason {
 				item.Since = was.Since
 			}
@@ -216,7 +225,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			children[child.Key] = child.Status
 		}
 	}
-	stored.OpenChildren = waitIssues(wait.OpenChildren, children, old.OpenChildren, now)
+	stored.OpenChildren = waitIssues(wait.OpenChildren, children, prior.OpenChildren, now)
 	for _, id := range wait.Defects {
 		for _, defect := range view.facts.Defects {
 			if strconv.FormatInt(defect.ID, 10) == id {
@@ -236,7 +245,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		}
 		stored.NextChange = &change
 	}
-	if wait.Unread {
+	if wait.Unread && !keeps {
 		cause := unreadCause(issue, view)
 		item := record.WaitUnread{Cause: cause, Since: now}
 		if was := old.Unread; was != nil && was.Cause == cause {
@@ -246,12 +255,35 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	}
 	if wait.Unapproved && view.answer != nil {
 		item := record.WaitUnapproved{Checks: record.UnapprovedChecks(view.answer.Approval), Since: now}
-		if was := old.Unapproved; was != nil && slices.Equal(was.Checks, item.Checks) {
+		if was := prior.Unapproved; was != nil && slices.Equal(was.Checks, item.Checks) {
 			item.Since = was.Since
 		}
 		stored.Unapproved = &item
 	}
+	if keeps {
+		stored.Checks = slices.Clone(stored.Failed.Checks)
+		stored.OpenChildren = slices.Clone(stored.Failed.OpenChildren)
+		stored.Unapproved = stored.Failed.Unapproved
+	}
 	return stored
+}
+
+// failedRead keeps the terms of the read before the first failed read of this entry, and says
+// whether they stand in place of Unread. Judging the same failed read again keeps that answer;
+// a later failed read shows Unread and keeps the terms only for their since.
+func failedRead(view closeView, old record.StoredWait) (*record.WaitFailed, bool) {
+	read := view.facts.Read
+	if read == nil || read.Failure == "" || !read.ReadAt.After(view.facts.Entered) || !old.Entered.Equal(view.facts.Entered) {
+		return nil, false
+	}
+	if old.Failed != nil {
+		return old.Failed, old.Unread == nil && old.Failed.ReadAt.Equal(read.ReadAt)
+	}
+	kept := &record.WaitFailed{ReadAt: read.ReadAt, Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved}
+	if old.Unread != nil && len(kept.Checks) == 0 && len(kept.OpenChildren) == 0 && kept.Unapproved == nil {
+		return nil, false
+	}
+	return kept, old.Unread == nil
 }
 
 // waitIssues is the issues keys name, each with its status in statuses and since when it stands:
@@ -824,6 +856,12 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 			return err
 		}
 	}
+	return e.writeWait(ctx, tx, issue, old, stored)
+}
+
+// writeWait writes the stored wait where its JSON changed. Only a change of the terms
+// close-wait.md renders queues its row: keeping or clearing Failed alone writes no version.
+func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
 	before, err := json.Marshal(old)
 	if err != nil {
 		return err
@@ -839,6 +877,21 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 	if err := e.WriteIssue(ctx, tx, issue); err != nil {
 		return err
 	}
+	if old.Failed == nil && stored.Failed == nil {
+		return e.publishWait(ctx, tx, issue)
+	}
+	old.Failed, stored.Failed = nil, nil
+	before, err = json.Marshal(old)
+	if err != nil {
+		return err
+	}
+	after, err = json.Marshal(stored)
+	if err != nil {
+		return err
+	}
+	if string(before) == string(after) {
+		return nil
+	}
 	return e.publishWait(ctx, tx, issue)
 }
 
@@ -847,7 +900,12 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 // counts after the entry with a basis naming no merge commit of the newest merge (Unread), and
 // each check Dispatch answers unknown because it could not place a result or could not make the
 // read (not_placed, read_failed). The earliest of their since sets the backoff (closeReadAgain).
+// A failed read, or no read, answers false: the outbox retries the failed read's own row.
 func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) {
+	read := view.facts.Read
+	if read == nil || read.Failure != "" {
+		return time.Time{}, false
+	}
 	var since time.Time
 	found := false
 	take := func(at time.Time) {
@@ -855,7 +913,7 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 			since, found = at, true
 		}
 	}
-	if read := view.facts.Read; stored.Unread != nil && read != nil && read.Failure == "" && read.ReadAt.After(view.facts.Entered) {
+	if stored.Unread != nil && read.ReadAt.After(view.facts.Entered) {
 		take(stored.Unread.Since)
 	}
 	for _, check := range stored.Checks {
