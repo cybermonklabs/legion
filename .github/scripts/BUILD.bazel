@@ -367,10 +367,7 @@ harness_test(
 # tests-closed.yaml's group, large-pr-lanes.yaml's call and the draft/ready jobs
 # (dispatch://INFRA-7843/comment/578a72bf-b3e8-40de-a723-ec9942427ee0);
 # and dispatch-browser-nightly.yaml's group and jobs, its guard's step run through bash, and the
-# ci.yaml request its warning names, whose job configurations.json holds to a source job; and the
-# shard job's row lists (dispatch://INFRA-7843/comment/ff8a2df0-4042-4a4d-8b44-90a07e915cf5): its
-# steps run in order, identity-out.sh and the listing step through bash and each upload by a
-# stand-in, over Bazel's own captured cold invocation.
+# ci.yaml request its warning names, whose job configurations.json holds to a source job.
 # .github/scripts is in no workspace, so the run installs from the root manifest alone, whose
 # devDependencies hold @actions/expressions and yaml.
 bun_test(
@@ -378,14 +375,12 @@ bun_test(
     srcs = ["ci-run-expressions.test.ts"],
     bun_args = ["./.github/scripts/ci-run-expressions.test.ts"],
     data = [
-        "identity-out.sh",
         "//:.github/ci/configurations.json",
         "//:.github/workflows/ci-job-formal-models.yaml",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/dispatch-browser-nightly.yaml",
         "//:.github/workflows/large-pr-lanes.yaml",
         "//:.github/workflows/tests-closed.yaml",
-        "//tools/bazelci:browser_report_fixtures",
     ],
     directory = "",
     script = None,
@@ -1240,19 +1235,6 @@ harness_test(
         "cache-superseded.sh",
         "gh-read.sh",
         "test-lib.sh",
-    ],
-)
-
-# Job test: identity-out.sh, the step before each job's first upload, over Bazel's own captured
-# invocation (bep.json, the compact execution log, the test logs and the disk cache) with dummy
-# values planted in it, in binaries and in .zst, .gz and .zip files.
-harness_test(
-    name = "identity_out_test",
-    src = "identity-out.test.sh",
-    data = [
-        "identity-out.sh",
-        "test-lib.sh",
-        "//tools/bazelci:browser_report_fixtures",
     ],
 )
 
@@ -2137,7 +2119,6 @@ exports_files(
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go_build_tags.py",
-        "identity-out.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",

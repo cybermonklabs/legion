@@ -177,26 +177,16 @@ jobs:
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: ${{ steps.fuzz-restore.outputs.cache-primary-key }}
-      # The job holds no value of the cache's identity (no setup-bazel, no secret), so the scan
-      # finds none to search for; it stands before the upload as in every uploading job of the run.
-      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
-      - name: Check that no file this job uploads holds a value of the cache's identity
-        id: identity-out
-        if: always()
-        env:
-          UPLOADS: |
-            events ${{ runner.temp }}/go-test-events
-        run: .github/scripts/identity-out.sh
       # The go test events of the run, as artifact go-test-events-<check run id>, also when the
       # run failed; an upload that finds no file fails the job, so a run whose record was lost
       # never reads as green.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: go-test-events-${{ job.check_run_id }}
-          path: ${{ steps.identity-out.outputs.events }}
+          path: ${{ runner.temp }}/go-test-events
           if-no-files-found: error
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

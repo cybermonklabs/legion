@@ -12,15 +12,11 @@
 # dependency moves bun.lock, an input of this target, so the target runs again, the install asks
 # the proxy for one of those hosts, and the verdict below fails, printing every refused line.
 #
-# github.com itself is not faulted, and that is measured rather than assumed. A cold runner install
-# makes one request to github.com and one to release-assets.githubusercontent.com, and none to any
-# of the three hosts above (job 128647167946's own tally). That pair is a release asset, which is
-# how a dependency's install script fetches a prebuilt binary; it is not this route, and faulting
-# github.com turned the job red on it (job 128643900648). The host this route has to use is
-# api.github.com, which the merge-base drive showed, failing on
-# https://api.github.com/repos/sjawhar/proof-sdk/tarball/dc6a852 with six refusals on that host and
-# none on the others. The verdict's tally of what the proxy passed through is where every other host
-# the installs reach shows.
+# github.com itself is not faulted: a dependency's install script may fetch a prebuilt binary
+# from a release asset there, following a redirect to release-assets.githubusercontent.com.
+# The `github:` dependency route uses api.github.com for its tarball, so faulting that host
+# catches it without refusing unrelated release assets. The verdict's tally shows every other
+# host the installs reach through the proxy.
 #
 # It fetches every package from registry.npmjs.org on purpose: a member of R13's exception class,
 # a test whose subject is a live fetch, listed so in bazel/fetch/targets.json.

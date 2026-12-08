@@ -203,7 +203,7 @@ jobs:
       # builds, is stamped as the branch holds it, and no production project runs such an image.
       # A caller can run a copy of this file newer than the commit it checks out (a workflow of
       # another branch or of a fork can call this public reusable workflow at a later ref), so a
-      # commit from before the cutover to entry files (dispatch://INFRA-1569) holds no order script.
+      # commit that declares the API version in version.go holds no order script.
       # Such a commit still declares `const DaemonAPIVersion = <n>` with one space in version.go, and
       # its Dockerfile takes no stamp, so its stamp is empty. A later commit declares no such line,
       # and its build refuses an empty stamp here rather than link an unstamped `legion`.
@@ -299,13 +299,9 @@ jobs:
           # --cache-to). A branch's build (a dispatch of a branch) reads the entries main wrote and
           # writes none, and GitHub never lets a main run restore a branch's entries, so a branch
           # cannot put a layer into the attested release build (no cache shared between trusted and
-          # untrusted builds, BuildKit advisory GHSA-f2v9-hprr-32q3). While pull requests still
-          # built this image, a newer head could cancel one's build mid-export, and on 2026-10-27 the
-          # Actions cache held 10.80 GB of pull-request-scope buildkit entries. mode=min exports only
-          # the final image's layers, not every intermediate stage's: on 2026-10-28 main alone held
-          # 10.44 GB, 5.97 GB of it buildkit blobs, mostly this build's mode=max export, over the
-          # repository's limit, so main evicted its own entries (the Envoy listener measured
-          # 136.8 MB a run with mode=min against 1.6 GB with mode=max). ignore-error=true: the cache
+          # untrusted builds, BuildKit advisory GHSA-f2v9-hprr-32q3). mode=min exports only
+          # the final image's layers, not every intermediate stage's, limiting cache storage
+          # and eviction of other entries. ignore-error=true: the cache
           # only saves time, so a failed export never fails the build that pushed the image a
           # release pins.
           cache-from: type=gha,scope=worker-image

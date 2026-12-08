@@ -256,7 +256,7 @@ func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
       "entry": "x86-64-1",
       "architecture": "x86-64",
       "runs_on": "ubuntu-24.04",
-      "restores": ["go-notices"],
+      "restores": ["airlock-fuzz"],
       "groups": [
         {
           "configuration": "x86-64-ci",
