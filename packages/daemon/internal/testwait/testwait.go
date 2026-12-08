@@ -28,10 +28,12 @@
 // creator is no longer running and the test binary's own, up to a bound; the goroutines other
 // running tests started are counted, not printed (shared.Fail). WithinPolling and ReceiveWithin
 // fail with their own text and print none. A wait with a failure text of its own that takes its
-// bound from Bounded, Remaining or Context gets the same stacks: its test's cleanup prints them,
-// read as the test ended, when the test has failed after that bound ended (shared.Watch). A
-// watcher first made after its test's body ended keeps no span, but still watches deadline
-// bounds.
+// bound from Bounded, Remaining or Context gets the same stacks: the watch's cleanup prints them,
+// read as the test ended, when the test has failed after that bound ended by the time that cleanup
+// runs (shared.Watch). Cleanups run last in, first out, and Go's testing has no hook that runs
+// after every cleanup, so a failure that a cleanup makes after the watch's cleanup has run gets no
+// dump of the bounds taken before it. A watcher first made after its test's body ended keeps no
+// span, but still watches deadline bounds.
 //
 // A wait whose fact never comes can hold its test binary until the deadline less the margin. A
 // later wait can then begin after its own end, ask once and fail. Its failure says it is collateral,

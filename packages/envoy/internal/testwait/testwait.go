@@ -56,9 +56,12 @@
 // so far, or says none is recorded yet, and the stacks after that line only where no give-up of the
 // binary has printed them yet (shared.Diagnostics).
 // A wait with a failure text of its own that takes its bound from Bounded, Remaining, Left or
-// Context gets the same stacks: its test's cleanup prints them, read as the test ended, when the
-// test has failed after that bound ended (shared.Watch). A watcher first made after its test's
-// body ended keeps no span, but still watches deadline bounds.
+// Context gets the same stacks: the watch's cleanup prints them, read as the test ended, when the
+// test has failed after that bound ended by the time that cleanup runs (shared.Watch). Cleanups
+// run last in, first out, and Go's testing has no hook that runs after every cleanup, so a failure
+// that a cleanup makes after the watch's cleanup has run gets no dump of the bounds taken before
+// it. A watcher first made after its test's body ended keeps no span, but still watches deadline
+// bounds.
 //
 // # The waits
 //

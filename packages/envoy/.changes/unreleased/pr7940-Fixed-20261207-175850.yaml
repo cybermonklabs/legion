@@ -1,6 +1,18 @@
 kind: Fixed
 body: |-
-  A testwait wait that gives up prints bounded goroutine stacks after its failure line, with the waiting goroutine first. A wait that starts after its deadline names the longest completed wait recorded in the test binary and prints the stacks once if none was printed earlier. Below the top level, the last reading follows a pointer of an exported field only to a basic value or one with a String, Error or Format method; any other pointer, and any pointer an unexported field holds, prints as its address, and no method of an unexported field's value is called.
+  A testwait give-up prints bounded goroutine stacks after its failure line, with the waiting goroutine first.
+  A wait that starts after its deadline names the longest completed wait recorded in the test binary.
+  It prints stacks only if none was printed earlier.
+
+  A watch's cleanup can diagnose an ended bound if the test has already failed.
+  It prints stacks read as the test ends, unless the test already printed its own give-up diagnostics.
+  Bounds taken by later cleanups add no second dump.
+  Failures after the watch's cleanup get no dump of earlier bounds.
+
+  Below the top level, last-reading pointers from exported fields are followed only to basic values or values with formatting methods.
+  Supported methods are String, Error and Format.
+  Other pointers, including pointers in unexported fields, print as addresses.
+  No method of an unexported field's value is called.
 time: 2026-12-07T17:58:50Z
 custom:
     Issue: pr7940
