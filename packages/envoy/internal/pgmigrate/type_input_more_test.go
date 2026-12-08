@@ -56,6 +56,12 @@ func TestCensusFollowsTheTypeModifierInputFunctionOfATypeNamedWithModifiers(t *t
 			reaches: big("names the type character varying")}},
 		{routeRow: routeRow{name: "control: a coercion to varchar with no modifier", migrations: []string{replacedTypmodInSQL, "select 'x'::varchar;"},
 			notRead: []string{"big"}, refusesNothing: true}},
+		{routeRow: routeRow{name: "an unresolved quoted type in a coercion keeps its display name", migrations: []string{`create extension unread_types;`, `select 'x'::"Foo"(3);`},
+			refusal: codeRefusal(1), reason: `the census reads no definition of the type "Foo", which`, naming: `casts to "Foo"`}},
+		{routeRow: routeRow{name: "an unresolved quoted type in a stored coercion keeps its display name", migrations: []string{`create extension unread_types;`, `create view v as select 'x'::"Foo"(3);`},
+			refusal: codeRefusal(1), reason: `the census reads no definition of the type "Foo", which`, naming: `casts to "Foo"`}},
+		{routeRow: routeRow{name: "an unresolved quoted column type keeps its display name", migrations: []string{`create extension unread_types;`, `create table mt (m "Foo"(3));`},
+			refusal: codeRefusal(1), reason: `the census reads no definition of the type "Foo", which`, naming: `names the type "Foo"`}},
 	})
 }
 
@@ -86,20 +92,20 @@ func TestCensusFollowsTheLengthCoercionCastOfAColumnAWriteGivesAValue(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	conn, check := codeDatabases(t, ctx, "create table vc (id int, v varchar(10) storage plain) with (autovacuum_enabled = off);\n")
-	big := func(table, column, function string) []reached {
-		return []reached{{table: "big", route: []string{"(statement 1 inserts into " + table, ", which coerces the column " + column + " to its type modifier, whose cast function " + function + "(", ", which inserts into big"}}}
+	big := func(step, column, function string) []reached {
+		return []reached{{table: "big", route: []string{"(statement 1 " + step, ", which coerces the column " + column + " to its type modifier, whose cast function " + function + "(", ", which inserts into big"}}}
 	}
 	runRoutes(t, ctx, conn, check, []routeRow{
 		{name: "an insert's value to a column of varchar(10)", migrations: []string{replacedLengthSQL, "insert into vc (id, v) values (1, 'x');"},
-			reaches: big("vc", "v", "varchar")},
+			reaches: big("inserts into vc", "v", "varchar")},
 		{name: "an update's set of a column of varchar(10)", migrations: []string{replacedLengthSQL, "update vc set v = 'x' where id = 1;"},
-			reaches: []reached{{table: "big", route: []string{"(statement 1 updates vc", ", which coerces the column v to its type modifier, whose cast function varchar(", ", which inserts into big"}}}},
+			reaches: big("updates vc", "v", "varchar")},
 		{name: "control: an update that sets another column", migrations: []string{replacedLengthSQL, "update vc set id = 2 where id = 1;"},
 			notRead: []string{"big"}, refusesNothing: true},
 		{name: "control: an insert into a table with no column of a modifier", migrations: []string{replacedLengthSQL, "insert into small (id, note) values (1, 2);"},
 			notRead: []string{"big"}, refusesNothing: true},
 		{name: "an insert's null to a column of a type a pending migration creates", migrations: []string{pendingLengthSQL, "insert into mt (id, m) values (1, null);"},
-			reaches: big("mt", "m", "my_length")},
+			reaches: big("inserts into mt", "m", "my_length")},
 		{name: "control: the same insert to a column with no modifier", migrations: []string{pendingLengthSQL, "insert into mu (id, m) values (1, null);"},
 			notRead: []string{"big"}},
 	}, nil)
@@ -212,6 +218,8 @@ func TestCensusRefusesTheTypesOfAnExtensionAPendingAlterExtensionUpdates(t *test
 			updated("a literal an insert writes to a column of a type of the extension", []string{update, "insert into vecs (id, v) values (1, '[1,2]');"}, 1),
 			updated("an untyped literal", []string{update, "select length('1');"}, 1),
 			{name: "control: a coercion to a type of the extension", migrations: []string{"select '[1,2]'::vector;"}, notRead: []string{"big"}, refusesNothing: true, runs: true},
+			{name: "control: a literal an insert writes to a column of a type of the extension", migrations: []string{"insert into vecs (id, v) values (1, '[1,2]');"},
+				notRead: []string{"big"}, refusesNothing: true, runs: true},
 			{name: "control: an untyped literal", migrations: []string{"select length('1');"}, notRead: []string{"big"}, refusesNothing: true, runs: true},
 		}, nil)
 	})

@@ -50,6 +50,8 @@ const (
 // function, a composite type with its attributes, an enum, a range with its subtype, canonical
 // function and its subtype's comparison functions, the multirange type Postgres creates beside a
 // range, or a type of the catalog that a pending rename or set schema gives this name (oid).
+// extension is the extension of a catalog composite type copied for a pending alter type
+// (compositeDef).
 type codeTypeDef struct {
 	schema, name string
 	kind         byte
@@ -85,8 +87,9 @@ func (d *codeTypeDef) label() string { return RelationName(d.schema, d.name) }
 // says it sets its base type's modifier, whose length coercion cast a value of it runs. typmodin
 // (a catalog function's oid) or typmodFunction (a pending definition's) is the type modifier input
 // function Postgres runs where it reads the type's name with modifiers. composite says the type is
-// a composite type of the catalog, and extension names the extension a type of the catalog is a
-// member of. key identifies the type within one route (codeFollower.typeInput).
+// a composite type, whose attributes record_in reads, and extension names the extension a type of
+// the catalog is a member of. key identifies the type within one route (codeFollower.typeInput),
+// and castKey keys the type's casts.
 type codeInputType struct {
 	key            any
 	display        string
@@ -101,6 +104,18 @@ type codeInputType struct {
 	extension      string
 	parts          []codeInputPart
 	calls          []codeInputCall
+}
+
+// castKey is the key typeOf gives t, by which loadCasts and casts keep the casts to it: a catalog
+// type's oidKey or a pending type definition's name; "" for any other type.
+func (t *codeInputType) castKey() string {
+	switch key := t.key.(type) {
+	case uint32:
+		return oidKey(key)
+	case *codeTypeDef:
+		return key.label()
+	}
+	return ""
 }
 
 // codeInputPart is a type that reading a literal of another type reads, with the words that name
@@ -347,6 +362,12 @@ func arrayInput(element *codeInputType) *codeInputType {
 		typmodin: element.typmodin, typmodFunction: element.typmodFunction, parts: []codeInputPart{{words: "the element type", t: element}}}
 }
 
+// typePart names column's type for inputPart: the catalog's (oid) or a pending definition's type
+// name, bound under its path.
+func (column *codeColumn) typePart() codeInputPart {
+	return codeInputPart{typeName: column.typeName, path: column.typePath, oid: column.typeOID}
+}
+
 // columnParts are the attributes of a composite type or a row type, made of columns.
 func columnParts(columns []*codeColumn) []codeInputPart {
 	parts := make([]codeInputPart, 0, len(columns))
@@ -434,7 +455,7 @@ func (c *codeReader) createComposite(n *pg_query.CompositeTypeStmt, path []strin
 	bound := slices.Clone(path)
 	for _, element := range n.GetColdeflist() {
 		if def := element.GetColumnDef(); def != nil {
-			d.attributes = append(d.attributes, &codeColumn{name: def.GetColname(), typeName: def.GetTypeName(), typePath: bound})
+			d.attributes = append(d.attributes, pendingColumn(def, bound))
 		}
 	}
 	c.addTypeDef(d)
@@ -678,20 +699,23 @@ func (c *codeReader) compositeDef(schema, name string, path []string) (*codeType
 		path = []string{schema}
 	}
 	for _, schema := range path {
-		key := codeName(schema, name)
 		var oid uint32
-		if d := c.typeDefs[key]; d != nil && !d.dropped {
-			if d.kind != typeCatalog {
-				if d.kind != typeComposite {
-					return nil, nil
-				}
+		if d := c.typeDefs[codeName(schema, name)]; d != nil && !d.dropped {
+			switch d.kind {
+			case typeComposite:
 				return d, nil
+			case typeCatalog:
+				oid = d.oid
+			default:
+				return nil, nil
 			}
-			oid = d.oid
 		}
-		for _, t := range c.types[name] {
-			if oid == 0 && t.schema == schema {
-				oid = t.oid
+		if oid == 0 {
+			for _, t := range c.types[name] {
+				if t.schema == schema {
+					oid = t.oid
+					break
+				}
 			}
 		}
 		if oid == 0 {
@@ -705,7 +729,7 @@ func (c *codeReader) compositeDef(schema, name string, path []string) (*codeType
 		for _, part := range t.parts {
 			d.attributes = append(d.attributes, &codeColumn{name: part.attribute, typeOID: part.oid})
 		}
-		c.typeDefs[key] = d
+		c.addTypeDef(d)
 		return d, nil
 	}
 	return nil, nil
@@ -719,15 +743,15 @@ func (c *codeReader) alterTypeAttributes(n *pg_query.AlterTableStmt, path []stri
 	if err != nil || d == nil {
 		return err
 	}
-	bound := slices.Clone(path)
 	for _, cmd := range n.GetCmds() {
 		a := cmd.GetAlterTableCmd()
 		switch a.GetSubtype() {
 		case pg_query.AlterTableType_AT_AddColumn:
 			if def := a.GetDef().GetColumnDef(); def != nil {
-				d.attributes = append(d.attributes, &codeColumn{name: def.GetColname(), typeName: def.GetTypeName(), typePath: bound})
+				d.attributes = append(d.attributes, pendingColumn(def, slices.Clone(path)))
 			}
 		case pg_query.AlterTableType_AT_AlterColumnType:
+			bound := slices.Clone(path)
 			for _, attribute := range d.attributes {
 				if attribute.name == a.GetName() {
 					attribute.typeName, attribute.typeOID, attribute.typePath = a.GetDef().GetColumnDef().GetTypeName(), 0, bound
@@ -820,81 +844,91 @@ func (c *codeReader) literalInputs() ([]*codeLiteralInput, error) {
 	return c.literals, nil
 }
 
-// checkedDomainsQuery reads every domain of the catalog that has a check, each with what domainOID
-// reads of one: its schema, name and base type, its default with the functions outside pg_catalog
-// pg_depend records it calls, and its checks in name order, each with its oid, name and
-// expression; and, as two lists in one order, each check's oid beside each function outside
-// pg_catalog pg_depend records that check calls.
-const checkedDomainsQuery = `select t.oid, n.nspname::text, t.typname::text, t.typbasetype, pg_get_expr(t.typdefaultbin, 0),
-		array(select d.refobjid from pg_depend d join pg_proc p on p.oid = d.refobjid join pg_namespace pn on pn.oid = p.pronamespace
-			where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.refclassid = 'pg_proc'::regclass and pn.nspname <> 'pg_catalog' order by 1),
-		array(select k.oid from pg_constraint k where k.contypid = t.oid and k.contype = 'c' and k.conbin is not null order by k.conname),
-		array(select k.conname::text from pg_constraint k where k.contypid = t.oid and k.contype = 'c' and k.conbin is not null order by k.conname),
-		array(select pg_get_expr(k.conbin, 0) from pg_constraint k where k.contypid = t.oid and k.contype = 'c' and k.conbin is not null order by k.conname),
-		array(select d.objid from pg_constraint k join pg_depend d on d.classid = 'pg_constraint'::regclass and d.objid = k.oid and d.refclassid = 'pg_proc'::regclass
-			join pg_proc p on p.oid = d.refobjid join pg_namespace pn on pn.oid = p.pronamespace
-			where k.contypid = t.oid and k.contype = 'c' and pn.nspname <> 'pg_catalog' order by d.objid, d.refobjid),
-		array(select d.refobjid from pg_constraint k join pg_depend d on d.classid = 'pg_constraint'::regclass and d.objid = k.oid and d.refclassid = 'pg_proc'::regclass
-			join pg_proc p on p.oid = d.refobjid join pg_namespace pn on pn.oid = p.pronamespace
-			where k.contypid = t.oid and k.contype = 'c' and pn.nspname <> 'pg_catalog' order by d.objid, d.refobjid)
-	from pg_type t join pg_namespace n on n.oid = t.typnamespace
-	where t.typtype = 'd' and exists (select from pg_constraint k where k.contypid = t.oid and k.contype = 'c')
-	order by t.oid`
+// checkedDomainsQuery reads every domain of the catalog that has a check, each with its oid and
+// what domainOID reads of one (domainColumns): its default with the functions pg_depend records it
+// calls (dependedFunctionJoin), and its checks in name order, each with its oid, name and
+// expression; and, as two lists in one order, each check's oid beside each function pg_depend
+// records that check calls.
+const checkedDomainsQuery = `select t.oid, ` + domainColumns + `,
+		array(select d.refobjid from pg_depend d` + dependedFunctionJoin + ` where d.classid = 'pg_type'::regclass and d.objid = t.oid order by 1),
+		checks.oids, checks.names, checks.exprs, calls.objids, calls.refobjids` + domainFrom + `
+	cross join lateral (select coalesce(array_agg(k.oid order by k.conname), '{}'), coalesce(array_agg(k.conname::text order by k.conname), '{}'),
+			coalesce(array_agg(pg_get_expr(k.conbin, 0) order by k.conname), '{}')
+		from pg_constraint k where k.contypid = t.oid and k.contype = 'c' and k.conbin is not null) checks(oids, names, exprs)
+	cross join lateral (select coalesce(array_agg(d.objid order by d.objid, d.refobjid), '{}'), coalesce(array_agg(d.refobjid order by d.objid, d.refobjid), '{}')
+		from pg_constraint k join pg_depend d on d.classid = 'pg_constraint'::regclass and d.objid = k.oid` + dependedFunctionJoin + `
+		where k.contypid = t.oid and k.contype = 'c') calls(objids, refobjids)
+	where t.typtype = 'd' and exists (select from pg_constraint k where k.contypid = t.oid and k.contype = 'c')`
+
+// loadCheckedDomains reads, once, each domain of the catalog with a check (checkedDomainsQuery)
+// into domains, keeping a domain the census has read already as it holds it (adoptDomain).
+func (c *codeReader) loadCheckedDomains() error {
+	if c.domainsRead {
+		return nil
+	}
+	path, err := c.searchPath()
+	if err != nil {
+		return err
+	}
+	rows, err := c.q.Query(c.ctx, checkedDomainsQuery)
+	if err != nil {
+		return fmt.Errorf("read the checks of the catalog's domains: %w", err)
+	}
+	var read []*codeDomain
+	for rows.Next() {
+		d := &codeDomain{}
+		var def *string
+		var defCalls, checkOIDs, callChecks, callFunctions []uint32
+		var checkNames, checkExprs []string
+		if err := rows.Scan(&d.oid, &d.schema, &d.name, &d.baseOID, &def, &defCalls, &checkOIDs, &checkNames, &checkExprs, &callChecks, &callFunctions); err != nil {
+			rows.Close()
+			return err
+		}
+		if def != nil {
+			d.def = &codeExpr{text: *def, path: path, calls: defCalls}
+		}
+		for i, name := range checkNames {
+			e := &codeExpr{text: checkExprs[i], path: path}
+			for j, check := range callChecks {
+				if check == checkOIDs[i] {
+					e.calls = append(e.calls, callFunctions[j])
+				}
+			}
+			d.checks = append(d.checks, &codeCheck{name: name, expr: e})
+		}
+		read = append(read, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, d := range read {
+		c.adoptDomain(d)
+	}
+	c.domainsRead = true
+	return nil
+}
 
 // literalDomains are the domains whose checks an untyped literal can run, since it can take a
 // domain type, whose domain_in runs them: each domain of the catalog with a check, read in one
-// query the first time the census meets an untyped literal (checkedDomainsQuery), each domain the
+// query the first time the census meets an untyped literal (loadCheckedDomains), each domain the
 // census has read since or a pending create domain makes, as the pending statements leave it,
-// sorted by name; none a pending statement drops, and none with no check.
+// sorted by name, which it builds once for each; none a pending statement drops, and none with no
+// check.
 func (c *codeReader) literalDomains() ([]*codeDomain, error) {
-	if !c.domainsRead {
-		path, err := c.searchPath()
-		if err != nil {
-			return nil, err
-		}
-		rows, err := c.q.Query(c.ctx, checkedDomainsQuery)
-		if err != nil {
-			return nil, fmt.Errorf("read the checks of the catalog's domains: %w", err)
-		}
-		var read []*codeDomain
-		for rows.Next() {
-			d := &codeDomain{}
-			var def *string
-			var defCalls, checkOIDs, callChecks, callFunctions []uint32
-			var checkNames, checkExprs []string
-			if err := rows.Scan(&d.oid, &d.schema, &d.name, &d.baseOID, &def, &defCalls, &checkOIDs, &checkNames, &checkExprs, &callChecks, &callFunctions); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if def != nil {
-				d.def = &codeExpr{text: *def, path: path, calls: defCalls}
-			}
-			for i, name := range checkNames {
-				e := &codeExpr{text: checkExprs[i], path: path}
-				for j, check := range callChecks {
-					if check == checkOIDs[i] {
-						e.calls = append(e.calls, callFunctions[j])
-					}
-				}
-				d.checks = append(d.checks, &codeCheck{name: name, expr: e})
-			}
-			read = append(read, d)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		for _, d := range read {
-			c.adoptDomain(d)
-		}
-		c.domainsRead = true
+	if err := c.loadCheckedDomains(); err != nil {
+		return nil, err
+	}
+	type labeled struct {
+		label  string
+		domain *codeDomain
 	}
 	seen := map[*codeDomain]bool{}
-	var domains []*codeDomain
+	var found []labeled
 	add := func(d *codeDomain) {
 		if !d.dropped && len(d.checks) > 0 && !seen[d] {
 			seen[d] = true
-			domains = append(domains, d)
+			found = append(found, labeled{label: d.label(), domain: d})
 		}
 	}
 	for _, d := range c.domains {
@@ -903,9 +937,13 @@ func (c *codeReader) literalDomains() ([]*codeDomain, error) {
 	for _, d := range c.domainNames {
 		add(d)
 	}
-	slices.SortFunc(domains, func(a, b *codeDomain) int {
-		return cmp.Or(cmp.Compare(a.label(), b.label()), cmp.Compare(a.oid, b.oid))
+	slices.SortFunc(found, func(a, b labeled) int {
+		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.domain.oid, b.domain.oid))
 	})
+	domains := make([]*codeDomain, len(found))
+	for i, l := range found {
+		domains[i] = l.domain
+	}
 	return domains, nil
 }
 
@@ -990,7 +1028,7 @@ func (f *codeFollower) columnLiterals(r *codeRelation, literals []columnLiteral,
 		if column == nil {
 			continue
 		}
-		t, err := f.c.inputPart(codeInputPart{typeName: column.typeName, path: column.typePath, oid: column.typeOID})
+		t, err := f.c.inputPart(column.typePart())
 		if f.fail(err) {
 			return nil
 		}
@@ -1037,7 +1075,8 @@ func (f *codeFollower) coercion(n *pg_query.TypeName, path []string, display, ro
 	f.typeInput(t, route, checks, s, map[any]bool{})
 }
 
-// namedTypmod names a type's modifier-input route in the catalog's display form.
+// namedTypmod follows the type modifier input function of the type n names with modifiers outside
+// a coercion (a column's or a domain's type), the step "names the type …" (typmod).
 func (f *codeFollower) namedTypmod(n *pg_query.TypeName, s codeScope) {
 	if len(n.GetTypmods()) == 0 || f.err != nil {
 		return
@@ -1047,12 +1086,14 @@ func (f *codeFollower) namedTypmod(n *pg_query.TypeName, s codeScope) {
 	if f.fail(err) {
 		return
 	}
-	f.typmod(n, path, s.step("names the type "+display), s)
+	f.typmod(n, path, display, s.step("names the type "+display), s)
 }
 
-// typmod follows the type modifier input function that Postgres runs when it resolves n with
-// modifiers. Array types use their element type's typmodin; a definition can supply typmod_in.
-func (f *codeFollower) typmod(n *pg_query.TypeName, path []string, route string, s codeScope) {
+// typmod follows the type modifier input function that Postgres runs when it resolves n, the type
+// display names, with modifiers, the step route names. Array types use their element type's
+// typmodin; a definition can supply typmod_in. A type the census finds no definition of is
+// unresolvedType's.
+func (f *codeFollower) typmod(n *pg_query.TypeName, path []string, display, route string, s codeScope) {
 	if len(n.GetTypmods()) == 0 || f.err != nil {
 		return
 	}
@@ -1061,39 +1102,43 @@ func (f *codeFollower) typmod(n *pg_query.TypeName, path []string, route string,
 		return
 	}
 	if t == nil {
-		f.unresolvedType(strings.Join(names(n.GetNames()), "."), route)
+		f.unresolvedType(display, route)
 		return
 	}
 	if f.updatedType(t, route) {
 		return
 	}
-	fn := t.typmodFunction
-	if fn == nil && t.typmodin != 0 {
-		var err error
-		if fn, err = f.c.functionOID(t.typmodin); f.fail(err) {
-			return
-		}
+	fn, err := f.c.functionOf(t.typmodFunction, t.typmodin)
+	if f.fail(err) {
+		return
 	}
 	if fn != nil {
 		f.function(fn, route+", whose type modifier input function "+fn.label(), s)
 	}
 }
 
-// columnLength follows the length coercion Postgres applies to a value a write puts in column:
-// a self-cast of its type where its modifier is set, including an array's elements and a domain's
-// base type with a modifier. Catalog columns carry atttypmod; pending columns carry typmods.
+// columnLength follows the length coercion cast (the cast from the type to itself) Postgres runs
+// on a value a write puts in column (lengthCoercion), where the column's type modifier is set:
+// the catalog's atttypmod (codeColumn.typmod), or a pending column's typmods. A catalog column
+// whose modifier is not set and whose type is neither a domain nor an array runs none.
 func (f *codeFollower) columnLength(column *codeColumn, route string, s codeScope) {
-	modified := column.typeMod
+	modified := column.typmod
 	if column.typeName != nil {
 		modified = len(column.typeName.GetTypmods()) > 0
+	} else if !modified && !column.typeWraps {
+		return
 	}
-	t, err := f.c.inputPart(codeInputPart{typeName: column.typeName, path: column.typePath, oid: column.typeOID})
+	t, err := f.c.inputPart(column.typePart())
 	if f.fail(err) {
 		return
 	}
 	f.lengthCoercion(t, modified, route+", which coerces the column "+namePart(column.name)+" to its type modifier", s, map[any]bool{})
 }
 
+// lengthCoercion follows the length coercion cast of t where modified, the step route names:
+// through a domain's base type, which a domain that sets its base type's modifier (baseTypmod)
+// makes modified, and an array's element type. seen holds the types it has read, so each is read
+// once.
 func (f *codeFollower) lengthCoercion(t *codeInputType, modified bool, route string, s codeScope, seen map[any]bool) {
 	if t == nil || f.err != nil || seen[t.key] {
 		return
@@ -1115,13 +1160,7 @@ func (f *codeFollower) lengthCoercion(t *codeInputType, modified bool, route str
 	if !modified || f.updatedType(t, route) {
 		return
 	}
-	var target string
-	switch key := t.key.(type) {
-	case uint32:
-		target = "#" + strconv.FormatUint(uint64(key), 10)
-	case *codeTypeDef:
-		target = key.label()
-	}
+	target := t.castKey()
 	if target == "" {
 		return
 	}
@@ -1138,9 +1177,18 @@ func (f *codeFollower) lengthCoercion(t *codeInputType, modified bool, route str
 	}
 }
 
+// extensionUpdated is why the census refuses a type of an extension a pending alter extension
+// update changes (updatedType, literal).
+const extensionUpdated = "which a pending alter extension update changes, whose input functions the census does not read"
+
 // updatedType refuses a type belonging to an extension whose update script the census has not
 // read. Membership is kept with the cached catalog type, so updates also affect earlier reads.
+// With no pending update, it refuses nothing: the element type of an array is one the census has
+// read already with the array.
 func (f *codeFollower) updatedType(t *codeInputType, route string) bool {
+	if len(f.c.updatedExtensions) == 0 {
+		return false
+	}
 	if t.input == arrayInOID && len(t.parts) > 0 {
 		element, err := f.c.inputPart(t.parts[0])
 		if f.fail(err) {
@@ -1153,7 +1201,7 @@ func (f *codeFollower) updatedType(t *codeInputType, route string) bool {
 	if t.extension == "" || !f.c.updatedExtensions[t.extension] {
 		return false
 	}
-	f.refuse(route, "the type "+t.display+" belongs to the extension "+t.extension+", which a pending alter extension update changes, whose input functions the census does not read")
+	f.refuse(route, "the type "+t.display+" belongs to the extension "+t.extension+", "+extensionUpdated)
 	return true
 }
 
@@ -1178,12 +1226,9 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 	if f.updatedType(t, route) {
 		return
 	}
-	fn := t.function
-	if fn == nil && t.input != 0 {
-		var err error
-		if fn, err = f.c.functionOID(t.input); f.fail(err) {
-			return
-		}
+	fn, err := f.c.functionOf(t.function, t.input)
+	if f.fail(err) {
+		return
 	}
 	if fn == nil {
 		f.refuse(route+", whose input function", "a call it cannot resolve to one body")
@@ -1210,12 +1255,9 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 		if f.err != nil {
 			return
 		}
-		fn := call.function
-		if fn == nil && call.oid != 0 {
-			var err error
-			if fn, err = f.c.functionOID(call.oid); f.fail(err) {
-				return
-			}
+		fn, err := f.c.functionOf(call.function, call.oid)
+		if f.fail(err) {
+			return
 		}
 		if fn == nil {
 			f.refuse(route+", which runs "+call.words, "a call it cannot resolve to one body")
@@ -1247,7 +1289,9 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 // is followed as a call. It also follows every domain's checks (literalDomains), which domain_in
 // runs. One refusal names each type whose function has an effect the census does not know, and
 // each extension whose pending create or update can introduce unread types, sorted. A follower
-// reads the literals of one generation of the model under one path once.
+// reads the literals of one generation of the model under one path once, and the domains' checks
+// once for a string and a null alike: it keeps a walk of the checks once that walk has ended, so a
+// literal a check holds, which the walk reaches before it ends, still walks them.
 func (f *codeFollower) literal(s codeScope, null bool) {
 	path := f.path(s)
 	key := strconv.FormatUint(f.c.generation, 10) + "\x00" + strconv.FormatBool(null) + "\x00" + strings.Join(path, "\x00") + "\x01" + strings.Join(s.runtimePath, "\x00")
@@ -1288,15 +1332,19 @@ func (f *codeFollower) literal(s codeScope, null bool) {
 		return
 	}
 	for _, extension := range f.c.extensions {
-		action := "create extension creates"
+		why := "which a pending create extension creates, whose input functions the census does not read"
 		if f.c.updatedExtensions[extension] {
-			action = "alter extension update changes"
+			why = extensionUpdated
 		}
-		unknown = append(unknown, "the types of the extension "+extension+", which a pending "+action+", whose input functions the census does not read")
+		unknown = append(unknown, "the types of the extension "+extension+", "+why)
 	}
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
 		f.refuse(route, strings.Join(unknown, "; "))
+	}
+	checked := "domains\x00" + strconv.FormatUint(f.c.generation, 10) + "\x00" + strings.Join(path, "\x00") + "\x01" + strings.Join(s.runtimePath, "\x00")
+	if f.literals[checked] {
+		return
 	}
 	domains, err := f.c.literalDomains()
 	if f.fail(err) {
@@ -1307,6 +1355,7 @@ func (f *codeFollower) literal(s codeScope, null bool) {
 			f.storedExpression(check.expr, route+", such as the domain "+d.label()+", which checks the constraint "+namePart(check.name), s)
 		}
 	}
+	f.literals[checked] = true
 }
 
 // definition visits nodes, expressions of a definition Postgres stores, for the literals it reads
@@ -1319,10 +1368,13 @@ func (f *codeFollower) definition(s codeScope, nodes ...*pg_query.Node) {
 }
 
 // definitionLiterals visits m, part of a definition Postgres stores (codeScope.definition). Of
-// that, nothing runs now but the input functions of its literals, which Postgres reads into
-// constants as it stores the definition: an explicit coercion of a string or a null runs the
-// input of its type (coercion), and each other string or null what an untyped literal runs
-// (literal). The code the definition runs later is followed where it runs.
+// that, only the type modifier input functions of the types it names with modifiers (typmod) and
+// the input functions of its literals run now, which Postgres reads into constants as it stores
+// the definition: an explicit coercion of a string or a null runs the input of its type
+// (coercion), and each other string or null what an untyped literal runs (literal). A coercion's
+// type name is read before its argument, and read again (namedTypmod) only where the argument's
+// code changed the model (generation), to follow the model as it then stands. The code the
+// definition runs later is followed where it runs.
 func (f *codeFollower) definitionLiterals(m protoreflect.Message, s codeScope) {
 	switch n := m.Interface().(type) {
 	case *pg_query.Node:
@@ -1334,21 +1386,28 @@ func (f *codeFollower) definitionLiterals(m protoreflect.Message, s codeScope) {
 		}
 		return
 	case *pg_query.TypeCast:
-		path := f.path(s)
-		_, display, err := f.c.typeOf(n.GetTypeName(), path)
-		if f.fail(err) {
-			return
-		}
-		f.typmod(n.GetTypeName(), path, s.step("casts to "+display), s)
-		if value := n.GetArg().GetAConst(); value != nil {
-			if value.GetIsnull() || value.GetSval() != nil {
-				if f.err != nil {
-					return
-				}
-				f.coercion(n.GetTypeName(), path, display, s.step("casts to "+display), false, s)
+		value := n.GetArg().GetAConst()
+		literal := value != nil && (value.GetIsnull() || value.GetSval() != nil)
+		if literal || len(n.GetTypeName().GetTypmods()) > 0 {
+			path := f.path(s)
+			_, display, err := f.c.typeOf(n.GetTypeName(), path)
+			if f.fail(err) {
+				return
 			}
-			return
+			route := s.step("casts to " + display)
+			f.typmod(n.GetTypeName(), path, display, route, s)
+			if literal && f.err == nil {
+				f.coercion(n.GetTypeName(), path, display, route, false, s)
+			}
 		}
+		if value == nil {
+			generation := f.c.generation
+			f.node(n.GetArg(), s, "")
+			if f.c.generation != generation {
+				f.namedTypmod(n.GetTypeName(), s)
+			}
+		}
+		return
 	case *pg_query.TypeName:
 		f.namedTypmod(n, s)
 		return

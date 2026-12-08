@@ -41,15 +41,24 @@ func (e *codeExpr) tree() (*pg_query.Node, string) {
 
 // codeColumn is one column of a relation: its default and generation expression, and its type,
 // the catalog's (typeOID) or a pending definition's (typeName under typePath), whose domains
-// check each value the column is given.
+// check each value the column is given. typmod says the catalog's column type has a modifier set
+// (atttypmod); a pending column's comes from typeName's modifiers. typeWraps says the catalog's
+// column type is a domain or an array, whose base or element type can have a length coercion cast
+// of its own (columnLength).
 type codeColumn struct {
 	name      string
 	def       *codeExpr
 	generated *codeExpr
 	typeOID   uint32
-	typeMod   bool
+	typmod    bool
+	typeWraps bool
 	typeName  *pg_query.TypeName
 	typePath  []string
+}
+
+// pendingColumn is the column or attribute def defines, its type bound under path.
+func pendingColumn(def *pg_query.ColumnDef, path []string) *codeColumn {
+	return &codeColumn{name: def.GetColname(), typeName: def.GetTypeName(), typePath: path}
 }
 
 // codeCheck is one check constraint of a relation or a domain.
@@ -110,10 +119,15 @@ type codeObject struct {
 	oid   uint32
 }
 
+// dependedFunctionJoin joins to a pg_depend row d the function p, of the schema n, that d records
+// its object depends on, where n is not pg_catalog: pg_depend records no dependency on a pinned
+// function of pg_catalog (dependedCalls, checkedDomainsQuery).
+const dependedFunctionJoin = ` join pg_proc p on d.refclassid = 'pg_proc'::regclass and p.oid = d.refobjid join pg_namespace n on n.oid = p.pronamespace and n.nspname <> 'pg_catalog'`
+
 // dependedCalls reads the functions outside pg_catalog that pg_depend records each of objects
-// depends on: a call pg_get_expr does not print, such as an implicit cast's function, is among
-// them. pg_depend records no dependency on a pinned function of pg_catalog, so those come from the
-// text alone. It keeps each function it reads for functionOID.
+// depends on (dependedFunctionJoin): a call pg_get_expr does not print, such as an implicit
+// cast's function, is among them. Those of pg_catalog come from the text alone. It keeps each
+// function it reads for functionOID.
 func (c *codeReader) dependedCalls(objects []codeObject) (map[codeObject][]uint32, error) {
 	if len(objects) == 0 {
 		return nil, nil
@@ -124,8 +138,7 @@ func (c *codeReader) dependedCalls(objects []codeObject) (map[codeObject][]uint3
 	}
 	rows, err := c.q.Query(c.ctx, "select "+codeFunctionColumns+`, o.class, o.objid
 		from unnest($1::text[], $2::oid[]) o(class, objid)
-			join pg_depend d on d.classid = o.class::regclass and d.objid = o.objid and d.refclassid = 'pg_proc'::regclass`+codeFunctionOf("d.refobjid")+`
-		where n.nspname <> 'pg_catalog'
+			join pg_depend d on d.classid = o.class::regclass and d.objid = o.objid`+dependedFunctionJoin+` join pg_language l on l.oid = p.prolang
 		order by o.class, o.objid, d.refobjid`, classes, oids)
 	if err != nil {
 		return nil, fmt.Errorf("read the functions stored expressions call: %w", err)
@@ -173,9 +186,10 @@ func lockedWords(locked string) string {
 	return fmt.Sprintf("the census cannot read its definition within the lock and statement timeouts (SQLSTATE %s), since another session holds a lock on a relation it names", locked)
 }
 
-// expressions reads, once, the catalog's stored expressions of r: each column's type and default
-// or generation expression, its check constraints, whether row-level security is on and its
-// policies, and its primary key's columns. Where reading the expressions waits out a lock
+// expressions reads, once, the catalog's stored expressions of r: each column's type, whether
+// that type has a modifier set and whether it is a domain or an array (array_in, oid 750), and its
+// default or generation expression, its check constraints, whether row-level security is on and
+// its policies, and its primary key's columns. Where reading the expressions waits out a lock
 // another session holds on r (deparsed), exprsLocked says so and r has none of them.
 func (c *codeReader) expressions(r *codeRelation) error {
 	if r.exprsRead {
@@ -189,8 +203,8 @@ func (c *codeReader) expressions(r *codeRelation) error {
 	if err != nil {
 		return err
 	}
-	rows, err := c.q.Query(c.ctx, `select a.attname::text, a.atttypid, a.attgenerated::text, coalesce(d.oid, 0), a.atttypmod >= 0
-		from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+	rows, err := c.q.Query(c.ctx, `select a.attname::text, a.atttypid, a.attgenerated::text, coalesce(d.oid, 0), a.atttypmod >= 0, y.typtype = 'd' or y.typinput::oid = 750
+		from pg_attribute a join pg_type y on y.oid = a.atttypid left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
 		where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped order by a.attnum`, r.oid)
 	if err != nil {
 		return fmt.Errorf("read the columns of %s: %w", r.name, err)
@@ -200,7 +214,7 @@ func (c *codeReader) expressions(r *codeRelation) error {
 		column := &codeColumn{}
 		var kind string
 		var def uint32
-		if err := rows.Scan(&column.name, &column.typeOID, &kind, &def, &column.typeMod); err != nil {
+		if err := rows.Scan(&column.name, &column.typeOID, &kind, &def, &column.typmod, &column.typeWraps); err != nil {
 			rows.Close()
 			return err
 		}
@@ -444,6 +458,14 @@ func (c *codeReader) lookupRelation(schema, name string, path []string) (*codeRe
 	return nil, nil
 }
 
+// domainColumns are what domainOID reads of the catalog's domain t, of the schema s
+// (domainFrom), and checkedDomainsQuery of each domain it reads: its schema, name, base type and
+// default.
+const (
+	domainColumns = `s.nspname::text, t.typname::text, t.typbasetype, pg_get_expr(t.typdefaultbin, 0)`
+	domainFrom    = ` from pg_type t join pg_namespace s on s.oid = t.typnamespace`
+)
+
 // domainOID reads the catalog's domain oid, once: its base type, default and checks.
 func (c *codeReader) domainOID(oid uint32) (*codeDomain, error) {
 	if d := c.domains[oid]; d != nil {
@@ -455,8 +477,7 @@ func (c *codeReader) domainOID(oid uint32) (*codeDomain, error) {
 	}
 	d := &codeDomain{oid: oid}
 	var def *string
-	if err := c.q.QueryRow(c.ctx, `select n.nspname::text, t.typname::text, t.typbasetype, pg_get_expr(t.typdefaultbin, 0)
-		from pg_type t join pg_namespace n on n.oid = t.typnamespace where t.oid = $1`, oid).Scan(&d.schema, &d.name, &d.baseOID, &def); err != nil {
+	if err := c.q.QueryRow(c.ctx, "select "+domainColumns+domainFrom+" where t.oid = $1", oid).Scan(&d.schema, &d.name, &d.baseOID, &def); err != nil {
 		return nil, fmt.Errorf("read the domain %d: %w", oid, err)
 	}
 	objects := []codeObject{{class: "pg_type", oid: oid}}

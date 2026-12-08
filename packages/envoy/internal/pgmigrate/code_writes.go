@@ -363,12 +363,14 @@ func (f *codeFollower) dependedCalls(oids []uint32, s codeScope) {
 
 // storedCode reads the stored expressions one event of a write of r runs on the rows it writes:
 // for an insert or an update, the default of each column it leaves out or sets to DEFAULT (or,
-// where the column has none, its domain's), each generation expression, each check, and each
-// domain check of each column it gives a value (every column, for an insert); for an insert, an
-// update or a delete, where r has row-level security on, each policy of the command, of all
-// commands, and of select, which Postgres applies where the write reads the rows. Where another
-// session's lock on r ended the read of its expressions (codeRelation.exprsLocked), the route is
-// one the census cannot read (lockedRoute).
+// where the column has none, its domain's), each generation expression, each check, and, for each
+// column it gives a value (every column for an insert; for an update, each column it sets and
+// each generated column), the length coercion cast of its type where its modifier is set
+// (columnLength) and each domain check; for an insert, an update or a delete, where r has
+// row-level security on, each policy of the command, of all commands, and of select, which
+// Postgres applies where the write reads the rows. Where another session's lock on r ended the
+// read of its expressions (codeRelation.exprsLocked), the route is one the census cannot read
+// (lockedRoute).
 func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSeen, route string, s codeScope) {
 	if f.err != nil {
 		return

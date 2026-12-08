@@ -16,8 +16,9 @@ import (
 // resolved under its path; its output names are still the census's names, not the body's aliases.
 // conditional says the statement runs in a DO block, in code, or below a view whose writes an
 // instead of trigger or a do instead rule takes over, so a table it reaches is Conditional.
-// definition says the scope is a definition Postgres stores, of which only the input functions of
-// its literals run now (definitionLiterals).
+// definition says the scope is a definition Postgres stores, of which only the type modifier input
+// functions of the types it names with modifiers (typmod) and the input functions of its literals
+// run now (definitionLiterals).
 type codeScope struct {
 	path        []string
 	runtimePath []string
@@ -128,8 +129,9 @@ func (f *codeFollower) path(s codeScope) []string {
 // reads it as, and what that function reads and calls (typeInput): an explicit coercion's type
 // (coercion), the type of the column a write gives it (columnLiterals) and, for an untyped literal
 // elsewhere, every type's and every domain's checks (literal). Nulls need only non-strict input
-// functions. Type modifiers run typmodin, and writes to length-limited columns run their
-// self-casts. Other implicit operators and coercions absent from the raw tree are not followed.
+// functions. A type named with modifiers runs its type modifier input function (typmod), and a
+// write to a column whose type modifier is set runs the length coercion cast of its type
+// (columnLength). Other implicit operators and coercions absent from the raw tree are not followed.
 func (f *codeFollower) node(n *pg_query.Node, s codeScope, text string) {
 	if n == nil || f.err != nil {
 		return
@@ -927,7 +929,9 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 // an added column's default and checks, an added check (but one not valid, which checks no row
 // the table holds), a check it validates, a type change's using expression and a generation
 // expression it sets. A default it sets, and a check not valid, are only stored, for later writes
-// to run, but for the literals Postgres reads as it stores them (definition).
+// to run, but for the literals Postgres reads as it stores them (definition). An alter type of a
+// composite type's attributes is read into the type-input model (alterTypeAttributes), with the
+// literals and type modifiers of the definitions it gives (definition).
 func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 	if n.GetObjtype() == pg_query.ObjectType_OBJECT_TYPE {
 		f.fail(f.c.alterTypeAttributes(n, f.path(s)))
@@ -1424,7 +1428,7 @@ func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 		return
 	}
 	route := s.step("casts to " + display)
-	f.typmod(n, path, route, s)
+	f.typmod(n, path, display, route, s)
 	f.coercion(n, path, display, route, true, s)
 	if f.err != nil {
 		return
@@ -1443,8 +1447,9 @@ func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 	}
 }
 
-// castFunction resolves a catalog or pending cast's function by the same identity used for
-// ordinary casts and column length coercions (objectFunction).
+// castFunction follows the function of cast, the step route names: a catalog cast's by its oid, a
+// pending one's by the function it names (objectFunction); refused where the census cannot resolve
+// it to one body.
 func (f *codeFollower) castFunction(cast *codeCast, route string, s codeScope) {
 	if f.err != nil {
 		return

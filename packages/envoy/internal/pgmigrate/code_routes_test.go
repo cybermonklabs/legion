@@ -4,6 +4,7 @@ package pgmigrate
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -491,6 +492,63 @@ func TestCensusRefusesCodeItCannotRead(t *testing.T) {
 		{name: "control: clock_timestamp()", migrations: []string{"select clock_timestamp();"}, refusesNothing: true, runs: true},
 		{name: "control: pg_current_xact_id()", migrations: []string{"select pg_current_xact_id();"}, refusesNothing: true, runs: true},
 	}, nil)
+}
+
+// definitionFailingQuerier reads the catalog through conn, but for each read of a function's
+// definition (pg_get_functiondef), which fails with errDefinitionUnread: the census's other reads,
+// and what it read before, still serve it.
+type definitionFailingQuerier struct{ conn *pgx.Conn }
+
+var errDefinitionUnread = errors.New("the test's catalog fails each read of a function's definition")
+
+func (q definitionFailingQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "pg_get_functiondef") {
+		return nil, errDefinitionUnread
+	}
+	return q.conn.Query(ctx, sql, args...)
+}
+
+func (q definitionFailingQuerier) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "pg_get_functiondef") {
+		return unreadRow{}
+	}
+	return q.conn.QueryRow(ctx, sql, args...)
+}
+
+// unreadRow is the row of a read of a function's definition, which definitionFailingQuerier fails.
+type unreadRow struct{}
+
+func (unreadRow) Scan(...any) error { return errDefinitionUnread }
+
+// A catalog read that fails ends the census with its error, though a later step of the same
+// statement succeeds from what the census read before: CensusTables answers that error and no
+// table, not the tables it read around it. Statement 3 deletes from parent, whose delete trigger,
+// which statement 2 creates, runs audit(), whose definition the census reads first there; the
+// delete's key action then reads the foreign keys that reference parent, which statement 1's
+// delete read already. Where the read of audit()'s definition fails, CensusTables answers its
+// error; where it does not, the same migration reads big through audit() and child through the
+// key, refusing nothing.
+func TestCensusTablesAnswersAFailedCatalogReadThoughALaterStepSucceeds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := fixtureDatabase(t, ctx, "pgmigrate_code", "code-route tests", codeBaseFixtureSQL+`
+create table parent (id int primary key) with (autovacuum_enabled = off);
+create table child (id int, parent_id int references parent on delete cascade) with (autovacuum_enabled = off);
+create function audit() returns trigger language plpgsql as $$ begin `+writesBig+`; return null; end $$;
+`)
+	const migration = "delete from parent where id = 0;\n" +
+		"create trigger parent_audit after delete on parent for each row execute function audit();\n" +
+		"delete from parent where id = 1;"
+	tables, err := CensusTables(ctx, conn, migration)
+	if err != nil || !slices.ContainsFunc(tables, func(table TouchedTable) bool {
+		return table.Name == "big" && strings.Contains(table.Route, "statement 3 deletes from parent, whose trigger parent_audit runs audit(")
+	}) || !slices.ContainsFunc(tables, func(table TouchedTable) bool { return table.Name == "child" }) {
+		t.Fatalf("control: CensusTables(%q) = %+v, %v; want big through audit(), child, and no error", migration, tables, err)
+	}
+	tables, err = CensusTables(ctx, definitionFailingQuerier{conn: conn}, migration)
+	if !errors.Is(err, errDefinitionUnread) || tables != nil {
+		t.Errorf("CensusTables(%q), whose read of audit()'s definition fails, = %+v, %v; want no table and that read's error", migration, tables, err)
+	}
 }
 
 // brokerSchemaFixtureSQL holds a schema whose name needs quoting, "Broker Schema", with its own

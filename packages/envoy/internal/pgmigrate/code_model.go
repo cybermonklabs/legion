@@ -44,10 +44,13 @@ type codeReader struct {
 	domains       map[uint32]*codeDomain
 	domainNames   map[string]*codeDomain
 	typeDomains   map[uint32][]uint32
-	domainsRead   bool
+	// domainsRead says the catalog's checked domains are in domains (loadCheckedDomains).
+	domainsRead bool
 	// typeDefs holds, by schema and name, each type a pending statement creates, renames or moves
 	// but a domain (codeTypeDef); inputTypes what reading a literal of each catalog type the census
-	// has met runs (catalogInput), nil for an oid the catalog holds no type of.
+	// has met runs (catalogInput), nil for an oid the catalog holds no type of; a pending alter
+	// type replaces a catalog composite type's entry with its pending definition
+	// (alterTypeAttributes).
 	typeDefs   map[string]*codeTypeDef
 	inputTypes map[uint32]*codeInputType
 	// literals are the functions an untyped literal can run (literalInputs): the catalog's, once
@@ -361,7 +364,7 @@ func scanCodeFunction(row pgx.Row, extra ...any) (*codeFunction, error) {
 	var config []string
 	err := row.Scan(append([]any{&f.oid, &f.schema, &f.name, &f.language, &f.volatility, &f.kind, &args, &f.argNames, &f.defaults, &f.variadic, &config, &f.strict}, extra...)...)
 	for _, oid := range args {
-		f.args = append(f.args, "#"+strconv.FormatUint(uint64(oid), 10))
+		f.args = append(f.args, oidKey(oid))
 	}
 	for _, setting := range config {
 		if path, ok := strings.CutPrefix(setting, "search_path="); ok {
@@ -430,6 +433,15 @@ func (c *codeReader) functionOID(oid uint32) (*codeFunction, error) {
 	return c.adopt(f), nil
 }
 
+// functionOf is fn, or, where fn is nil, the catalog's function oid as functionOID reads it; nil
+// where both are none.
+func (c *codeReader) functionOf(fn *codeFunction, oid uint32) (*codeFunction, error) {
+	if fn != nil || oid == 0 {
+		return fn, nil
+	}
+	return c.functionOID(oid)
+}
+
 func (c *codeReader) candidates(parts []*pg_query.Node, count int, procedure bool, path []string) ([]*codeFunction, error) {
 	schema, name := nameParts(parts)
 	if err := c.loadFunctions(name); err != nil {
@@ -452,6 +464,9 @@ func (c *codeReader) candidates(parts []*pg_query.Node, count int, procedure boo
 	return found, nil
 }
 
+// oidKey is how typeOf keys the catalog's type oid, as a function's argument types are keyed.
+func oidKey(oid uint32) string { return "#" + strconv.FormatUint(uint64(oid), 10) }
+
 func (c *codeReader) typeOf(n *pg_query.TypeName, path []string) (key, display string, err error) {
 	schema, name := nameParts(n.GetNames())
 	if name == "" {
@@ -472,7 +487,7 @@ func (c *codeReader) typeOf(n *pg_query.TypeName, path []string) (key, display s
 					oid = t.array
 					display += "[]"
 				}
-				return "#" + strconv.FormatUint(uint64(oid), 10), display, nil
+				return oidKey(oid), display, nil
 			}
 		}
 	}
@@ -1069,20 +1084,21 @@ func (c *codeReader) loadCasts(target string) error {
 	if !strings.HasPrefix(target, "#") {
 		return nil
 	}
-	rows, err := c.q.Query(c.ctx, "select "+codeFunctionColumns+", c.castsource::text from pg_cast c"+codeFunctionOf("c.castfunc")+"where c.casttarget=$1::oid and c.castfunc<>0 order by c.oid", strings.TrimPrefix(target, "#"))
+	rows, err := c.q.Query(c.ctx, "select "+codeFunctionColumns+", c.castsource from pg_cast c"+codeFunctionOf("c.castfunc")+"where c.casttarget=$1::oid and c.castfunc<>0 order by c.oid", strings.TrimPrefix(target, "#"))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		cast := &codeCast{}
-		fn, err := scanCodeFunction(rows, &cast.source)
+		var source uint32
+		fn, err := scanCodeFunction(rows, &source)
 		if err != nil {
 			return err
 		}
 		cast.functionOID = fn.oid
 		c.keep(fn)
-		cast.source = "#" + cast.source
+		cast.source = oidKey(source)
 		c.casts[target] = append(c.casts[target], cast)
 	}
 	return rows.Err()
@@ -1090,14 +1106,16 @@ func (c *codeReader) loadCasts(target string) error {
 
 // nativeReason admits only initdb's unchanged stable/immutable functions by volatility. An
 // extension or a pending definition can declare any C entry point stable: volatility alone is
-// no argument about its effects. vector 0.8.1's immutable members compute vectors, not writes.
+// no argument about its effects. vector 0.8.1's immutable members compute vectors, not writes,
+// unless a pending alter extension update changed vector (updatedExtensions).
 // An entry of volatileNativeEffects describes the built-in of its name: it admits a function only
 // where that function is the built-in (an oid below 16384) and no pending create or replace,
 // rename or set schema gave it another implementation or name (replaced), since create or
 // replace keeps the oid and can name another C symbol or language. An alter of the built-in's
 // volatility or settings keeps the entry, as the implementation it describes is unchanged.
 // The immutable members of vector 0.8.1 are read once a census, in one query (vectorMembers), the
-// first time the census judges an unchanged immutable function of the catalog that is no built-in.
+// first time the census judges an unchanged immutable function of the catalog that is no built-in
+// before any pending update of vector.
 func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 	if f.builtin() && !f.changed && (f.volatility == "i" || f.volatility == "s") {
 		return "", nil
@@ -1109,7 +1127,7 @@ func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 	if _, ok := volatileNativeEffects[key]; ok && f.builtin() && !f.replaced {
 		return "", nil
 	}
-	if f.oid >= 16384 && !f.changed && f.volatility == "i" {
+	if f.oid >= 16384 && !f.changed && f.volatility == "i" && !c.updatedExtensions["vector"] {
 		if !c.vectorRead {
 			var members []uint32
 			if err := c.q.QueryRow(c.ctx, `select coalesce(array_agg(d.objid), '{}') from pg_depend d join pg_extension e on e.oid=d.refobjid where d.classid='pg_proc'::regclass and d.refclassid='pg_extension'::regclass and d.deptype='e' and e.extname='vector' and e.extversion='0.8.1'`).Scan(&members); err != nil {
@@ -1121,7 +1139,7 @@ func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 			}
 			c.vectorRead = true
 		}
-		if c.vectorMembers[f.oid] && !c.updatedExtensions["vector"] {
+		if c.vectorMembers[f.oid] {
 			return "", nil
 		}
 	}
