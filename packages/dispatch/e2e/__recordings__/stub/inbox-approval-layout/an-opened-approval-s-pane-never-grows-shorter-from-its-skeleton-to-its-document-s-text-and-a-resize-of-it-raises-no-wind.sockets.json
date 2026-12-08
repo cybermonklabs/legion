@@ -1,1 +1,1 @@
-{"doc":{"/ws/doc/fca595e4-ee0b-4911-a694-e26ee7cea9b2":{"frames":[]}},"live":{"{\"kind\":\"events\"}":["{\"type\":\"events_start\",\"sub\":\"s1\",\"since\":\"192\",\"replay_complete\":true}","{\"type\":\"events_start\",\"sub\":\"s1\",\"since\":\"192\",\"replay_complete\":true}"]}}
+{"doc":{},"live":{"{\"kind\":\"events\"}":["{\"type\":\"events_start\",\"sub\":\"s1\",\"since\":\"192\",\"replay_complete\":true}","{\"type\":\"events_start\",\"sub\":\"s1\",\"since\":\"192\",\"replay_complete\":true}"]}}

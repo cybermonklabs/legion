@@ -361,6 +361,7 @@ func (l *Layout) splice(markdown string, touched []int, read func(index int) (*N
 		}
 		r.otherListMarker = old&blockOtherListMarker != 0
 		spans := r.spanBudget
+		r.breakLineHTML = htmlOnBreakLines(node, written)
 		r.block(written, "")
 		if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 			return nil, nil

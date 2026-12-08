@@ -388,13 +388,15 @@ type DepsInput struct {
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
 	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
-	// EnvoyToken. It is the one credential the listener takes a send's role mark from.
+	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
+	// mark from.
 	EnvoyAccountTokenFile string
 	// EnvoyGoogleAudience is the audience of the identity token the metadata server mints for
 	// Dispatch's Google Cloud machine (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
 	// listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); empty presents none.
 	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
-	// send for a role (envoy.ErrNoListenerIdentity).
+	// send (envoy.ErrNoListenerIdentity), since every send carries the source dispatch, which the
+	// listener takes from Dispatch's identity alone.
 	EnvoyGoogleAudience string
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
