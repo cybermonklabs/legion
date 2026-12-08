@@ -2921,8 +2921,9 @@ ended and the pooled process is no longer a child of that step's shell. With nei
 keeps the report inside the job's limit, so it sheds the whole-tree tools, as the busy limit below
 does, and says why. The token the step passes reaches the queue read alone: the report takes
 `GH_TOKEN` out of its environment before it starts a tool, git or docker. On a runner
-(`GITHUB_ACTIONS=true`) the report removes none of its worktrees or files, since GitHub throws the
-runner away, so no cleanup runs between the summary and its 15-minute bound. The report's verdict
+(`GITHUB_ACTIONS=true`) the report leaves its worktrees and files for GitHub to discard, except for
+the tsc twins described below, which the adapter removes before returning.
+No cleanup runs between the summary and its 15-minute bound. The report's verdict
 is the check run
 `quality-report`, posted complete through .github/scripts/post-check-run.sh, which no ruleset
 requires. It is failure when a tool could not read its input, ran past its deadline or was not at
@@ -2953,6 +2954,29 @@ command's own closure also runs the notices step and the release-path check. The
 unit tests run in the text-checks job and block like any test; the ones that need a real linter
 skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on every pull request
 reads the real tools.
+
+The TypeScript adapter (`tools/quality/internal/tools/tsc.go#Run`) checks each side again at a
+fresh sibling root with the same head compiler.
+The snapshot (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`) copies the prepared
+filesystem, including dirty, untracked and generated inputs and relative workspace links, but
+omits `.git` and `.jj` administration.
+It reuses the installed dependencies without another install.
+The copy uses filesystem copy-on-write where available, otherwise ordinary copies, never hard
+links that compiler writes could follow back into the original.
+Both roots run the same clean, declaration build and checks within the side's six-minute bound,
+without increasing its four-process limit.
+Their final cleans and twin removal share one independent minute
+(`tools/quality/internal/tools/tsc.go#tscCleanTimeout`).
+The declaration clean deletes files and compiles nothing, which takes seconds, so one minute is
+ample.
+The checks report their reached files with `--listFiles`, and the row compares their paths and
+SHA-256 digests before pairing diagnostics and deduplicating them.
+Only a root that changes to the corresponding twin root in that same-side output becomes
+relative; literal and property values that contain the original root stay verbatim.
+The compiler's own string escaping supplies the candidate path forms, and `--noErrorTruncation`
+prevents ordinary type-message shortening from depending on root length.
+A snapshot failure, changed input or unexplained diagnostic difference fails the row with its
+cause rather than dropping a diagnostic or guessing its identity.
 
 The report sheds the four tools that read a whole tree (golangci-lint, tsc, dependency-cruiser and
 Knip) when the lint job waited more than 5 minutes for its runner, which it reads from its own
