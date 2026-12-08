@@ -142,7 +142,12 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
-import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
+import {
+  isAttachment,
+  mayHaveReachedServer,
+  outage,
+  retryAfterMs,
+} from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
@@ -561,18 +566,6 @@ function isJson(response: Response): boolean {
     mediaType === "application/json" ||
     (mediaType.length > "+json".length && mediaType.endsWith("+json"))
   );
-}
-
-/**
- * Whether an answer's `Content-Disposition` names the disposition type `attachment`, with or
- * without parameters and letter case aside, as RFC 6266 reads it. Dispatch sets it on every
- * stored file version and on a document version read with `?download=true`
- * (`attachmentDisposition`, packages/envoy/internal/dispatch/api/artifact_files.go): stored
- * content, whatever its Content-Type says.
- */
-function isAttachment(response: Response): boolean {
-  const [type = ""] = (response.headers.get("content-disposition") ?? "").split(";");
-  return type.trim().toLowerCase() === "attachment";
 }
 
 /** Check decoded JSON keys and strings as well: an escape in the source can hide a credential
@@ -4091,7 +4084,7 @@ export class DispatchClient {
     for (const credential of credentials) {
       if (raw.includes(credential)) throw new DispatchCredentialEchoError(response.status);
     }
-    if (!isAttachment(response) && isJson(response)) {
+    if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
       const json = parsedJson(response, text);
       if (json !== undefined) {
