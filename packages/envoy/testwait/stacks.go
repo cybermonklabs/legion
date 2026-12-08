@@ -56,7 +56,7 @@ type waited struct {
 // binary holds the state shared by every Envoy and daemon testwait package linked into this test
 // binary. The longest completed wait is named in a collateral failure; a first spent wait with no
 // completed wait does not make a false causal claim. A deadline bound that ended while its test
-// ran is a completed wait from its end on (endedBounds). stacksPrinted says a give-up of the
+// ran counts as completed once its timer runs (endedBounds). stacksPrinted says a give-up of the
 // binary has printed the goroutine stacks, which a spent wait prints only where none has.
 var binary struct {
 	sync.Mutex
@@ -70,6 +70,27 @@ func ResetForTest() {
 	binary.Lock()
 	binary.longest, binary.stacksPrinted = nil, false
 	binary.Unlock()
+}
+
+// BoundTimersRan reports whether every timer Watch armed for t's lifetime has run or been stopped.
+// It is true where none was armed. A test that observes a wall-clock bound calls it outside any
+// bubble; a test observing a bubble's bound uses synctest.Wait inside that bubble instead.
+// Production wait packages never call it.
+func BoundTimersRan(t testing.TB) bool {
+	value, ok := watchers.Load(watcherKey(t))
+	if !ok {
+		return true
+	}
+	w := value.(*watcher)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.bounds {
+		b := &w.bounds[i]
+		if b.timer != nil && !b.ended {
+			return false
+		}
+	}
+	return true
 }
 
 // longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
@@ -121,8 +142,8 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	}
 
 	late := wait.Began.Sub(wait.End)
-	// A deadline bound of a test still running that ended by now waited before this wait began.
-	ended := endedBounds(time.Now())
+	// The bound's own timer establishes its end, even where this give-up reads another clock.
+	ended := endedBounds()
 	binary.Lock()
 	binary.longest = longer(binary.longest, ended)
 	cause := binary.longest

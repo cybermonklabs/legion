@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // A deadline bound that ends while its test still runs is a completed wait from that end on: a
@@ -57,10 +59,10 @@ func TestASpentWaitNamesADeadlineBoundThatEndedWhileItsTestRuns(t *testing.T) {
 }
 
 // TestABoundEndsChild is the child of TestASpentWaitNamesADeadlineBoundThatEndedWhileItsTestRuns.
-// Its parallel "bound" test waits for the bound Bounded gives with the spare its parent names,
-// which ends two seconds after the child began, and runs on until the "spent" test has given up;
-// "spent" waits for that end and then asks Remaining for the same spare, which is spent. It runs
-// only when the parent re-executes this binary.
+// Its parallel "bound" test takes the bound Bounded gives with the spare its parent names, which
+// ends two seconds after the child began, hands its t to "spent", and runs on until that test has
+// given up. "spent" waits for that bound's timer to run, then asks Remaining for the same spare,
+// which is spent. It runs only when the parent re-executes this binary.
 func TestABoundEndsChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestASpentWaitNamesADeadlineBoundThatEndedWhileItsTestRuns")
@@ -69,20 +71,22 @@ func TestABoundEndsChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the child reads the spare its parent names in %s: %v", spareEnv, err)
 	}
-	ended, gaveUp := make(chan struct{}), make(chan struct{})
+	taken, gaveUp := make(chan *testing.T), make(chan struct{})
 	t.Run("bound", func(t *testing.T) {
 		t.Parallel()
-		// A span of real time is this row's subject: the bound must end on the wall clock while its
-		// test still runs, for the spent test's give-up to find it ended and name it.
-		<-time.After(Bounded(t, 1<<60, spare))
-		t.Log("forcing fired: the bound Bounded gave has ended while its test runs")
-		close(ended)
+		Bounded(t, 1<<60, spare)
+		taken <- t
 		<-gaveUp
 	})
 	t.Run("spent", func(t *testing.T) {
 		t.Parallel()
 		t.Cleanup(func() { close(gaveUp) })
-		<-ended
+		bound := <-taken
+		Until(t, "the bound's own timer to run", func() (bool, bool) {
+			ran := shared.BoundTimersRan(bound)
+			return ran, ran
+		})
+		t.Log("forcing fired: the bound Bounded gave has ended while its test runs")
 		Remaining(t, spare)
 	})
 }

@@ -33,6 +33,8 @@ type Bound struct {
 type observedBound struct {
 	Bound
 	startedFailed bool
+	timer         *time.Timer
+	ended         bool
 }
 
 func (b observedBound) String() string {
@@ -72,13 +74,18 @@ var watchers sync.Map
 // (deadlineEnds). A passing test has no stack read: only its cleanup, when failed, selects the
 // latest bound that ended. A span taken after t.Error is skipped, so an earlier assertion cannot
 // label a later held negative check as the cause. A watcher first made after its test's body ended
-// keeps no span and asks no Failed; it still watches deadline bounds. A deadline bound that ends
-// while its test runs is a completed wait from its end on, which a spent give-up of another test
-// names (endedBounds) and its test's cleanup records, whether the test failed or not.
+// keeps no span and asks no Failed; it still watches deadline bounds, but arms no timer for them.
+// A deadline bound counts as completed for another test once its timer, armed here on the bound's
+// own clock, has run. The test's own cleanup compares its dates and records it whether it failed
+// or not.
 //
 // A testing.TB whose Cleanup runs its function inside the call is not supported: Watch holds the
 // watcher's lock while registering its cleanup. A testing.TB whose cleanups run after its test has
 // ended, such as roomLoadFixtureTB or sharedTB, has its finish run when its own cleanups run.
+//
+// A timer armed in a bubble is stopped only by a finish that runs in that bubble, as the cleanups
+// of Envoy's Bubble and every synctest.Test inner test do. A lifetime's bounds must not be taken
+// inside a bubble it does not run in: stopping a bubble's timer from outside it is fatal.
 func Watch(t testing.TB, bound Bound) {
 	key := watcherKey(t)
 	value, loaded := watchers.Load(key)
@@ -119,18 +126,26 @@ func Watch(t testing.TB, bound Bound) {
 		startedFailed = t.Failed()
 	}
 	w.bounds = append(w.bounds, observedBound{Bound: bound, startedFailed: startedFailed})
+	if !bound.Span && !w.afterBody {
+		index := len(w.bounds) - 1
+		w.bounds[index].timer = time.AfterFunc(time.Until(bound.End), func() {
+			w.mu.Lock()
+			w.bounds[index].ended = true
+			w.mu.Unlock()
+		})
+	}
 }
 
-// endedBounds is the longest completed wait among the deadline bounds that ended by now in tests
-// still running, or nil: such a bound used up what the test binary's deadline left before a wait
-// of another test began, though its own test has yet to fail or end.
-func endedBounds(now time.Time) *waited {
+// endedBounds is the longest completed wait among deadline bounds whose timers have run in tests
+// still running, or nil. Only the bound's own clock establishes its end; another test's clock may
+// belong to a synctest bubble, or the bound's may.
+func endedBounds() *waited {
 	var longest *waited
 	watchers.Range(func(_, value any) bool {
 		w := value.(*watcher)
 		w.mu.Lock()
 		if !w.ended {
-			longest = longer(longest, w.endedBound(now))
+			longest = longer(longest, w.endedBound(func(b *observedBound) bool { return b.ended }))
 		}
 		w.mu.Unlock()
 		return true
@@ -138,19 +153,19 @@ func endedBounds(now time.Time) *waited {
 	return longest
 }
 
-// endedBound is the longest completed wait among w's deadline bounds that ended by now, or nil. A
-// span ends by itself, not at the binary's deadline, and a bound spent when taken waited nothing.
+// endedBound is the longest completed wait among w's deadline bounds that ended reports ended,
+// or nil. A span ends by itself, not at the binary's deadline, and a spent bound waited nothing.
 // A watcher made after its test's body ended counts none: its bounds are no waits of the test's
 // own, and one made after the test's end would stand for a test still running for ever.
 // Its caller holds w.mu.
-func (w *watcher) endedBound(now time.Time) *waited {
+func (w *watcher) endedBound(ended func(*observedBound) bool) *waited {
 	if w.afterBody {
 		return nil
 	}
 	var longest *observedBound
 	for i := range w.bounds {
 		b := &w.bounds[i]
-		if b.Span || !b.Began.Before(b.End) || now.Before(b.End) {
+		if b.Span || !b.Began.Before(b.End) || !ended(b) {
 			continue
 		}
 		if longest == nil || b.End.Sub(b.Began) > longest.End.Sub(longest.Began) {
@@ -178,9 +193,16 @@ func (w *watcher) finish(t testing.TB, key any) {
 	now := time.Now()
 	w.mu.Lock()
 	w.ended = true
+	for i := range w.bounds {
+		b := &w.bounds[i]
+		if b.timer != nil {
+			b.timer.Stop()
+			b.timer = nil
+		}
+	}
 	candidate, ok := w.latest(now)
 	explicit := w.explicit
-	ended := w.endedBound(now)
+	ended := w.endedBound(func(b *observedBound) bool { return !now.Before(b.End) })
 	w.mu.Unlock()
 	record(ended)
 	// A loaded Watch holds w.mu and checks ended before asking Failed. A new watcher samples
