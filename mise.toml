@@ -54,16 +54,16 @@ run = ".github/scripts/check-biome-tree.sh"
 # The gofmt of the Go that packages/daemon/go.mod selects, never a gofmt that PATH finds first;
 # with GOTOOLCHAIN=local it downloads no toolchain, so an older local Go fails with go's own
 # message. `gofmt -l` exits 0 when it lists files, so the task fails on its output; a gofmt that
-# fails, on a file it cannot parse, ends the task with gofmt's own status. The daemon-pane.go of
-# the skill-scenario rig and the citation check's ci_citations_code.go belong to no module, and no
-# other check formats the tools module.
+# fails, on a file it cannot parse, ends the task with gofmt's own status. The daemon-pane.go and
+# daemon-pane_test.go of the skill-scenario rig and the citation check's ci_citations_code.go belong
+# to no module, and no other check formats the tools module.
 [tasks."check:gofmt"]
-description = "gofmt -l lists no file of the daemon, the tools module and two loose Go files"
+description = "gofmt -l lists no file of the daemon, the tools module and three loose Go files"
 shell = "bash -c"
 run = '''
 set -eo pipefail
 gofmt="$(GOTOOLCHAIN=local go -C packages/daemon env GOROOT)/bin/gofmt"
-out=$("$gofmt" -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go .github/scripts/ci_citations_code.go tools)
+out=$("$gofmt" -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
 if [ -n "$out" ]; then
   echo "gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
   echo "$out"
@@ -73,6 +73,7 @@ fi
 sources = [
   "packages/daemon/**/*.go",
   "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go",
+  "packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go",
   ".github/scripts/ci_citations_code.go",
   "tools/**/*.go",
   "packages/daemon/go.mod",
