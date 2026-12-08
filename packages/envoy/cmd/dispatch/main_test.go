@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -1885,12 +1886,14 @@ var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and
-// makes Open's template under storetest.MainEager, before running the tests, so no test pays for
-// the template. Only TestMain makes a server of a copy a test starts: without it, such a copy runs
-// the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
-// in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
-// build by name.
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds before
+// running the tests under storetest.RunProcesses, which takes the binary's slots of the test
+// connection budget and finds or makes Open's template before the first test. It sizes
+// dispatchSlots at the processes the take allows, between testlimits.FewestProcesses and
+// testlimits.MaxProcessesAtOnce. Only TestMain makes a server of a copy a test starts: without it,
+// such a copy runs the tests, each of which starts copies that run them again. dispatchCopy refuses
+// to start a copy in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain
+// fails in such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1904,7 +1907,10 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m)
+		code := storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
+			dispatchSlots = newProcessSlots(processes)
+			return m.Run()
+		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

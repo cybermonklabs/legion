@@ -105,6 +105,7 @@ jobs:
         -//packages/envoy/internal/oidc:all
         -//packages/envoy/internal/dispatch/delivery/...
         -//packages/envoy/internal/dispatch/store/...
+        -//packages/envoy/internal/dispatch/xidwindowtest:all
         -//packages/envoy/internal/dispatch/api:all
         -//packages/envoy/internal/dispatch/docs:all
         -//packages/envoy/internal/integration:all
@@ -328,7 +329,7 @@ jobs:
         //packages/envoy/internal/pglisten:pglisten_alone_test
         //packages/envoy/internal/legionagents:legionagents_alone_test
         //packages/envoy/internal/dispatch/delivery:delivery_alone_test
-        //packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
+        //packages/envoy/internal/dispatch/xidwindowtest:xidwindowtest_alone_test
         //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
         //packages/envoy/internal/dispatch/api:api_alone_test
         //packages/envoy/internal/dispatch/docs:docs_alone_test

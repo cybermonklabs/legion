@@ -36,6 +36,10 @@ description: >-
   Bazel must be on PATH (.github/actions/setup-bazel), and the job's own steps start the
   services and install the tools the unit's tests use; this action decides nothing about which
   tests a change reaches.
+
+  Jobs with DISPATCH_TEST_DATABASE_URL share one Postgres across their test actions, so their
+  tests get one shared TMPDIR at `$RUNNER_TEMP/dispatch-test-tmp`, made writable in each sandbox.
+  testdb.TakeSlots keeps their shared connection budget there; per-action /tmp would split it.
 inputs:
   job:
     description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
@@ -199,6 +203,11 @@ runs:
           cpu="$RUNNER_TEMP/go-test-events/cpu"
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
+        fi
+        if [ "$COMMAND" = test ] && [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
+          shared_tmp="$RUNNER_TEMP/dispatch-test-tmp"
+          mkdir -p "$shared_tmp"
+          extra+=("--test_env=TMPDIR=$shared_tmp" "--sandbox_writable_path=$shared_tmp")
         fi
         bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" \

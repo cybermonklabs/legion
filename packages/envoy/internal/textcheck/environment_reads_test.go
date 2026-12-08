@@ -16,14 +16,18 @@ import (
 	"testing"
 )
 
-// storetestImport is the package under internal/dispatch that reads the process environment for
-// itself, test support that only test files may import: the Postgres fixture of Dispatch's tests
-// (DISPATCH_TEST_DATABASE_URL).
-const storetestImport = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+// storetestImport and xidwindowtestImport are the test-support packages under internal/dispatch
+// that read the process environment for themselves (DISPATCH_TEST_DATABASE_URL and
+// DISPATCH_XID_REQUIRE_GAP_JUDGMENT), which only test files may import.
+const (
+	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+)
 
 // testSupport is the tree of each such package, by its import path.
 var testSupport = map[string]string{
-	storetestImport: "store/storetest/",
+	storetestImport:     "store/storetest/",
+	xidwindowtestImport: "dispatch/xidwindowtest/",
 }
 
 // environmentReaders are the functions that read the process environment, by package.
@@ -194,27 +198,28 @@ func TestTheGuardSeesAReadUnderAnyImportName(t *testing.T) {
 	}
 }
 
-// The guard's storetest rule is that only test code imports the Postgres fixture: a test file, or a
-// file of the fixture's own tree under store/storetest/, which is test support the guard already
-// reads as fixture for its environment reads - a shared helper there, such as the lock-step
-// prover (store/storetest/lockstep), is imported only by test files itself. A non-test file
-// anywhere else that imports storetest is still found.
+// Only test code imports the Postgres fixture or xid window rig: a test file, or a file of those
+// fixtures' own trees, which are test support the guard already reads as fixture for their
+// environment reads. A non-test file anywhere else that imports either package is still found.
 func TestTheGuardFindsAStoretestImportOutsideTheFixtureTree(t *testing.T) {
 	t.Parallel()
-	probe := "package probe\n\nimport _ \"" + storetestImport + "\"\n"
-	for name, want := range map[string]bool{
-		filepath.Join("auth", "probe.go"):                              true,
-		filepath.Join("store", "storetest", "lockstep", "lockstep.go"): false,
-	} {
-		t.Run(filepath.ToSlash(name), func(t *testing.T) {
-			path := writeFile(t, name, probe)
-			_, importers, err := environmentReads(filepath.Dir(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if found := slices.Contains(importers, path); found != want {
-				t.Errorf("the guard found %s importing storetest: %t, want %t (it found %q)", path, found, want, importers)
-			}
-		})
+	for _, imp := range []string{storetestImport, xidwindowtestImport} {
+		probe := "package probe\n\nimport _ \"" + imp + "\"\n"
+		for name, want := range map[string]bool{
+			filepath.Join("auth", "probe.go"):                              true,
+			filepath.Join("store", "storetest", "lockstep", "lockstep.go"): false,
+			filepath.Join("dispatch", "xidwindowtest", "probe.go"):         false,
+		} {
+			t.Run(path.Base(imp)+"/"+filepath.ToSlash(name), func(t *testing.T) {
+				path := writeFile(t, name, probe)
+				_, importers, err := environmentReads(filepath.Dir(path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if found := slices.Contains(importers, path); found != want {
+					t.Errorf("the guard found %s importing %s: %t, want %t (it found %q)", path, imp, found, want, importers)
+				}
+			})
+		}
 	}
 }

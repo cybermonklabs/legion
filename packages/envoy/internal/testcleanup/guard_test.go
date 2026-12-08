@@ -24,6 +24,7 @@ import (
 var guarded = []string{
 	"internal/dispatch/docs",
 	"internal/dispatch/store/storetest",
+	"internal/dispatch/xidwindowtest",
 }
 
 // The document tests and their helpers use no Cleanup method: they register a cleanup with Add.

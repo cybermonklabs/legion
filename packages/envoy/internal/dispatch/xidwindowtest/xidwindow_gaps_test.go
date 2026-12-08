@@ -1,6 +1,6 @@
 //go:build !race
 
-package storetest
+package xidwindowtest
 
 import (
 	"context"
@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // These tests are of the rig's judgment of gaps, which the race build does not make, so they are
-// out of it: envoy-go's alone unit (envoy-go/alone) runs them in storetest_alone_test, the
+// out of it: envoy-go's alone unit (envoy-go/alone) runs them in xidwindowtest_alone_test, the
 // package whole without the race detector (go_name_lists.py holds that a plain unit runs each).
 
 // A Linux build does not promise a schedstat file: gVisor exposes neither /proc/self/schedstat
@@ -77,7 +78,7 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 				// operation, which would begin on that pool, never runs.
 				traced := &store.Store{}
 				if test.measure {
-					traced.Pool = Traced(t, openEmpty(t).Pool, tracer, nil)
+					traced.Pool = storetest.Traced(t, openEmpty(t).Pool, tracer, nil)
 				}
 				stopping := &stoppingTB{TB: t}
 				measured := make(chan *XidReport, 1)
@@ -170,13 +171,13 @@ func TestARigProblemHidesNoViolation(t *testing.T) {
 	}
 }
 
-// openEmpty returns a store on a database of its own that carries no migration (Empty), its pool
-// closed after t ends: for a rig row whose statements read no table of the migrated schema - select
-// pg_current_xact_id(), select 1, tables of the row's own - so the row pays for no migration of a
-// schema it never reads.
+// openEmpty returns a store on a database of its own that carries no migration (storetest.Empty),
+// its pool closed after t ends: for a rig row whose statements read no table of the migrated schema
+// - select pg_current_xact_id(), select 1, tables of the row's own - so the row pays for no
+// migration of a schema it never reads.
 func openEmpty(t testing.TB) *store.Store {
 	t.Helper()
-	database, err := store.Open(context.Background(), Empty(t))
+	database, err := store.Open(context.Background(), storetest.Empty(t))
 	if err != nil {
 		t.Fatalf("open a store on the empty database: %v", err)
 	}

@@ -1,29 +1,8 @@
-package storetest
-
-import (
-	"context"
-	"fmt"
-	"math/rand/v2"
-	"regexp"
-	"runtime"
-	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-// The xid window rig (INFRA-636) measures how long a write transaction holds its transaction id
-// (xid) and what its backend does meanwhile. Every xid holds back the snapshot horizon of every
-// reader until it ends, so the time a transaction spends with an xid and no statement running - Go
-// doing document work or advice between two statements - is time the whole database waits on that
-// Go code.
+// Package xidwindowtest is the xid window rig (INFRA-636): it measures how long a write transaction
+// holds its transaction id (xid) and what its backend does meanwhile. Every xid holds back the
+// snapshot horizon of every reader until it ends, so the time a transaction spends with an xid and
+// no statement running - Go doing document work or advice between two statements - is time the
+// whole database waits on that Go code.
 //
 // Two sources are joined, both stamped with this process's monotonic clock:
 //   - XidTracer, a pgx tracer on the pool under test, records each statement every backend runs:
@@ -108,6 +87,26 @@ import (
 //
 // A test that judges no window, only which statements a transaction ran and in which round trips,
 // records them with XidTracer.Record in place of a Measure.
+package xidwindowtest
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // XidMaxGap is the longest statement-free gap D6 allows the code to make inside an xid window
 // (XidGap.Made), in a build that judges a window's time at all (XidJudgesGaps), beside the time a
@@ -147,15 +146,11 @@ const XidFaultGap = 20 * time.Millisecond
 // there by that rule, in either build. One that spends its time in Go alone - the rig's own
 // control, and its deliberate-fault self-tests, which inject a sleep - is caught only by a plain
 // run. So in CI the gap bound is judged in plain runs, and no race lane runs a window test: the
-// api, delivery and docs window tests are `//go:build !race`, and envoy-go-alone's step "Test
-// the xid window rows, the API's issue-list bound and the auth service's storm, alone" runs them
-// plain (shape and gaps), on a runner nothing else loads; refs' runs plain in a unit leg of
-// envoy-go. envoy-go is among the slow suites the changes job holds back on
-// a pull request: it runs on a merge group (its first attempt only), on a manual dispatch, and on
-// a pull request only while it carries the `lane:envoy_go` label, and only when its
-// filter (envoy_go) selects the change. So the gap bound is judged in the merge queue before
-// every merge, not on every pull-request push. XidTracer.Record judges no gap, so it runs in either
-// build.
+// api, delivery and docs window tests are `//go:build !race`, and envoy-go's alone unit
+// (envoy-go/alone) runs them plain (shape and gaps), on a runner nothing else loads; refs' runs
+// plain in a unit leg of envoy-go. Bazel's graph selects their targets, and envoy-go follows CI's
+// slow-suite policy for pull requests and the merge queue. XidTracer.Record judges no gap, so it
+// runs in either build.
 func XidJudgesGaps() bool { return XidNoGapJudgment() == "" }
 
 // xidPollInterval is how often the poller reads pg_stat_activity: the plan's 0.5 ms. A poll's own
@@ -229,10 +224,10 @@ func (c xidThreadClock) stamp() time.Time {
 }
 
 // XidTracer is a pgx QueryTracer, BatchTracer and CopyFromTracer that records the statements each
-// backend runs while Measure or Record runs. Install it on a pool with Traced. Whether either runs
-// or not, it opens each transaction's xid window on that transaction's context at the first
-// statement whose own result says it wrote (store.OpenXidWindow), which a rig's decorator of a
-// collaborator reads (store.InXidWindow).
+// backend runs while Measure or Record runs. Install it on a pool with storetest.Traced. Whether
+// either runs or not, it opens each transaction's xid window on that transaction's context at the
+// first statement whose own result says it wrote (store.OpenXidWindow), which a rig's decorator of
+// a collaborator reads (store.InXidWindow).
 type XidTracer struct {
 	mu sync.Mutex
 	// recording is read at the start of every statement, before the statement's Start, so it is
