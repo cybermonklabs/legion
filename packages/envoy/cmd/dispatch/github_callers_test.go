@@ -51,17 +51,19 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds.
-// Two of the call sites are method values, the token mints the merge window evaluator hands its
-// token cache (mergewindow/evaluator.go), and two matching lines are comments
-// (delivery/github_prs.go and redeliver/doc.go). The methods include every exported githubapp.Client
-// method that sends a request: each `func (c *Client)` of the package but RequestDeadline,
-// TokenScope, RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read the client's own
-// state. Read and ForceCancel also cover the cancel App's own client (githubapp.CancelClient);
-// its ReadToken and WriteToken have no non-test caller outside that client. The reached call sites are
-// grouped by the code path that reaches each one, one row for each path a tag of its own covers:
+// Four of the call sites are method values: the token mints the merge window evaluator hands its
+// token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
+// the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
+// writeToken). Two matching lines are comments (delivery/github_prs.go and redeliver/doc.go). The
+// methods include every exported githubapp.Client method that sends a request: each
+// `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, OwnCalls,
+// AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken, WriteToken, Read
+// and ForceCancel also cover each exported method of the cancel App's own client
+// (githubapp.CancelClient). The reached call sites are grouped by the code path that reaches each
+// one, one row for each path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
@@ -96,8 +98,10 @@ import (
 //   - webhook_redelivery: redeliver/sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
-//     (mergecancel.Worker.Pass). Its first installation lookup stands for its reads, token mints
-//     and force-cancels, all on the pass's context (Worker.work, pass.startHold).
+//     (mergecancel.Worker.Pass). Its first call, the installation lookup of the read token's mint
+//     (readToken, through ReadToken), stands for its reads, its write token's mint (writeToken,
+//     through WriteToken) and its force-cancels, all on the pass's context (Worker.work,
+//     pass.startHold).
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
