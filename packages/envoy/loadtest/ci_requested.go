@@ -509,22 +509,11 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	if err != nil {
 		return err
 	}
-	stream, err := js.Stream(ctx, crKVStream)
-	if err != nil {
+	if kv, err = startCrKVObserver(ctx, nc, js, kvLog); err != nil {
 		return err
 	}
-	info := stream.CachedInfo()
-	if info.State.LastSeq != 0 {
-		return fmt.Errorf("CI bucket was not empty before events: last revision %d", info.State.LastSeq)
-	}
-	record.KVIdentity = info.Created.UnixNano()
-	kv, err = startCrStreamObserver(ctx, js, crKVStream, crKVStream, crKVSubjectPrefix+">", true, kvLog,
-		func(seq uint64, t time.Time, subject string, header nats.Header, b []byte) any {
-			return crDecodeKV(seq, t, subject, header, b)
-		})
-	if err != nil {
-		return err
-	}
+	stream := kv.stream
+	record.KVIdentity = stream.CachedInfo().Created.UnixNano()
 	notifications, err = startCrStreamObserver(ctx, js, bus.Stream, bus.Stream, crSettlementSubjects(), false, notificationLog,
 		func(seq uint64, t time.Time, subject string, header nats.Header, b []byte) any {
 			return crDecodeNotification(seq, t, subject, header, b)

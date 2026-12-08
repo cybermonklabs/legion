@@ -2,14 +2,14 @@ package main
 
 // The observers of `loadgen ci-requested`, each writing raw evidence the judge reads afterwards:
 //
-//   - kv.jsonl: every operation on the listener's CI bucket (bus.CIStateBucket), read from the
-//     bucket's own stream by an ordered consumer from its first message, attached before the first
-//     webhook: each put and delete with its revision (the stream sequence), its stored time and
-//     key; a verify request's episode (its generation); a record's verified_rev, verified_stream,
-//     claim, settlement marks and its unfinished runs and suites. The bucket keeps one revision a
-//     key, so a revision the consumer reaches after a newer one replaced it is gone: every jump in
-//     the revisions it reads is written down as a gap, and a gap makes the run's evidence
-//     incomplete (the judge refuses it).
+//   - kv.jsonl: every operation on the listener's CI bucket (bus.CIStateBucket), captured by the
+//     bucket stream's RePublish as the server stores it. The bucket's default history is 1, and
+//     back-to-back writes of a new head's record can replace a revision before a stream consumer
+//     reads it. The observer subscribes before adding RePublish and before the first webhook.
+//     Each put and delete has its revision (the stream sequence), stored time and key; a verify
+//     request's episode (its generation); a record's verified_rev, verified_stream, claim,
+//     settlement marks and unfinished runs and suites. Every jump in revisions remains a gap,
+//     which makes the evidence incomplete (the judge refuses the run).
 //   - notifications.jsonl: every checks settlement the listener published for the fixture's
 //     repository on Envoy's notification stream, the message a session would be woken by.
 //   - lease.jsonl: who holds Dispatch's ci-verify lease, read from pg_locks joined to
@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -111,10 +112,13 @@ func (j *crJSONL) close() error {
 	return j.err
 }
 
-// The CI bucket's stream and the subject each of its keys is stored under.
+// The CI bucket's stream, the subject each of its keys is stored under, and the prefix the KV
+// observer has the stream republish each stored message under: the harness's alone, under no
+// subject a stream of Envoy or Dispatch captures.
 const (
-	crKVStream        = "KV_" + bus.CIStateBucket
-	crKVSubjectPrefix = "$KV." + bus.CIStateBucket + "."
+	crKVStream          = "KV_" + bus.CIStateBucket
+	crKVSubjectPrefix   = "$KV." + bus.CIStateBucket + "."
+	crKVRepublishPrefix = "loadgen.ci-requested.kv."
 )
 
 // The kinds of key the bucket holds (cistore: verifyKey, readKey, Key).
@@ -303,9 +307,11 @@ type crObserved struct {
 	line any
 }
 
-// crStreamObserver reads one stream, in order, from its first message, through an ordered
-// consumer, and writes each message's line. contiguous says every sequence of the filter is the
-// stream's (the CI bucket's stream holds nothing else), so a jump is a message it missed.
+// crStreamObserver reads one stream, in order, from its first message, and writes each message's
+// line: the notification stream through an ordered consumer (startCrStreamObserver), the CI
+// bucket's stream through the RePublish the KV observer adds to it (startCrKVObserver).
+// contiguous says every sequence of the filter is the stream's (the CI bucket's stream holds
+// nothing else), so a jump is a message it missed.
 type crStreamObserver struct {
 	name       string
 	stream     jetstream.Stream
@@ -314,8 +320,13 @@ type crStreamObserver struct {
 	contiguous bool
 	decode     func(seq uint64, stored time.Time, subject string, header nats.Header, data []byte) any
 
-	ch       chan crObserved
-	cc       jetstream.ConsumeContext
+	ch chan crObserved
+	cc jetstream.ConsumeContext
+	// sub is the KV observer's subscription to the republished messages, and subDone is closed
+	// once it has handed on its last message: at the end of its drain, or when its connection
+	// closed.
+	sub      *nats.Subscription
+	subDone  chan struct{}
 	done     chan struct{}
 	failed   chan error
 	sendMu   sync.RWMutex
@@ -328,6 +339,17 @@ type crStreamObserver struct {
 	lines    int64
 	gaps     []crGap
 	errs     []string
+}
+
+// newCrStreamObserver makes an observer of stream and starts the loop that writes its lines.
+func newCrStreamObserver(name string, stream jetstream.Stream, contiguous bool, out *crJSONL,
+	decode func(seq uint64, stored time.Time, subject string, header nats.Header, data []byte) any) *crStreamObserver {
+	o := &crStreamObserver{
+		name: name, stream: stream, out: out, contiguous: contiguous, decode: decode,
+		ch: make(chan crObserved, 1<<16), done: make(chan struct{}), failed: make(chan error, 1),
+	}
+	go o.writeLoop()
+	return o
 }
 
 func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, streamName, filter string, contiguous bool, out *crJSONL,
@@ -343,11 +365,8 @@ func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, st
 	if err != nil {
 		return nil, fmt.Errorf("%s: consumer on %s: %w", name, streamName, err)
 	}
-	o := &crStreamObserver{
-		name: name, stream: stream, consumer: consumer, out: out, contiguous: contiguous, decode: decode,
-		ch: make(chan crObserved, 1<<16), done: make(chan struct{}), failed: make(chan error, 1),
-	}
-	go o.writeLoop()
+	o := newCrStreamObserver(name, stream, contiguous, out, decode)
+	o.consumer = consumer
 	cc, err := consumer.Consume(o.handle, jetstream.PullMaxMessages(4096), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 		o.note("consume: " + err.Error())
 	}))
@@ -364,6 +383,74 @@ func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, st
 		}
 	}()
 	return o, nil
+}
+
+// startCrKVObserver attaches the KV observer to the CI bucket's stream, which must hold no
+// revision yet. It subscribes to crKVRepublishPrefix, with no pending limit so the client drops
+// nothing, and flushes, so the server holds the subscription before the stream's config gains the
+// RePublish that sends there: the first message the stream stores, and every one after it,
+// reaches the subscription, in sequence order. Nothing else of the bucket the listener made
+// changes, its history included, and a Dispatch process's open of the bucket rewrites no config
+// of a bucket it finds at one replica (bus.EnsureKeyValue), so the RePublish lasts the run.
+func startCrKVObserver(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, out *crJSONL) (*crStreamObserver, error) {
+	stream, err := js.Stream(ctx, crKVStream)
+	if err != nil {
+		return nil, fmt.Errorf("%s: stream: %w", crKVStream, err)
+	}
+	if err := crKVEmpty(stream.CachedInfo()); err != nil {
+		return nil, err
+	}
+	o := newCrStreamObserver(crKVStream, stream, true, out, func(seq uint64, t time.Time, subject string, header nats.Header, b []byte) any {
+		return crDecodeKV(seq, t, subject, header, b)
+	})
+	o.subDone = make(chan struct{})
+	abandon := func(err error) (*crStreamObserver, error) {
+		o.stopping.Store(true)
+		if o.sub != nil {
+			_ = o.sub.Unsubscribe()
+		}
+		o.closeChannel()
+		<-o.done
+		return nil, err
+	}
+	republished := crKVRepublishPrefix + ">"
+	if o.sub, err = nc.Subscribe(republished, o.handleRepublished); err != nil {
+		return abandon(fmt.Errorf("%s: subscribe to %s: %w", crKVStream, republished, err))
+	}
+	o.sub.SetClosedHandler(func(string) {
+		if !o.stopping.Load() {
+			o.fail(errors.New(crKVStream + ": the subscription closed before the run did"))
+		}
+		close(o.subDone)
+	})
+	if err := o.sub.SetPendingLimits(-1, -1); err != nil {
+		return abandon(fmt.Errorf("%s: lift the pending limits of %s: %w", crKVStream, republished, err))
+	}
+	if err := nc.Flush(); err != nil {
+		return abandon(fmt.Errorf("%s: flush the subscription to %s: %w", crKVStream, republished, err))
+	}
+	config := stream.CachedInfo().Config
+	config.RePublish = &jetstream.RePublish{Source: crKVSubjectPrefix + ">", Destination: republished}
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		return abandon(fmt.Errorf("%s: republish to %s: %w", crKVStream, republished, err))
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return abandon(fmt.Errorf("%s: stream: %w", crKVStream, err))
+	}
+	if err := crKVEmpty(info); err != nil {
+		return abandon(err)
+	}
+	return o, nil
+}
+
+// crKVEmpty refuses a CI bucket that holds a revision already: the KV observer must receive the
+// stream's every message from its first.
+func crKVEmpty(info *jetstream.StreamInfo) error {
+	if info.State.LastSeq != 0 {
+		return fmt.Errorf("CI bucket was not empty before events: last revision %d", info.State.LastSeq)
+	}
+	return nil
 }
 
 func (o *crStreamObserver) note(message string) {
@@ -388,7 +475,58 @@ func (o *crStreamObserver) handle(msg jetstream.Msg) {
 		o.fail(fmt.Errorf("%s: a message without its metadata: %w", o.name, err))
 		return
 	}
-	observed := crObserved{seq: meta.Sequence.Stream, line: o.decode(meta.Sequence.Stream, meta.Timestamp, msg.Subject(), msg.Headers(), msg.Data())}
+	o.send(crObserved{seq: meta.Sequence.Stream, line: o.decode(meta.Sequence.Stream, meta.Timestamp, msg.Subject(), msg.Headers(), msg.Data())})
+}
+
+// handleRepublished takes one message the CI bucket's stream republished (startCrKVObserver).
+func (o *crStreamObserver) handleRepublished(msg *nats.Msg) {
+	seq, stored, subject, err := crRepublished(msg.Header)
+	if err != nil {
+		o.note("republished: " + err.Error())
+		o.fail(fmt.Errorf("%s: a republished message without its stored headers: %w", o.name, err))
+		return
+	}
+	o.send(crObserved{seq: seq, line: o.decode(seq, stored, subject, msg.Header, msg.Data)})
+}
+
+// crRepublished reads what the server's RePublish adds to a stored message's own headers: its
+// stream sequence, the KV revision (Nats-Sequence), its stored time in RFC 3339 with nanoseconds
+// (Nats-Time-Stamp) and the subject it was stored under (Nats-Subject), as nats-server v2.15.1
+// writes them (stream.go, processJetStreamMsgWithBatch). The server appends them after the
+// message's own headers, so each is read from its last value: a message stored under a key can
+// carry another stream's Nats-Sequence of its own (bus.KeyValue.NewestFromLeader).
+func crRepublished(header nats.Header) (uint64, time.Time, string, error) {
+	last := func(name string) (string, error) {
+		values := header.Values(name)
+		if len(values) == 0 || values[len(values)-1] == "" {
+			return "", fmt.Errorf("no %s header", name)
+		}
+		return values[len(values)-1], nil
+	}
+	sequence, err := last(nats.JSSequence)
+	if err != nil {
+		return 0, time.Time{}, "", err
+	}
+	seq, err := strconv.ParseUint(sequence, 10, 64)
+	if err != nil {
+		return 0, time.Time{}, "", fmt.Errorf("%s %q: %w", nats.JSSequence, sequence, err)
+	}
+	stamp, err := last(nats.JSTimeStamp)
+	if err != nil {
+		return 0, time.Time{}, "", err
+	}
+	stored, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return 0, time.Time{}, "", fmt.Errorf("%s %q: %w", nats.JSTimeStamp, stamp, err)
+	}
+	subject, err := last(nats.JSSubject)
+	if err != nil {
+		return 0, time.Time{}, "", err
+	}
+	return seq, stored, subject, nil
+}
+
+func (o *crStreamObserver) send(observed crObserved) {
 	o.sendMu.RLock()
 	defer o.sendMu.RUnlock()
 	if o.stopped {
@@ -471,14 +609,23 @@ func (o *crStreamObserver) catchUp(ctx context.Context, wait time.Duration) (uin
 	}
 }
 
-// stop ends the consumer and writes every line it had read.
+// stop ends the reading and writes every line it had read. The KV observer drains its
+// subscription and waits for the drain to end, when the subscription has handed on every message
+// the server sent it before the drain; the notification observer stops its consumer.
 func (o *crStreamObserver) stop() {
 	o.stopping.Store(true)
-	o.cc.Stop()
-	select {
-	case <-o.cc.Closed():
-	case <-time.After(10 * time.Second):
-		o.note("stop: the consumer did not close within 10s")
+	if o.sub != nil {
+		if err := o.sub.Drain(); err != nil {
+			o.note("stop: drain: " + err.Error())
+		}
+		<-o.subDone
+	} else {
+		o.cc.Stop()
+		select {
+		case <-o.cc.Closed():
+		case <-time.After(10 * time.Second):
+			o.note("stop: the consumer did not close within 10s")
+		}
 	}
 	o.closeChannel()
 	<-o.done

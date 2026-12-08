@@ -406,14 +406,19 @@ It posts each prepared head's webhook times, its finish on GitHub and each read 
 A warm Dispatch makes the run `INVALID`.
 
 Missing resources, absent request kinds, a wrong holder or missing takeover, an early child exit, lost observer revisions, malformed/truncated evidence or a truncated interval prevent a full-scenario pass.
-The independent KV consumer starts on the actual CI stream before events and refuses gaps rather than reconstructing missing requests.
+The KV observer attaches to the actual CI stream before events and refuses gaps rather than reconstructing missing requests.
+The bucket uses JetStream's default history of 1, so a new write removes the preceding revision of that key.
+The listener writes most new heads' records twice back-to-back, which can remove the first write before a stream consumer reads it.
+The observer subscribes to a harness-only core subject, then adds RePublish to the existing bucket stream without changing its history.
+RePublish sends every stored message in revision order, including its original key subject, revision and stored time in headers.
+A Dispatch process's open of the bucket preserves RePublish.
 No added unit test substitutes for this process run.
 
 | Result file | Contents |
 | --- | --- |
 | `run.json` | Inputs and sources, binary hashes and source identity, resource limits, ports, the schema's migration and the seed's time, the preparation's start, measured T0 and each Dispatch process's first healthy answer, child PIDs, starts and exits, real elapsed time from T0, stream identity, kill and takeover, observer completeness |
 | `latency-input.json` | Unchanged measured input copied into a full run |
-| `kv.jsonl` | Every observed CI KV operation, stored timestamp, revision, kind, raw JSON value and decoded record observations |
+| `kv.jsonl` | Every CI KV operation, as the stream's RePublish sent it when the server stored it: stored timestamp, revision, kind, raw JSON value and decoded record observations |
 | `github-requests.jsonl`, `github-heads.jsonl` | Every HTTP request/answer timing and each fake head's registration/completion history |
 | `webhooks.jsonl`, `arrivals.jsonl`, `preparation.jsonl` | Signed delivery results, and the measured and the preparation's arrival schedules and lateness; secrets are not written |
 | `notifications.jsonl`, `lease.jsonl` | Actual published checks envelopes and lease-holder changes/heartbeats |
