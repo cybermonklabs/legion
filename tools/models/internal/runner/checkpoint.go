@@ -32,8 +32,11 @@ import (
 type Checkpoints struct {
 	Dir                       string
 	Model, Depth, Row, Commit string
-	Every                     int       // Minutes between TLC's checkpoints (-checkpoint).
-	Deadline                  time.Time // The Job's end; zero lets each check run to its bound.
+	Every                     int           // Minutes between TLC's checkpoints (-checkpoint).
+	Deadline                  time.Time     // The Job's end; zero lets each check run to its bound.
+	Beat, Slice               time.Duration // Ledger renewal interval and prepaid runtime.
+
+	ledgerWrite func(string, any) error // Tests can stall or refuse ledger writes.
 
 	mu      sync.Mutex
 	longest time.Duration     // The longest copy of a checkpoint so far.
@@ -63,7 +66,8 @@ func OpenCheckpoints(dir, model, depth, row, commit string, every int, deadline 
 		return nil, fmt.Errorf("%s holds the checkpoints of row %s of %s at %s at commit %s, not of row %s of %s at %s at commit %s",
 			dir, have.Row, have.Model, have.Depth, have.Commit, row, model, depth, commit)
 	}
-	return &Checkpoints{Dir: dir, Model: model, Depth: depth, Row: row, Commit: commit, Every: every, Deadline: deadline, grew: make(chan struct{})}, nil
+	return &Checkpoints{Dir: dir, Model: model, Depth: depth, Row: row, Commit: commit, Every: every, Deadline: deadline,
+		Beat: ledgerBeat, Slice: ledgerSlice, grew: make(chan struct{})}, nil
 }
 
 // wrapUp is what the run keeps of the Job after its own time, for what it writes after its checks.
@@ -194,7 +198,7 @@ func (c *Checkpoints) forget(tree string) {
 // whole records and replays a check that cannot resume mid-run. It holds the checker's slots
 // before checking the Job's remaining time. An interrupted attempt restarts whole in a later
 // Job, but its time still counts against the check's one bound.
-func (q *search) whole(ctx context.Context, ck *Checkpoints, tree, check string, bound time.Duration, run func(time.Duration) (checker.Output, string, []byte)) (checker.Output, string, []byte) {
+func (q *search) whole(ctx context.Context, ck *Checkpoints, tree, check string, bound time.Duration, run func(context.Context, time.Duration) (checker.Output, string, []byte)) (checker.Output, string, []byte) {
 	fail := func(err error) (checker.Output, string, []byte) {
 		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}, "", nil
 	}
@@ -216,6 +220,10 @@ func (q *search) whole(ctx context.Context, ck *Checkpoints, tree, check string,
 	if err := readJSON(filepath.Join(dir, "checkpoint.json"), &state); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fail(err)
 	}
+	ledger, err := readLedger(dir, state.Spent, bound)
+	if err != nil {
+		return fail(fmt.Errorf("read ledger %s: %w%s", dir, err, ck.tail()))
+	}
 	finish := func(out checker.Output, seed string, result []byte) (checker.Output, string, []byte) {
 		record := checkRecord{Output: out, Seed: seed, Result: result}
 		if err := writeJSON(filepath.Join(dir, "done.json"), record); err != nil {
@@ -223,9 +231,9 @@ func (q *search) whole(ctx context.Context, ck *Checkpoints, tree, check string,
 		}
 		return out, seed, result
 	}
-	remaining := bound - state.Spent
+	remaining := bound - ledger.charged
 	if remaining <= 0 {
-		return finish(checker.Output{Code: -1, Problem: checker.TimedOutAfter(bound), Timeout: bound, Elapsed: &state.Spent}, "", nil)
+		return finish(checker.Output{Code: -1, Problem: ledger.detail(ck, checker.TimedOutAfter(bound)), Timeout: bound, Elapsed: &ledger.measured}, "", nil)
 	}
 	hold := func() (func(), checker.Output) { return q.holdSlots(ctx, 1) }
 	if q.call.Bounded() {
@@ -237,21 +245,25 @@ func (q *search) whole(ctx context.Context, ck *Checkpoints, tree, check string,
 	}
 	defer release()
 	if left := ck.left(remaining); left != "" {
-		return checker.Output{Code: -1, Problem: left}, "", nil
+		return checker.Output{Code: -1, Problem: ledger.detail(ck, left)}, "", nil
 	}
-	out, seed, result := run(remaining)
-	if out.Elapsed != nil {
-		state.Spent += *out.Elapsed
-		total := state.Spent
-		out.Elapsed = &total
+	attempt, child, err := ledger.open(ctx, ck, bound)
+	if err != nil {
+		return fail(fmt.Errorf("open ledger %s: %w%s", ledger.dir, err, ck.tail()))
 	}
-	if out.TimedOut() {
-		out.Problem, out.Timeout = checker.TimedOutAfter(bound), bound
+	defer attempt.abandon()
+	var seed string
+	var result []byte
+	if child.Err() == nil {
+		out, seed, result = run(child, remaining)
+	} else {
+		out = checker.Output{Code: -1, Problem: limitDetail(child, checker.Interrupted)}
 	}
-	if ctx.Err() != nil {
-		if err := writeJSON(filepath.Join(dir, "checkpoint.json"), state); err != nil {
-			q.note("cannot record the time %s took in %s: %v", check, dir, err)
-		}
+	out, err = attempt.close(out)
+	if err != nil {
+		q.note("cannot close ledger %s: %v", ledger.dir, err)
+	}
+	if ctx.Err() != nil || strings.HasSuffix(out.Problem, ck.tail()) {
 		return out, seed, result
 	}
 	if out.Elapsed == nil {
@@ -260,13 +272,12 @@ func (q *search) whole(ctx context.Context, ck *Checkpoints, tree, check string,
 	return finish(out, seed, result)
 }
 
-// checkpointRecord is a check's latest checkpoint: the generation directory and TLC's run
-// directory in it that hold the checkpoint, none before TLC completed one, the time its runs in
-// earlier Jobs took, and TLC's distinct states at the checkpoint.
+// checkpointRecord names a TLC checkpoint and its distinct-state count. Spent is
+// read only to import a legacy store's unverified time into the ledger.
 type checkpointRecord struct {
 	Generation int
 	Run        string
-	Spent      time.Duration
+	Spent      time.Duration `json:",omitempty"`
 	States     *uint64
 }
 
@@ -314,6 +325,11 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 	if err := readJSON(filepath.Join(dir, "checkpoint.json"), &state); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fail(err)
 	}
+	ledger, err := readLedger(dir, state.Spent, limit)
+	if err != nil {
+		return fail(fmt.Errorf("read ledger %s: %w%s", dir, err, ck.tail()))
+	}
+	state.Spent = 0 // New checkpoint records carry no accounting balance.
 	finish := func(out checker.Output) checker.Output {
 		record := checkRecord{Output: out}
 		if err := writeJSON(filepath.Join(dir, "done.json"), record); err != nil {
@@ -327,10 +343,9 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		}
 		return out
 	}
-	remaining := limit - state.Spent
+	remaining := limit - ledger.charged
 	if remaining <= 0 {
-		spent := state.Spent
-		return finish(checker.Output{Code: -1, Problem: checker.TimedOutAfter(limit), Timeout: limit, Elapsed: &spent})
+		return finish(checker.Output{Code: -1, Problem: ledger.detail(ck, checker.TimedOutAfter(limit)), Timeout: limit, Elapsed: &ledger.measured})
 	}
 	args = append(args, "-checkpoint", strconv.Itoa(ck.Every))
 	if state.Run != "" {
@@ -346,10 +361,8 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		args = append(args, "-recover", local)
 	}
 	args = append(args, "-metadir", meta, main)
-	spent := state.Spent // The check's time in the row's earlier Jobs.
-	var run string       // TLC's run directory under meta, as its checkpoint names it.
+	var run string // TLC's run directory under meta, as its checkpoint names it.
 	var states *uint64
-	started := time.Now()
 	awaitProgress := false // Only the next line can supply this checkpoint's Progress count.
 	watch := func(line string, pause func() func()) {
 		if match := tlcDistinct.FindStringSubmatch(line); match != nil {
@@ -377,7 +390,7 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		}
 		resume := pause()
 		copying := time.Now()
-		next := checkpointRecord{Generation: state.Generation + 1, Run: run, Spent: spent + time.Since(started), States: states}
+		next := checkpointRecord{Generation: state.Generation + 1, Run: run, States: states}
 		err := publish(dir, filepath.Join(meta, run), next, state.Generation)
 		resume()
 		took := time.Since(copying)
@@ -390,19 +403,26 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		state = next
 		awaitProgress = true
 	}
-	out := q.session.captureTLC(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: remaining, Watch: watch}, q.workers, held)
-	if out.Elapsed != nil {
-		total := spent + *out.Elapsed
-		out.Elapsed = &total
-		state.Spent = total
+	release, out := q.holdSlotsFor(ctx, q.workers, slotTLC, held)
+	if release == nil {
+		return out
 	}
-	if out.TimedOut() { // The bound of every run of the check, not of this Job's part.
-		out.Problem, out.Timeout = checker.TimedOutAfter(limit), limit
+	defer release()
+	attempt, child, err := ledger.open(ctx, ck, limit)
+	if err != nil {
+		return fail(fmt.Errorf("open ledger %s: %w%s", ledger.dir, err, ck.tail()))
 	}
-	if ctx.Err() != nil {
-		if err := writeJSON(filepath.Join(dir, "checkpoint.json"), state); err != nil {
-			q.note("cannot record the time %s took in %s: %v", c.op, dir, err)
-		}
+	defer attempt.abandon()
+	if child.Err() == nil {
+		out = q.session.captureHeld(child, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: remaining, Watch: watch})
+	} else {
+		out = checker.Output{Code: -1, Problem: limitDetail(child, checker.Interrupted)}
+	}
+	out, err = attempt.close(out)
+	if err != nil {
+		q.note("cannot close ledger %s: %v", ledger.dir, err)
+	}
+	if ctx.Err() != nil || strings.HasSuffix(out.Problem, ck.tail()) {
 		return out
 	}
 	return finish(out)

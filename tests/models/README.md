@@ -553,11 +553,43 @@ After waiting for its checker slots, it starts only if the Job's remaining own t
 Otherwise it gives `NORESULT` naming the continuation, and so do the fault detections and observations that need its baseline; a later Job runs it.
 A check of any kind that ends records its output in `done.json`, with any verdict, and later Jobs replay it without running it again.
 The record includes a simulation's seed and an Apalache check's result.
-A TLC check that has ended keeps no checkpoint: once its `done.json` is written, the runner removes the check's checkpoint generations from the store and keeps `done.json` and `checkpoint.json`, since a later Job reads only `done.json` for an ended check, and a removal that fails is noted on standard error and leaves the check's result as it is.
+A TLC check that has ended keeps no checkpoint: after `done.json` is written, the runner removes its checkpoint generations.
+The store keeps `done.json`, `checkpoint.json` and the check's time ledger.
+A later Job reads only `done.json` for an ended check.
+A removal failure is noted on standard error and does not change the result.
 A simulation's or Apalache check's directory is keyed by a hash of its scratch tree's files and the check.
-All Jobs of the row share one bound per check: an interrupted check records its spent time, and a later Job has only the unused part left.
-A later Job recovers a TLC check's last checkpoint with `-recover`; a simulation or Apalache check restarts whole, without a mid-run checkpoint.
-A check with no time left of its bound times out without running.
+All Jobs of the row share one bound per check.
+Before a checker starts, the runner must record a runtime credit in `checks/<key>/ledger/`.
+Each attempt has a separate numbered directory.
+The first credit covers at most 10 minutes of the unused bound.
+Every 60 seconds, the runner records a new cumulative credit, limited to the unused bound.
+The credit includes time while TLC pauses for a checkpoint copy.
+
+An independent guard stops the checker 100 milliseconds before its last acknowledged credit expires.
+A store write cannot delay this guard.
+If that credit reaches the bound, the check gives a final timed-out `NORESULT`.
+Otherwise it gives `NORESULT` naming the ledger failure and the continuation.
+A late write cannot restart a stopped checker.
+
+When a checker returns, the runner records its measured time.
+This closed record replaces that attempt's credit for accounting.
+After abrupt loss or a failed close, the attempt's largest recorded credit counts instead.
+Time between Jobs does not count.
+
+A later Job receives only the unused bound.
+The total charge stops at the check's bound, even if a delayed credit from an earlier attempt arrives later.
+The reported elapsed time contains measurements, not credits for lost attempts.
+
+When an attempt has no closed record, timeout and continuation details show `measured M, charged C`.
+Here, `C` is the total charge against the bound, not time to add to `M`.
+An old `checkpoint.json` with nonzero `Spent` and no ledger supplies a one-time opening balance.
+The runner reports that measurement as an `unverified legacy balance`.
+New checkpoint records contain no time, and the ledger supplies the balance thereafter.
+A legacy balance gives no proof that the earlier runs kept the bound, because the older runner did not charge an attempt that ended abruptly.
+
+A later Job recovers a TLC check's last checkpoint with `-recover`.
+A simulation or Apalache check restarts whole, without a mid-run checkpoint.
+A check with no unused bound times out without running.
 So the next Job is the row's Job printed again, by the same `List` or by `job --row` at the same commit: submit it until the row reports a verdict.
 
 After each `run` invocation with `--checkpoint-dir`, the runner atomically replaces `outcome.json` beside `row.json`.

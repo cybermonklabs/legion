@@ -133,8 +133,12 @@ func TestARowContinuesFromItsCheckpointInItsNextJob(t *testing.T) {
 	}
 	var state checkpointRecord
 	if err := readJSON(filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(matches[0]))), "checkpoint.json"), &state); err != nil ||
-		state.Generation != 1 || state.Run != tlcRunDir || state.States == nil || *state.States != 500 || state.Spent != time.Second {
+		state.Generation != 1 || state.Run != tlcRunDir || state.States == nil || *state.States != 500 || state.Spent != 0 {
 		t.Fatalf("checkpoint record %+v, %v", state, err)
+	}
+	balance, err := readLedger(filepath.Dir(filepath.Dir(filepath.Dir(matches[0]))), 0, 30*time.Minute)
+	if err != nil || balance.measured != time.Second || balance.charged != time.Second || balance.inexact {
+		t.Fatalf("checkpoint ledger %+v, %v", balance, err)
 	}
 
 	var started []string
@@ -156,16 +160,16 @@ func TestARowContinuesFromItsCheckpointInItsNextJob(t *testing.T) {
 	if rows[1].Elapsed == nil || *rows[1].Elapsed != 2*time.Second {
 		t.Fatalf("the check's time %v, want both Jobs' parts", rows[1].Elapsed)
 	}
-	// A check that has ended keeps no checkpoint: live's directory keeps its done.json and its
-	// checkpoint.json, and mutex's, which ended in the first Job without one, its done.json alone.
+	// Both checks retain their ledgers. Only live completed a TLC checkpoint,
+	// whose record remains after its generation is removed.
 	liveDir := filepath.Dir(filepath.Dir(filepath.Dir(matches[0])))
 	held := checkDirs(t, store)
-	if len(held) != 2 || !slices.Equal(held[liveDir], []string{"checkpoint.json", "done.json"}) {
-		t.Fatalf("store holds %v; want live's %s with checkpoint.json and done.json, and no generation", held, liveDir)
+	if len(held) != 2 || !slices.Equal(held[liveDir], []string{"checkpoint.json", "done.json", "ledger"}) {
+		t.Fatalf("store holds %v; want live's %s with checkpoint.json, done.json and ledger, and no generation", held, liveDir)
 	}
 	for dir, names := range held {
-		if dir != liveDir && !slices.Equal(names, []string{"done.json"}) {
-			t.Fatalf("store holds %v; want mutex's %s with done.json alone", held, dir)
+		if dir != liveDir && !slices.Equal(names, []string{"done.json", "ledger"}) {
+			t.Fatalf("store holds %v; want mutex's %s with done.json and ledger", held, dir)
 		}
 	}
 
@@ -509,7 +513,7 @@ func TestAWholeCheckReplaysItsCompleteOutputAndOnlyItsOwnText(t *testing.T) {
 	want := checker.Output{Text: "failed check", Stderr: "checker diagnostic", Code: 1,
 		Elapsed: new(time.Second), CPU: new(2 * time.Second), Started: time.Unix(1796515200, 0).UTC()}
 	calls := 0
-	run := func(time.Duration) (checker.Output, string, []byte) {
+	run := func(_ context.Context, _ time.Duration) (checker.Output, string, []byte) {
 		calls++
 		return want, "12345", []byte("bounded result")
 	}

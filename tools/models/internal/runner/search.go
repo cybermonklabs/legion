@@ -169,7 +169,7 @@ func (q *search) run(ctx context.Context, tree string, c check, kind, own string
 	}
 	// A TLC run continues from its checkpoint (runTLC); a simulation restarts whole.
 	check := fmt.Sprintf("the simulation %s of %s module %s, samples=%s steps=%s seed=%s", strings.Join(c.flags, " "), q.file, q.module, q.bounds.Samples, q.bounds.Steps, q.bounds.Seed)
-	run := func(bound time.Duration) (checker.Output, string, []byte) {
+	run := func(ctx context.Context, bound time.Duration) (checker.Output, string, []byte) {
 		out, seed := q.simulationHeld(ctx, dir, filepath.Join(dir, q.file), q.module, c, bound)
 		return out, seed, nil
 	}
@@ -303,7 +303,7 @@ func (q *search) judged(ctx context.Context, tree string, p manifest.Property, k
 		limit := parseBound(q.timeout(kind, own))
 		if ck := q.options.Checkpoints; ck != nil {
 			check := fmt.Sprintf("the Apalache check of %s in %s module %s, init=%s step=%s steps=%s", p.Name, q.file, q.module, q.init, q.step, q.call.Steps)
-			out, _, result = q.whole(ctx, ck, tree, check, limit, func(remaining time.Duration) (checker.Output, string, []byte) {
+			out, _, result = q.whole(ctx, ck, tree, check, limit, func(ctx context.Context, remaining time.Duration) (checker.Output, string, []byte) {
 				out, result := q.apalacheCheckHeld(ctx, tree, p.Name, remaining)
 				return out, "", result
 			})
