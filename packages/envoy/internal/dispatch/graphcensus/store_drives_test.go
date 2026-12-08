@@ -1,13 +1,15 @@
 package graphcensus
 
-//ci:builds packages/envoy ./cmd/dispatch-seed seedRunDrives cmdtest.BuildCommand . in ../../../cmd/dispatch-seed, whose binary TestTheSizingCountsEveryTupleTheWritersAppend runs as the seed's three store writers
+//ci:builds packages/envoy ./cmd/dispatch-seed seedRunDrives cmdtest.BuildCommand . in ../../../cmd/dispatch-seed, whose binary TestTheSizingCountsEveryTupleTheWritersAppend runs in scale and counts modes
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -430,9 +432,10 @@ func askBackfillDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// The seed's three sites, each a drive of its own over one run of the seed.
+// The seed's scale-mode sites and its counts-mode live spec, each read as a drive of its own.
 const (
 	seedDocumentsDrive = "cmd/dispatch-seed/write_docs.go#writeDocument"
+	seedLiveSpecDrive  = "cmd/dispatch-seed/write_docs.go#writeLiveSpec"
 	seedFollowersDrive = "cmd/dispatch-seed/write_items.go#writeFollowerNodes"
 	seedCommentsDrive  = "cmd/dispatch-seed/write_items.go#writeComments"
 )
@@ -448,10 +451,10 @@ const seedScale = "0.0002"
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
 
-// seedRunDrives are the seed's three sites, each a drive of its own over one run of the seed on
-// an empty database of its own. The seed is package main, which no package can import, so the
-// test builds its binary (cmdtest.BuildCommand) and runs it as `go run ./cmd/dispatch-seed` would,
-// at seedScale with --no-migrate, storetest's database being migrated already.
+// seedRunDrives are the seed's three scale-mode phases and its separate counts-mode run. Each
+// mode writes an empty database of its own. The seed is package main, which no package can import,
+// so the test builds its binary (cmdtest.BuildCommand) and runs it with --no-migrate, storetest's
+// databases being migrated already. The scale-mode run uses seedScale.
 //
 // One run writes all three, in this order and each in transactions of its own: its documents
 // (writeDocument), then its asks, with what each states and the session nodes of their followers
@@ -513,7 +516,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				table, folded, statement)
 		}
 	}
-	return []StoreDrive{{
+	return append([]StoreDrive{{
 		Name: seedDocumentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_docs.go#writeDocument", "cmd/dispatch-seed/write_core.go#writeIssues",
 			"refs/blocks.go#Queue", "graphstore/write.go#Caused"},
@@ -619,7 +622,103 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
 			{graphstore.KindAsk, graphstore.TupleResolution}:         {"ask_resolved"},
 		},
-	}}
+	}}, seedCountsRunDrive(t))
+}
+
+// seedCountsRunDrive runs the live-spec writer that scale mode never reaches. This database is
+// separate from both the scale run and the sizing history: the two issues, the artifact and the
+// plain heading/prose blocks are this run's own. The input holds no asks, comments, references or
+// roster sessions, so only their nodes' base attributes and the blocks' membership are appended.
+// The spec's first version is the document service's canonical rendering of the text the seed
+// authors, not those bytes, so the drive holds it to the heading and paragraph it renders.
+func seedCountsRunDrive(t *testing.T) StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	var binary, countsPath, subjectsPath string
+	return StoreDrive{
+		Name: seedLiveSpecDrive, Database: database,
+		Sites: []string{seedLiveSpecDrive, "cmd/dispatch-seed/write_core.go#writeIssues",
+			"refs/blocks.go#Queue", "graphstore/write.go#Write", "graphstore/write.go#Caused"},
+		Ready: func(t *testing.T) {
+			t.Helper()
+			binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
+			dir := t.TempDir()
+			countsPath, subjectsPath = filepath.Join(dir, "counts.json"), filepath.Join(dir, "subjects.json")
+			const counts = `{
+				"subject_issue": {"comments": 0, "candidates": 0, "asks": 0, "block_asks": 0, "spec_bytes": 128},
+				"project_issues": 1, "roster_agents": 0, "other_open_asks": 0,
+				"reader_waiting_asks": 0, "inbox_open_asks": 0
+			}`
+			if err := os.WriteFile(countsPath, []byte(counts), 0600); err != nil {
+				t.Fatalf("write the live spec's counts input: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			t.Helper()
+			process := cmdtest.Start(t, "dispatch-seed --counts", exec.Command(binary,
+				"--database-url", database.Pool.Config().ConnString(),
+				"--counts", countsPath, "--subjects", subjectsPath, "--no-migrate"))
+			process.WaitExit(t, "the counts-mode seed to finish")
+			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
+				t.Fatalf("the counts-mode seed exited %d; it wrote:\n%s", code, process.Output.String())
+			}
+			body, err := os.ReadFile(subjectsPath)
+			if err != nil {
+				t.Fatalf("read the counts-mode seed's subjects: %v", err)
+			}
+			var subjects struct {
+				Empty          bool   `json:"empty"`
+				SubjectIssue   string `json:"subject_issue"`
+				SpecArtifactID string `json:"spec_artifact_id"`
+			}
+			if err := json.Unmarshal(body, &subjects); err != nil {
+				t.Fatalf("decode the counts-mode seed's subjects: %v", err)
+			}
+			if subjects.Empty || subjects.SubjectIssue != "SHAPE-1" || subjects.SpecArtifactID == "" {
+				t.Fatalf("the counts-mode seed wrote no live-spec subjects: %s", body)
+			}
+			// The seed lays the 128-byte spec out as its heading, then as much prose as the bytes
+			// left hold - "Paragraph 1: ", the filler and the start of its repeat - then the blank
+			// line a spec with no ask ends with (specMarkdown). Its rendering ends with one line
+			// ending, so the version is read without the line endings it ends with.
+			const canonicalSpec = "# Subject issue\n\n" +
+				"Paragraph 1: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the led"
+			var markdown *string
+			var updated, indexed, owed bool
+			if err := database.Pool.QueryRow(context.Background(), `
+				select
+					(select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
+					 where a.id = $1::uuid and a.issue_key = $2 and a.is_primary and v.number = 1),
+					exists(select 1 from doc_updates u where u.artifact_id = $1::uuid),
+					exists(select 1 from document_blocks b where b.artifact_id = $1::uuid),
+					exists(select 1 from doc_settlements_pending p where p.artifact_id = $1::uuid)
+			`, subjects.SpecArtifactID, subjects.SubjectIssue).Scan(&markdown, &updated, &indexed, &owed); err != nil {
+				t.Fatalf("read the counts-mode seed's live spec: %v", err)
+			}
+			stored := "none"
+			if markdown != nil {
+				stored = fmt.Sprintf("%q", *markdown)
+			}
+			if markdown == nil || strings.TrimRight(*markdown, "\n") != canonicalSpec || !updated || !indexed || owed {
+				t.Fatalf("the counts-mode seed's primary live spec: version 1 %s, an update %t, block rows %t, a settlement owed %t; want version 1 to hold %q before its line endings, with an update, block rows and no settlement owed",
+					stored, updated, indexed, owed, canonicalSpec)
+			}
+			storetest.RequireNoMarkedCause(t, database, "the counts-mode seed")
+		},
+		Counts: map[StoredKind][]string{
+			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.AttributeProject}:       {graphstore.KindIssue},
+			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
+			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
+			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:      {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeState}:           {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:         {"block"},
+			{refs.BlockNodeKind, refs.TupleInDocument}:                {"block"},
+			{refs.BlockNodeKind, graphstore.TuplePartOf}:              {"block"},
+		},
+	}
 }
 
 // seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):

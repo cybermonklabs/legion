@@ -167,9 +167,12 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 
 // writeLiveSpec writes document index, a --counts shape's subject spec (documentPlan.LiveSpec),
 // in a transaction of its own, through the run's document service as an issue's create writes a
-// spec: the artifact's node and row, then the service's ledger joined to the transaction, which
-// seeds the text, queues its first version, records its task progress, indexes its references
-// and commits the transaction once the block index's queued writes land.
+// spec. It takes the spec owner's lock first (store.LockOwner of store.OwnerOf: the issue's for an
+// issue's spec, the artifact's own for a document no issue owns), before any graph, artifact,
+// room or ledger write, as every writer of that owner takes it first. Then it writes the
+// artifact's node and row, then joins the service's ledger to the transaction, which seeds the
+// text, queues its first version, records its task progress, indexes its references and commits
+// the transaction once the block index's queued writes land.
 func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
@@ -190,6 +193,9 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := store.LockOwner(ctx, tx, *store.OwnerOf(issueKey, &document.ID)); err != nil {
+		return fmt.Errorf("lock spec owner: %w", err)
+	}
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
 		return fmt.Errorf("artifact node: %w", err)
