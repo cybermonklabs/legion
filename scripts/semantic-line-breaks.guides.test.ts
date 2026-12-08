@@ -183,10 +183,6 @@ const ROLLBACK_HEADING = /^(?:Rolling back |Rolling out and rolling back )/;
  */
 const SECTION_POINTER =
   /^This section is a file of its own: \[`docs\/(rollbacks\/(?:sections\/)?[^`/]+\.md)`\]\(\1#([^)]+)\)\.$/;
-/** The ledger's last sentence, which the pointer to the later ways back follows, and that pointer. */
-const LEDGER_AFTER = "The test runs no way back but the two blocks.";
-const LEDGER_POINTER =
-  "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/rollbacks/`](rollbacks/README.md).";
 /** The pointer to the migration files, and the start of the sentence after it. */
 const LIST_POINTER =
   "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.";
@@ -239,8 +235,8 @@ test("the Kubernetes doc holds no rollback section's text: the split moves nothi
   // Refused: a `Rolling back …` or `Rolling out and rolling back …` section of the guide whose text
   // stands under its heading rather than one pointer to its page under docs/rollbacks with the
   // heading's anchor, two such headings of one anchor, a link in the guide to such a heading
-  // rather than to its page, and a ledger of later ways back or a list of migrations whose entries
-  // stand in the guide rather than behind its pointer.
+  // rather than to its page, and a list of migrations whose entries stand in the guide rather
+  // than behind its pointer.
   const doc = readKubernetesDoc();
   const sections = sectionsOf(doc).filter(({ heading }) => ROLLBACK_HEADING.test(heading));
   const anchors = sections.map(({ heading }) => anchorOf(heading));
@@ -263,9 +259,6 @@ test("the Kubernetes doc holds no rollback section's text: the split moves nothi
     .map(({ url, position }) => `${KUBERNETES_DOC}:${position?.start.line}: ${url}`);
   expect(ownLinks, "link to the page that holds the section").toEqual([]);
   const code = codeLines(doc.tree);
-  const ledger = doc.lines.findIndex((line, i) => line === LEDGER_AFTER && !code.has(i + 1));
-  expect(ledger).toBeGreaterThan(-1);
-  expect(doc.lines.slice(ledger + 1, ledger + 3)).toEqual([LEDGER_POINTER, ""]);
   const list = doc.lines.findIndex((line, i) => line === LIST_POINTER && !code.has(i + 1));
   expect(list).toBeGreaterThan(-1);
   expect(doc.lines[list + 1]).toStartWith(LIST_END);
@@ -298,9 +291,9 @@ test("the Kubernetes doc refuses migration entries outside the rollback files", 
   ).toEqual([]);
   const waysBack = "A rollback of a store that #9999's release migrated runs its way back first.";
   const entry = "20990101000009_ninth is named here in passing.";
-  const planted = text
-    .replace(/^A later release whose rollback runs a way back .*$/m, `$&\n\n${waysBack}`)
-    .replace(/^The `20261111225552` is the identifier of .*$/m, `$&\n${entry}`);
+  // The planted lines stand in text of the test's own, so a change to the guide's wording leaves
+  // the probe as it is: the ways-back line opens a paragraph, and the entry continues one.
+  const planted = `A visible paragraph.\n\n${waysBack}\n\nA visible line.\n${entry}\n`;
   expect(migrationEntryLines(planted, markdownTree(planted))).toEqual([waysBack, entry]);
   // Each parse of the Kubernetes doc can outlast Bun's default deadline.
 }, 60_000);

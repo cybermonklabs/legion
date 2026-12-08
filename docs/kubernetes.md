@@ -3357,8 +3357,6 @@ The re-arm needs nothing of the other rows:
 What the block does need is that no migration recorded after this one builds on the six columns it drops.
 Such a migration keeps its own row through the `delete`, so it never runs again, while the drops take with them whatever it built on those columns, an index or a constraint on `phases.entry`, say:
 Use the [rollback order](rollbacks/README.md#rollback-order) for each such migration and this block.
-Each migration recorded above `20261111225552_phase_entry` has its entry in `docs/rollbacks/<migration>.md`.
-The [rollback order](rollbacks/README.md#rollback-order) gives their execution order.
 Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
