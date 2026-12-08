@@ -472,7 +472,7 @@ jobs:
       - name: Check the Go daemon's formatting
         run: |
           pooled_gofmt() {
-            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
+            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
             if [ -n "$unformatted" ]; then
               echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
               echo "$unformatted"
