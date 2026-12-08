@@ -3466,6 +3466,11 @@ The migration runner applies `internal/dispatch/store/migrations/*.up.sql` in ve
 It creates that table under its advisory lock, so concurrent migration runs take turns.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
 
+After migrations succeed, Dispatch logs `dispatch: pg_textsearch` with the server's default version (`offered`) and this database's installed version (`installed`).
+Either field is `none` if that version is absent.
+Dispatch does not install the extension.
+If the catalog read fails, Dispatch logs a warning and continues to start.
+
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
 nothing at boot refuses a schema newer than the binary knows, since the runner applies the versions it has not recorded and judges only the versions it has a file of (`internal/dispatch/store/store.go`, `migrate`).
@@ -4916,6 +4921,15 @@ A failed build leaves an INVALID index of that name on `spec_check_run_reads`, w
 Its census answers `0`: an ordinary index refuses and rewrites no row.
 By hand, `20261203134531_spec_check_run_reads_commit.down.sql` drops the index concurrently and keeps the version row, so no boot builds it again; its `.up.sql` statement run by hand does.
 
+Migration `20261207134734_event_write_ids` creates `event_write_ids`, one row for each UUID a marked status write (`POST /api/v2/issues/{key}/status-writes`, Routes below) stored on its event, so Dispatch stores a given UUID on at most one event.
+A row names the UUID, its primary key, the `issue.updated` or `issue.closed` that carries it (`event_id`, unique, a foreign key to `events` with `on delete cascade`), that event's issue and `created_at`.
+The route's write inserts the row in the transaction that appends the event, right after the event's insert, and a write whose UUID a row holds, on any issue, fails on the primary key and answers `409 WRITE_ID_TAKEN` with no event.
+The rule is a table of its own because `events` is past `pgmigrate.CensusTableLimit`: a unique index on it can be built neither in the runner's transaction, which the census refuses for the table's size, nor concurrently, which the loader refuses for a unique index (`internal/dispatch/store/README.md`).
+A new table: nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`; the foreign key takes `SHARE ROW EXCLUSIVE` on `events` for its catalog write, so a write of `events` waits for that moment and a read does not.
+Rolling back past it is an image rollback alone: the table and its version row stay.
+By hand, `20261207134734_event_write_ids.down.sql` refuses while the table holds a row, saying why, and changes nothing: the events that carry those UUIDs stay in `events`, and an empty table would let a release that carries the migration take a write that copies one of them onto a second event.
+On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again; the drop takes `ACCESS EXCLUSIVE` on `events` for the catalog write that removes the foreign key.
+
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).
 The results read compares an `after_merge` or `default_branch` result with that repository's branches where the column names one, and reads a `before_merge` result's pull requests through it.
@@ -6112,16 +6126,19 @@ The kinds are:
   A deployment holds none of these kinds until somebody writes one, so one with no row and no tuple is no refusal, as a tie kind's is.
 
 - `copied_from`, `moved_to` and `removed_by`, which no table projects, on `census: store-only kind=<kind> tuples=<n> unresolved=<n> left_out=<n>` lines: how many the store states now, how many of those reach a far end that does not resolve — a `copied_from` to an ask node not `gone`; a `moved_to` to a block a `document_blocks` row holds, at once or through at most seven more `moved_to` tuples, so a citation of its near end resolves within the eight a resolver follows (`graphstore.MovedTo`), or to an ask node not `gone`, as a `copied_from` does, which ends the chain (the heading of a section that cites an answered ask a person removed); a `moved_to` from a document's address, which the pre-mortem conversion writes from the document it retires, to the lens it wrote in the document's place, not `gone`, where that move stops; and a `removed_by` to a person node — and how many reach a far end in a document that still owes its block index, which holds no row yet for a block its latest version holds and which the census leaves out.
+  A retired document is never left out so, since it takes no new version and the block index's owed pass is to leave it as it stands (INFRA-8239): a `moved_to` into it that reaches no block that stands is unresolved, whatever its debt marks say.
   An unresolved far end refuses the census; a count does not, and neither does a far end left out.
   The read takes the three kinds' tuples through `graph_tuples_current`, an index of the store's own set, rather than reading `graph_tuples` whole: it walks every block, ask and document node that states a relation (a `moved_to` leaves a block, or the address of a document the pre-mortem conversion retired), one probe of that index per node, and reads each one's tuples of the three kinds through one more probe.
   A writer states these kinds without stating the node they leave, so the walk reads the nodes off the log rather than off `graph_nodes`.
 
 - The restore of answered asks to their specs, before it moves anything, over the work `graphcensus.ReadRestoreWork` finds: each answered `question` ask whose row names its issue's spec and whose block the spec does not hold as an ask block (it returns under its old address), and each ask block a decisions document holds, whatever its ask's state (it moves into the spec), leaving out a document that still owes its block index.
+  A retired spec is left out too, whether an ask would return to it or move into it, since the restore reads no retired spec and writes nothing into one.
   An answered ask whose node's newest `removed_by` asserts is none of that work: a person took its block out of the spec, and the restore never writes it back.
   `census: dangling_citations moved=<n> returning=<n>` counts the nodes whose text cites a block address that resolves to no block, through `refs`, `block_refs`, `ask_block_refs`, `comment_block_refs` and `message_block_refs`.
   `moved` is over the addresses from which a `moved_to` tuple was ever stated, asserted now or retracted since, and over the ask blocks of a decisions document that the restore is still to move; a move that stated no `moved_to` leaves no address in it.
   `returning` is over the old spec addresses of the asks that return.
   An address resolves as the three resolvers read it (`moved_to_reach`, `store/migrations/20261117002006_block_moved_to.up.sql`), to a block or to an ask whose row stands, and an address in a document that still owes its block index is left out.
+  A retired document is never left out so, since it takes no new version and the block index's owed pass is to leave it as it stands (INFRA-8239): an address in it that resolves to no block is dangling, whatever its debt marks say.
   No other citation is counted: a `#b-` citation in prose is free text nothing validates, a block an edit deleted resolves to no block for good and no `moved_to` leaves its address, and a block of a document past the deferral bound resolves to no block until the index catches up, so a count over every citation of the instance reads non-zero on a healthy one.
   `--verbose` adds one `census: dangling_citation set=<moved|returning> from=<kind>:<id> to=<address>` line for each citation counted.
   `census: collisions issue=<KEY> block=<id>` names, once for each issue, each block id of an ask the restore owes that a block of the spec already holds, which the restore must change.
@@ -6188,6 +6205,10 @@ With them, on one machine and beside a serving build, the block pass took 85.7 s
 Measured again in one pod against the build before these changes, over the same full database, the whole run took 228 s against 3,249 s: 0.58 ms a block against 5.55 ms, 0.69 ms a block reference against 0.74 ms, and 1.27 ms a comment against 61.0 ms.
 Each tuple takes its row's own `created_at` as its time and its row's own `source_seq` as its `legacy_source_seq`, so a backfilled edge is dated and sequenced exactly as the `graph_edges` arm it replaces dates and sequences it.
 Once every row of a kind the store can hold names its node, the run reports that kind `complete=true`, which is the moment the arm of `graph_edges` over that kind's table answers nothing.
+A document retired before the run reads its block and block-reference rows is the exception: the run names no node on those rows, appends no tuple for them and marks the document owed nothing, and neither `remaining=` nor `skipped=` counts them.
+A row of a retired document that names no node is left to the arm of `graph_edges` over its table, and the kind still reads `complete=true`.
+The block and block-reference batches read the retirement again under the documents' owner locks, which `RetireDocument` takes too, so they write no node and no tuple for a document retired while the run walks.
+The stale mark does not read the retirement again, so such a document can still take a mark, which writes none of its rows, and either walk may already have counted its rows `skipped=` from its selection.
 
 It then gives every role the census's row side names, in a row now or in an event, and that has no node its node, its page and the page's `part_of` the role, as the publisher writes them for the events it publishes: the publisher writes none for an event it published before it wrote roles, so without this pass every role an older database names is a census difference.
 The input is the census's own role row side, so the roles the pass gives a node are exactly the roles the census holds to one; each role's node is caused by the first event that named it, or by the sentinel for a role only a row names, and a role that already holds both nodes is left alone.
@@ -6239,7 +6260,7 @@ Where it touched no issue, left none and none failed, it prints one line saying 
 `--dry-run` writes nothing: it applies no migration, refuses (exit 1) while the database has a migration of this build to apply or the first phase owes a row, runs no catch-up, and rolls back the rewrite of the gated steps and each issue's transaction.
 `census --store` prints what the phase still owes beside the store's lines: `census: decisions documents=<n> unconverted_sections=<n> specs_with_moved_answers=<n>`, and one `census: spec_with_moved_answers issue=<KEY> asks=<ids>` line for each such spec.
 The tick runs for as long as the process does.
-A tick with nothing owed and no other build live reads the live processes, the newest event and whether any block index is owed, each one probe of an index, and every `artifact_retirements` row, with one keyed probe of each one's document, its newest version, its updates and its checkpoint (whether a retired decisions document is owed again), and no other table whole: the backfill's own probe of what it owes reads its tables to the end, so it runs at boot, on a tick that owes a catch-up and after a tick that saw another build live, and the count `/healthz` answers is read again only where it read something owed, another build was live, a phase ran, a retired decisions document is owed again, an event that can move the count was appended since it was read (an `artifact.version` counts only for an issue's spec: a count that stands at zero found no document `decisions_documents()` lists, and a document joins that list only as it is stored, under an `artifact.created` that counts of itself, or as a retired one is owed again, which the tick reads itself, since no write changes a stored document's slug or its issue or undoes its retirement, and the one write that gives a stored document a role gives the role its slug already names), or a block index is owed.
+A tick with nothing owed and no other build live reads the live processes and the newest event, each one probe of an index, whether any document that is not retired owes its block index, which reads the owed rows through their index and past each retired document's, with one keyed probe of `artifact_retirements` for each row it reads, and every `artifact_retirements` row, with one keyed probe of each one's document, its newest version, its updates and its checkpoint (whether a retired decisions document is owed again), and no other table whole: the backfill's own probe of what it owes reads its tables to the end, so it runs at boot, on a tick that owes a catch-up and after a tick that saw another build live, and the count `/healthz` answers is read again only where it read something owed, another build was live, a phase ran, a retired decisions document is owed again, an event that can move the count was appended since it was read (an `artifact.version` counts only for an issue's spec: a count that stands at zero found no document `decisions_documents()` lists, and a document joins that list only as it is stored, under an `artifact.created` that counts of itself, or as a retired one is owed again, which the tick reads itself, since no write changes a stored document's slug or its issue or undoes its retirement, and the one write that gives a stored document a role gives the role its slug already names), or a document that is not retired owes its block index.
 `DISPATCH_TEST_HOLD_DECISIONS_STEP=1`, under `DISPATCH_TEST_HOOKS=1`, keeps a process from running any phase, so a test driver runs this command or one of the two above first; `/healthz` answers `decisions_step_owed`, one number, the total the step's last count found owed, once a tick of the step has counted, and no such member before; each count logs the three parts beside it (`decisions step counted what it owes`, with `decisions_documents`, `answers_left_spec` and `gated_steps_lists`).
 
 A block's parent is the one fact it does not write.
@@ -6538,6 +6559,7 @@ DATABASE_URL=postgres://... envoy-dispatch rebuild-refs
 ```
 
 reparses every source and reconciles the index with the text (surviving edges keep their provenance, edges of deleted sources are removed), marks every document owed a block index and every comment, message and ask owed a block index of its own blocks, an ask's parts included, which the server's block-index reconciliation then indexes, and prints `rebuild-refs: documents=N asks=N comments=N messages=N orphans=N edges=N blocks_owed=N items_owed=N`, `blocks_owed` being the documents it marked and `items_owed` the comments, messages and asks.
+It leaves a retired document's references as they are, reading the retirement under each document's owner lock, the lock a retirement takes, and lists no retired document, so `documents` counts none of them.
 It reads `dispatch.server_url` from the envoy config the same way the server does and refuses an empty value:
 dashboard-URL mentions are recognised only against it and the addresses beside it, so an empty URL would drop them all.
 It reads `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` too, and refuses before it opens the database what the server refuses at its start (`rebuildRefsOrigins`), so a link at a served or a former address keeps its edge.
@@ -8990,6 +9012,21 @@ Each item below names a path with its method and identity, then its purpose.
   For each document whose latest version holds every stored edit, the reopen moves the open approval request that names it to that version and carries an approval to that version, as that version's own write does on an open issue, so a request that the reopen restores names the version that a settlement wrote while the issue was closed.
   A document with stored edits that its latest version does not hold, the reopen's own block writes among them, is left to the settlement that saves them, and that settlement's version moves the request and carries the approval.
 
+- `/api/v1/issues/{key}/status-writes` and `/api/v2/issues/{key}/status-writes` (POST; cookie, trusted header, or bearer)
+
+  Write an issue's status as the `PATCH` above writes it, marked with a UUID of the caller's own that the write stores on its own issue event, so the caller tells its own write's event from any other: the Legion daemon's marked status write.
+  The body is `{status, expected_sequence, write_id, actor}`, and the route reads `actor` as the `PATCH` reads it.
+  `status`, `expected_sequence` and `write_id` are required, and `write_id` is a UUID of 36 characters, of version 1 to 8 and the RFC 9562 variant: a body without one of them, or with another `write_id`, is `400 STATUS_WRITE_INPUT` and writes nothing.
+  The write is fenced: `409 ISSUE_CHANGED` when the issue's last event is no longer `expected_sequence`.
+  The `issue.updated`, or the `issue.closed` of a close, that the write appends carries `write_id` as it was sent, and no other event does.
+  A reopen's restored asks' `ask.opened` events come before the status event and carry none, so the marked event is not always the one right after `expected_sequence`.
+  Dispatch stores a given `write_id` on at most one event: a write whose `write_id` an event already carries, on this issue or another, is `409 WRITE_ID_TAKEN` and writes no event.
+  The write records its `write_id` beside its event in `event_write_ids` (migration `20261207134734`, Database migrations, above), in the transaction that appends the event, and that table's primary key refuses a second row of one UUID, written in either case, so the write's transaction rolls back.
+  Dispatch judges the fence first, so a write the table's primary key refuses stood at its issue's last event, and the event that carries its `write_id` stands at or below `expected_sequence`, or on another issue.
+  A repeat of a write under its own `Idempotency-Key` is still answered that write's stored answer, as every keyed write is.
+  The answer and every other refusal are the `PATCH`'s own for a status write, and so is the project check of a credential that names one project.
+  One row serves both versions, so `GET /api/v1` and `GET /api/v2` both list it; the daemon calls the `/api/v2` path, where a build without the route answers its router's `404 NO_ROUTE`.
+
 - `/api/v1/issues/{key}/status-change` (POST; cookie, trusted header, or bearer)
 
   Write the status of an issue, and with an option what happens to the open issues under it or to the issues above it, so that each parent's status stays in line with its children's.
@@ -11025,8 +11062,8 @@ go vet ./...
 `internal/dispatch/api` alone takes close to `go test`'s default ten-minute package deadline (about 600 s), so it runs first and on its own, with 20 minutes, as CI's `envoy-go` job runs it (`docs/testing.md`, "Go's package deadline").
 
 `./scripts/dev-postgres.sh` prints the database URL to set (Local Postgres, above).
-Its server preloads `pg_stat_statements` (`-c shared_preload_libraries=pg_stat_statements`), which the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from; that test stops where the server does not preload the module.
-When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where `pg_stat_statements` is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with the module preloaded.
+Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
+When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where either library is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with both preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
 
 Three suites build only under a tag, and the commands above run none of them.
