@@ -42,23 +42,17 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  # go-notices: the build of .github/scripts/go-release-notices.sh, one leg per runner, which
-  # setup-bazel restores, under that restore's key and paths, into each shard entry whose groups'
-  # restores name go-notices on every run, and into another job in place of a go-modules entry.
+  # go-notices: the build of .github/scripts/go-release-notices.sh on lint's runner, which
+  # setup-bazel restores into ci.yaml's lint job on every run, under that restore's key and paths.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
     if: (inputs.only || 'all') == 'all'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04-arm
     # The notices build is the long one: it writes the notices of, and cross-compiles, every
     # release target of three modules on a cold module cache.
     timeout-minutes: 90
     outputs:
-      # The key each leg saved, named by its architecture as the other fills' outputs are.
-      go-notices-x64: ${{ steps.saved.outputs.go-notices-x64 }}
+      # The key this job saved, named by its architecture as the other fills' outputs are.
       go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,16 +98,14 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
 
-      # The script the four //.github/scripts:go_release_notices_* targets run, one part each, not a
-      # copy of its loops, and with `all`, every part's builds, so a release target it gains is
-      # warmed here too. This non-Bazel caller keeps the helper's cached host build. An empty
-      # XDG_CACHE_HOME makes it rebuild go-licenses, so the working set keeps those compiles.
-      # Bazel notices targets instead hold //tools:go_licenses as a declared tool; its build
-      # remains in their dependency graph and complete cold path, not in a CI install step.
+      # Lint's script, not a copy of its loops, so every release target is warmed here too.
+      # This non-Bazel caller keeps the helper's cached host build. An empty XDG_CACHE_HOME
+      # makes it rebuild go-licenses, so the working set keeps those compiles. The Bazel
+      # notices target instead holds //tools:go_licenses as a declared tool.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/go-notices-xdg-cache
-        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices" all
+        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"
@@ -306,7 +298,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { job: notices, family: go-notices, arch: x64 }
           - { job: notices, family: go-notices, arch: arm64 }
           - { job: envoy, family: go-envoy, arch: x64 }
           - { job: envoy, family: go-envoy, arch: arm64 }

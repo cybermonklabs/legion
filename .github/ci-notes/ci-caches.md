@@ -77,13 +77,11 @@ its jobs build and test through Bazel, whose own caches and the remote cache hol
 so no job reads the entries the arm64 legs save.
 
 The third Go family, go-notices (the build of .github/scripts/go-release-notices.sh), is filled by
-the notices job, one leg on ubuntu-24.04 and one on ubuntu-24.04-arm, and keyed on the runner's
-architecture before its OS and on the Go SDK Bazel fetches for go.work's go line, as
-setup-bazel's restore of it is (#what-the-go-notices-fill-builds). Its readers are ci.yaml's
-jobs: setup-bazel restores the entry of the runner's architecture on every run into each x86-64
-shard entry that runs one of the four `//.github/scripts:go_release_notices_*` targets, whose
-configuration declares that restore, and into every other job that puts the Go SDK on PATH, but
-`changes`, which reads neither this entry nor go-modules, while main holds no go-modules entry
+the notices job on ubuntu-24.04-arm alone, and keyed on the runner's architecture before its OS and
+on the Go SDK Bazel fetches for go.work's go line, as setup-bazel's restore of it is
+(#what-the-go-notices-fill-builds). Its readers are ci.yaml's jobs: setup-bazel restores it into
+the lint job on every run, for `//.github/scripts:go_release_notices`, and into every other arm64
+job that puts the Go SDK on PATH, except `changes`, while main holds no go-modules entry
 (#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
@@ -131,24 +129,24 @@ says) and builds from nothing.
 
 ## What the go-notices fill builds
 
-go-notices is filled in a job of its own, `notices`, with one leg on each runner: ubuntu-24.04, the runner of the shard entries that run the four `//.github/scripts:go_release_notices_*` targets, which the family is for, where setup-bazel restores it on every run, and ubuntu-24.04-arm, whose entry the arm64 jobs but `changes` restore in place of a go-modules entry while main holds none ([Main's go-notices entry, where a configuration restores it and in place of a go-modules entry](#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry)).
-The job runs the very script those targets run, `.github/scripts/go-release-notices.sh`, with `all`, which runs the builds and notices of all four parts: the same loops over .github/go-release-targets.json, .github/agent-secrets-client-targets.json and .github/envoy-infra-targets.json, with the same GOOS, GOARCH and CGO_ENABLED per target, so the modules it downloads and the objects it leaves are the ones each part compiles from.
-One script and not a copy of its loops, because a copy stops warming a target the day the script gains one, and nothing fails: the part just compiles those objects cold on every run.
+go-notices is filled in a job of its own, `notices`, on ubuntu-24.04-arm, the runner of ci.yaml's lint job, whose `//.github/scripts:go_release_notices` the family is for: setup-bazel restores it there on every run ([Main's go-notices entry, where a configuration restores it and in place of a go-modules entry](#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry)).
+The job runs the same one-argument script as the target, `.github/scripts/go-release-notices.sh`: the same loops over .github/go-release-targets.json, .github/agent-secrets-client-targets.json and .github/envoy-infra-targets.json, with the same GOOS, GOARCH and CGO_ENABLED per target.
+One script and not a copy of its loops, because a copy stops warming a target the day the script gains one, and nothing fails: lint just compiles those objects cold on every run.
 It runs on a push to main and on a dispatch with `only: all`, and not with `only: bazel` ([When the workflow runs](#when-the-workflow-runs-and-why-it-has-no-paths)), and refill-superseded deletes the entries its save replaced.
 
 The script builds with `-trimpath`, through the GOFLAGS it exports.
 Without it, Go writes the absolute directory of each package outside GOROOT into that package's action ID (`cmd/go/internal/work/exec.go` of go1.27.3, `buildActionID`); with it, the action ID names the package's module and version instead.
-This job builds in `~/go/pkg/mod` and the runner's checkout, and the targets in setup-bazel's GOMODCACHE and their runfiles, so without it a target finds no compile of this job's it can use.
-In run 47819957340 the one target the four were split from restored main's entry, moved it to GOMODCACHE and GOCACHE, and still ran out its 900 s, while main's own notices step, which read that entry at the paths it was built at, took 90 to 113 s.
+This job builds in `~/go/pkg/mod` and the runner's checkout, and the target in setup-bazel's GOMODCACHE and its runfiles, so without it the target finds no compile of this job's it can use.
+In run 47819957340 the target restored main's entry, moved it to GOMODCACHE and GOCACHE, and still ran out its 900 s, while main's own notices step, which read that entry at the paths it was built at, took 90 to 113 s.
 Go also writes into the action ID whether the build takes `-trimpath` (the same function's `trimpath` line), so an entry saved before the script took it gives a build with it the modules and no compile.
 
 The job runs the script with `XDG_CACHE_HOME` an empty directory under the runner's temporary directory, so `scripts/go-third-party-notices.sh` builds go-licenses on every fill, at `$XDG_CACHE_HOME/legion/go-licenses-<version>-<go>-<os>-<arch>`.
 This non-Bazel caller keeps the release/image helper's host build and reads and writes the job's Go build cache; the working set's end keeps what it used.
-The four Bazel notices targets instead declare `//tools:go_licenses` through the existing tools/data/env mechanism, which supplies the absolute checker path in `GO_LICENSES_BIN`.
+The Bazel notices target instead declares `//tools:go_licenses` through the existing tools/data/env mechanism, which supplies the absolute checker path in `GO_LICENSES_BIN`.
 That executable is a Bazel build output keyed on the Go SDK, tools/go.mod, tools/go.sum and the helper, not an install in an earlier CI step or an unkeyed executable on PATH.
 Its build reuses the helper's `GOWORK=off`, `CGO_ENABLED=0`, host `GOHOSTOS`/`GOHOSTARCH` and `-mod=readonly` semantics, rather than the workspace-wide dependency selection of an ordinary rules_go binary.
-Its compilation stays in the complete cold path of every part that needs it; Bazel can reuse the declared output when the inputs match.
-Cold performance after the checker and Darwin client placement changes is unproven.
+Its compilation stays in the complete cold notices path; Bazel can reuse the declared output when the inputs match.
+The one-target path remains temporarily while a native conversion is prepared separately; the conversion's cold performance is unproven.
 `~/.cache/legion` stays in the path list, restored and saved as the entry holds it: actions/cache hashes the path list into the entry's version, and setup-bazel's restore names the three paths main's entry was saved under, so a list without it would miss that entry before this job's first save.
 
 The key names the runner's architecture before its OS, as setup-bazel's restore does, and the version of the Go SDK Bazel fetches for go.work's go line.
@@ -481,7 +479,7 @@ On a branch, `gh workflow run ci-caches.yaml -R cybermonklabs/legion --ref <bran
 | Bun's install cache (`bun-cache`) | `bun-cache-<os>-<arch>-<hash>`: `bun.lock`, the two release pin files and `.bun-version` | `/tmp/legion-bazel/bun-cache` | setup-bazel, prefix `bun-cache-<os>-<arch>-`, unless `restore-fills: 'false'` |
 
 go-modules and bun-cache are looked up first (`lookup-only`), fill from nothing on a miss (setup-bazel with `restore-fills: 'false'`), and save under the lookup's key ([Why a lookup's save takes the lookup's key](#why-a-lookups-save-takes-the-lookups-key)); `input-fills-superseded` then deletes the ref's older entries of each family whose fill saved (`cache-superseded.sh hash`).
-setup-bazel also restores main's go-notices entry: on every run in the shard entry whose groups' configurations declare the restore `go-notices`, and in the other jobs except `changes`, in the go-modules entry's place, while main holds none ([Main's go-notices entry, where a configuration restores it and in place of a go-modules entry](#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry)).
+setup-bazel also restores main's go-notices entry: on every lint run, and in the other jobs except `changes`, in the go-modules entry's place, while main holds none ([Main's go-notices entry, where a configuration restores it and in place of a go-modules entry](#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry)).
 The sizes of each fill against the repository's Actions cache limit are measured after the first `only=bazel` dispatch on the branch of INFRA-7803, and a fill that does not fit moves to the bucket (the plan's "Fetched inputs" section).
 
 ### The repository contents cache
@@ -505,24 +503,23 @@ One entry serves both architectures: a module's files are the same on each.
 
 ### Main's go-notices entry, where a configuration restores it and in place of a go-modules entry
 
-setup-bazel restores main's newest go-notices entry of the runner's architecture, which the `.github/workflows/ci-caches.yaml#notices` job saves from each of ubuntu-24.04 and ubuntu-24.04-arm after it runs `.github/scripts/go-release-notices.sh` with `all`, the script the four `//.github/scripts:go_release_notices_*` targets run, one part each, so the entry holds the modules and the build cache that script used ([What the go-notices fill builds](#what-the-go-notices-fill-builds)).
+setup-bazel restores main's newest go-notices entry of the runner's architecture, which the `.github/workflows/ci-caches.yaml#notices` job saves on ubuntu-24.04-arm, lint's runner, after it runs `.github/scripts/go-release-notices.sh`, the script `//.github/scripts:go_release_notices` runs, so the entry holds the modules and build cache the script used ([What the go-notices fill builds](#what-the-go-notices-fill-builds)).
 Its `go-notices` input says when an eligible job restores it.
 Its `restore-go-caches` input, true by default, gates both this restore and go-modules.
 Only ci.yaml's changes job passes false: its planner and cache helpers build through Bazel and read neither host-Go cache.
 The input leaves repository and Bun restoration, Go SDK setup, helper construction and remote-cache behavior unchanged.
 
-A configuration of `.github/ci/configurations.json` asks for the entry by declaring `"restores": ["go-notices"]`, as `x86-64-go-release-notices` does for its four `go_release_notices_*` targets; the plan carries the field into each shard entry that holds a group of such a configuration, and ci.yaml's shard job passes `go-notices: always` to each such entry (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
-Each such entry restores it on every run, whatever the go-modules lookup found, with no end condition, as the architect decided for the lint job, where the one target the four were split from ran before (dispatch://INFRA-7803/comment/56c4d4ad-45e0-428c-83cd-9e75bacb1681), and as the target's move and its split keep (dispatch://INFRA-7803/artifact/cold-execution-path-md, cut 1).
-Each part compiles its release commands from that build cache.
-In run 47819957340 the one target restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its `long` limit of 900 s, where main's own notices step, with that cache at its own paths, takes 90 to 113 s.
-The script now builds with `-trimpath`, so the compiles of an entry saved since match each part's, wherever the part reads its modules and its source from.
+ci.yaml's lint job passes `go-notices: always` and restores the entry on every run, whatever the go-modules lookup found, with no end condition.
+`go_release_notices` compiles every release command from that build cache.
+In run 47819957340 it restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its then-`long` limit of 900 s, where main's own notices step, with that cache at its own paths, took 90 to 113 s.
+The script builds with `-trimpath`, so compiles from an entry saved since match the target's, wherever it reads its modules and source.
 
-Every other job takes `fallback`: the shard job passes it to each entry whose `restores` do not name `go-notices`, and the browser, lint and browser-report jobs use the default.
+Every other job takes the default, `fallback`.
 Except for changes, which disables both Go restores, each restores the entry only where the go-modules lookup took nothing, in place of the go-modules entry main does not hold yet.
 The browser jobs retain this fallback even though they do not read the restored build cache: their host Go consumers can read the module cache, as can browser-report's `database-skips.sh --report`.
 This tree's go-modules job fills main's scope only once this tree has merged, and no pull request or merge group saves an entry, so until then every pull-request and merge-group run's go-modules lookup misses.
-In lint, where it ran then, the one target, `go_release_notices`, downloaded every module and cross-built every release command cold, and ran out its 900 s: 900.4 s in run 47789266992, whose lint log reads `Cache not found for input keys: go-modules-Linux-cf61cdd7…, go-modules-Linux-`.
-So, as the architect decided (dispatch://INFRA-7803/comment/d9f442e1-4133-4a2d-9d10-485039a629c8), a job that finds no go-modules entry restores main's go-notices entry in its place.
+The one target, `go_release_notices`, previously downloaded every module and cross-built every release command cold in lint, and ran out its 900 s: 900.4 s in run 47789266992, whose lint log reads `Cache not found for input keys: go-modules-Linux-cf61cdd7…, go-modules-Linux-`.
+A job that finds no go-modules entry therefore restores main's go-notices entry in its place.
 
 Either way the restore runs under the go-modules restore's conditions (`restore-cache`, `restore-fills` and `restore-go-caches` not 'false', and no fork's pull request), and in a job that put the Go SDK on PATH, whose version the key holds; under `fallback`, also only where the go-modules lookup took nothing, neither its key nor its prefix (`cache-matched-key` empty).
 It is read only (`actions/cache/restore`) and pinned as the action's other restores are.
@@ -534,16 +531,10 @@ Its key matches the `notices` job's, `go-notices-<arch>-<os>-go<version>-<sha>` 
 setup-bazel's `<version>` is `go env GOVERSION` of the Go SDK that Bazel fetched for go.work's go line (MODULE.bazel's go_sdk), without its `go` and cut at its first space, which the Go SDK step gives as its output `go-version`; the `notices` job reads its own the same way.
 Main's `notices` job before this tree keyed on actions/setup-go's `go-version` output for `packages/daemon/go.mod`, the third word of `go version` without its `go`, which names the same release while go.work's go line and main's `packages/daemon/go.mod` name the same Go, 1.27.3 in both today.
 Nothing holds those two lines equal (go asks only that go.work's be no lower than a module's), so the version is read off the Go that then uses the build cache and not off a file: where the two lines part, the key names no entry of main's earlier job, and the job reads its caches cold rather than another release's build cache.
-The `notices` job saves one entry from each architecture's leg, under that runner's `<arch>`, so a job finds the entry of its own architecture.
-Main holds no x86-64 entry until the first push to main after this tree fills one: until then each x86-64 shard entry that asks for it on every run finds none and compiles its parts cold, and an x86-64 job's fallback lookup misses, as before.
-Run 47931159252 ran all 28 rows together with every cache off.
-Those rows give estimated test bodies of 208.0 s (`legion-linux`), 186.8 (`legion-darwin`), 287.9 (`envoy-infra-linux`) and 299.2 (`envoy-infra-darwin`).
-The estimate adds repeated go-licenses builds and pre-compile intervals for module downloads where another part ran first (.github/ci/cold-seconds.tsv).
-Its 981.9-second sum is not a measurement of the parts running separately.
-Each part's complete cold time must be at most 480 seconds, including setup and teardown.
-The sum of those complete times must be at most 1,095.4 seconds.
-In the baseline job, checkout took 25.6 s, Go SDK setup 46.0 s and Bazel analysis 43.3 s.
-Separate cold runs must measure each part's own setup and downloads before either bound is proven (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+The `notices` job saves the published arm64 entry alone; an x86-64 job's fallback lookup finds none.
+No x86-64 notices fill or split-specific shard restore is active.
+The historical estimates of the failed four-part split are not production scheduling data or passing complete-path measurements.
+The native conversion and its complete-job timing proof are separate work.
 
 Right after a restore that took an entry, one step renames `~/.cache/go-build` to `GOCACHE` (`/tmp/legion-bazel/gocache`), and `~/go/pkg/mod` to `GOMODCACHE` (`/tmp/legion-bazel/gomodcache`) where the go-modules lookup took nothing: the paths the job's host go and `.bazelrc`'s ci configuration read.
 Where the lookup took an entry, as the restore of `always` does once main holds one, `GOMODCACHE` holds the modules already, and the entry's `~/go/pkg/mod` stays where the restore put it: under `-trimpath` the build cache's keys name each module and version, not the directory go reads it from, so they match wherever the modules are.
@@ -552,10 +543,11 @@ Each target must be absent or an empty directory: anything in it was written by 
 The only host go the steps before it run is the Go SDK step's `go env GOROOT` and `go env GOVERSION`, which create neither directory (go 1.27.3, tried in a pod).
 
 `~/.cache/legion` stays where the restore puts it: it holds the go-licenses that `scripts/go-third-party-notices.sh` built at `${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-<version>-<go>-<os>-<arch>` in main's `notices` job before this tree; that job now builds go-licenses under an `XDG_CACHE_HOME` of its own and carries the directory from entry to entry as its restore gives it, and nothing under this tree reads it there in a job that finds an entry.
-The four `go_release_notices_*` targets run in `x86-64-go-release-notices`, which passes no `--test_env=HOME`, so each part's HOME is its test's `$TEST_TMPDIR`, which .bazelrc gives each test through an empty `--test_env=HOME=`, and each part builds its own go-licenses there.
+The `go_release_notices` target runs in lint, which passes no `--test_env=HOME`, so its HOME is its test's `$TEST_TMPDIR`, which .bazelrc gives each test through an empty `--test_env=HOME=`.
+It uses the declared `GO_LICENSES_BIN`, not a checker from that HOME or from the restore.
 Each other script of this tree that reads `${XDG_CACHE_HOME:-$HOME/.cache}/legion` reads a directory of its own under it, none of which the entry holds: bazel/affected.sh its copy of bazel-diff, the Bun tests Oh My Pi's native modules, and cancel-started-act.sh its reports.
-A configuration that passes the runner's HOME to its tests can share a shard entry with `x86-64-go-release-notices`: in this tree's plan, `x86-64-1` holds a group of it beside that of `x86-64-e2e`, `x86-64-2` beside that of `x86-64-timeout-900-home`, and `x86-64-4` beside those of `x86-64-home`, `x86-64-timeout-900-home` and `x86-64-worker-image`, whose tests then find the entry's `~/go/pkg/mod` under that HOME where the go-modules lookup took an entry.
-They read neither it nor `~/.cache/legion`: their go reads the modules through `GOMODCACHE`, which .bazelrc's ci configuration passes, and the notices job's x86-64 leg has built go-licenses under an `XDG_CACHE_HOME` of its own since its first run, so its entry holds no `~/.cache/legion`.
+Other configurations may pass the runner's HOME to their tests, but their Go commands read modules through `GOMODCACHE`, which .bazelrc's ci configuration passes.
+They do not read the entry's `~/go/pkg/mod` where the go-modules lookup already restored a module cache.
 
 The modules' declared source is still the go.sum files, as R13 (dispatch://INFRA-7803/spec#b-rc-fetch) requires: main's entry is one more cache of main's fill to read them from, which R13 allows, and a module it lacks comes from `GOPROXY`, checked against go.sum.
 

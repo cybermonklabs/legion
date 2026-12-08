@@ -26,15 +26,6 @@
 #   (x86-64 0.798, arm64 0.720). Below 60 test seconds a command's own few seconds outweigh its
 #   tests: arm64-timeout-600's two groups ran 0.3 test seconds in 10.8 s of Elapsed time.
 # - A label with no time in either run has no row.
-# - The four rows of x86-64-go-release-notices are no share of a group: each is its part's own
-#   test body in run 47931159252, the four parts' builds and notices with every cache off on an
-#   x86-64 runner (its artifact notices-profile-X64-1, report.txt's table of the 28 rows): the
-#   elapsed seconds of the part's rows summed. legion-linux holds the run's first rows, and with
-#   them the go-licenses build and the first module download; each other part adds the
-#   go-licenses build, 2.969 s in that run, and, where the run's first build of its module is
-#   another part's row, the seconds that build ran before its first compile, which hold the
-#   module download: 13.842 s of legion's linux/amd64 build, 5.277 s of envoy-infra's. A part's
-#   job setup (checkout, Go SDK, Bazel's analysis) is its entry's, not the target's.
 #
 # The seconds have one decimal. A source names the run, its job and the log lines read.
 configuration	label	seconds	source
@@ -622,6 +613,7 @@ lint	//.github/scripts:check_zod_version	0.2	run 47736009707, job 146359454269: 
 lint	//.github/scripts:ci_bazel_jobs_test	101.1	run 47736009707, job 146359454269: its row (line 8452) FAILED in 174.8 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_check	7.1	run 47736009707, job 146359454269: its row (line 8437) PASSED in 12.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_test	11.4	run 47736009707, job 146359454269: its row (line 8454) FAILED in 19.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:go_release_notices	521.0	run 47736009707, job 146359454269: its row (line 8448) TIMEOUT in 900.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:gofmt_check	2.3	run 47736009707, job 146359454269: its row (line 8439) PASSED in 3.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:image_build_inputs_check	8.4	run 47736009707, job 146359454269: its row (line 8440) PASSED in 14.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:quality_class_check	0.3	run 47736009707, job 146359454269: its row (line 8441) PASSED in 0.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
@@ -773,10 +765,6 @@ x86-64-daemon	//scripts:stage1_skeleton_test	98.4	run 47736009707, job 146359454
 x86-64-docs-site	//docs/site:build	230.4	run 47736009707, job 146359454291: its row (line 4840) PASSED in 217.4 s of the group's 217.4 test s, Elapsed 230.378 s (line 4836)
 x86-64-e2e	//.github/ci/jobs:step-models-chain_steps	1.8	run 47736009707, job 146359454291: its row (line 4901) PASSED in 0.3 s of the group's 0.3 test s, Elapsed 1.802 s (line 4898)
 x86-64-e2e	//packages/daemon/internal/daemon:daemon_step_models_chain_test	457.5	run 47736009707, job 146359454217: its row (line 4228) PASSED in 256.1 s of the group's 256.1 test s, Elapsed 457.525 s (line 4224)
-x86-64-go-release-notices	//.github/scripts:go_release_notices_envoy_infra_darwin	299.2	run 47931159252, every cache off on x86-64 (notices-profile-X64-1, report.txt rows 23 to 28): its rows' 290.965 s, plus the go-licenses build's 2.969 s and the 5.277 s envoy-infra's linux/amd64 build ran before its first compile
-x86-64-go-release-notices	//.github/scripts:go_release_notices_envoy_infra_linux	287.9	run 47931159252, every cache off on x86-64 (notices-profile-X64-1, report.txt rows 17 to 22): its rows' 284.965 s, plus the go-licenses build's 2.969 s
-x86-64-go-release-notices	//.github/scripts:go_release_notices_legion_darwin	186.8	run 47931159252, every cache off on x86-64 (notices-profile-X64-1, report.txt rows 5 to 8): its rows' 170.015 s, plus the go-licenses build's 2.969 s and the 13.842 s legion's linux/amd64 build ran before its first compile
-x86-64-go-release-notices	//.github/scripts:go_release_notices_legion_linux	208.0	run 47931159252, every cache off on x86-64 (notices-profile-X64-1, report.txt rows 1 to 4 and 9 to 16): its rows' 207.999 s, the go-licenses build and the first module download among them
 x86-64-heldport-image	//packages/envoy/infra/host/heldportwrapper:heldport_image	6.8	#6877 run 47738906071, job 146369381293: its row (line 1975) PASSED in 8.5 s (FAILED in run 47736009707), times x86-64's ratio 0.798
 x86-64-home	//.github/ci/jobs:browser-image_steps	0.4	run 47736009707, job 146359454291: its row (line 4967) PASSED in 0.4 s of the group's 134.9 test s, Elapsed 135.731 s (line 4962)
 x86-64-home	//:browser_image	135.3	run 47736009707, job 146359454291: its row (line 4966) PASSED in 134.5 s of the group's 134.9 test s, Elapsed 135.731 s (line 4962)

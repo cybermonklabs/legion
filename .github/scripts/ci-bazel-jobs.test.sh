@@ -625,33 +625,12 @@ STEP_TRANSITIVE_READS = [
         "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
     ),
     (
-        "//.github/scripts:go_release_notices_legion_linux",
+        "//.github/scripts:go_release_notices",
         "go.work",
         "go-release-notices.sh runs host `go` under the root Go workspace",
     ),
     (
-        "//.github/scripts:go_release_notices_legion_darwin",
-        "go.work",
-        "go-release-notices.sh runs host `go` under the root Go workspace",
-    ),
-    (
-        "//.github/scripts:go_release_notices_envoy_infra_linux",
-        "go.work",
-        "go-release-notices.sh runs host `go` under the root Go workspace",
-    ),
-    (
-        "//.github/scripts:go_release_notices_envoy_infra_darwin",
-        "go.work",
-        "go-release-notices.sh runs host `go` under the root Go workspace",
-    ),
-    (
-        "//.github/scripts:go_release_notices_envoy_infra_linux",
-        "packages/envoy/infra/internal/natschart/LICENSE",
-        "go-third-party-notices.sh copies the NATS Helm chart's LICENSE into the notices of "
-        "pulumi-resource-envoy-infra, which links internal/natschart, and fails when it is missing or empty",
-    ),
-    (
-        "//.github/scripts:go_release_notices_envoy_infra_darwin",
+        "//.github/scripts:go_release_notices",
         "packages/envoy/infra/internal/natschart/LICENSE",
         "go-third-party-notices.sh copies the NATS Helm chart's LICENSE into the notices of "
         "pulumi-resource-envoy-infra, which links internal/natschart, and fails when it is missing or empty",

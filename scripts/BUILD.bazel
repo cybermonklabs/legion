@@ -227,8 +227,8 @@ filegroup(
 # Files the step targets of //.github/ci/jobs read (the worker image's contract-order step, the
 # files .github/scripts/check-ci-images.sh reads image references out of), the scripts the image
 # targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
-# //packages/envoy:smoke_image), and the notices script the four
-# //.github/scripts:go_release_notices_* targets run and //tools:go_licenses builds with.
+# //packages/envoy:smoke_image), and the notices script
+# //.github/scripts:go_release_notices runs and //tools:go_licenses builds with.
 # keep
 exports_files(
     [
