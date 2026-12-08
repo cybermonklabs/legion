@@ -35,7 +35,11 @@ test("a part with no bound of its own, in a file that states no limit, runs to i
 const CHILD_LIMIT_MS = 8_000;
 /** The bound of the process the child's beforeAll starts, which needs 2 s of it. */
 const HOOK_BOUND_MS = 6_000;
-/** The child's bound: its two rows' limits, its beforeAll's bound and bun's own 5 s to start. */
+/**
+ * The child's bound: its two rows' limits, its beforeAll's bound and bun's own 5 s to start. It is
+ * under the package command's guard of 30,000 ms (package.json), which the row below runs on, so a
+ * child that stalls fails at this bound first.
+ */
 const CHILD_BOUND_MS = 2 * CHILD_LIMIT_MS + HOOK_BOUND_MS + ROW_MARGIN_MS;
 
 /**
@@ -45,13 +49,11 @@ const CHILD_BOUND_MS = 2 * CHILD_LIMIT_MS + HOOK_BOUND_MS + ROW_MARGIN_MS;
  * its limit runs on no row's clock: its process gets its own bound, HOOK_BOUND_MS, where the row
  * before it left it less than nothing.
  */
-test(
-  "a row's process is killed at what its row's limit leaves, and a hook between rows keeps its own bound",
-  () => {
-    const work = makeDirectory("run");
-    writeFileSync(
-      join(work, "clock.test.ts"),
-      `import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+test("a row's process is killed at what its row's limit leaves, and a hook between rows keeps its own bound", () => {
+  const work = makeDirectory("run");
+  writeFileSync(
+    join(work, "clock.test.ts"),
+    `import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { fileLimit, spawnWithin } from ${JSON.stringify(join(import.meta.dir, "row-clock"))};
 
 setDefaultTimeout(fileLimit(${CHILD_LIMIT_MS}));
@@ -73,27 +75,25 @@ test("a row whose process would outlast it", () => {
   spawnWithin({ part: "a sleep of 30 s", boundMs: 60_000 }, ["sleep", "30"]);
 });
 `
-    );
-    const child = spawnWithin(
-      { part: "the child bun test", boundMs: CHILD_BOUND_MS },
-      [process.execPath, "test", "./clock.test.ts"],
-      { cwd: work }
-    );
-    const output = `${child.stdout.toString()}${child.stderr.toString()}`;
+  );
+  const child = spawnWithin(
+    { part: "the child bun test", boundMs: CHILD_BOUND_MS },
+    [process.execPath, "test", "./clock.test.ts"],
+    { cwd: work }
+  );
+  const output = `${child.stdout.toString()}${child.stderr.toString()}`;
 
-    expect(output).toMatch(
-      new RegExp(
-        `a sleep of 30 s did not end within the \\d+ ms its row's limit of ${CHILD_LIMIT_MS} ms left it: the limit counts less than the parts the row waits for`
-      )
-    );
-    expect(output).not.toContain("timed out");
-    expect(output).not.toContain("a sleep of 2 s");
-    expect(output).toMatch(/^ 2 pass$/m);
-    expect(output).toMatch(/^ 1 fail$/m);
-    expect(child.exitCode).not.toBe(0);
-  },
-  CHILD_BOUND_MS + ROW_MARGIN_MS
-);
+  expect(output).toMatch(
+    new RegExp(
+      `a sleep of 30 s did not end within the \\d+ ms its row's limit of ${CHILD_LIMIT_MS} ms left it: the limit counts less than the parts the row waits for`
+    )
+  );
+  expect(output).not.toContain("timed out");
+  expect(output).not.toContain("a sleep of 2 s");
+  expect(output).toMatch(/^ 2 pass$/m);
+  expect(output).toMatch(/^ 1 fail$/m);
+  expect(child.exitCode).not.toBe(0);
+});
 
 /** The larger row leaves room for a process that runs longer than CHILD_LIMIT_MS. */
 const LARGER_ROW_LIMIT_MS = 20_000;
