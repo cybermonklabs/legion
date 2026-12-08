@@ -110,8 +110,10 @@ How it reads a step:
     and the packages it prints are the command's packages;
   * a line that sets variables before its command (`GODEBUG=checkfinalizers=1 go test …`) or runs
     it under one of the wrappers GO_WRAPPERS names (`race_memory.py go test …`) is the go command
-    behind them: neither changes which test functions run. A value holding `$` and a wrapper that
-    tuple does not name are refused rather than guessed at;
+    behind them: neither changes which test functions run. A value holding `$` is refused unless
+    it is one double-quoted variable reference assigned to a name ci_filter_coverage.ENV_ALLOWED
+    lists as unable to change which tests run; that value is dropped, never expanded or executed.
+    A wrapper GO_WRAPPERS does not name is refused;
   * the CI gotestsum form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl"
     --format standard-quiet|standard-verbose --raw-command -- go test -json …`, is read as
     `go test …` by `ci_filter_coverage.as_go_test`, also after assignments or in an xargs tail;
@@ -175,7 +177,7 @@ from pathlib import Path
 
 import yaml
 from audited_scripts import Unreadable, names_audited, reading_of
-from ci_filter_coverage import as_go_test, called_workflows, model_test_specs, script_lines, step_workdir
+from ci_filter_coverage import ENV_ALLOWED, as_go_test, called_workflows, model_test_specs, script_lines, step_workdir
 from go_test_step_exceptions import EXCEPTIONS, MODELS_STEP, MODELS_WORKFLOW, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -214,7 +216,7 @@ TAGGED_TESTS = ".github/scripts/go-tagged-tests.sh"
 
 
 # A variable a step sets before its command, as the steps write it: GODEBUG=checkfinalizers=1.
-# A value holding `$` is left for the caller to refuse, since what it expands to is the shell's.
+# A value holding `$` needs the separate runtime-only reference rule in go_command.
 ENV_PREFIX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[^$]*$")
 # The wrappers a step runs a go command under. Each bounds how the test binary runs and changes
 # which tests it runs in no way, so the command behind it is read as though it stood alone; one
@@ -523,9 +525,12 @@ def go_command(line: str) -> tuple[list[str], str]:
     `../../.github/scripts/harness-pool.sh start [--minutes <n>] <name> go test …`. None of the
     variables, the pool and the wrapper changes which test functions the command runs, which is
     all this script reads, so all three are dropped. The CI gotestsum form likewise reads as its go
-    test. A value holding `$`, an unknown wrapper and a pool line that queues nothing (a `wait`)
-    are left for the caller, which passes over the wait and refuses the rest. The text is cut word
-    by word off the line itself, so the quoting of the arguments is the line's own.
+    test. A value holding `$` is dropped only when it is one double-quoted variable reference
+    assigned to an ENV_ALLOWED name; the name cannot change test selection, and the value is
+    never evaluated. Other values holding `$`, an unknown wrapper and a pool line that queues
+    nothing (a `wait`) are left for the caller, which passes over the wait and refuses the rest.
+    The text is cut word by word off the line itself, so the quoting of the arguments is the
+    line's own.
     """
     rest = line.strip()
     # `xargs env NAME=value … <command>`: xargs runs a program, not a shell, so a step that must
@@ -535,9 +540,13 @@ def go_command(line: str) -> tuple[list[str], str]:
         rest = rest.split(None, 1)[1]
     while True:
         head = rest.split(None, 1)
-        if len(head) == 2 and ENV_PREFIX.match(head[0]):
-            rest = head[1]
-            continue
+        if len(head) == 2:
+            name, _, value = head[0].partition("=")
+            if (ENV_PREFIX.match(head[0])
+                    or (name in ENV_ALLOWED and value.startswith('"') and value.endswith('"')
+                        and SHELL_VAR.fullmatch(value[1:-1]))):
+                rest = head[1]
+                continue
         break
     # `<path>harness-pool.sh start [--minutes <n>] <name> <command>`: the pool runs the command
     # in the step's own directory and environment, so the command it queues is read in its place.
