@@ -339,6 +339,7 @@ packages/envoy:
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
       - internal/dispatch/legion/legiontest
+      - internal/dispatch/processes/processestest
       - internal/dispatch/legionfacts/independent
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
@@ -370,6 +371,7 @@ packages/envoy:
       - internal/dispatch/rank
       - internal/dispatch/text
       - dispatchbody
+      - dispatchwire/live
       - internal/dispatch/config
       - internal/dispatch/githubreads
       - internal/dispatch/cipher
@@ -413,6 +415,7 @@ packages/envoy:
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/nettimeout
       - legiontasks
@@ -445,6 +448,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - cmd/dispatch-grant
       - envoybus
       - awsbody
       - internal/oauthrefusal
@@ -517,6 +521,8 @@ packages/envoy:
       - lockwaittest
       - fileerr
       - githubrate
+      - mergegroupcancel
+      - mergegroupcancel/mergegroupcanceltest
       - httpoutage
       - natsconn
       - natsurl
