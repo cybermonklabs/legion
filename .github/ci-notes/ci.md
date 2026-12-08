@@ -1757,9 +1757,12 @@ TestTwoBuildsReadAndEditEachOthersDocuments waited until the test binary's deadl
 that build does not carry over. The previous build's cache entry is the one ci-caches.yaml saved
 in main's scope when that release was tagged. The `if:` of dispatch-two-builds-same admits
 `merge_group`, `pull_request_review` and `schedule`, plus `workflow_dispatch` only when
-`github.ref == 'refs/heads/main'`. Every event also requires
-`inputs.dispatch_two_builds_go == 'true'`. It reads the caller's event and ref. Other events
-and dispatches on other refs skip it, so the previous-build dispatch described here skips it.
+`inputs.ref_is_main == 'true'`. ci.yaml passes the changes job's existing `ref_is_main` output
+verbatim as that dedicated string input. Its ref step uses a case-sensitive shell test and writes
+`true` only for exactly `refs/heads/main`, not `refs/heads/Main` or tags.
+The optional input defaults to the string `'false'`, so omission never admits a dispatch.
+Every event also requires `inputs.dispatch_two_builds_go == 'true'`. The event is the caller's.
+Other events and dispatches on other refs skip it, so the previous-build dispatch described here skips it.
 
 ## A dispatch can run the formal models at deep depth
 

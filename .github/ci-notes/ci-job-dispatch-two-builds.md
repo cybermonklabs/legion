@@ -94,6 +94,20 @@ downloaded it after the Go step in about 8 s of that run. The lane runs the same
 .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
 gives.
 
+## The same-build job admits dispatches only on main
+
+`dispatch-two-builds-same` admits `merge_group`, `pull_request_review` and `schedule`.
+It also admits `workflow_dispatch` only when `inputs.ref_is_main == 'true'`.
+Every admitted event requires `inputs.dispatch_two_builds_go == 'true'`.
+Pull-request runs and dispatches on other refs skip the job.
+
+ci.yaml passes `.github/workflows/ci.yaml#needs.changes.outputs.ref_is_main` verbatim as the dedicated string input `ref_is_main`.
+The changes job reads the ref once with the shell's case-sensitive `=` test.
+It writes `true` only for `refs/heads/main` and `false` for all other refs, including `refs/heads/Main` and tags.
+GitHub's expression comparisons ignore case, so this job uses that output instead of comparing `github.ref` directly.
+The optional input defaults to the string `'false'`, so a caller that omits it cannot admit a dispatch.
+`ci-ok-changes` remains the reporting payload and is not read by this condition.
+
 ## The same-build job builds in its checkout
 
 dispatch-two-builds-same's "Build this tree as the previous build" runs build-dispatch-build.sh
