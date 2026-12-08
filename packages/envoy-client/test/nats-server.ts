@@ -224,10 +224,8 @@ const NATS_REMOVAL_MS = 270_000;
 /**
  * The bound of a stop's read of the server's clients, a hang guard that no correct close comes
  * near. A client a test closed leaves the server's /connz as soon as the server reads its close;
- * one left open never does, so the read runs to this bound and the stop fails naming it. On the
- * shared development machine on 2026-11-22, at a one-minute load of 1,091 to 1,114, 600 clients
- * of this image's server, each closed as a test closes it, left its /connz 0.3 ms after the close
- * returned at the median and 10.8 ms at the slowest; the read has 30 s, over 2,700 times that.
+ * one left open never does, so the read runs to this bound and the stop fails naming it.
+ * The read allows 30 s for the server to process asynchronous client closes under load.
  */
 const NATS_CLIENTS_READ_MS = 30_000;
 

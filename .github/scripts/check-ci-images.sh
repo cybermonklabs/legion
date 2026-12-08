@@ -94,7 +94,7 @@
 #      `run:` script starts with a `docker run` that publishes `-p 5433:5432` is
 #      `postgres-5433`, and its settings are the words after that command's image. The ci
 #      configuration passes both fixed strings to every test, so a new service image or a new
-#      setting is a new key for every test (R8 of dispatch://INFRA-7803/spec); a string that
+#      setting is a new key for every test; a string that
 #      fell behind the workflows would keep a test's key while the server it talks to changed.
 #      A `command:` or `options:` this check cannot read is refused, as an unreadable image is,
 #      and so is a port-5433 `docker run` whose image it cannot find.
