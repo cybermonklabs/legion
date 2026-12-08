@@ -20,14 +20,14 @@ const STYLES_CSS_PATH = designApp.stylesheet;
 // ------------------------------------------------------------------------------------------
 
 describe("the web app's source holds no dark: variant and no literal colour", () => {
-  test("scans every non-test .ts and .tsx file under web/src", () => {
+  test("scans every non-test .ts and .tsx file under web/src", async () => {
     const appFiles = inputFileCount(designApp, SCANNED_FILES);
     console.log(
       `non-test .ts and .tsx files scanned under web/src: ${appFiles}; shared: ${SCANNED_FILES.length - appFiles}`
     );
     // A collapsed scan would let every row below pass while covering nothing.
     expect(appFiles).toBeGreaterThan(500);
-    expect(checkThemeTokens(designApp)).toEqual([]);
+    expect(await checkThemeTokens(designApp)).toEqual([]);
     expect(SCANNED_FILES.map((path) => relativeSource(designApp, path))).toContain(
       "theme/classes.ts"
     );

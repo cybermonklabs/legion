@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   checkThemeTokens,
   createTokenCheck,
   tokenSourceFiles,
 } from "../../src/checks/theme-tokens";
 import { packageApp } from "./package-app";
+
+const scratch = temporaryDirectories("design-undeclared-role");
 
 const { scanSource, report, cssColourHits, cssReport, kindCounts } = createTokenCheck();
 function found(
@@ -14,6 +19,52 @@ function found(
 ): string[] {
   return scanSource(file, source)[kind].map(({ text }) => text);
 }
+
+test("an undeclared consumer role is refused without mistaking non-colour utilities for roles", async () => {
+  const root = scratch();
+  const source = join(root, "src");
+  mkdirSync(source);
+  const file = join(source, "sample.tsx");
+  writeFileSync(
+    file,
+    'export const Sample = () => <div className="bg-missing-consumer-role bg-cover text-sm border-2 bg-surface" />;'
+  );
+  const findings = await checkThemeTokens({ ...packageApp, sourceRoots: [source], minimums: {} });
+  expect(findings).toEqual([
+    {
+      file,
+      message: expect.stringContaining("undeclared colour token bg-missing-consumer-role"),
+    },
+  ]);
+});
+
+test("app text and shadow tokens compile while an undeclared colour role is refused", async () => {
+  const root = scratch();
+  const source = join(root, "src");
+  mkdirSync(source);
+  const file = join(source, "sample.tsx");
+  const stylesheet = join(root, "styles.css");
+  writeFileSync(
+    stylesheet,
+    `@import ${JSON.stringify(relative(root, packageApp.stylesheet))};\n@theme { --text-page-title: 1.5rem; --shadow-card: 0 1px 2px #0002; }`
+  );
+  writeFileSync(
+    file,
+    'export const Sample = () => <div className="text-page-title shadow-card bg-missing-consumer-role" />;'
+  );
+  expect(
+    await checkThemeTokens({ ...packageApp, sourceRoots: [source], stylesheet, minimums: {} })
+  ).toEqual([
+    {
+      file: stylesheet,
+      message: expect.stringContaining("@theme: --shadow-card #0002"),
+    },
+    {
+      file,
+      message: "1: undeclared colour token bg-missing-consumer-role",
+    },
+  ]);
+});
 
 describe("the dark: matcher", () => {
   test.each([
@@ -220,14 +271,14 @@ describe("an offence of a module of classes is named by its declaration", () => 
     ]);
   });
 });
-test("the package's sources and stylesheet use theme tokens", () => {
-  expect(checkThemeTokens(packageApp)).toEqual([]);
+test("the package's sources and stylesheet use theme tokens", async () => {
+  expect(await checkThemeTokens(packageApp)).toEqual([]);
 });
 
-test("shared files cannot satisfy an app's theme-token scan minimum", () => {
+test("shared files cannot satisfy an app's theme-token scan minimum", async () => {
   const app = { ...packageApp, sourceRoots: [], minimums: { themeTokens: 20 } };
   expect(tokenSourceFiles(app).length).toBeGreaterThan(20);
-  expect(checkThemeTokens(app)).toContainEqual({
+  expect(await checkThemeTokens(app)).toContainEqual({
     file: packageApp.sourceRoots[0],
     message: "Expected more than 20 source files; read 0.",
   });

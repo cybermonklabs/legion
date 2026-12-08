@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import * as ts from "typescript";
 import { findColors } from "./css-colors";
 import { topLevelBlocks } from "./css-source";
@@ -394,7 +396,79 @@ export function tokenInventory(app: DesignApp) {
     },
   };
 }
-export function checkThemeTokens(app: DesignApp): Finding[] {
+
+const designRequire = createRequire(import.meta.url);
+
+async function undeclaredRoleFindings(
+  app: DesignApp,
+  files: readonly string[]
+): Promise<Finding[]> {
+  // Inventory-only imports must not load Tailwind or initialize its compiler.
+  const { __unstable__loadDesignSystem } = await import("tailwindcss");
+  const themes = stylesheetSources(app.stylesheet).flatMap(({ text }) =>
+    topLevelBlocks(text)
+      .filter(({ prelude }) => /^@theme(?:\s|$)/.test(prelude))
+      .map(({ prelude, body }) => `${prelude} {${body}}`)
+  );
+  // Read the current declarations on every check: an app can change its stylesheet
+  // between calls without changing its path.
+  const utilitySystem = await __unstable__loadDesignSystem(
+    [
+      readFileSync(designRequire.resolve("tailwindcss/theme.css"), "utf8"),
+      ...themes,
+      "@theme { --color-design-check-probe: red; }",
+    ].join("\n")
+  );
+  // Tailwind classifies overloaded roots such as text-* and border-*; a probe token
+  // identifies colour-capable roots without a separate utility-name list.
+  const colourRoots = new Map<string, boolean>();
+  const classFiles = new Set(classModulePaths(app));
+  const findings: Finding[] = [];
+  for (const file of files) {
+    const tree = ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true);
+    const seen = new Set<number>();
+    const inspect = (node: ts.Node): void => {
+      if (
+        ts.isStringLiteralLike(node) &&
+        !seen.has(node.pos) &&
+        !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
+        !(ts.isElementAccessExpression(node.parent) && node.parent.argumentExpression === node)
+      ) {
+        seen.add(node.pos);
+        for (const token of node.text.split(/\s+/)) {
+          const base = token.slice(token.lastIndexOf(":") + 1);
+          const candidates = utilitySystem.parseCandidate(base);
+          if (utilitySystem.candidatesToCss([base])[0] !== null) continue;
+          for (const candidate of candidates) {
+            if (candidate.kind !== "functional" || candidate.value?.kind !== "named") continue;
+            let colour = colourRoots.get(candidate.root);
+            if (colour === undefined) {
+              colour = (
+                utilitySystem.candidatesToCss([`${candidate.root}-design-check-probe`])[0] ?? ""
+              ).includes("var(--color-design-check-probe)");
+              colourRoots.set(candidate.root, colour);
+            }
+            if (!colour) continue;
+            const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+            findings.push({ file, message: `${line}: undeclared colour token ${token}` });
+            break;
+          }
+        }
+      }
+      ts.forEachChild(node, inspect);
+    };
+    if (classFiles.has(file)) inspect(tree);
+    else {
+      const visit = (node: ts.Node): void => {
+        if (ts.isJsxAttribute(node) && node.name.getText(tree) === "className") inspect(node);
+        else ts.forEachChild(node, visit);
+      };
+      visit(tree);
+    }
+  }
+  return findings;
+}
+export async function checkThemeTokens(app: DesignApp): Promise<Finding[]> {
   const { files, hits, cssColourHits } = tokenInventory(app);
   const inputFiles = inputFileCount(app, files);
   console.log(
@@ -419,5 +493,6 @@ export function checkThemeTokens(app: DesignApp): Finding[] {
         message: `${hit.line}: ${hit.selector}: ${hit.property} ${hit.literal}`,
       }))
     ),
+    ...(await undeclaredRoleFindings(app, files)),
   ];
 }

@@ -37,6 +37,31 @@ test("a named-colour copy is found, while transparent paints no shared swatch", 
   ]);
 });
 
+test.each(["0", "0%", "0.5", "50%"])(
+  "an OKLCH paint with alpha %s is not a copy of an opaque shared swatch",
+  async (alpha) => {
+    const app = fixture();
+    const file = join(app.sourceRoots[0], "alpha.ts");
+    writeFileSync(file, `export const translucent = "oklch(100% 0 0 / ${alpha})";`);
+    expect((await findCopies(app)).copies).toEqual([]);
+  }
+);
+
+test.each([
+  "oklch(100% 0 0)",
+  "oklch(1 0 0 / 1)",
+  "oklch(100% 0 0 / 100%)",
+  "#ffffff",
+  "rgb(255 255 255)",
+])("an opaque shared swatch written as %s is still a copy", async (literal) => {
+  const app = fixture();
+  const file = join(app.sourceRoots[0], "opaque.ts");
+  writeFileSync(file, `export const opaque = ${JSON.stringify(literal)};`);
+  expect((await findCopies(app)).copies).toContainEqual(
+    expect.objectContaining({ kind: "swatch", file, symbol: "opaque" })
+  );
+});
+
 test("test roots exempt swatch assertions but not token tables, definitions or re-exports", async () => {
   const app = fixture();
   const file = join(app.sourceRoots[0], "assertions.ts");

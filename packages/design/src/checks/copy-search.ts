@@ -94,15 +94,19 @@ function sharedIndex(): SharedIndex {
   };
 }
 
-/** Transparent paints no colour (alpha 0), so it is no copy of an opaque shared swatch. */
+/** A non-opaque paint is no copy of an opaque shared swatch. */
 function rgbOf(literal: string): string | undefined {
-  const oklch = /^oklch\(\s*([\d.]+)(%)?\s+([\d.]+)\s+([\d.]+)(?:\s*\/[^)]+)?\s*\)$/i.exec(literal);
-  if (oklch !== null)
+  const oklch =
+    /^oklch\(\s*([\d.]+)(%)?\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+)(%)?)?\s*\)$/i.exec(literal);
+  if (oklch !== null) {
+    if (oklch[5] !== undefined && Number(oklch[5]) / (oklch[6] === undefined ? 1 : 100) < 1)
+      return undefined;
     return oklchToSrgb8({
       l: Number(oklch[1]) / (oklch[2] === undefined ? 1 : 100),
       c: Number(oklch[3]),
       h: Number(oklch[4]),
     }).join(",");
+  }
   const color = Bun.color(literal.replace(/^%23/i, "#"), "rgba");
   if (color === null) return undefined;
   const channels = color.match(/[\d.]+/g);

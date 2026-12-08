@@ -122,6 +122,34 @@
         "react-router-dom": "^6",
       },
     },
+    "packages/design/consumer": {
+      "name": "@legion/design-consumer",
+      "version": "0.1.0",
+      "dependencies": {
+        "@legion/design": "workspace:*",
+        "@tanstack/react-table": "8.21.3",
+        "@tanstack/react-virtual": "3.14.26",
+        "react": "catalog:",
+        "react-dom": "catalog:",
+        "react-router-dom": "^6",
+      },
+      "devDependencies": {
+        "@happy-dom/global-registrator": "^20.14.0",
+        "@legion/test-fixtures": "workspace:*",
+        "@playwright/test": "^1.64.1",
+        "@tailwindcss/vite": "^4.3.3",
+        "@testing-library/jest-dom": "7.0.1",
+        "@testing-library/react": "^16.3.3",
+        "@testing-library/user-event": "14.6.8",
+        "@types/bun": "1.4.2",
+        "@types/react": "^19.2.18",
+        "@types/react-dom": "^19.2.7",
+        "@vitejs/plugin-react": "^4.3.4",
+        "tailwindcss": "^4.3.3",
+        "typescript": "^5",
+        "vite": "^5",
+      },
+    },
     "packages/dispatch": {
       "name": "@legion/dispatch-web",
       "version": "0.1.0",
@@ -750,6 +778,8 @@
     "@legion/contracts": ["@legion/contracts@workspace:packages/contracts"],
 
     "@legion/design": ["@legion/design@workspace:packages/design"],
+
+    "@legion/design-consumer": ["@legion/design-consumer@workspace:packages/design/consumer"],
 
     "@legion/dispatch-e2e": ["@legion/dispatch-e2e@workspace:packages/dispatch/e2e"],
 
