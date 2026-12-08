@@ -25,13 +25,14 @@ func TestTruncatedChangesPublishUnknownWithoutRetry(t *testing.T) {
 	gh.changes[1] = mergebot.MemberChange{Number: 1, Truncated: true}
 	var logs bytes.Buffer
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }, Log: slog.New(slog.NewTextHandler(&logs, nil))}
-	evaluate(bot)
+	evaluate(t, pool, bot)
 	bot.Step(t.Context())
 	causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 	if err != nil || len(causes) != 1 || causes[0].Verdict != "unknown" || len(causes[0].Named) != 0 {
 		t.Fatalf("truncation did not immediately publish unknown: %+v, %v", causes, err)
 	}
 	gh.changes[1] = change(1, "a/a.go")
+	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	causes, err = s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 	if err != nil || len(causes) != 1 || causes[0].Verdict != "unknown" {
@@ -71,8 +72,11 @@ func TestCauseReadsRetryUntilOutcomeReachEnds(t *testing.T) {
 			var logs bytes.Buffer
 			now := &clock{now: botPassAt}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: reads, Now: now.Now, Log: slog.New(slog.NewTextHandler(&logs, nil))}
-			evaluate(bot)
-			for _, at := range []time.Time{botPassAt, completed.Add(mergebot.OutcomeReach - time.Nanosecond)} {
+			evaluate(t, pool, bot)
+			for index, at := range []time.Time{botPassAt, completed.Add(mergebot.OutcomeReach - time.Nanosecond)} {
+				if index > 0 {
+					expireOutcomeClaim(t, pool)
+				}
 				now.set(at)
 				bot.OnPass(t.Context(), botRepo)
 				bot.Step(t.Context())
@@ -83,11 +87,13 @@ func TestCauseReadsRetryUntilOutcomeReachEnds(t *testing.T) {
 			}
 			now.set(completed.Add(mergebot.OutcomeReach))
 			bot.OnPass(t.Context(), botRepo)
+			expireOutcomeClaim(t, pool)
 			bot.Step(t.Context())
 			causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 			if err != nil || len(causes) != 1 || causes[0].Verdict != "unknown" || len(causes[0].Named) != 0 || !causes[0].At.Equal(completed) {
 				t.Fatalf("read failure at reach end did not publish one unknown: %+v, %v", causes, err)
 			}
+			expireOutcomeClaim(t, pool)
 			bot.Step(t.Context())
 			causes, err = s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 			if err != nil || len(causes) != 1 {
@@ -110,13 +116,14 @@ func TestUnreadableArtifactCanRecoverBeforeReachEnds(t *testing.T) {
 	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 	gh.changes[1] = change(1, "a/a.go")
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: artifactReadFailure{GitHubReads: gh}, Now: func() time.Time { return botPassAt }}
-	evaluate(bot)
+	evaluate(t, pool, bot)
 	bot.Step(t.Context())
 	causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 	if err != nil || len(causes) != 0 {
 		t.Fatalf("failed artifact read published a cause: %+v, %v", causes, err)
 	}
 	bot.GitHub = gh
+	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	causes, err = s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 	if err != nil || len(causes) != 1 || causes[0].Verdict != "leaves" {

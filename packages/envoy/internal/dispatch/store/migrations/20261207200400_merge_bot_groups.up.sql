@@ -5,6 +5,7 @@
 --   repo          the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
 --   id            the group's own id, a UUIDv7.
 --   pass_at       the time of the pass that chose it.
+--   judgement     database-issued identity of the window evaluation, immutable on rechecks.
 --   base_sha      the head of the default branch the group is built on.
 --   members       the pull requests the group holds, in the order it applies them, as a JSON
 --                 array: each one's number, the head the group holds it at, and its delivery rank
@@ -29,6 +30,7 @@ create table merge_bot_groups (
     repo text not null,
     id uuid not null,
     pass_at timestamptz not null,
+    judgement bigint not null,
     base_sha text not null,
     members jsonb not null,
     size integer not null,
@@ -38,3 +40,22 @@ create table merge_bot_groups (
 );
 
 create index merge_bot_groups_pass_at on merge_bot_groups (repo, pass_at);
+
+-- The window holds its lease while allocating an id, so sequence order is judgement order.
+create sequence merge_window_judgements as bigint;
+
+-- Lock one row per repository while accepting a judgement and deciding whether its
+-- group changed. An unchanged group still advances this marker.
+create table merge_bot_judgements (
+    repo text primary key,
+    judgement bigint not null
+);
+
+create index merge_bot_groups_judgement on merge_bot_groups (repo, judgement desc, pass_at desc, id desc);
+
+-- This is a database-clock rate claim, not a held lease. The claimant releases
+-- the ordinary pool connection before making any GitHub read.
+create table merge_bot_outcome_claims (
+    repo text primary key,
+    claimed_at timestamptz not null
+);

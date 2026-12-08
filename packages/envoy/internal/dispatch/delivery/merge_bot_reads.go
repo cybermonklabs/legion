@@ -15,40 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// ListMergeGroupRuns lists the required ci.yaml workflow's merge_group runs at headSHA,
-// via GET /repos/{owner}/{repo}/actions/workflows/ci.yaml/runs?event=merge_group&head_sha=,
-// every page, read whole (readRunPages), at the run listing's page size (workflowRunsPageSize). A
-// merge group GitHub ran nothing for answers none. Each page waits between its tries on waits.
+// ListMergeGroupRuns lists the latest attempt of the required ci.yaml workflow's
+// merge_group runs at headSHA. A caller may cache completed historical attempts
+// and fetch only those it has not read with FetchMergeGroupAttempt.
 func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
 	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=merge_group&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
 	what := fmt.Sprintf("merge group runs of %s/%s at %s", owner, repo, headSHA)
-	runs, err := readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
-	if err != nil {
-		return nil, err
-	}
-	// GitHub lists only the newest attempt of a run. Read older attempts too,
-	// otherwise a successful rerun would erase the failed run's cause record.
-	for _, run := range runs {
-		if run.RunAttempt == nil {
-			continue
-		}
-		for attempt := 1; attempt < *run.RunAttempt; attempt++ {
-			earlier, err := fetchMergeGroupAttempt(ctx, waits, client, owner, repo, run.RunID, attempt)
-			if err != nil {
-				return nil, err
-			}
-			if earlier.HeadSHA != headSHA {
-				return nil, fmt.Errorf("merge-group run %d attempt %d is at another head", run.RunID, attempt)
-			}
-			runs = append(runs, earlier)
-		}
-	}
-	return runs, nil
+	return readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
 }
 
-// fetchMergeGroupAttempt reads one historical attempt using the same decoding
+// FetchMergeGroupAttempt reads one historical attempt using the same decoding
 // and response checks as FetchWorkflowRun.
-func fetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {
+func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return FetchedRun{}, err

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -65,6 +66,12 @@ type BotStore interface {
 	// QueueReadsAfter answers repo's queue reads that began after after, oldest first, at most
 	// limit of them.
 	QueueReadsAfter(ctx context.Context, repo string, after time.Time, limit int) ([]QueueRead, error)
+	// LatestJudgement is the repository's accepted evaluation marker, including
+	// evaluations whose group did not change.
+	LatestJudgement(ctx context.Context, repo string) (int64, error)
+	// ClaimOutcomeStep uses the database clock to allow at most one claim per
+	// interval across pods. It holds no connection while the outcome step runs.
+	ClaimOutcomeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
 }
 
 // The bot's bounds.
@@ -76,7 +83,18 @@ const (
 	// StepInterval is the bot's tick: a step between evaluations decides the ended heads whose
 	// merge-group runs had not completed at the last step.
 	StepInterval = time.Minute
+	// OutcomeInterval exceeds OutcomeTimeout, so claimed steps normally finish
+	// before another pod may claim. Insert-once records remain safe if a stalled
+	// process outlives cancellation; this claim is a rate limit, not a lease.
+	OutcomeInterval = time.Minute
+	OutcomeTimeout  = 45 * time.Second
+	// PendingLimit bounds the judgements retained while records fail. A pass
+	// drops the oldest queued judgement beyond it, with one aggregate log.
+	PendingLimit = 64
 )
+
+// GitHubCaller attributes both outcome reads and issue-result reads to the bot.
+const GitHubCaller = "merge_bot"
 
 // Bot is the merge bot. Each pass of the merge window that judges a repository hands it the
 // snapshot it judged and the evaluation it gave (OnEvaluation, the window's
@@ -101,8 +119,10 @@ type Bot struct {
 	wake chan struct{}
 	mu   sync.Mutex
 	// pending keeps every judged evaluation in order until its group record succeeds.
-	pending map[string][]evaluated
-	passes  map[string]time.Time
+	pending        map[string][]evaluated
+	passes         map[string]time.Time
+	dropped        map[string]int
+	nextEvaluation uint64
 
 	// The rest is the step's (Step), which runs one at a time.
 	step     sync.Mutex
@@ -114,6 +134,7 @@ type Bot struct {
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
 type evaluated struct {
 	at         time.Time
+	sequence   uint64
 	snapshot   mergewindow.Snapshot
 	evaluation mergewindow.Evaluation
 }
@@ -152,7 +173,18 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 	b.init()
 	at := b.now()
 	b.mu.Lock()
-	b.pending[repo] = append(b.pending[repo], evaluated{at: at, snapshot: s, evaluation: e})
+	queue := b.pending[repo]
+	if len(queue) >= PendingLimit {
+		count := len(queue) - PendingLimit + 1
+		clear(queue[:count])
+		queue = queue[count:]
+		if b.dropped == nil {
+			b.dropped = map[string]int{}
+		}
+		b.dropped[repo] += count
+	}
+	b.nextEvaluation++
+	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
 	b.mu.Unlock()
 	select {
 	case b.wake <- struct{}{}:
@@ -200,8 +232,14 @@ func (b *Bot) Step(ctx context.Context) {
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
 	b.passes = map[string]time.Time{}
+	dropped := b.dropped
+	b.dropped = nil
 	b.mu.Unlock()
 	now := b.now()
+	for _, repo := range slices.Sorted(maps.Keys(dropped)) {
+		b.log().Warn("dispatch: merge bot: oldest queued judgements dropped while records lagged",
+			"repo", repo, "dropped", dropped[repo])
+	}
 	for repo, at := range passes {
 		b.lastSeen[repo] = at
 	}
@@ -226,7 +264,11 @@ func (b *Bot) Step(ctx context.Context) {
 			}
 			b.latest[repo], processed[repo] = seen, true
 			b.mu.Lock()
-			b.pending[repo] = b.pending[repo][1:]
+			queue = b.pending[repo]
+			if len(queue) != 0 && queue[0].sequence == seen.sequence {
+				queue[0] = evaluated{}
+				b.pending[repo] = queue[1:]
+			}
 			b.mu.Unlock()
 		}
 	}
@@ -236,38 +278,49 @@ func (b *Bot) Step(ctx context.Context) {
 		}
 		if !processed[repo] && !blocked[repo] {
 			if seen, held := b.latest[repo]; held {
-				seen.at = now
 				b.recordGroup(ctx, repo, seen)
 			}
 		}
-		b.recordOutcomes(ctx, repo, now)
+		claimed, err := b.Store.ClaimOutcomeStep(ctx, repo, OutcomeInterval)
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: claim the outcome step", "repo", repo, "error", err)
+			continue
+		}
+		if claimed {
+			readCtx, cancel := context.WithTimeout(ctx, OutcomeTimeout)
+			b.recordOutcomes(readCtx, repo, now)
+			cancel()
+		}
 	}
 }
 
-// recordGroup records the group seen, one evaluation of repo, builds (Build), with the results of
-// each issue it needs and the configured maximum group size, where it differs from the last
-// group recorded of repo (sameGroup): a pass that changed nothing the group is made of records
-// none.
+// recordGroup skips an obsolete evaluation before reading its issue results.
+// RecordGroup repeats that check under its marker lock and owns deduplication,
+// so a newer unchanged evaluation still advances the accepted judgement.
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
 	log := b.log().With("repo", repo)
+	latest, err := b.Store.LatestJudgement(ctx, repo)
+	if err != nil {
+		log.Error("dispatch: merge bot: read the latest judgement", "error", err)
+		return false
+	}
+	if latest > seen.evaluation.Judgement {
+		return true
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false
 	}
-	group := Build(Input{Repo: repo, ID: id, Now: seen.at, Mode: b.Modes.Of(repo), Snapshot: seen.snapshot,
+	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: b.Modes.Of(repo), Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, seen), Size: b.GroupSizes[repo]})
-	last, held, err := b.Store.LastGroup(ctx, repo)
+	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
-		log.Error("dispatch: merge bot: read the last group", "error", err)
-		return false
-	}
-	if held && sameGroup(last, group) {
-		return true
-	}
-	if _, err := b.Store.RecordGroup(ctx, group); err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
 		return false
+	}
+	if !inserted {
+		return true
 	}
 	members := make([]int, len(group.Members))
 	for k, m := range group.Members {
@@ -297,7 +350,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 			results[pr.Number] = IssueResults{Read: true}
 			continue
 		}
-		read, err := b.Results(ctx, pr.Rank.IssueKey, pr.Head)
+		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head)
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
@@ -307,11 +360,9 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 	return results
 }
 
-// sameGroup is whether a and b are one group: one mode, one base, one size, the same members at the
-// same heads in the same order, and the same pull requests left out in the same order for the same
-// reasons. Their ids and pass times are not what a group is, nor is a rank a pull request is read
-// at beside its place.
-func sameGroup(a, b Group) bool {
+// SameGroup compares group contents, not their record ids, judgement ids or
+// decision times. A rank does not matter beside the member's resulting place.
+func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head }) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {

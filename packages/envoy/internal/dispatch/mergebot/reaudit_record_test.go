@@ -32,7 +32,7 @@ func TestReauditManualQueueRemoval(t *testing.T) {
 				gh.runs[tc.groupSHA] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "success"}}
 			}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }}
-			evaluate(bot)
+			evaluate(t, pool, bot)
 			bot.Step(t.Context())
 			outcomes, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt.Add(time.Hour))
 			if err != nil {
@@ -64,7 +64,7 @@ func TestReauditTransientChangeFailureRecovers(t *testing.T) {
 			gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 			gh.changes[1] = change(1, "a/a.go")
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: causeReads{GitHubReads: gh, unread: unread}, Now: func() time.Time { return botPassAt }}
-			evaluate(bot)
+			evaluate(t, pool, bot)
 			bot.Step(t.Context())
 			if unread {
 				causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
@@ -73,6 +73,7 @@ func TestReauditTransientChangeFailureRecovers(t *testing.T) {
 				}
 			}
 			bot.GitHub = gh
+			expireOutcomeClaim(t, pool)
 			bot.Step(t.Context())
 			causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 			if err != nil {

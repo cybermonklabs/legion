@@ -673,6 +673,22 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
+	// Neither merge_window_passes nor the unperiodic lease has an increasing id.
+	// Allocate one on the lease connection in a short transaction; the lease
+	// orders these allocations across pods, independently of their clocks.
+	tx, err := lease.Begin(ctx)
+	if err != nil {
+		log.Error("dispatch: merge window: begin the judgement identity", "error", err)
+		return nil, settle(time.Time{})
+	}
+	if err = tx.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		log.Error("dispatch: merge window: allocate the judgement identity", "error", err)
+		return nil, settle(time.Time{})
+	}
 	if e.OnEvaluation != nil {
 		e.OnEvaluation(ctx, m.repo, s, evaluation)
 	}
