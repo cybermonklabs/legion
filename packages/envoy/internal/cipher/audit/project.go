@@ -186,6 +186,14 @@ func projectCalls(value json.RawMessage) (json.RawMessage, error) {
 // credential of a known shape replaced (knownShapes). Its numbers are read as json.Number, so each
 // is written back as it was.
 func projectLeaves(value json.RawMessage) (json.RawMessage, error) {
+	// String leaves need neither UseNumber nor a reader buffer. Keep the decoder's
+	// errors below for malformed strings and trailing input.
+	if bytes.HasPrefix(bytes.TrimLeft(value, " \t\r\n"), []byte(`"`)) {
+		var text string
+		if json.Unmarshal(value, &text) == nil {
+			return json.Marshal(knownShapes(text))
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(value))
 	decoder.UseNumber()
 	var doc any

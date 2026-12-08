@@ -21,6 +21,9 @@ body: |-
   model, a rule `AIRLOCK_JUDGE_PROBE` alone is exempt from. It writes nothing to the broker and
   exits 1 when a key failed. `cipher-judge prompt-digest` prints the prompt digest an admitted-keys
   file names. The configuration reference lists its settings under "Variables cipher-judge reads".
+  Grant-log detail projection decodes string leaves directly from their JSON bytes, without
+  a reader-backed decoder buffer, before applying the same credential redaction and JSON encoding.
+  Numeric spellings, projected bytes and malformed or trailing JSON refusal stay unchanged.
 time: 2026-12-07T16:26:20Z
 custom:
     Issue: pr7704
