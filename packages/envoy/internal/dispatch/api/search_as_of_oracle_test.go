@@ -1047,13 +1047,14 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 // scanned results at cut: the search handler's /query/broadened, which it leaves out of every
 // answer at a cut (server.search), and what served.searchAsksAtTheCut leaves out of the page's ask
 // hits (searchAskBlocksMovedStatement and asof.AsksWordingUnknownStatement, sent through the store
-// bound to cut as a routed request's context binds them), named by pastAnswer.WriteHeader
-// (asof.WriteHeaders). dispatchRequest sends no Dispatch-Trees header, so the routed page reads no
-// display trees.
+// bound to cut under alice's resolved viewer, as the routed request is), named by
+// pastAnswer.WriteHeader (asof.WriteHeaders). dispatchRequest sends no Dispatch-Trees header, so
+// the routed page reads no display trees.
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page model.SearchResponse) string {
 	t.Helper()
 	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
-	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
+	ctx := store.WithViewer(t.Context(), personViewer(t, served.deps.System, "alice"))
+	ctx = context.WithValue(asof.WithCut(ctx, cut), pastAnswerKey{}, answer)
 	leaveOut(ctx, "/query/broadened")
 	if len(page.Results) > 0 {
 		if err := served.searchAsksAtTheCut(ctx, page.Results, false); err != nil {
@@ -1770,7 +1771,7 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
 	planted := head
 	for _, kind := range searchIndexedKinds {
-		walk := cutWalkTest(kind)
+		walk := "from embeddings e\n               where e.kind = '" + searchMeaningArmKinds[kind] + "'"
 		if count := strings.Count(planted.SQL, walk); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
