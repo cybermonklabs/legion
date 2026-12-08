@@ -92,12 +92,11 @@ func (c asOfSyntheticCounts) scaled(scale float64) asOfSyntheticCounts {
 	return c
 }
 
-// asOfProductionCounts are production's counts, read on 2026-11-24: the windows from GET
-// /api/v1/search/coverage at 13:3xZ (current), every other count from a copy of production's event
-// log, 1,116,567 events from 2026-10-16T05:50:24.691734Z to 2026-11-24T13:41:25.812227Z, by the
-// type of its events. documents, files and images are the artifact.created events of each kind;
-// versions the artifact.version events, over versionedDocuments documents; asks the ask.opened
-// events; messageAnswers the message.answered events, each a reply message.
+// asOfProductionCounts are production's counts: the windows from GET /api/v1/search/coverage,
+// every other count from a copy of production's event log, 1,116,567 events, by event type.
+// documents, files and images are the artifact.created events of each kind; versions the
+// artifact.version events, over versionedDocuments documents; asks the ask.opened events;
+// messageAnswers the message.answered events, each a reply message.
 var asOfProductionCounts = asOfSyntheticCounts{
 	projects: 22, issues: 13_493,
 	documents: 30_417, files: 29_870, images: 5_377,
@@ -116,8 +115,8 @@ var asOfProductionCounts = asOfSyntheticCounts{
 // event, 14 (internal/dispatch/asof/testdata/payload_shapes.tsv, first_id and first_at, the
 // first of each day), and the log's count at its newest event. Ids leave gaps, so each count is a
 // little over the true one. The synthetic events are spread over the span as these counts grow,
-// so each cut holds about the share of the log it holds in production: 3.6% at 2026-10-26 12:00Z
-// and 29% at 2026-11-10 00:00Z, where an even spread would put 26% and 63% before them.
+// so each fixed cut (asOfCostCuts) holds about the share of the log it holds in production:
+// 3.6% and 29%, where an even spread would put 26% and 63% before them.
 var asOfProductionLog = []struct {
 	at     string
 	events int

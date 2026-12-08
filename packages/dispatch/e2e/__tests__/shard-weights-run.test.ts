@@ -3,9 +3,9 @@
  *  own under `fixtures/shard-weights-workflows/`: `both` holds both upload steps, `missing-step`
  *  lacks the merge job's, and `unknown-expression` names ci.yaml's artifact by an expression the
  *  tool does not read. And for a run `--run` names, which artifact it reads under those names, or
- *  why it refuses the run (`namedArtifactOf`), over GitHub's answers captured on 2026-11-27 under
- *  `fixtures/shard-weights-run/`: the `dispatch-browser-report-1` artifacts of full-lane run
- *  46005406939 and of pull-request-lane run 46048358172, and run 46005406939's own answer. */
+ *  why it refuses the run (`namedArtifactOf`), over GitHub's answers under
+ *  `fixtures/shard-weights-run/`: the `dispatch-browser-report-1` artifacts of a full-lane run
+ *  and a pull-request-lane run, and the full-lane run's own answer. */
 import { expect, mock, test } from "bun:test";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -279,8 +279,8 @@ jobs:
           # action unconditionally logs buildx's own --metadata-file content (`##[group]Metadata`),
           # whose buildx.build.provenance key still carries this job's full GitHub Actions event
           # context (the whole event payload, such as a push's commit messages) at its "min" default,
-          # confirmed live in run 37187574912 even with provenance: false and DOCKER_BUILD_SUMMARY
-          # unset. BUILDX_METADATA_PROVENANCE=disabled drops that key from the metadata file
+          # even with provenance: false and DOCKER_BUILD_SUMMARY unset.
+          # BUILDX_METADATA_PROVENANCE=disabled drops that key from the metadata file
           # entirely; DOCKER_BUILD_SUMMARY=false additionally drops the separate build-summary
           # artifact and page.
           BUILDX_METADATA_PROVENANCE: disabled

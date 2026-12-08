@@ -197,8 +197,8 @@ The fetch with no blob makes origin the checkout's promisor remote: git fetches 
 The other base-reading checks fetch the base themselves where the checkout lacks it, as in a run outside CI, and in CI find it fetched.
 The move registry's test (`arm64-registry`) also fetches the commits from the base to the checked-out commit itself, with `.github/scripts/edited-migrations-base.sh --require-ancestor`, so a base that is no ancestor of that commit fails that test alone.
 An entry whose groups' `git_reads` hold `stamp`, as `x86-64-worker-image`'s do, then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
-`restores` is a field a shard configuration of `.github/ci/configurations.json` declares, holding `airlock-fuzz`, `go-notices` or both, and the plan copies it, once and sorted, into each shard entry that holds a group of that configuration.
-The current consumer is `arm64-formal-models-airlock`, which declares `airlock-fuzz`; no shard configuration requests the notices restore.
+`restores` is a field a shard configuration of `.github/ci/configurations.json` declares, holding `airlock-fuzz`, and the plan copies it, once and sorted, into each shard entry that holds a group of that configuration.
+The current consumer is `arm64-formal-models-airlock`, which declares `airlock-fuzz`.
 `tools/bazelci/configurations/configurations.go#Read` refuses any other value, a value named twice, and the field on a browser or lint configuration.
 The shard job's two fuzz corpus steps, which name the corpus's path and restore it, run only where the field holds `airlock-fuzz`, on the one entry that holds `//tests/models:airlock_ci_test`, the target that reads the corpus, and on no other arm64 entry (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
 None of these steps names a configuration.
