@@ -433,6 +433,13 @@ type verifyWait struct {
 	retryAt    int64
 }
 
+// waitFor is the wait for the claim state carries, which this loop took or took over at now
+// (ClaimSettlement, TakeOverClaim): the claim's generation, snapshot and ClaimedAt, with no request
+// yet (ask).
+func waitFor(state State, now int64) verifyWait {
+	return verifyWait{generation: state.Generation, hash: state.Claim.Hash, claimedAt: state.Claim.ClaimedAt, since: now}
+}
+
 // due reports whether the summary loop has to look at the wait at now with nothing changed: its
 // request is not written yet, a failed authorization is to be tried again, or the request has gone
 // unanswered for verifyTimeout since the wait last looked at it.

@@ -127,16 +127,15 @@ func asked(t *testing.T, z *summarizer) uint64 {
 	return wait.requested
 }
 
-// storedRequest is the revision the bucket holds recordRunsHead's verify request at, read through
-// the bucket's jetstream handle, whose Get takes the test's deadline as its context; a bucket that
-// holds no such request fails t.
+// storedRequest is the revision the bucket holds recordRunsHead's verify request at, as
+// heldRequest reads it; a bucket that holds no such request fails t.
 func storedRequest(t *testing.T, s *Store) uint64 {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyKeyPrefix+"."+verifyRecordKey)
-	if err != nil {
-		t.Fatalf("read the head's verify request: %v", err)
+	revision, held := heldRequest(t, s)
+	if !held {
+		t.Fatal("the bucket holds no verify request of the head")
 	}
-	return entry.Revision()
+	return revision
 }
 
 // answer writes revision as the head's VerifiedRev through writer, as the reconcile does once it

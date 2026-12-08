@@ -710,16 +710,17 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // new run, so a merger the window held wakes on it.
 func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
+	hash := cached.Hash()
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
-		if store.verify && cached.Claim.Verify && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == cached.Hash() {
-			state, taken, err := store.TakeOverClaim(key, cached.Generation, cached.Hash(), staleBefore, now, debounce)
+		if store.verify && cached.Claim.Verify && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
+			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
 			if err != nil {
 				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
 				return
 			}
 			if taken {
-				z.ask(logger, key, state.head(), now, verifyWait{generation: state.Generation, hash: state.Hash(), claimedAt: state.Claim.ClaimedAt, since: now})
+				z.ask(logger, key, state.head(), now, waitFor(state, now))
 			}
 			return
 		}
@@ -734,7 +735,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 		}
 	}
 
-	state, claimed, err := store.ClaimSettlement(key, cached.Hash(), cached.Generation, now, debounce)
+	state, claimed, err := store.ClaimSettlement(key, hash, cached.Generation, now, debounce)
 	if err != nil {
 		logger.Warn("checks claim failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
 		return
@@ -742,8 +743,10 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	if !claimed {
 		return
 	}
-	if store.verify && !resettles(state) {
-		z.ask(logger, key, state.head(), now, verifyWait{generation: state.Generation, hash: state.Hash(), claimedAt: state.Claim.ClaimedAt, since: now})
+	// ClaimSettlement marked the claim Verify inside its compare-and-swap exactly where it waits
+	// for a GitHub read: verify on, and not a claim that settles the head again (resettles).
+	if state.Claim.Verify {
+		z.ask(logger, key, state.head(), now, waitFor(state, now))
 		return
 	}
 	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt, 0, now)
@@ -769,14 +772,14 @@ const (
 // with no request (resettles). The settlement is built from the record the authorization point
 // (ClaimStillHeld) read fresh from the stream's leader and authorized, which refuses unless that
 // record still holds the claim as this loop wrote it and, for a request, an answer at or past it;
-// sha names the head in the line a failed read logs. A publication that succeeded
-// logs `checks settlement published`, one INFO line naming the
-// head, the generation and snapshot it settled, whether it superseded an earlier settlement of the
-// record, and requested as `verify_request`, the revision of the claim's verify request,
-// so a settlement that never became a role message is shown to have left the listener; a
-// publication refused or failed logs no such line. A mark that did not apply (MarkSettled, whose
-// decline the stream leader's read confirmed) logs `checks settlement not marked` at WARN: the
-// claim it marks is gone, so another pass may publish the head again.
+// sha names the head in the line a failed read logs. A publication that succeeded logs
+// `checks settlement published`, one INFO line naming the head, the generation and snapshot it
+// settled, whether it superseded an earlier settlement of the record, and requested as
+// `verify_request`, the revision of the claim's verify request, so a settlement that never became
+// a role message is shown to have left the listener; a publication refused or failed logs no such
+// line. A mark that did not apply (MarkSettled, whose decline the stream leader's read confirmed)
+// logs `checks settlement not marked` at WARN: the claim it marks is gone, so another pass may
+// publish the head again.
 func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
 	store := z.store
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimedAt, requested, now, z.debounce)

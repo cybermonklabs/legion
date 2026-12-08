@@ -8,11 +8,14 @@ body: |-
   holder joins or leaves a hold, patches the posted run, and each create logs
   `dispatch: merge window: create a check run` with its reason.
   The listener counts a check run as the merge window's own when its name is `merge-window` and
-  the App named in the new setting `ENVOY_MERGE_WINDOW_APP_ID` posted it (Dispatch marks the same
-  runs by `DISPATCH_APP_ID`). Such a run takes no claim away from a head that waits on its
-  verify answer and starts no new verify request, and on a settled head it settles the head again
-  with no verify request. A run of that name from another App re-arms the head as before. Unset,
-  no run is the merge window's.
+  the App named in the new setting `ENVOY_MERGE_WINDOW_APP_ID` posted it. Such a run takes no
+  claim away from a head that waits on its verify answer and starts no new verify request, and on
+  a settled head it settles the head again with no verify request. A run of that name from another
+  App re-arms the head as before. Unset, the listener marks no run; Dispatch marks by
+  `DISPATCH_APP_ID` a window run its own read writes first, as after a webhook the listener lost;
+  and a run keeps the mark it was first written with. A writer of an earlier release drops the
+  mark, after which that run counts as an ordinary run, which costs at most one more verify round
+  for each run that loses its mark, so neither Dispatch nor the listener has to be deployed first.
   A verify claim that runs out keeps its request. The listener writes one verify request for each
   settlement episode of a head, the record's generation: after a stall longer than the claim's
   life it takes its claim again and waits on the same request, and a restarted listener takes the

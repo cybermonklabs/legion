@@ -101,12 +101,16 @@ type Check struct {
 	// (contracts.CIObservation.AppID), and empty where the observation named none. A listener or
 	// a Dispatch of an earlier release drops it at its next write of the record.
 	AppID string `json:"app_id,omitempty"`
-	// MergeWindow says the run is the merge window's own (mergeWindowRun): the store that wrote
-	// it was given the merge window's App (WithMergeWindowApp, WithWriterMergeWindowApp), and the
-	// run is named mergeWindowCheckName and was posted by that App. The snapshot (Hash) leaves
-	// such a run out (applyCheckRun says what the run does to a claim and a settlement). A store
-	// given no App marks no run, and a writer of an earlier release drops the mark at its next
-	// write, after which the run counts as any other run.
+	// MergeWindow says the run is the merge window's own (mergeWindowRun): the store that first
+	// wrote the run was given the merge window's App (WithMergeWindowApp,
+	// WithWriterMergeWindowApp), and the run is named contracts.MergeWindowCheck and was posted by
+	// that App. The snapshot (Hash) leaves such a run out (applyCheckRun says what the run does to
+	// a claim and a settlement). A run keeps the mark it was first written with: a later write of
+	// the same run, by its CheckRunID, keeps the mark the record holds whatever App the writing
+	// store was given, so the snapshot does not move when writers of different configuration or
+	// release write the same run. A store given no App marks no run, and a writer of an earlier
+	// release drops the mark at its next write, after which the run counts as any other run and no
+	// later write marks it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
 }
 
@@ -500,8 +504,8 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
-	// mergeWindowApp is the id of the GitHub App whose run named mergeWindowCheckName is the merge
-	// window's own (WithMergeWindowApp, WithWriterMergeWindowApp), which applyCheckRun marks
+	// mergeWindowApp is the id of the GitHub App whose run named contracts.MergeWindowCheck is the
+	// merge window's own (WithMergeWindowApp, WithWriterMergeWindowApp), which applyCheckRun marks
 	// (Check.MergeWindow), and empty for a store given none, which marks no run.
 	mergeWindowApp string
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
@@ -583,10 +587,11 @@ func WithVerify(on bool) Option {
 }
 
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
-// (ENVOY_MERGE_WINDOW_APP_ID): a run named mergeWindowCheckName that this App posted is written
-// into the head's record marked (Check.MergeWindow), and while the head's settlement waits on its
-// verify answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the
-// default, counts no run as the merge window's, so every run re-arms as it always did.
+// (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
+// written into the head's record marked (Check.MergeWindow), unless the record already holds the
+// same run, which keeps the mark it holds, and while the head's settlement waits on its verify
+// answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
+// counts no run as the merge window's, so every run re-arms as it always did.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
 }
@@ -677,10 +682,10 @@ func WithWriterClock(c clock.Clock) WriterOption {
 }
 
 // WithWriterMergeWindowApp names the GitHub App that posts the merge window's own check run, as
-// WithMergeWindowApp does for Open's store: a run of that App named mergeWindowCheckName that the
-// writer writes is marked (Check.MergeWindow) as the listener marks it, so a read that brings the
-// window's run a webhook lost moves no claim either. Dispatch gives its own App, the one the
-// merge window posts with. Empty, the default, marks no run.
+// WithMergeWindowApp does for Open's store: a run of that App named contracts.MergeWindowCheck
+// that the writer writes first is marked (Check.MergeWindow) as the listener marks it, so a read
+// that brings the window's run a webhook lost moves no claim either. Dispatch gives its own App,
+// the one the merge window posts with. Empty, the default, marks no run.
 func WithWriterMergeWindowApp(id string) WriterOption {
 	return func(o *writerOpts) { o.mergeWindowApp = id }
 }
@@ -1242,8 +1247,19 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // neither the settlement nor the quiet period, as a suite's listing alone does (recordSuite): a
 // run's App is no new fact of the head's CI. A record written before the record kept the App
 // holds none, and a writer of an earlier release drops it at each write, so a read writes the same
-// run back with its App, which must take no claim away. One that makes the run the merge window's
-// own moves the snapshot, and counts as the change below.
+// run back with its App, which must take no claim away.
+//
+// A run the record already holds under the same CheckRunID keeps the mark it holds
+// (Check.MergeWindow), and only a run of another id, or of a name the record holds no run of,
+// takes the writing store's mark (mergeWindowRun). The snapshot leaves a marked run out, so a mark
+// that followed the writer would move the snapshot, and through sealRecord the Generation, each
+// time writers of different configuration or release wrote the same run, and take a waiting claim
+// away: a Dispatch that marks the run beside a listener that does not, or a listener that marks it
+// beside a Dispatch of an earlier release that drops the mark, would re-arm the head at each
+// other's write for as long as both run. So the snapshot must not move when such writers write
+// the same run, and a mark an earlier-release writer dropped is not put back for that run: it
+// counts as an ordinary run from then on, and losing its mark costs the head at most one more
+// verify round.
 //
 // A run of the merge window's own (mergeWindowRun, marked Check.MergeWindow) that takes the place
 // of no run or of an earlier run of the window's is written and re-arms nothing but a settled
@@ -1256,9 +1272,9 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // merger the window held wakes on that settlement.
 //
 // Every other change -- a run that is not the merge window's, and the window's run in the place
-// of a run of its name that was not (a run of that name from another App, or one written before
-// the mark), whose snapshot moves -- re-arms the record (rearm), which takes a held claim away,
-// and clears SettledHash, whether or not rearm acted.
+// of a run of its name that was not (a run of that name from another App, or an earlier run that
+// holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes a held claim
+// away, and clears SettledHash, whether or not rearm acted.
 func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
@@ -1270,14 +1286,18 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		return false
 	}
 	next := Check{
-		Name:        observation.CheckName,
-		CheckRunID:  checkRunID(observation.CheckRunID),
-		URL:         observation.URL,
-		Status:      observation.Status,
-		Conclusion:  observation.Conclusion,
-		ObservedAt:  observation.ObservedAt,
-		AppID:       observation.AppID,
-		MergeWindow: s.mergeWindowRun(observation),
+		Name:       observation.CheckName,
+		CheckRunID: checkRunID(observation.CheckRunID),
+		URL:        observation.URL,
+		Status:     observation.Status,
+		Conclusion: observation.Conclusion,
+		ObservedAt: observation.ObservedAt,
+		AppID:      observation.AppID,
+	}
+	if held && next.CheckRunID == current.CheckRunID {
+		next.MergeWindow = current.MergeWindow
+	} else {
+		next.MergeWindow = s.mergeWindowRun(observation)
 	}
 	if held && current == next {
 		return false
@@ -1303,17 +1323,13 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	return true
 }
 
-// mergeWindowCheckName is the name of the check run Dispatch's merge window posts on a pull
-// request's head (mergewindow.CheckRunName in Dispatch's tree, which the listener does not import).
-const mergeWindowCheckName = "merge-window"
-
 // mergeWindowRun reports whether observation is a run the merge window posted: named
-// mergeWindowCheckName and posted by the App the store was given as the merge window's
+// contracts.MergeWindowCheck and posted by the App the store was given as the merge window's
 // (WithMergeWindowApp, WithWriterMergeWindowApp). The name alone proves nothing, since any App may
 // post a run of that name, and a run whose App the observation does not name is not the window's;
 // a store given no App counts no run as the window's.
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
-	return s.mergeWindowApp != "" && observation.CheckName == mergeWindowCheckName && observation.AppID == s.mergeWindowApp
+	return s.mergeWindowApp != "" && observation.CheckName == contracts.MergeWindowCheck && observation.AppID == s.mergeWindowApp
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
@@ -1587,7 +1603,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 			Hash:       expectedHash,
 			Generation: expectedGeneration,
 			ClaimedAt:  s.clock.Now().UnixMilli(),
-			Verify:     s.verify && !resettles(*state),
+			Verify:     s.verify && !resettles(state.SettledHash, expectedHash),
 		}
 		return true, nil
 	})
@@ -1610,17 +1626,11 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // them, never the read record's own: a record another listener claimed again under a later
 // generation holds a claim of its own, which this holder has no right to publish.
 //
-// claimedAt is the claim's ClaimedAt as the holder last wrote it: at its claim (ClaimSettlement),
-// at its takeover (TakeOverClaim) or at its last refresh (refreshClaim). It names the holder within
-// the claim's generation, and the takeover rule rests on it. A listener may take over a claim
-// waiting for a GitHub read once the claim has run out its window (claimWindow), on a record still
-// at the claim's generation and snapshot. The takeover keeps the record's Generation, the claim's
-// hash and the episode's verify request, and writes a ClaimedAt of the new holder's, past the one
-// it replaces. From then on this read refuses the earlier holder, whose claimedAt is no longer the
-// claim's, though everything else it checks holds for it. So only the listener that took the
-// claim over publishes the episode. A request authorizes only a claim with more than claimMargin
-// of its life left (claimLive, below), and the takeover comes only once the whole window has run
-// out, so a publication of the earlier holder's that passed this read is made before the takeover.
+// claimedAt is the claim's ClaimedAt as the holder last wrote it, at its claim (ClaimSettlement),
+// its takeover or its last refresh (refreshClaim), and names the holder within the claim's
+// generation. A takeover (TakeOverClaim, which holds the rule) writes a later one, so from then on
+// this read refuses the earlier holder, and only the listener that took the claim over publishes
+// the episode.
 //
 // requested is the revision of the one verify request of the claim's episode that the holder waits
 // on (verify.go, verifyWait.requested): the request it wrote under this claim, or the one of the
@@ -1695,9 +1705,12 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, claim
 // Generation and the claim's generation, hash and Verify, and writes a ClaimedAt of this store's
 // clock, past the one it replaces whatever the two clocks read, so the two never compare equal.
 // The earlier holder's reads then refuse the claim (ClaimStillHeld, refreshClaim, stopVerify), and
-// only one listener publishes the episode. It answers the record as written, and false where the
-// record no longer carries such a claim: one its holder refreshed meanwhile, one another listener
-// took over first, or one of a record that has moved on.
+// only one listener publishes the episode. A verify answer authorizes only a claim with more than
+// claimMargin of its life left (claimLive), and a takeover comes only once the whole window has
+// run out, so a publication of the earlier holder's that passed the authorization point is made
+// before the takeover. It answers the record as written, and false where the record no longer
+// carries such a claim: one its holder refreshed meanwhile, one another listener took over first,
+// or one of a record that has moved on.
 func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
 	state, taken, err := s.casState(key, func(state *State) (bool, error) {
 		claim := state.Claim
@@ -1798,13 +1811,15 @@ func sameMergeWindowRuns(a, b State) bool {
 	return true
 }
 
-// resettles reports whether st, claimed, settles its head again with no verify request: it was
-// settled before (SettledHash), and its snapshot is that settlement's, so its only change since
-// is a run of the merge window's own (applyCheckRun), and the CI runs the earlier settlement's
-// answer verified have not changed. Every other change clears SettledHash. With ENVOY_CI_VERIFY
-// on, this is the one settlement the summary loop publishes with no answer of its own (settle).
-func resettles(st State) bool {
-	return st.SettledHash != "" && st.SettledHash == st.Hash()
+// resettles reports whether a claim of a record whose last published settlement's snapshot is
+// settledHash (State.SettledHash), and whose snapshot is hash, settles its head again with no
+// verify request: the record was settled before, and its snapshot is that settlement's, so its
+// only change since is a run of the merge window's own (applyCheckRun), and the CI runs the earlier
+// settlement's answer verified have not changed. Every other change clears SettledHash. With
+// ENVOY_CI_VERIFY on, this is the one settlement the summary loop publishes with no answer of its
+// own (ClaimSettlement, settle).
+func resettles(settledHash, hash string) bool {
+	return settledHash != "" && settledHash == hash
 }
 
 // markOverflowed marks key's record overflowed, so it never settles: NATS refused its settlement,
