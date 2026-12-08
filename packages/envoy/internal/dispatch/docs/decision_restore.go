@@ -25,7 +25,7 @@ import (
 // of that document once it holds no section (R11). Both are the server's own writes, made in
 // DecisionStepActor's name: never an agent's, so the refusal of an agent's write that drops an
 // answered ask's block (refuseDroppedAnsweredAsks) is not theirs to meet. They write each document
-// through its live document (applyLive) and its version through SnapshotVersion, under the
+// through its live document (applyDecisionsStep) and its version through SnapshotVersion, under the
 // owner-verified mark (withOwnerVerified), which a closed issue's spec takes as a settlement's
 // version does: an issue is restored and converted whether it is open or closed.
 
