@@ -30,6 +30,7 @@ go_library(
         "refusal_reads.go",
         "request_lost.go",
         "requests_under.go",
+        "rooms_testhooks.go",
         "session_consumers.go",
         "session_pull.go",
         "session_resume.go",

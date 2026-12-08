@@ -720,8 +720,8 @@ type Client struct {
 	afterPublishTransport func(topic string, jetStream bool)
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go, or, outside package
-	// bus, WithClosedHookForTest, testhooks.go) to hold the work a close sets off, so a caller that
-	// returned before that work ran is caught reading too early.
+	// bus, WithClosedHookForTest, rooms_testhooks.go) to hold the work a close sets off, so a caller
+	// that returned before that work ran is caught reading too early.
 	// closeSettleBound, when above zero, replaces failedStartCloseBound in closeSettled; it is zero
 	// outside tests (WithCloseSettleBound, export_test.go), so a test that holds a close can hold it
 	// longer than the production bound without the bound ending the wait first.

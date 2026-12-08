@@ -1,12 +1,11 @@
 // Package bustest holds the deployed stream the start tests of envoy-listener and envoy-dispatch
 // both begin from, the check each makes of what a start left of it, the drift table each start
 // corrects, the fill the full-stream tests begin from, the narrowing of a hub move's quiesce with
-// its restore (narrow.go), the close of a client through the shared wait, and the options of a
-// client whose requests and start the test needs answered (Answered). The bus's own tests cannot
-// import it (it imports the bus) and keep their own copies: the fixture deployedClusterStream,
-// the drift table in internal/bus/stream_replicas_test.go, narrowedAsTheQuiesce in
-// internal/bus/adhoc_topic_test.go, closeClient in internal/bus/keeper_test.go, and answered in
-// internal/bus/clock_options_test.go. Their full-stream tests use testnats.FillStream, except
+// its restore (narrow.go), and the close of a client through the shared wait. The bus's own tests
+// cannot import it (it imports the bus) and keep their own copies: the fixture
+// deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
+// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and closeClient in
+// internal/bus/keeper_test.go. Their full-stream tests use testnats.FillStream, except
 // TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage: it fills a single-server stream, where
 // nats-server checks the store with no clustered in-flight count, and it reads back every envelope
 // it filled by stream sequence. Every test outside package bus takes these from here.
@@ -169,20 +168,4 @@ func FillStream(t *testing.T, client *bus.Client) {
 func Close(t testing.TB, client *bus.Client) {
 	t.Helper()
 	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)
-}
-
-// Answered is options with a request wait (bus.WithRequestWait) and a start's hang guard
-// (bus.WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
-// first, for a client whose JetStream requests and start the test needs answered, since the bus's
-// ten seconds and its 36 s guard are margins a loaded runner can pass. Under -timeout 0, whose
-// waits have no end, it puts neither first. An option the test names in options, a
-// WithRequestWait or a WithStartHangGuard of its own among them, wins: the options apply in order.
-// It is the copy of the bus's own tests' answered (internal/bus/clock_options_test.go).
-func Answered(t *testing.T, options ...bus.ConnectOption) []bus.ConnectOption {
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return options
-	}
-	left := time.Until(end)
-	return append([]bus.ConnectOption{bus.WithStartHangGuard(left), bus.WithRequestWait(left)}, options...)
 }
