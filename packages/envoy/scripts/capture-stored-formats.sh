@@ -37,9 +37,10 @@
 # Create it first, for one capture, and drop it after: the script refuses a database that holds a
 # table. <out-dir> must be absent or empty. The archive, the build and the server's home are in a
 # work directory under ${TMPDIR:-/tmp}, removed on exit. GOCACHE, GOMODCACHE, GOFLAGS and GOMAXPROCS
-# pass through to the build. Any failure (the build, the boot, a refused request, fewer than three
-# rows, a row whose markdown does not hold the document) exits 1, naming the step, with the last
-# lines of the server's log.
+# pass through to the build. A server that loses its port before binding starts again on another
+# port on the same database, up to five starts in all. Any failure (the build, the boot, a refused
+# request, fewer than three rows, a row whose markdown does not hold the document) exits 1, naming
+# the step, with the last lines of the server's log.
 set -euo pipefail
 
 usage() {
@@ -49,10 +50,11 @@ usage() {
 
 server_pid=
 work=
+server_log=
 log_tail() {
-  if [[ -n "$work" && -s "$work/server.log" ]]; then
+  if [[ -n "$server_log" && -s "$server_log" ]]; then
     printf 'capture-stored-formats: the last lines of the server log:\n' >&2
-    tail -n 40 -- "$work/server.log" >&2
+    tail -n 40 -- "$server_log" >&2
   fi
 }
 
@@ -260,10 +262,14 @@ server_has() {
   grep -rqs --include='*.go' --exclude='*_test.go' -e "$1" -- "$envoy/cmd/dispatch"
 }
 
+# free_port prints a loopback port that answers no connection and is none of its arguments.
 free_port() {
-  local port
+  local port taken
   for _ in $(seq 200); do
     port=$((20000 + RANDOM % 40000))
+    for taken; do
+      [[ "$port" != "$taken" ]] || continue 2
+    done
     if ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
       printf '%s\n' "$port"
       return 0
@@ -272,8 +278,7 @@ free_port() {
   return 1
 }
 port=$(free_port) || fail "found no free loopback port."
-envoy_port=$(free_port) || fail "found no free loopback port."
-readonly base=http://127.0.0.1:$port
+envoy_port=$(free_port "$port") || fail "found no free loopback port."
 # The server refuses to boot without an agent token; no request of the capture uses it, so it is
 # a fresh random value that names nothing outside this run.
 agent_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -286,7 +291,6 @@ environment=(
   DATABASE_URL="$database_url"
   DISPATCH_AGENT_TOKEN="$agent_token"
   DISPATCH_LISTEN_HOST=127.0.0.1
-  DISPATCH_PORT="$port"
   DISPATCH_NATS_DISABLED=1
   DISPATCH_WEB_DIST="$work/web"
   # No listener answers there, so a delivery reaches no real Envoy listener of this machine.
@@ -300,12 +304,10 @@ dev_signin=
 if server_has DISPATCH_DEV_SIGNIN; then
   dev_signin=1
   readonly login=capture@example.com
-  identity=(-b "$work/cookies" -H "Origin: $base")
   environment+=(
     DISPATCH_IDENTITY=cookie
     DISPATCH_DEV_SIGNIN=1
     DISPATCH_INSECURE_COOKIE=1
-    DISPATCH_SERVER_URL="$base"
   )
   note "signing in with the dev sign-in as $login"
 else
@@ -323,19 +325,50 @@ else
   note "signing in with the trusted identity header as $login: $tag has no dev sign-in"
 fi
 
+# The server binds after migration, so another socket can take its port first. Limit retries
+# so a capture fails instead of restarting forever when every start loses its port.
+readonly server_starts=5
 note "booting $tag on 127.0.0.1:$port"
-env -i PATH="$PATH" "${environment[@]}" "$work/envoy-dispatch" >"$work/server.log" 2>&1 &
-server_pid=$!
-healthy=
-for _ in $(seq 600); do
-  kill -0 "$server_pid" 2>/dev/null || fail "the server of $tag exited before it answered /healthz."
-  if [[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/healthz" || true)" == 200 ]]; then
-    healthy=1
-    break
+for ((attempt = 1; attempt <= server_starts; attempt++)); do
+  base=http://127.0.0.1:$port
+  port_environment=(DISPATCH_PORT="$port")
+  if [[ -n "$dev_signin" ]]; then
+    port_environment+=(DISPATCH_SERVER_URL="$base")
+    identity=(-b "$work/cookies" -H "Origin: $base")
   fi
-  sleep 1
+  server_log=$work/server-$attempt.log
+  env -i PATH="$PATH" "${environment[@]}" "${port_environment[@]}" "$work/envoy-dispatch" >"$server_log" 2>&1 &
+  server_pid=$!
+  healthy=
+  exited=
+  deadline=$((SECONDS + 600))
+  while :; do
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      exited=1
+      break
+    fi
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || break
+    # A socket that took the port may accept connections without answering HTTP.
+    if [[ "$(curl -s --max-time "$((remaining < 2 ? remaining : 2))" \
+      -o /dev/null -w '%{http_code}' "$base/healthz" || true)" == 200 ]]; then
+      healthy=1
+      break
+    fi
+    ((SECONDS >= deadline)) || sleep 1
+  done
+  [[ -z "$healthy" ]] || break
+  [[ -n "$exited" ]] || fail "the server of $tag did not answer /healthz 200 within 600 seconds."
+  # The suffix also matches releases that bind all interfaces instead of DISPATCH_LISTEN_HOST.
+  grep -qF -- ":$port: bind: address already in use" "$server_log" ||
+    fail "the server of $tag exited before it answered /healthz."
+  ((attempt < server_starts)) ||
+    fail "the server of $tag lost its port before it bound it, in all $attempt starts."
+  stop_server
+  lost=$port
+  port=$(free_port "$lost" "$envoy_port") || fail "found no free loopback port."
+  note "start $attempt of $server_starts lost port $lost before the server bound it; starting it again on port $port"
 done
-[[ -n "$healthy" ]] || fail "the server of $tag did not answer /healthz 200 within 600 seconds."
 
 # call <method> <path> <body file or ""> <status>...: one request as the signed-in person; any
 # other status fails the capture, quoting the answer.

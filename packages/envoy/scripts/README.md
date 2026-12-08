@@ -1858,6 +1858,9 @@ release's own local harness does, and drives it with `curl`: a project, an issue
 replacement and a named version. Once the server has stopped it writes
 `select to_jsonb(v) - 'search' from artifact_versions v order by number` to `<out-dir>/rows.jsonl`.
 
+If another socket takes the server's port before it binds, the script starts it again on another
+port on the same database, up to five starts in all.
+
 ```bash
 CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=disable' \
   packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v<version> <out-dir>
