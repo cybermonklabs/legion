@@ -78,6 +78,7 @@ go_test(
         "census_visibility_state_test.go",
         "dangling_citations_test.go",
         "imported_ask_drives_test.go",
+        "imported_drives_counted_test.go",
         "imported_drives_test.go",
         "issue_resolved_test.go",
         "object_pass_owed_test.go",
