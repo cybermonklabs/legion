@@ -370,8 +370,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 
 	t.Run("every line logged while a server refuses the connection", func(t *testing.T) {
 		// These three clients need log lines that follow a redial. No assertion reads how long
-		// the redial took, so shorten nats.go's reconnect wait on those clients alone.
-		const reconnectWait = 20 * time.Millisecond
+		// the redial took, so shorten nats.go's reconnect wait on those clients alone
+		// (shortReconnectWait).
 		refusalClock := clocktest.New(time.Time{})
 		// The deferred closes run before this cleanup. The refusal readers' next tick sees
 		// the connections closed and lets the readers return.
@@ -407,7 +407,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// ClosesAsAtTheMergeBase).
 		server, seedURL := testnats.StartNkeyAuthorizedServer(t, public)
 		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}),
-			WithReconnectWait(reconnectWait), WithLogger(logs.logger))
+			WithReconnectWait(shortReconnectWait), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer seeded.Close()
 		_, other := testnats.User(t)
@@ -453,7 +453,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// there after accepting it, which nats.go reports to no callback.
 		admitting, admittingURL := testnats.StartConfig(t, fmt.Sprintf("authorization {\n  token: %q\n}\n", token), nil, false)
 		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil),
-			WithConnectInBackground(), WithReconnectWait(reconnectWait), WithLogger(logs.logger))
+			WithConnectInBackground(), WithReconnectWait(shortReconnectWait), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer admittedInURL.Close()
 		requireLogged("the URL token's connect", [2]string{"printed-url-token-admitted", "envoy nats connected"})
@@ -472,7 +472,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 
 		// The token in the URL of a server nothing answers at: each failed dial is logged.
 		unanswered, err := Dial("printed-url-token-unanswered", []string{"nats://" + token + "@127.0.0.1:1"}, lookupOf(nil),
-			WithConnectInBackground(), WithReconnectWait(reconnectWait), WithLogger(logs.logger))
+			WithConnectInBackground(), WithReconnectWait(shortReconnectWait), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer unanswered.Close()
 		requireLogged("the failed dial", [2]string{"printed-url-token-unanswered", "envoy nats reconnect attempt failed"})

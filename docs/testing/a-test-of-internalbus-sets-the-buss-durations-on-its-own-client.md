@@ -3,11 +3,15 @@
 A test of `packages/envoy/internal/bus` waits out no duration of the bus.
 
 A timer of the bus's own code runs on a clock that the test gives its client (`clock.Clock`, which `clocktest` fakes), and the test moves that clock after the code has armed the timer.
-The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock`, `WithPublishAcknowledgementClock` and `WithReconnectErrClock`.
+The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock` and `WithPublishAcknowledgementClock`.
+`WithReconnectErrClock` is not a clock with timers: it takes a function that reads the present, `time.Now` by default.
+The throttle of the warning that a failed reconnect attempt logs, and the stall that `HookStall` reports, read that function, so a test gives it the `Now` of a moment it holds (`reconnectErrClock` in the bus's tests) and advances that moment, with no timer to fire.
 
 No clock reaches a timer that nats.go runs itself.
 The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
-A test that needs nats.go to redial soon gives `WithReconnectWait` the package's one short wait, `shortReconnectWait` (`bus.ShortReconnectWait` in package `bus_test`), and waits for the reconnect it needs.
+A test that needs nats.go to redial soon gives `WithReconnectWait` the package's short wait by default, `shortReconnectWait` (`bus.ShortReconnectWait` in package `bus_test`), and waits for the reconnect it needs.
+Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
+Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
 A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`), which ends each of them at the test's give-up and not at a fixed time.
 A test on the real clock sets `WithCorePublishWait(UntilGiveUp(t))` when it needs a core publish answered.
 This keeps that publish's bound at the test's give-up instead of `publishBound`'s 5 s.

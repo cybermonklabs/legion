@@ -66,7 +66,7 @@ type clientWindow struct{ apart bool }
 // deadline context of clk at end, which ends when clk's timer fires there, over ctx shown a
 // deadline nats.go reads (clock.WithShownDeadline), which it reports as its own: the context the
 // publish reads is the window's own, which a clocktest.Fake ends within the move that reaches its
-// end, where a context shown a deadline over it would end on a goroutine the context package
+// end, where a context.WithDeadline child over it would end on a goroutine the context package
 // starts, after the move.
 func windowOn(clk clock.Clock, ctx context.Context, end time.Time) (context.Context, clientWindow, context.CancelFunc) {
 	if clk == clock.Real() {

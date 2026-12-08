@@ -3,7 +3,6 @@ package bus_test
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -33,7 +32,7 @@ func TestANkeyConnectionRefusedTwiceClosesAsAtTheMergeBase(t *testing.T) {
 	seed, public := testnats.User(t)
 	_, other := testnats.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, public)
-	nc, err := bus.Dial("nkey-refusal-test", []string{url}, testnats.SeedOnly(seed), bus.WithReconnectWait(20*time.Millisecond))
+	nc, err := bus.Dial("nkey-refusal-test", []string{url}, testnats.SeedOnly(seed), bus.WithReconnectWait(bus.ShortReconnectWait))
 	require.NoError(t, err)
 	defer nc.Close()
 	require.True(t, nc.IsConnected())

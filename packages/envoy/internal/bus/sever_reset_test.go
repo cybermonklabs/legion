@@ -150,8 +150,7 @@ func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T)
 // deadlines until the row arms them, right after stallWithMarker: the handshake runs under the
 // connect's own timeout alone (nats.Timeout, the test's give-up), and the filler and the marker
 // under none. No write the row needs to succeed runs under FlusherTimeout; only the writes after
-// the arming do, the publishes the row needs to fail among them, as INFRA-3149's answer requires
-// (dispatch://INFRA-3149/comment/9d7d9701-64e5-4c17-b79e-2dde7c7ea457).
+// the arming do, among them the publishes the row needs to fail at that deadline.
 func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 	t.Parallel()
 	const subject = "testbus.write-failed.marker"

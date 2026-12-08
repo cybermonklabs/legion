@@ -51,7 +51,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	// Only the last row asks for a signal when its publish starts waiting for a reconnect.
 	var reconnectWaiting atomic.Pointer[chan struct{}]
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1),
-		bus.WithReconnectWait(20*time.Millisecond),
+		bus.WithReconnectWait(bus.ShortReconnectWait),
 		bus.WithReconnectWaitTick(func() {
 			if waiting := reconnectWaiting.Swap(nil); waiting != nil {
 				close(*waiting)

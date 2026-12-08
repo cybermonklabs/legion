@@ -102,10 +102,11 @@ func untilSubscriptions(t *testing.T, conn *nats.Conn, want int, what string) {
 }
 
 // awaitArmedWhileRunning waits until a timer due at end is armed on fake, as AwaitArmedAt does,
-// and reads before each reading of the fake whether call, which arms it, has returned
-// (untilOrEnded): a call that returned arms nothing more, so the row fails at once and prints the
-// call's answer, where a wait on the fake alone would run on until testwait gives up near the test
-// binary's deadline, naming the timer and not the answer.
+// and after each reading of the fake that finds no such timer reads whether call, which arms it,
+// has returned (untilOrEnded): a timer found armed passes the wait even when call has returned
+// since. A call that returned with no such timer armed arms nothing more, so the row fails at once
+// and prints the call's answer, where a wait on the fake alone would run on until testwait gives up
+// near the test binary's deadline, naming the timer and not the answer.
 func awaitArmedWhileRunning[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what string, call *running[T]) {
 	t.Helper()
 	if !untilOrEnded(t, what, call.ended, func() bool { return slices.ContainsFunc(fake.Armed(), end.Equal) }) {
@@ -1025,13 +1026,16 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // machine is to give it.
 //
 // The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
-// that nothing moves before the test's give-up (clocktest.Held, movedAtTheGiveUp), which holds
-// every client timer, so it never ends the send or Wait: only the responder's answer and the lock's
-// release do, however long they take. The row waits for the send to return through the shared wait
-// (testwait.Returns), which names a send that does not.
+// whose Now stands still and that nothing moves before the test's give-up (clocktest.New,
+// movedAtTheGiveUp). The send sets the window's end, and Wait arms it on the fake only once the row
+// has staged the responder's answer and the held lock. The fake's Now has not moved since the send,
+// so the whole minute is still ahead then, however long the staging took. The fake holds every
+// client timer, so the window never ends the send or Wait: only the responder's answer and the
+// lock's release do, however long they take. The row waits for the send to return through the
+// shared wait (testwait.Returns), which names a send that does not.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())))
+	client, hold := heldHandshakeClient(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-write.duplicate.%d", time.Now().UnixNano())

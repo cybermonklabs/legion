@@ -213,9 +213,11 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 // (expired, pinToSend), times its first send's wait for a connection on, and runs its probe's flush
 // timeout on (WindowUntil, window.Probe), so a test whose window deadline is a hold's on a
 // clocktest.Fake can move the window without moving its acknowledgement waits. A Request's
-// pre-send read stops at either the window's deadline on this clock or the request's pre-send
-// bound on the real clock. Confirmed core publishes also run their flush on this clock, within
-// their caller's context. Nil, the default, is the real clock.
+// pre-send read stops at the window's deadline on this clock or at the request's own timeout
+// (window.requestTimeout), whichever comes first: that timeout runs on the acknowledgement clock
+// when one is set (WithPublishAcknowledgementClock), and on the real clock otherwise. Confirmed
+// core publishes also run their flush on this clock, within their caller's context. Nil, the
+// default, is the real clock.
 func WithWindowClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.windowClock = c })
 }

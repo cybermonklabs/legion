@@ -853,6 +853,7 @@ func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *test
 			if err != nil {
 				t.Fatalf("connect owning the stream while no server answers: %v", err)
 			}
+			t.Cleanup(client.Close)
 			testwait.Until(t, "the background client's dial loop to dial again after its first dial", func() (string, bool) {
 				n := dials.Load()
 				return fmt.Sprintf("%d dials", n), n >= 2

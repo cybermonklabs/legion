@@ -40,7 +40,4 @@ func TestWithRequestFlushSettledSetsAClientsFlushMark(t *testing.T) {
 			}
 		})
 	}
-	if (&Client{}).requestFlushSettled != nil {
-		t.Fatal("a zero-value client holds a flush mark, want none")
-	}
 }

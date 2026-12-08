@@ -58,13 +58,22 @@ func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption
 		client *Client
 		err    error
 	}
-	done := make(chan answer, 1)
+	// done is unbuffered, so an answer is delivered only to the loop below. A constructor that
+	// returns once the loop has given up finds stopped closed instead, and closes the client it
+	// made, which nothing else would close.
+	done := make(chan answer)
 	go func() {
 		client, err := connect(urls, wrappedOptions...)
 		wrapped.mu.Lock()
 		wrapped.constructorDone = true
 		wrapped.mu.Unlock()
-		done <- answer{client: client, err: err}
+		select {
+		case done <- answer{client: client, err: err}:
+		case <-stopped:
+			if client != nil {
+				client.Close()
+			}
+		}
 	}()
 	ctx := testwait.Context(t)
 	for {

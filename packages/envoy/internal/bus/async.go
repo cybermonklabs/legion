@@ -524,9 +524,18 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
 		// The timeout runs as the read before the send did (requestTimeout): on the acknowledgement
 		// clock a test gave the client (WithPublishAcknowledgementClock), timeout from the wait's
-		// start, and otherwise at the request's deadline, a moment of the wall clock.
-		ackWait, cancel := w.requestTimeout(timeout, deadline)
-		defer cancel()
+		// start, and otherwise at the request's deadline, a moment of the wall clock, on a timer.
+		var acknowledgementDue <-chan struct{}
+		var expired <-chan time.Time
+		if w.client.customAcknowledgementClock() {
+			ackWait, cancel := w.requestTimeout(timeout, deadline)
+			defer cancel()
+			acknowledgementDue = ackWait.Done()
+		} else {
+			timer := time.NewTimer(time.Until(deadline))
+			defer timer.Stop()
+			expired = timer.C
+		}
 		// The flush runs beside the wait for the answer rather than ahead of it. nats.go clears
 		// the flushes pending on a connection only as that connection turns from connected to
 		// reconnecting (clearPendingFlushCalls), so a flush begun after that moment - a server
@@ -682,17 +691,20 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					return err
 				}
 				return lost()
-			case <-ackWait.Done():
+			case <-expired:
+				return timedOut()
+			case <-acknowledgementDue:
 				return timedOut()
 			}
 		}
 	}, nil
 }
 
-// requestTimeout is a Request's own timeout from now, the context that ends both its read of the
-// connection's state before the send (observeToSend) and its wait for the stream's answer: timeout
-// on the acknowledgement clock a test gave the client (WithPublishAcknowledgementClock), and
-// otherwise deadline, the moment of the wall clock the request set from timeout at its start.
+// requestTimeout is a Request's own timeout from now, as a context: timeout on the acknowledgement
+// clock a test gave the client (WithPublishAcknowledgementClock), and otherwise deadline, the moment
+// of the wall clock the request set from timeout at its start. It ends the read of the connection's
+// state before the send (observeToSend). The wait for the stream's answer ends at the same timeout:
+// on that acknowledgement clock, or on a timer of the wall clock at deadline (window.request).
 func (w *window) requestTimeout(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc) {
 	if w.client.customAcknowledgementClock() {
 		return w.client.publishAcknowledgementClock.WithTimeout(context.Background(), timeout)
@@ -706,17 +718,26 @@ func (w *window) requestTimeout(timeout time.Duration, deadline time.Time) (cont
 // write to a slow socket hold. The request's timeout runs timeout from now on the acknowledgement
 // clock a test gave the client (WithPublishAcknowledgementClock), and otherwise ends at deadline, a
 // moment of the wall clock; the window's deadline is read on the window clock (WithWindowClock),
-// and on the wall clock when the client has none. A read that has not answered by then sends
-// nothing, and is ErrWindowDeadline once the window's deadline has passed, and otherwise
+// and on the wall clock when the client has none. On a client with neither clock, production's,
+// both ends are moments of the wall clock, and one deadline context ends the read at the earlier.
+// On a client with either clock, each end runs on its own clock. A read that has not answered by
+// then sends nothing, and is ErrWindowDeadline once the window's deadline has passed, and otherwise
 // ErrUnavailable named the ErrReconnecting it is taken for, as nats.go's refusal of a send while it
 // reconnects is (unsent). A read that answers once the window's deadline has passed sends nothing
 // either (ErrWindowDeadline), so the deadline is still read last before the send writes, as
 // pinToSend reads it.
 func (w *window) observeToSend(timeout time.Duration, deadline time.Time) (connState, error) {
+	separate := w.client.windowClock != nil || w.client.customAcknowledgementClock()
+	var windowEnds time.Time
+	if w.deadline != nil {
+		windowEnds = w.deadline()
+		if !separate && windowEnds.Before(deadline) {
+			deadline = windowEnds
+		}
+	}
 	ctx, cancel := w.requestTimeout(timeout, deadline)
 	defer cancel()
-	if w.deadline != nil {
-		windowEnds := w.deadline()
+	if w.deadline != nil && separate {
 		var cancelWindow context.CancelFunc
 		if w.client.windowClock == nil {
 			ctx, cancelWindow = context.WithDeadline(ctx, windowEnds)
