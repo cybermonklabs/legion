@@ -1154,8 +1154,9 @@ export const SEARCH_KIND_DEPTH = 100;
 
 /**
  * How many items holding a word of the query `GET /api/v1/search` counts at most: past this many
- * `total_capped` is true, and `total` is this cap and the hits the page holds that no word matched
- * (an issue named by key, a meaning hit), which `dispatch search` shows with a `+`, as `1034+`. A count reads each
+ * `total_capped` is true, and `total` is this cap and the reachable hits that hold no word of the
+ * query (an issue named by key, a meaning hit), so it may exceed the cap, which `dispatch search`
+ * shows with a `+`, as `1034+`. A count reads each
  * match's row, and a reader past this many needs a narrower query, not a larger number. Generated
  * into Go as `contracts.SearchTotalCap`, where the server stops its count.
  */

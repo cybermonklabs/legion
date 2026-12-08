@@ -142,12 +142,9 @@ func searchBM25KindFilter(kinds searchKinds) string {
 	return "\n     and s.kind in (" + strings.Join(asked, ", ") + ")"
 }
 
-// searchBM25NameQuery is the query as a name reads it: store.SearchNameWords writes a name's words
-// apart at a dash, an underscore and a dot (`SRCH-1042` is `srch 1042`, `node.js` is `node js`),
-// so the title list reads the query's words apart at the same three, or `SRCH-1042 controller`
-// asks a name for a lexeme srch-1042 no name holds. The body side reads the query as written.
-// translate of a literal is a constant to the planner, so the title scan keeps its ranked path.
-const searchBM25NameQuery = `translate($1, '-_.', '   ')`
+// searchBM25NameQuery is the parameter of the bm25 read that binds the query as a name reads it
+// (searchBM25ReadArguments, store.SearchNameWords): the one after the acting credential.
+func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.seen+1) }
 
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each
@@ -214,7 +211,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
   where s.kind = %[1]s and %[2]s and s.name <> ''
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[6]s)%[3]s
   order by s.name <@> to_bm25query(%[6]s, %[4]s)
-  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth, searchBM25NameQuery))
+  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth, searchBM25NameQuery(p)))
 		}
 	}
 	return fmt.Sprintf(`select list, kind, id, written_at
@@ -237,7 +234,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
           where at <= %[7]d)) lists
  order by list, first, second, written_at desc, kind, id`,
 		strings.Join(scans, "\nunion all\n"), store.QuoteLiteral(searchBM25Index), store.QuoteLiteral(searchBM25NameIndex),
-		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), filters, contracts.SearchKindDepth, searchBM25NameQuery)
+		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), filters, contracts.SearchKindDepth, searchBM25NameQuery(p))
 }
 
 // searchBM25Top is the keyword_top CTE of a statement of the present: the bm25 read's answer
@@ -377,10 +374,11 @@ fused as (
 // reaches), so the lift orders the issue and its documents and reorders no other hit.
 const searchIssueAboveItsDocument = 1e-9
 
-// searchBM25Totals is the totals CTE of a search of the present: total is how many items match the
-// query under the search's every narrowing, counted through search_items_search up to
-// searchTotalCap + 1 (capped says the count stopped there and total is the cap), and the hits the
-// page holds that match no word of it besides; reachable is how many hits the pages can return.
+// searchBM25Totals is the totals CTE of a search of the present: total is how many items holding a
+// word of the query match under the search's every narrowing, counted through search_items_search
+// up to searchTotalCap + 1 (capped says that count stopped at the cap), and the hits that match no
+// word of it among the fused lists' hits, before the page is cut, so a capped total may exceed the
+// cap; reachable is how many hits the pages can return.
 // An item matches a query with words where its vector holds a lexeme of one of them: the words of
 // `words`, read as their OR. A query of conditions alone has no word, and an item matches it where
 // it meets the conditions, which the narrowing already tests (searchBM25Filters).
@@ -579,12 +577,14 @@ type searchBM25Read struct {
 }
 
 // searchBM25ReadArguments is the bm25 read's arguments, in searchBM25ReadParams' order, with the
-// ranked words and the conditions of engine, sent over pgx's simple protocol, which writes each
-// into the read's text as a quoted literal, so the query pg_textsearch ranks by is a constant there
-// (searchBM25ReadSQL says why). The server runs with standard_conforming_strings on, which that
-// quoting needs. The simple protocol writes a []byte as a bytea literal, and the acting credential
-// is JSON in a []byte (refs.VisibilityArg) that the read reads as jsonb, so it goes as that JSON's
-// text.
+// ranked words and the conditions of engine, and last the ranked words as a name writes them
+// (store.SearchNameWords), which the title list reads: one normalisation of a name and of the
+// query, in Go, so `SRCH-1042`, `node.js` and a word apart from the next at an em space read alike
+// on both sides. They go over pgx's simple protocol, which writes each into the read's text as a
+// quoted literal, so the query pg_textsearch ranks by is a constant there (searchBM25ReadSQL says
+// why). The server runs with standard_conforming_strings on, which that quoting needs. The simple
+// protocol writes a []byte as a bytea literal, and the acting credential is JSON in a []byte
+// (refs.VisibilityArg) that the read reads as jsonb, so it goes as that JSON's text.
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) []any {
 	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
 		engine.conditions, parameters.status, parameters.author, parameters.since}
@@ -595,7 +595,7 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 	if encoded, ok := credential.([]byte); ok {
 		credential = string(encoded)
 	}
-	return append(arguments, credential)
+	return append(arguments, credential, store.SearchNameWords(engine.ranked))
 }
 
 // readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so

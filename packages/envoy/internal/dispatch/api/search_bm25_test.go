@@ -252,13 +252,13 @@ func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	}
 }
 
-// A search reads a query's operators as Postgres reads them (readSearchEngine): a query whose
-// websearch_to_tsquery is its plainto_tsquery writes no operator, ranks by its own text and asks
-// for no condition; any other has its websearch_to_tsquery as its conditions, ranks by its own
-// words whose lexeme is one of its positive part's, and names the operator forms the tsquery holds.
-// Ranking by the words rather than the lexemes is what `university -spec` and `agreed -legion`
-// hold: the English stemmer reads univers as univ and agre as agr, so a lexeme stemmed again asks
-// for a word no item holds.
+// A search reads a query's operators as Postgres reads them (readSearchEngine): each case's
+// ranked words, conditions and operator forms are the reading searchEngineReadingSQL gives. A
+// query of plain words ranks by its own text and asks for no condition; one that writes an
+// operator or a double quote has its websearch_to_tsquery as its conditions and ranks by its own
+// words whose lexeme is one of its positive part's. Ranking by the words rather than the lexemes is
+// what `university -spec` holds: the English stemmer reads univers as univ, so a lexeme stemmed
+// again asks for a word no item holds.
 func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -366,35 +366,34 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	}
 }
 
-// The title list reads the query's words apart at a dash, an underscore and a dot, as a name's
-// words are written (searchBM25NameQuery, store.SearchNameWords), so a query that writes a key, a
-// hyphenated or a dotted word finds the name that holds it. Read as written, `well-known
-// controller` asked the name `rname 1 well known controller` for the lexeme well-known, and the
-// issue reached the body list alone.
+// The title list reads the query as a name is written: the ranked words put through
+// store.SearchNameWords, the function that writes every name, so a query that writes a key, a
+// hyphenated or a dotted word, or two words apart at a space other than ASCII's, finds the name
+// that holds it (searchBM25ReadArguments). Read as written, `well-known controller` asked the name
+// `rname 1 well known controller` for the lexeme well-known, and the issue reached the body list
+// alone; read through an SQL copy of the dash, underscore and dot alone, `Alpha` and `Beta` apart
+// at an em space read as one word the name `alpha beta controller` does not hold.
 func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	wellKnown := createInteractionIssue(t, handler, "RNAME", "Well-known controller", "")
 	nodeJS := createInteractionIssue(t, handler, "RNAMEB", "Node.js runtime notes", "")
 	stateOfTheArt := createInteractionIssue(t, handler, "RNAMEC", "State of the Art", "")
+	alphaBeta := createInteractionIssue(t, handler, "RNAMED", "Alpha Beta controller", "")
 	ctx := t.Context()
-	// readBM25 reads search_items as it stands; a search drains the queue of its writes first
-	// (drainSearchItemsBeforeSearch), and this test does the same.
-	for {
-		taken, err := database.DrainSearchItemsQueue(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if taken < store.SearchItemsQueueBatch {
-			break
-		}
-	}
+	drainSearchItems(t, ctx, database)
 	for _, c := range []struct{ q, key string }{
 		{"well-known controller", wellKnown.Key},
 		{wellKnown.Key + " controller", wellKnown.Key},
 		{"node.js runtime", nodeJS.Key},
 		// A distance digit that read as a ranked word asked the name for a 3 it does not hold.
 		{`"state of the art" - 3`, stateOfTheArt.Key},
+		// An em space and an ideographic space, which store.SearchNameWords reads as spaces. Only a
+		// server of ctype C tells them apart from an SQL copy of the dash, underscore and dot: its
+		// parser reads a byte past ASCII as a word's, so `Alpha<U+2003>Beta` is one lexeme there,
+		// where a UTF-8 server's parser splits at every space and reads the query as the name does.
+		{"Alpha\u2003Beta controller", alphaBeta.Key},
+		{"Alpha\u3000Beta controller", alphaBeta.Key},
 	} {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -405,14 +404,14 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
-		titled := false
+		var titled []string
 		for i := range read.ids {
-			if read.lists[i] == searchListTitle && read.kinds[i] == "issue" && read.ids[i] == c.key {
-				titled = true
+			if read.lists[i] == searchListTitle {
+				titled = append(titled, read.kinds[i]+"/"+read.ids[i])
 			}
 		}
-		if !titled {
-			t.Errorf("q=%q: the title list holds %v; want the issue %s, whose name holds every word", c.q, read.ids, c.key)
+		if !slices.Contains(titled, "issue/"+c.key) {
+			t.Errorf("q=%q: the title list holds %v; want the issue %s, whose name holds every word", c.q, titled, c.key)
 		}
 	}
 }

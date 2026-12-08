@@ -19,8 +19,8 @@ body: |-
   (k = 60); an issue the query names by key leads, in project order. Search no longer runs a
   second, broadened statement over a query's rarest words, so `query.broadened` is false in every
   answer. `total` counts the items holding a word of the query through `search_items_search` up to
-  1,000 and adds the hits the page holds that no word matched (an issue named by key, a meaning
-  hit); `total_capped` says the word count stopped at its cap. A search of the present answers
+  1,000 and adds the reachable hits that no word matched (an issue named by key, a meaning hit),
+  so it may exceed 1,000; `total_capped` says the word count stopped at its cap. A search of the present answers
   `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of `search_items` has finished, and while
   that fill's record is missing. A search at a past time keeps its statements. On 74,500 items of
   1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold cache before and

@@ -523,8 +523,9 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // \`dispatch search\` command's account of it cannot drift apart.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
-// SearchTotalCap is how many matches GET /api/v1/search counts at most; past it the total is the
-// cap and total_capped is true. Generated from SEARCH_TOTAL_CAP in packages/contracts so the
+// SearchTotalCap is how many items holding a word of the query GET /api/v1/search counts at most;
+// past it total_capped is true, and total is the cap and the reachable hits that hold no word of the
+// query, so it may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the
 // server's count and the \`dispatch search\` command's account of it cannot drift apart.
 const SearchTotalCap = ${SEARCH_TOTAL_CAP}
 

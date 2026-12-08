@@ -237,7 +237,7 @@ func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
 	"messages: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning "+
 	"list by cosine similarity, fused by the reciprocal of each hit's place in each list, with total, how many "+
-	"items match: the items holding a word of q, counted up to %d, and the hits the page holds besides that no word "+
+	"items match: the items holding a word of q, counted up to %d, and the reachable hits that no word "+
 	"matched (total_capped says the word count stopped at its cap, so more match), and reachable, how many the pages can reach "+
 	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. A q that is one issue key - "+

@@ -1272,15 +1272,15 @@ type SearchFilters struct {
 // SearchResponse is one page of the fused search result list.
 type SearchResponse struct {
 	Results []SearchResult `json:"results"`
-	// Total counts the matches of every kind, up to the cap TotalCapped names. Reachable is how
-	// many hits the pages can return, since a search reads only the best of each list
-	// (contracts.SearchKindDepth for each kind it ranks); an offset at or past it returns no
-	// results.
+	// Total counts the items holding a word of the query, up to contracts.SearchTotalCap, and the
+	// reachable hits that hold no word of it (an issue named by key, a meaning hit), so a capped
+	// Total may exceed the cap. Reachable is how many hits the pages can return, since a search reads
+	// only the best of each list (contracts.SearchKindDepth for each kind it ranks); an offset at or
+	// past it returns no results.
 	Total     int `json:"total"`
 	Reachable int `json:"reachable"`
-	// TotalCapped says the count of the items holding a word of the query stopped at its cap
-	// (contracts.SearchTotalCap), so more items match than Total, which is that cap and the hits the
-	// page holds that no word matched (an issue named by key, a meaning hit). Omitted when false.
+	// TotalCapped says the count of the items holding a word of the query stopped at its cap, so more
+	// items match than Total says. Omitted when false.
 	TotalCapped bool  `json:"total_capped,omitempty"`
 	Limit       int   `json:"limit"`
 	Offset      int   `json:"offset"`
