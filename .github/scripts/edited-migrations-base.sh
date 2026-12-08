@@ -18,6 +18,7 @@
 # requests from it to the group's head for the two checks that read them: priority-conflicts.sh,
 # which runs that script in a repository it fetched, and find-pr-payload.sh, through which the
 # pr-title job checks each one's text.
+# envoy-go's leg 2 runs it too, for the BASELINE_SHA its requests tests read query definitions from.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run

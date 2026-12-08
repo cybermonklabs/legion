@@ -199,6 +199,7 @@ on:
       - 'packages/envoy/internal/cipher/proxyrules/*'
       - 'packages/envoy/internal/cipher/record/**'
       - 'packages/envoy/internal/cipher/requests/*'
+      - 'packages/envoy/internal/cipher/requestwake/**'
       - 'packages/envoy/internal/cipher/reread/**'
       - 'packages/envoy/internal/cipher/rulehost/**'
       - 'packages/envoy/internal/cipher/secrets/*'

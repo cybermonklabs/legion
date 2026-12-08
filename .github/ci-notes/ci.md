@@ -1814,6 +1814,7 @@ main's tip is that group's head, and the base moves up to it.
 Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the filter generation and the paths-filter step's `base`,
 envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
+envoy-go's leg 2 query proofs and broker-multiprocess's lock/schema compatibility tests,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the formal-models
 job's step "Select models" (.github/workflows/ci-job-formal-models.yaml), which selects the
 models a change reaches at `ci` depth from it, the lint job's
@@ -1835,15 +1836,20 @@ branch.
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The bypass check passes the commit main pointed at before the push as `migration-base`.
+CI reads it through two routes, so a change to the input's name or to what the bypass check
+passes changes both.
 
-- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
-  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
-  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
-  the run lands. A dispatch on another branch without it compares with the branch's merge base
-  with main.
+- ci.yaml forwards the input to envoy-go-build, envoy-go, text-checks and broker-multiprocess.
+  Each runs .github/scripts/edited-migrations-base.sh to select and fetch the base into its checkout.
+  envoy-go-build uses it for the edited-migrations check and the pmdoc differential.
+  envoy-go's leg 2 passes it as `BASELINE_SHA` to the requests tests that read the baseline's SQL.
+  text-checks compares the move registry (tools/moves/registry) with that base, and
+  broker-multiprocess passes it as `BASELINE_SHA` for its lock/schema compatibility tests.
+  On a dispatch with the input, each uses the named commit.
+  A dispatch on main without it fails base selection, since the run cannot tell which commits
+  the push landed.
+  A dispatch on another branch without it uses the branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass

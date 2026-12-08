@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -49,27 +50,34 @@ func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (i
 	}}
 	enrollmentID, key := ciphertest.InsertSession(t, insert, ciphertest.RereaderOperator)
 	url := "http://" + p.Addr + "/v1/secrets/" + name + "/reread"
-	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, url, time.Now())
-	if err != nil {
-		t.Fatalf("proof.Sign: %v", err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Proof", signed)
-	resp, err := http.DefaultClient.Do(request)
-	if err != nil {
-		p.failReread(t, ctx, "the broker's answer to POST "+url+" as a session", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
+	status, headers, raw, err := sendSessionReread(ctx, url, enrollmentID, key)
 	if err != nil {
 		p.failReread(t, ctx, "the broker's answer to POST "+url+" as a session", err)
 	}
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
-	return resp.StatusCode, resp.Header, body
+	return status, headers, body
+}
+
+// sendSessionReread signs an enrolled session's POST and reads its entire response. It writes
+// no proof or response to a log, so process drivers can retain only safe response metadata.
+func sendSessionReread(ctx context.Context, url, enrollmentID string, key *ecdsa.PrivateKey) (int, http.Header, []byte, error) {
+	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, url, time.Now())
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	request.Header.Set("Proof", signed)
+	resp, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, raw, err
 }
 
 // failReread fails t on err, which ended sessionReread's wait for what, with the broker's log.

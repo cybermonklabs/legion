@@ -366,6 +366,8 @@ SETUP_STEPS = (
     "Run ./.github/actions/install-",
     "Install ",
     "Run actions/cache/restore",
+    "Select the query baseline",
+    "Build cipherd for the query proofs",
     "Read the service's settings back",
     "Check the service allows",
     "Postgres service version",

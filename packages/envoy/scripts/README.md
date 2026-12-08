@@ -1180,6 +1180,149 @@ Provider versions and deletion behavior are Local's; value responses carry Local
 The reused loopback service privately retains read request bodies until the stand is discarded; its saved headers are cleared, and that recorder is not exposed.
 Events are retained without truncation for the stand's lifetime.
 
+## Actual-process reread driver
+
+`cmd/cipherd/reread_process_test.go::TestCipherdRereadProcess` is an opt-in `rereadprocess` build.
+It starts the supplied actual broker through `dev-broker.sh`, with one disposable database per stage on the real PostgreSQL server `DEV_BROKER_POSTGRES_URL` names.
+That server must hold only disposable test data and allow database creation.
+The parent run starts and stops the server; this driver creates and drops only its own databases.
+Every listener this driver or its harness starts binds an OS-selected port.
+No mode changes the broker's five-minute policy interval, its authority rules or an HTTP API.
+The process/ticker/control runs belong in an external builds Job, not an issue pod.
+
+### Build and run
+
+All paths are absolute.
+`REREAD_SOURCE_ROOT` is the candidate checkout, with its Git metadata and complete module inputs.
+`BASELINE_SHA` names the comparison commit that checkout holds, through `internal/testbaseline.Commit`; it is not inferred from a branch.
+`TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE` and `GOTMPDIR` belong to the external run's scratch disk.
+The build needs Go 1.27.3; the runtime needs Linux `/proc`, Bash, jq, curl and psql, with no Docker or cloud credential.
+`REREAD_CAPTURE` is a new directory for each invocation: an existing `evidence.jsonl` is refused.
+`REREAD_LABEL` identifies `head` or the particular control.
+
+From the candidate's `packages/envoy`, after setting those inputs:
+
+```bash
+go test -tags=rereadprocess -c -o "$TMPDIR/cipherd-reread-driver.test" ./cmd/cipherd
+DRIVER="$TMPDIR/cipherd-reread-driver.test"
+REREAD_ACTION=build REREAD_LABEL=head REREAD_CAPTURE="$OUT/head-build" \
+  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m
+code=0
+REREAD_ACTION=run REREAD_LABEL=head REREAD_INPUTS="$OUT/head-build/inputs" \
+  REREAD_CAPTURE="$OUT/head" \
+  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
+printf '%s\n' "$code" >"$OUT/head/test-exit-code"
+```
+
+`OUT` is an absolute scratch output directory.
+Export `REREAD_SOURCE_ROOT`, `BASELINE_SHA` and `DEV_BROKER_POSTGRES_URL` before those commands; never pass a database password as a command argument.
+Build mode performs no process proof.
+It uses `cmdtest.BuildCommand` once per program and copies the six executables into `inputs/bin`, retaining `inputs/manifest.json`.
+The six names are `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
+The manifest records source root, HEAD, baseline, effective source-tree SHA-256, relevant source-file SHA-256 values, build flags and every binary's SHA-256.
+An overlay substitutes its actual bytes in that source digest; only `policy/current.go` may be overlaid.
+Run mode verifies that manifest against the retained source and binary files.
+Without `REREAD_INPUTS`, it builds those same inputs first; a failed build or start is unjudged, not a passing row or a caught control.
+Use a 75-minute test timeout rather than 45 minutes for that combined cold-build/run invocation.
+
+`DEV_BROKER_BINARIES` is the harness's prebuilt-directory input, matching `dev-stack.sh`'s complete-directory contract.
+`DEV_BROKER_BROKER_BIN` still overrides just the broker.
+Neither input changes memory or GCP store selection.
+`DEV_BROKER_AWS_STAND_URL` selects only the synthetic AWS read stand, is mutually exclusive with the GCP inputs, and requires `http://127.0.0.1:<nonzero port>`.
+The harness uses the existing non-memory API front and clears the same forbidden airlock test settings as its GCP mode.
+Only the broker child receives synthetic AWS identity, empty config/credentials files, disabled IMDS and loopback Secrets Manager/KMS/STS endpoints.
+Its real SDK endpoint setting is `AWS_ENDPOINT_URL_SECRETS_MANAGER`.
+The driver checks the child command, executable digest, environment, health and public store settings.
+
+### Assertions and capture
+
+The driver runs three stages: `list`, `describe` and `value`.
+Each stage first proves actual cipherd SDK transport reachability for ListSecrets, DescribeSecret and GetSecretValue.
+It enrolls a session through the existing local issuer and `dev-airlock-stands enroll-pod`, then uses the same complete-response signing helper as `brokerProcess.sessionReread`.
+It reuses `lib/check-stack.sh`'s complete-JSON broker-log reader and the harness's `lib/exec-env.sh` child isolation.
+No session row or policy state is injected into PostgreSQL.
+
+All three stages cover newer served, absent and refused answers.
+The recent-Describe stage changes and observes the cached boot answer before arming each Describe gate, establishing a genuine changed-answer anchor under AWS's nonzero five-minute `ListLag`.
+The value stage also covers both directions of a type change at the same value version: an obsolete malformed decode must not refuse a now-valid type, and an obsolete successful decode must not clear the new type's refusal.
+Other value rows change the value version and retain valid, deleted and malformed-value answers.
+Metadata refusals must keep `tier-tag-malformed`; value refusals must keep `value-malformed`.
+
+For each retained provider answer, `http-before-release` needs the session's complete HTTP 200, full body read and exact `name`, `served`, `reason` and `type` before release.
+An unsigned 202 is never completion.
+The observation guard is one tenth of the real reread route's `wire.ReleaseDeadline`, currently 2.5 seconds.
+It bounds waiting for a lock control, not a new production latency promise.
+The original HTTP requests stay alive after that guard, so a lock control must still complete every authenticated call after release.
+At most five sequential guards spend half the real 25-second route bound.
+All listing-stage calls start before its shared gate opens.
+
+`obsolete-http-completed` records the exact frozen request's successful provider completion.
+That alone is not broker completion.
+The driver holds the next real scheduled ListSecrets entry before observing retention.
+`cmd/cipherd/main.go::policyRefresh` is five minutes; `loadFirstPolicy` constructs `policy.NewCurrent` with it.
+`policy/current.go::NewCurrentOn` calls `Refresh` synchronously, including `readValues`, before `ticks.Next` permits the next tick.
+The only other command-source full refresh is boot's catch-up before bind (`main.go`'s `bootConfig.Catchup`).
+There is no leased-loader scheduled entry in this consumed command/policy source.
+These source paths and their digests are part of the capture; a changed scheduler requires a new applicability review.
+A failed scheduled refresh is unjudged, not successful obsolete-publication proof.
+There is no sleep in place of this completion barrier.
+
+The retained observation performs no POST reread.
+`api/handlers_secrets.go::readSettings` reads `Machine.Policy.Get().Secrets` and `JudgeSeconds` for `GET /v1/settings`'s `judge_keys`.
+Every fixture has a judge tag, so that cached field proves served state and retains a changed guidance marker.
+`policy/metrics.go::NewUnservableSecrets` reads `Current.Get().Refused` on a metrics scrape.
+An absent fixture must occur in neither surface; a refused one must carry its exact refusal reason and not be served.
+The driver also requires no provider event during these two reads, while the next full listing remains blocked, so neither surface can repair an obsolete publication.
+
+`evidence.jsonl` contains 71 required structured rows and one terminal `summary`.
+Each row has label, name, verdict, causal order, timestamp and safe observations.
+HTTP captures retain status, content type, complete-body byte count/SHA-256 and the reread response's four metadata fields, never secret values or credentials.
+The three `<stage>-provider.json` files contain only ReadStand's value-free provider events.
+Do not upload the harness's temporary work directory, process logs, key material or issuer token files.
+The driver's test cleanup stops its process group and removes that temporary directory.
+
+`PASS` means that row observed its fact; `FAIL` means its assertion failed; `UNKNOWN` means a prerequisite or completion could not be judged.
+Missing rows become `UNKNOWN`, and a package-only pass or a skipped root is no result.
+The test executable exits nonzero for either failed or unknown evidence.
+The capture's terminal summary, every required row and the actual exit status must agree.
+Run all three stages: selecting only a subtest leaves the other required rows unknown.
+
+### Exact-candidate causal controls
+
+Control overlays and their manifests belong only in the proving run's private `TMPDIR`, never in the branch.
+The supplied scratch `create-controls.py` produces `writer-lock/overlay.json`, `obsolete-metadata/overlay.json` and `controls.json` for the exact candidate's `current.go` digest.
+It refuses a different source rather than adapting a mutant silently.
+Recreate those path-bearing overlays from that script when moving the candidate to another machine.
+The same already-compiled driver builds and runs each control:
+
+```bash
+python3 "$CONTROL_INPUTS/create-controls.py" "$REREAD_SOURCE_ROOT"
+for label in writer-lock obsolete-metadata; do
+  ENVOY_TEST_GO_OVERLAY="$CONTROL_INPUTS/$label/overlay.json" \
+    REREAD_ACTION=build REREAD_LABEL="$label" REREAD_CAPTURE="$OUT/$label-build" \
+    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m
+  code=0
+  REREAD_ACTION=run REREAD_LABEL="$label" REREAD_INPUTS="$OUT/$label-build/inputs" \
+    REREAD_CAPTURE="$OUT/$label" \
+    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
+  printf '%s\n' "$code" >"$OUT/$label/test-exit-code"
+done
+python3 "$CONTROL_INPUTS/judge-controls.py" "$CONTROL_INPUTS/controls.json" "$OUT/head" \
+  "writer-lock=$OUT/writer-lock" "obsolete-metadata=$OUT/obsolete-metadata"
+```
+
+`CONTROL_INPUTS` names the private scratch delivery, not a repository directory.
+Use a fresh scratch copy of the generator for a new set of path-bearing inputs.
+`writer-lock` restores a local writer mutex shared by full Refresh and RefreshOne across provider I/O.
+It is caught only by the 11 complete-HTTP-before-release failures after real gate entry; every original HTTP completion, obsolete-work barrier, cached-retention row and other unaffected assertion must still pass.
+`obsolete-metadata` permits obsolete listing and recent-Describe publication.
+It is caught only by the six corresponding cached-retention failures after actual obsolete-work completion.
+All 11 HTTP-before-release assertions and every value/version/type/refusal guard must still pass.
+`controls.json` lists every literal `must_fail` and `must_pass` row.
+The scratch judge requires a complete passing head, the same driver digest, the exact declared mutated source, different broker bytes, and the actual test exit statuses.
+Build/start failure, a missing input, an earlier timeout, `UNKNOWN`, or a different failure never catches a control.
+No process, ticker or control result is implied by compiling this driver.
+
 ## aws-moto-check.sh
 
 Runs the built `agent-secrets` against moto's AWS, with no AWS account:

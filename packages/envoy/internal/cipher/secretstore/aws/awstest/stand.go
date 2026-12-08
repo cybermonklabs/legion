@@ -213,7 +213,7 @@ func (s *ReadStand) answer(w http.ResponseWriter, r *http.Request, seen proxyrul
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return true
+		panic(http.ErrAbortHandler)
 	}
 	s.active.Add(1)
 	s.sequence++
@@ -288,6 +288,11 @@ func (s *ReadStand) answer(w http.ResponseWriter, r *http.Request, seen proxyrul
 		close(gate.done)
 	}
 	s.mu.Unlock()
+	// A bare return would let net/http send an empty 200, which ListSecrets
+	// accepts as an empty listing. Abort instead of inventing a successful read.
+	if outcome == "canceled" || outcome == "closed" {
+		panic(http.ErrAbortHandler)
+	}
 	return true
 }
 
@@ -409,10 +414,11 @@ func readMetadata(name, arn, key *string, tags []types.Tag, created, deleted *ti
 	if key != nil {
 		wire["KmsKeyId"] = key
 	}
-	for field, date := range map[string]*time.Time{"CreatedDate": created, "DeletedDate": deleted} {
-		if date != nil {
-			wire[field] = smithytime.FormatEpochSeconds(*date)
-		}
+	if created != nil {
+		wire["CreatedDate"] = smithytime.FormatEpochSeconds(*created)
+	}
+	if deleted != nil {
+		wire["DeletedDate"] = smithytime.FormatEpochSeconds(*deleted)
 	}
 	return wire
 }

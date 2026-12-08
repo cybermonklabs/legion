@@ -26,6 +26,14 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push this run tests.
+          Leg 2 uses it as the query baseline. A dispatch on main must name it.
+          A dispatch on another branch with none uses that branch's merge base with main.
+        type: string
+        required: false
+        default: ''
       round-trips:
         type: string
         required: false
@@ -105,6 +113,26 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # Leg 2 runs requests' query proofs; the selector fetches their baseline into this checkout.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-fetches-a-baseline-and-builds-cipherd
+      - id: migration-base
+        name: Select the query baseline
+        if: matrix.leg == 2
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      # Build the head broker once for requests' migrate calls; it needs no serving release stamp.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-fetches-a-baseline-and-builds-cipherd
+      - id: hot-reads-broker
+        name: Build cipherd for the query proofs
+        if: matrix.leg == 2
+        run: |
+          go build -buildvcs=false -o "$RUNNER_TEMP/hot-reads-cipherd" ./cmd/cipherd
+          echo "binary=$RUNNER_TEMP/hot-reads-cipherd" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -169,6 +197,10 @@ jobs:
         # The refs package's xid window test runs here, so this step judges gaps too.
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+          # requests' baselineReadQueries resolves this commit through internal/testbaseline.Commit.
+          BASELINE_SHA: ${{ steps.migration-base.outputs.base }}
+          # requests' applyHotReadIndex runs this head executable's migrate command.
+          HOT_READS_BROKER_BIN: ${{ steps.hot-reads-broker.outputs.binary }}
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

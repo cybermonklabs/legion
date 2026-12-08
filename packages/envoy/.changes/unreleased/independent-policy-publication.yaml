@@ -8,5 +8,7 @@ body: |-
   supersede a Describe result.
   Late value outcomes recheck source, version and type, and an older successful read cannot
   clear a later mint refusal. One on-demand worker emits state-change logs and full-load group
-  interest in publication order without blocking publishers. Startup waits for group registration
-  within its existing first-read budget and after the LISTEN catch-up before binding.
+  interest in publication order without blocking either refresh path. Mint refusals wait for
+  their publication's audit effects within the release's deadline, even if the caller leaves.
+  Startup waits for group registration within its existing first-read budget and after the
+  LISTEN catch-up before binding.

@@ -2071,6 +2071,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/requestseed$
             - pkg: github.com/sjawhar/envoy/internal/cipher/enroll/enrolltest$

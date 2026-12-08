@@ -215,6 +215,13 @@
 # below is served, since they are the memory store's. Unset, the stack is the memory one above.
 # One set without the other is a usage error (exit 2).
 #
+# DEV_BROKER_AWS_STAND_URL selects the synthetic AWS read stand instead of memory or GCP.
+# It takes only an http://127.0.0.1:<nonzero port> endpoint and uses the normal AWS SDK
+# transport, prefix example/agent-secrets/ and awstest.KeyARN. Only the broker child gets
+# synthetic AWS credentials, empty configuration files and loopback service endpoints.
+# DEV_BROKER_BINARIES may name all six prebuilt executables, as dev-stack.sh's --binaries
+# does; DEV_BROKER_BROKER_BIN still replaces just the broker, including in that directory.
+#
 # Needs bash, go, curl and jq, and a Postgres server. With DEV_BROKER_POSTGRES_URL it reaches
 # that server through psql, which is given the URL without its password and the password in
 # PGPASSWORD (scripts/lib/pg-url.sh), and without it, it starts the dispatch-pg container through
@@ -227,6 +234,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
+. "$SCRIPT_DIR/lib/exec-env.sh"
 
 POSTGRES_CONTAINER="dispatch-pg"
 
@@ -267,6 +276,22 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] ||
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
 fi
+if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
+  if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ] ||
+    ! [[ "$DEV_BROKER_AWS_STAND_URL" =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})/?$ ]] ||
+    [ "${BASH_REMATCH[1]:-65536}" -gt 65535 ]; then
+    echo "dev-broker: DEV_BROKER_AWS_STAND_URL needs http://127.0.0.1:<nonzero port>, without GCP settings" >&2
+    exit 2
+  fi
+fi
+if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+  for binary in broker dev-oidc-issuer dev-airlock-stands agent-secrets agent-secrets-helper agent-secrets-devrelay; do
+    if [ ! -f "$DEV_BROKER_BINARIES/$binary" ] || [ ! -x "$DEV_BROKER_BINARIES/$binary" ]; then
+      echo "dev-broker: DEV_BROKER_BINARIES lacks executable $binary" >&2
+      exit 2
+    fi
+  done
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
 BIN_DIR="$WORK_DIR/bin"
@@ -278,6 +303,7 @@ MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 SECRETS_STORE="memory"
 SECRETS_PREFIX="example/agent-secrets/"
 SECRETS_KMS_KEY_NAME=""
+SECRETS_KMS_KEY_ARN=""
 STORE_LINE="the memory secrets file below (BROKER_SECRETS_STORE=memory)"
 if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ]; then
   SECRETS_STORE="gcp-secret-manager"
@@ -285,6 +311,14 @@ if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ]; then
   SECRETS_KMS_KEY_NAME="$DEV_BROKER_GCP_KMS_KEY_NAME"
   MEMORY_SECRETS_FILE=""
   STORE_LINE="gcp-secret-manager under $SECRETS_PREFIX, key $SECRETS_KMS_KEY_NAME, read under Application Default Credentials; this stack's sessions are served that prefix's real secrets, so point it at a scratch project (the demo secrets below are not served)"
+fi
+if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
+  SECRETS_STORE="aws-secrets-manager"
+  SECRETS_KMS_KEY_ARN="arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  MEMORY_SECRETS_FILE=""
+  STORE_LINE="aws-secrets-manager through the synthetic loopback read stand $DEV_BROKER_AWS_STAND_URL"
+  mkdir -m 700 "$WORK_DIR/aws-home"
+  (umask 077 && : >"$WORK_DIR/aws-config" && : >"$WORK_DIR/aws-credentials")
 fi
 BROKER_LOG="$WORK_DIR/broker.log"
 OPERATOR_FILE="$WORK_DIR/operator"
@@ -484,11 +518,17 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
+  if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+    cp "$DEV_BROKER_BINARIES/${entry%%=*}" "$BIN_DIR/${entry%%=*}"
+    continue
+  fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
-if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
+if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+  echo "dev-broker: copied prebuilt executables from DEV_BROKER_BINARIES into $BIN_DIR" >&2
+elif [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
@@ -760,6 +800,31 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   GITHUB_DIAL_ALLOW=""
 fi
 
+# Keep synthetic AWS inputs in the broker child, never in the issuer, the clients or
+# the caller's shell. The explicit environment uses dev-stack.sh's exec-env helper.
+# Unexpected KMS/STS calls go to the same loopback stand and fail there, never to AWS.
+broker_run() {
+  if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
+    local entry
+    local -a child=()
+    while IFS= read -r -d '' entry; do
+      case "$entry" in AWS_*=* | AMAZON_*=*) ;; *) child+=("$entry") ;; esac
+    done < <(env -0)
+    exec_with_env "${child[@]}" \
+      "HOME=$WORK_DIR/aws-home" \
+      "AWS_ACCESS_KEY_ID=AKIAEXAMPLEKEY" "AWS_SECRET_ACCESS_KEY=not-a-secret" \
+      "AWS_REGION=us-east-1" "AWS_DEFAULT_REGION=us-east-1" \
+      "AWS_CONFIG_FILE=$WORK_DIR/aws-config" "AWS_SHARED_CREDENTIALS_FILE=$WORK_DIR/aws-credentials" \
+      "AWS_EC2_METADATA_DISABLED=true" "AWS_MAX_ATTEMPTS=1" \
+      "AWS_ENDPOINT_URL=$DEV_BROKER_AWS_STAND_URL" \
+      "AWS_ENDPOINT_URL_SECRETS_MANAGER=$DEV_BROKER_AWS_STAND_URL" \
+      "AWS_ENDPOINT_URL_KMS=$DEV_BROKER_AWS_STAND_URL" "AWS_ENDPOINT_URL_STS=$DEV_BROKER_AWS_STAND_URL" \
+      "NO_PROXY=*" "no_proxy=*" -- "$BROKER_BIN"
+  else
+    exec "$BROKER_BIN"
+  fi
+}
+
 # --- Start the broker: BROKER_LISTEN_ADDR/BROKER_PUBLIC_URL of port 0 (above); its own log names
 # the real address once Listen succeeds. Output is teed to BROKER_LOG (read below) and to this
 # script's own stderr, so a human watching this script sees the broker's log lines live (it keeps
@@ -781,6 +846,7 @@ BROKER_MACHINE_LOGIN_URL="http://127.0.0.1/credentials/machine" \
 BROKER_SECRETS_STORE="$SECRETS_STORE" \
 BROKER_SECRETS_PREFIX="$SECRETS_PREFIX" \
 BROKER_SECRETS_KMS_KEY_NAME="$SECRETS_KMS_KEY_NAME" \
+BROKER_SECRETS_KMS_KEY_ARN="$SECRETS_KMS_KEY_ARN" \
 BROKER_MEMORY_SECRETS_FILE="$MEMORY_SECRETS_FILE" \
 BROKER_DRAIN_SECONDS=0 \
 BROKER_LISTEN_ADDR="$LISTEN_ADDR" \
@@ -813,7 +879,7 @@ BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="$TEST_CA_FILE" \
 BROKER_AIRLOCK_TEST_RESOLVE="$GITHUB_RESOLVE" \
 BROKER_AIRLOCK_TEST_DIAL_ALLOW="$GITHUB_DIAL_ALLOW" \
 KUBERNETES_SERVICE_HOST='' \
-"$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
+broker_run > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
 
 # --- Both readiness loops below poll this instance's own process; fail loudly the moment it
@@ -944,6 +1010,7 @@ dev-broker: ready.
   export AGENT_SECRETS_SIGNIN_DIR=$WORK_DIR/signins
   export AGENT_SECRETS_MACHINE_IDENTITY=
   export DEV_BROKER_DIR=$WORK_DIR
+  export DEV_BROKER_PID=$BROKER_PID
   export DEV_BROKER_METRICS_URL=$METRICS_URL
   export DEV_BROKER_POD_UID=$POD_UID
   export DEV_BROKER_SERVICE=$SERVICE
