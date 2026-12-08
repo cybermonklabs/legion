@@ -112,10 +112,8 @@ var readingParents = `
 // kind holds decisions and readings alone, so it leaves out theirs. A ref_key holds no '#', so a
 // block node's document is the part of its id before the first one.
 //
-// A retired document (refs.DocumentRetired) is owed no row by its marks: it takes no new version
-// (docs' retiredWriteRefusal), the graph backfill, rebuild-refs and its settlement write none of
-// its rows, and the block index's owed pass is to leave it too. Its node with no row
-// is a difference, and the census reports it as one.
+// A retired document (refs.DocumentRetired) is owed no row by its marks in the census. Its node
+// with no row is a difference, and the census reports it as one.
 var typedNodeOwed = `exists (
 		select 1 from graph_nodes typed
 		join artifacts a on a.ref_key = split_part(typed.id, '#', 1)
@@ -164,8 +162,8 @@ var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '`
 // then. A ref_key holds no '#' and is unique, so a block node's document is the one artifact whose
 // ref_key is the part of its address before the first one.
 //
-// A retired document is owed no index (typedNodeOwed): no pass will pay its standing mark, so
-// neither side leaves its differences out and the census counts no debt for it.
+// A retired document is owed no index in the census (typedNodeOwed), so neither side leaves its
+// differences out and the census counts no debt for it.
 var (
 	blockNodeOwed = `(select a.id from artifacts a where a.ref_key = split_part(node.id, '#', 1)
 		and ` + owesBlockIndex("a.id") + ` and not ` + refs.DocumentRetired("a.id") + `)`

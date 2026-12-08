@@ -2744,7 +2744,6 @@ func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDropped
 	awaitTypedNodesIndexed(t, database, document.id, first)
 	holdTypedNodesPasses(t, database, process)
 
-	// Prepare each shape's fixture and expectations before the common upload and assertions.
 	decision := typedNodesBlockKey(document, typedNodesDroppedDecision)
 	reading := typedNodesBlockKey(document, typedNodesDroppedReading)
 	outer := typedNodesBlockKey(document, typedNodesDroppedOuter)
@@ -2813,7 +2812,6 @@ func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDropped
 		head += ":::::decision{#" + typedNodesDroppedOuter + "}\nThe decision that holds the one a deferred version adds.\n\n" + decisionStart + decisionEnd + ":::::\n\n"
 		unkeyableAuthor, tieCount = true, 0
 		keys = append(keys, outer)
-		placed[0].parent = outer
 		placed = append(placed, placedNode{outer, refs.DecisionSupertag, documentNode})
 		ties = append(ties, nodeTie{outer, refs.TupleShaped}, nodeTie{outer, graphstore.TupleDecidedBy})
 		states = append(states, typedNodesState{role: "the decision that holds the deferred decision", id: typedNodesDroppedOuter, state: graphstore.StateLive})
