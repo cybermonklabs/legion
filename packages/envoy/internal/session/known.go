@@ -49,11 +49,13 @@ const KnownSessionRefreshAge = 10 * time.Minute
 // there to give the memory back, and an hour's delay in doing that changes no answer.
 const knownSessionSweepInterval = time.Hour
 
-// KnownBucketOpenWait is the default budget for each open attempt's first read-only bucket
-// lookup, including a wait for nats.go's connection lock. Naming an unanswered lookup can then
-// take the existing bus.ConnLockWait floor.
-// The known-session store is optional at startup, so this lookup uses a shorter budget than
-// serving calls. Bucket creation and serving retain their separate waits.
+// KnownBucketOpenWait is the default wait for a known-session open attempt's first lookup
+// and for each request used to create a missing bucket.
+// The first lookup's budget includes waiting for nats.go's connection lock. Naming an
+// unanswered lookup can add the existing bus.ConnLockWait floor.
+// The store is optional at startup, so its lookup wait is shorter than the serving wait.
+// Creation keeps the original caller context and start guard, not the first lookup's timeout.
+// Serving calls default to knownBucketServeWait instead.
 const KnownBucketOpenWait = 2 * time.Second
 
 // knownBucketServeWait is the wait every bucket call made after the open gets unless a test sets
@@ -139,8 +141,10 @@ type knownSessionsOpts struct {
 	// (withKnownSessionRetry, export_test.go).
 	retryFirst time.Duration
 	retryMax   time.Duration
-	openWait   time.Duration
-	openClock  envoyclock.Clock
+	// openWait is both the first lookup's budget and the native wait of each creation request.
+	openWait time.Duration
+	// openClock keeps lookup deadlines separate from retry timers and record ages. Nil uses real time.
+	openClock envoyclock.Clock
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
 	serveWait time.Duration
@@ -174,8 +178,9 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
 }
 
-// WithKnownSessionOpenWait sets each open attempt's first-lookup budget.
-// Nonpositive values are ignored. Creation and serving calls keep their own waits.
+// WithKnownSessionOpenWait sets the first lookup's budget and each creation request's native
+// wait. Creation retains the original caller context and start guard, not the lookup timeout.
+// Nonpositive values are ignored. Serving calls keep their separate wait.
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		if d > 0 {

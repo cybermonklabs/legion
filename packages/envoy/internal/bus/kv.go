@@ -107,8 +107,8 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // so Bounded stops waiting for its read-only answer when ctx ends. The raw lookup can finish
 // later. A reconnect hook supplies its run's context, so a drop ends that wait.
 // Reconnect errors come from the connection wait, the wrapped lookup's returned error, or naming
-// an abandoned lookup. That final classification can use the existing ConnLockWait state-read
-// floor after ctx ends. The diagnosis alone does not establish that the request was unsent.
+// an abandoned lookup. That naming can use the existing ConnLockWait state-read floor after ctx
+// ends. The name alone does not establish that the request was unsent.
 //
 // A lookup the server refuses under the connection's grant ends with that refusal as soon as the
 // server reports it, as EnsureKeyValue's lookup does (readsRefusals): an error naming
