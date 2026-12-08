@@ -34,10 +34,10 @@ func oneValueQueryKeys(params any) []string {
 	return keys
 }
 
-// repeatedQueryKey refuses a query naming more than once a key its route takes one value of: 400
-// INVALID_QUERY naming the first such key in the order oneValue gives them, nil where none is.
-// Such a key is read as its first value, so a second value would be answered as a question other
-// than the one asked. A list key of the route's query struct is taken any number of times.
+// repeatedQueryKey refuses a query naming more than once a key of oneValue: 400 INVALID_QUERY
+// naming the first such key in the order oneValue gives them, nil where none is. The route layer
+// (refuseRepeatedQueryKeys) passes it each key the query repeats that its route does not declare a
+// list, an undeclared key among them, so no handler answers a repeat with its first value.
 func repeatedQueryKey(query url.Values, oneValue []string) error {
 	for _, key := range oneValue {
 		if err := namedOnce(query, key); err != nil {
@@ -47,12 +47,13 @@ func repeatedQueryKey(query url.Values, oneValue []string) error {
 	return nil
 }
 
-// namedOnce refuses a query naming key more than once, for a route that reads one value of it:
-// 400 INVALID_QUERY naming the key and how many times the query names it, nil where it names the
-// key once or not at all.
+// namedOnce refuses a query naming key more than once: 400 INVALID_QUERY naming the key, how many
+// times the query names it, and that the route does not declare it a list, which holds for a
+// one-value key and for an undeclared one alike; nil where the query names the key once or not
+// at all.
 func namedOnce(query url.Values, key string) error {
 	if named := len(query[key]); named > 1 {
-		return errorf(apicode.InvalidQuery, "%q is named %d times, and this route reads one value of it", key, named)
+		return errorf(apicode.InvalidQuery, "%q is named %d times, and this route does not declare it a list", key, named)
 	}
 	return nil
 }

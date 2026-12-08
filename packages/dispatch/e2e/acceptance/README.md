@@ -4,11 +4,6 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 ## Acceptance drivers
 
-`e2e/acceptance/query-census.sh` checks the `### Census` table in a pull request body against four source searches and the committed OpenAPI document.
-Its source searches and OpenAPI lookup read `HEAD`, not uncommitted edits.
-Run `CENSUS_BODY_FILE=/path/to/body.md bash e2e/acceptance/query-census.sh` from this package for a local check, or set `CENSUS_PR` to read a pull request body from GitHub.
-It names uncovered client files and rows that repeat a non-list query key, exits 1 on either, and prints `PASS: census` only when every check passes.
-
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI
 (`packages/envoy-client/bin/dispatch.ts`, run in an environment the script builds, so a calling

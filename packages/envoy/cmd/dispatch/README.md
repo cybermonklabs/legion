@@ -7564,17 +7564,17 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 
 - *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
   Such a route answers the present only, and refuses `as_of` with `400 AS_OF_NOT_SERVED` before its handler runs.
-  A `/api/v2` row whose query the decoder reads declares no `as_of`, and refuses it with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare.
+  A `/api/v2` row whose query the decoder reads declares no `as_of`: it refuses `as_of` named once with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare named once, and `as_of` named more than once with `400 INVALID_QUERY`, as it refuses every repeated key it does not declare a list.
   A read of this kind (`readWritesNothing`) refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`.
   A GET that writes refuses each read-only token with `403 READ_ONLY_TOKEN`, a token that carries a cut too.
   The reference graph (`GET /api/v1/references`, `GET /api/v1/issues/{key}/references`), an issue's coverage, the live sessions (`GET /api/v1/agents`), the credential requests, the read marks (`GET /api/v1/me/replies`) and the search coverage are of this kind, because no record keeps their past.
 
 - *Caller* (`asOfCaller`): `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me`.
   Each describes the caller now.
-  Whoami refuses `as_of` with `400 AS_OF_NOT_SERVED`, except from a read-only token that carries a cut, whose `as_of` Dispatch does not read; `GET /api/v2/me` refuses it with `400 QUERY_KEY_UNKNOWN`.
+  Whoami refuses `as_of` with `400 AS_OF_NOT_SERVED`, except from a read-only token that carries a cut, whose `as_of` Dispatch does not read; `GET /api/v2/me` refuses it with `400 QUERY_KEY_UNKNOWN` named once and `400 INVALID_QUERY` named more than once.
   Each answers a read-only token that carries a cut, and its `cut` member names that cut.
 
-A route of the route table that is not a GET row refuses `as_of` with `400 AS_OF_NOT_SERVED` too, or with `400 QUERY_KEY_UNKNOWN` where the decoder reads its query.
+A route of the route table that is not a GET row refuses `as_of` with `400 AS_OF_NOT_SERVED` too, or, where the decoder reads its query, with `400 QUERY_KEY_UNKNOWN` named once and `400 INVALID_QUERY` named more than once.
 `GET /ws/live` and `/ws/doc/{room}` are not rows of the table, and `asOfGate` does not read their `as_of`.
 A token that may read a route may send `as_of` to it, a read-only token with no cut included.
 

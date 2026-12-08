@@ -5,6 +5,13 @@
 # request body holds a census of every client site that sends a query key, one table row each, and
 # this driver holds that table to the tree.
 #
+# Run it from packages/dispatch for a local check as
+#
+#   CENSUS_BODY_FILE=/path/to/body.md bash e2e/acceptance/query-census.sh
+#
+# or set CENSUS_PR to read a pull request body from GitHub (The body, below). Its four searches and
+# its OpenAPI lookup read HEAD, not uncommitted edits.
+#
 # It runs four searches at HEAD of the repository that holds this file, as the check states them,
 # with HEAD read once as its commit:
 #
