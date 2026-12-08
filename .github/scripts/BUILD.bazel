@@ -197,7 +197,8 @@ harness_test(
     ],
 )
 
-# Job test: the image build input check.
+# Job test: the image build input check. The check runs each row's build with the real Bun CLI,
+# which the sandbox's PATH holds only as this target's tool.
 harness_test(
     name = "check_image_build_inputs_test",
     src = "check-image-build-inputs.test.sh",
@@ -207,6 +208,7 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
     ],
+    tools = ["bun"],
 )
 
 # Job test: the CI image check. Its package case reads this repository's image list and
@@ -337,8 +339,9 @@ harness_test(
 
 # Job test: the workflow file check's rules 12 to 20 and 30, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
-# with jq, through ci_ok_classes.py. Rule 20's cases copy the real private-names.yaml and
-# pr-title-repair.yaml and change one thing in each.
+# with jq, through ci_ok_classes.py, and reads each work job's if: from the real ci.yaml. Rule
+# 20's cases copy the real private-names.yaml and pr-title-repair.yaml and change one thing in
+# each.
 harness_test(
     name = "ci_workflow_rules_test",
     src = "ci-workflow-rules.test.sh",
@@ -346,6 +349,7 @@ harness_test(
         "check-workflow-files.sh",
         "test-lib.sh",
         "//:.github/ci-notes/README.md",
+        "//:.github/workflows/ci.yaml",
         "//:.github/workflows/pr-title-repair.yaml",
         "//:.github/workflows/private-names.yaml",
     ],
