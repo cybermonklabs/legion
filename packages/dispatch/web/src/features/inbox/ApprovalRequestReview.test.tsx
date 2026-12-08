@@ -24,7 +24,7 @@ const droppedApproval = () =>
 
 function leadDocument(): Artifact {
   return {
-    approval: { ask_id: "ask-a", latest_version: 4, state: "awaiting" },
+    approval: { ask_id: "ask-a", carries_version: null, latest_version: 4, state: "awaiting" },
     created_at: "2026-10-01T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     id: "artifact-1",
