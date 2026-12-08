@@ -8,6 +8,10 @@
  * Go's, which stores a document from its tree. A description the server cannot read is drawn
  * read-only with a line that says so (`PriorityDescription.tsx`); a document's text the server
  * cannot read is one an upload of that same text is refused.
+ *
+ * @stack real a priority's description and a document's text are saved to the Go server and read
+ * back after a reload; the server's parser decides whether a stored text reads, and its markdown
+ * round-trip route answers what it would store
  */
 
 import {
