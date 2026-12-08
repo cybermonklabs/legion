@@ -20,4 +20,6 @@ body: |-
   rows, index checks and every frozen-query control.
   The list fan-out cap check holds calls at a test-owned gate instead of timed stalls.
   It retains every row, question and peak-concurrency bound.
+  Grant-reader comparisons reuse one reference answer per call under one database
+  snapshot, with writes rolled back before the next comparison.
 time: 2026-12-08T07:50:01Z
