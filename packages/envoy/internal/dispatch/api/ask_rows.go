@@ -365,13 +365,13 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 
 // queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the Inbox's rows,
 // an owner's asks, the issue read's open asks, the /api/v2 ask reads - which carries each ask's
-// rewrite too (text_rewrites.go). An event payload's asks carry no rewrite, so their read queues
-// none. A read at a cut queues no rewrite either: ask_rewrites keeps only each ask's newest run
-// and whether it still runs is a read of now, so a past-time answer leaves the rewrite out
-// (askFieldsAtTheCut).
-func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, backlinks bool) func() error {
-	apply := queueAskDetails(ctx, b, who, asks, backlinks)
-	if _, atCut := asof.CutFrom(ctx); atCut {
+// rewrite too (text_rewrites.go) when words is true, along with its backlink count. A words=none
+// row and an event payload's asks carry no rewrite, so their reads queue none. A read at a cut
+// queues no rewrite either: ask_rewrites keeps only each ask's newest run and whether it still
+// runs is a read of now, so a past-time answer leaves the rewrite out (askFieldsAtTheCut).
+func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, words bool) func() error {
+	apply := queueAskDetails(ctx, b, who, asks, words)
+	if _, atCut := asof.CutFrom(ctx); atCut || !words {
 		return apply
 	}
 	rewrites := map[string]model.TextRewrite{}
@@ -395,16 +395,16 @@ func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*mod
 
 // loadAskReadDetails is loadAskDetails for a read a person is shown (queueAskReadDetails): an
 // owner's asks, the Inbox's rows and the /api/v2 ask reads.
-func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, backlinks bool) error {
-	return sendAskDetails(ctx, q, who, asks, backlinks, queueAskReadDetails)
+func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, words bool) error {
+	return sendAskDetails(ctx, q, who, asks, words, queueAskReadDetails)
 }
 
 // sendAskDetails sends what queue queues for asks, read for who, as a batch of its own on q, and
 // applies it.
-func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, backlinks bool,
+func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, words bool,
 	queue func(context.Context, *pgx.Batch, model.Actor, []*model.Ask, bool) func() error) error {
 	batch := &pgx.Batch{}
-	apply := queue(ctx, batch, who, asks, backlinks)
+	apply := queue(ctx, batch, who, asks, words)
 	if batch.Len() == 0 {
 		return nil
 	}

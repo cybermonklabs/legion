@@ -710,6 +710,12 @@ type issueCheckResults struct {
 	VerificationArtifactID string             `json:"verification_artifact_id"`
 }
 
+const (
+	resultsDrawn    = "drawn"
+	resultsStanding = "standing"
+	resultsNone     = "none"
+)
+
 // resultsOptions selects which results the read answers whole (results), whether it answers
 // each check's words (check_words), and the one check it answers (check). The zero value is the
 // default read, answered as issueCheckResults; every other is answered as narrowedCheckResults.
@@ -727,7 +733,7 @@ type resultsOptions struct {
 // parseResultsOptions reads resultsOptions from query: results one of drawn, standing and none,
 // check_words none, and check one block id, each named once; anything else is 400 INVALID_QUERY.
 func parseResultsOptions(query url.Values) (resultsOptions, error) {
-	results, err := queryOption("results", query["results"], "drawn", "standing", "none")
+	results, err := queryOption("results", query["results"], resultsDrawn, resultsStanding, resultsNone)
 	if err != nil {
 		return resultsOptions{}, err
 	}
@@ -776,7 +782,7 @@ func (options resultsOptions) narrowCheck(check model.CheckBlock) narrowedCheckB
 		narrowed.Text, narrowed.TextTree = &check.Text, check.TextTree
 		narrowed.Run, narrowed.NegativeControl = &check.Run, &check.NegativeControl
 	}
-	if options.results == "none" {
+	if options.results == resultsNone {
 		return narrowed
 	}
 	from, through := options.narrowing().wholeResults(check.Results)
@@ -892,20 +898,24 @@ type checkReadNarrowing struct {
 	results string
 }
 
+// keepsEvidence reports whether any result is answered whole.
+func (narrowing checkReadNarrowing) keepsEvidence() bool {
+	return narrowing.results != resultsStanding && narrowing.results != resultsNone
+}
+
 // wholeResults is the half-open range of results whose evidence the answer keeps. It is
 // computed after retractions and CI replacement, once per check rather than once per result.
 func (narrowing checkReadNarrowing) wholeResults(results []model.CheckResult) (int, int) {
-	switch narrowing.results {
-	case "drawn":
+	if !narrowing.keepsEvidence() {
+		return 0, 0
+	}
+	if narrowing.results == resultsDrawn {
 		if index := drawnResult(results); index >= 0 {
 			return index, index + 1
 		}
 		return 0, 0
-	case "standing", "none":
-		return 0, 0
-	default:
-		return 0, len(results)
 	}
+	return 0, len(results)
 }
 
 // GET /api/v1/issues/{key}/results  (any authenticated caller)
@@ -1023,7 +1033,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID, narrowing.results != "standing" && narrowing.results != "none")
+	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID, narrowing.block, narrowing.keepsEvidence())
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
@@ -1057,6 +1067,18 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		reader.headCI = headCI
 	}
 	if atCut {
+		if narrowing.block != "" {
+			// Omission pointers must use the answer's indices. Keep the original backing
+			// array so the display-tree reader's registered pointers still address this check.
+			var named []model.CheckBlock
+			for index := range checks {
+				if checks[index].BlockID == narrowing.block {
+					named = checks[index : index+1]
+					break
+				}
+			}
+			checks = named
+		}
 		checksAtTheCut(ctx, checks)
 	} else {
 		for index := range checks {

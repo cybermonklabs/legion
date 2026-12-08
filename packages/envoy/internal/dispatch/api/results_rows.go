@@ -47,10 +47,34 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *model.CheckResult
 }
 
 // loadCheckResults is every result recorded against the checks of one Verification document,
-// from any issue, by the block id of the check each names, newest first within each. One query
-// serves the whole document: a Verification document holding twenty checks is one round trip,
-// not twenty.
-func loadCheckResults(ctx context.Context, q queryer, artifactID string, full bool) (map[string][]model.CheckResult, error) {
+// from any issue, by the block id of the check each names, newest first within each. One round
+// trip serves the whole document. With full and a named block, a batch reads that check's evidence
+// and its siblings' standing columns alone; without full, every check is standing-only.
+func loadCheckResults(ctx context.Context, q queryer, artifactID, block string, full bool) (map[string][]model.CheckResult, error) {
+	results := map[string][]model.CheckResult{}
+	if full && block != "" {
+		batch := &pgx.Batch{}
+		batch.Queue(`
+			select `+checkResultColumns+`
+			from check_results
+			where check_artifact_id = $1::uuid and check_block_id = $2
+			order by check_block_id, created_at desc, id desc
+		`, artifactID, block).Query(func(rows pgx.Rows) error {
+			return collectCheckResults(rows, scanCheckResult, results)
+		})
+		batch.Queue(`
+			select `+standingResultColumns+`
+			from check_results
+			where check_artifact_id = $1::uuid and check_block_id <> $2
+			order by check_block_id, created_at desc, id desc
+		`, artifactID, block).Query(func(rows pgx.Rows) error {
+			return collectCheckResults(rows, scanStandingResult, results)
+		})
+		if err := q.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+		}
+		return results, nil
+	}
 	columns, scan := standingResultColumns, scanStandingResult
 	if full {
 		columns, scan = checkResultColumns, scanCheckResult
@@ -65,18 +89,22 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string, full bo
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
 	defer rows.Close()
-	results := map[string][]model.CheckResult{}
-	for rows.Next() {
-		result, err := scan(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-		}
-		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
-	}
-	if err := rows.Err(); err != nil {
+	if err := collectCheckResults(rows, scan, results); err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
 	return results, nil
+}
+
+// collectCheckResults appends rows in their query order, grouped by the check they name.
+func collectCheckResults(rows pgx.Rows, scan func(pgx.Row) (model.CheckResult, error), results map[string][]model.CheckResult) error {
+	for rows.Next() {
+		result, err := scan(rows)
+		if err != nil {
+			return err
+		}
+		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
+	}
+	return rows.Err()
 }
 
 func scanCheckResult(row pgx.Row) (model.CheckResult, error) {

@@ -1051,7 +1051,7 @@ type issueAskRow struct {
 //
 // replies=heads answers the page with its threads (order=activity and thread=1), with each
 // reply that joins its parent's record as its head. words=none answers the unpaged list as
-// askWordsOmitted rows, without building display wrappers or reading backlink counts.
+// askWordsOmitted rows, without building display wrappers or reading backlink counts or rewrites.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
@@ -1518,11 +1518,11 @@ var (
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
-// and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
-// ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
-// list read through it.
-func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string, backlinks bool) ([]model.Ask, map[string]model.AskLastReply, error) {
+// options and answer with its part revision (attachAskPartIDs), and WaitingOn when open.
+// With words it also reads backlink counts and rewrites (queueAskRewrites).
+// The newest reply in each ask's thread is returned keyed by ask id; an ask nobody has replied to
+// has no entry. The issue detail's `open_asks` and the issue's own ask list read through it.
+func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string, words bool) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
@@ -1548,14 +1548,14 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 	default:
 		return nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	return queryAskReads(ctx, q, who, backlinks, query, value)
+	return queryAskReads(ctx, q, who, words, query, value)
 }
 
 // queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
-// lists them, each with its details and its rewrite (loadAskReadDetails), and the newest reply in
-// each ask's thread keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an
-// issue's ask page (readAskThreadPage) read through it.
-func queryAskReads(ctx context.Context, q queryer, who model.Actor, backlinks bool, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
+// lists them, each with its details and, with words, its backlink count and rewrite
+// (loadAskReadDetails), and the newest reply in each ask's thread keyed by ask id (scanAskReads).
+// An owner's asks (queryOwnerAsks) and an issue's ask page (readAskThreadPage) read through it.
+func queryAskReads(ctx context.Context, q queryer, who model.Actor, words bool, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, nil, err
@@ -1565,7 +1565,7 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, backlinks bo
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := loadAskReadDetails(ctx, q, who, askReadPointers(asks), backlinks); err != nil {
+	if err := loadAskReadDetails(ctx, q, who, askReadPointers(asks), words); err != nil {
 		return nil, nil, err
 	}
 	return asks, replies, nil

@@ -168,10 +168,15 @@ func parseNamedSessions(query url.Values) (namedSessions, error) {
 	return named, nil
 }
 
+// none reports whether no session id or role is named.
+func (named namedSessions) none() bool {
+	return len(named.ids) == 0 && len(named.roles) == 0
+}
+
 // keeps is whether the list keeps session: every session where named names none, else a session
 // id names or one holding a role role names.
 func (named namedSessions) keeps(session envoy.Session) bool {
-	if len(named.ids) == 0 && len(named.roles) == 0 {
+	if named.none() {
 		return true
 	}
 	return slices.Contains(named.ids, session.SessionID) ||
@@ -221,7 +226,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request, named namedSe
 	}
 	// The roster's list is every read's, so the sort orders a copy of it, which the option narrows.
 	sessions := slices.Clone(roster.sessions)
-	if len(named.ids) != 0 || len(named.roles) != 0 {
+	if !named.none() {
 		sessions = slices.DeleteFunc(sessions, func(session envoy.Session) bool { return !named.keeps(session) })
 	}
 	if len(sessions) == 0 {

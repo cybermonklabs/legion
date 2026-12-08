@@ -2084,12 +2084,19 @@ go_test_part(
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
 # row's page may read (e2e/visual-guard.ts), the answers of a status change the fake Dispatch
-# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), and the text
-# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it.
+# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), the text
+# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it,
+# and the first-load answers first_load_options_test.go records from the real handlers, which
+# the web lane reads through web/src/__tests__/first-load-fixtures.ts and the harness lane's
+# e2e/__tests__/stub-recordings.test.ts reads directly.
+# Both //packages/dispatch:bun_test and :bun_test_harness receive the first-load fixtures.
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = glob(["testdata/status-change/*.json"]) + [
+    srcs = glob([
+        "testdata/first_load/*.json",
+        "testdata/status-change/*.json",
+    ]) + [
         "testdata/text-refusals.json",
         "testdata/visual-shot-reads.json",
     ],

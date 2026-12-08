@@ -44,12 +44,13 @@ const eventFrom = `
 	left join artifacts ar on ar.id = e.artifact_id`
 const eventSelect = `select ` + eventColumns + `e.payload` + eventFrom
 
-// eventMarksSelect keeps the ID keys exactly as jsonb writes them, so eventPayloadID still
-// decides case-folded duplicates, nulls and non-string values. Non-object payloads name no ID.
+// eventMarksSelect probes only the four ID spellings and keeps them as jsonb, whose key order
+// (ID, Id, iD, id) lets eventPayloadID decide case-folded duplicates, nulls and non-string
+// values exactly as it does for the stored payload. Non-object payloads name no ID.
 const eventMarksSelect = `select ` + eventColumns + `(
-	select coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
-	from jsonb_each(case when jsonb_typeof(e.payload) = 'object' then e.payload else '{}'::jsonb end)
-	where key in ('id', 'ID', 'Id', 'iD')
+	select coalesce(jsonb_object_agg(k, e.payload -> k), '{}'::jsonb)
+	from unnest(array['ID', 'Id', 'iD', 'id']) k
+	where jsonb_typeof(e.payload) = 'object' and e.payload ? k
 )` + eventFrom
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append

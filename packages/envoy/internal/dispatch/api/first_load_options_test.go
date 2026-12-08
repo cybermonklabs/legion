@@ -22,6 +22,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,8 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The first-load query options narrow what each view reads. The default-answer goldens were
-// recorded at main commit 605c67fb7612b3a945ad2430da92443a65069e6e on the same fixture seed:
+// The first-load query options narrow what each view reads. The default-answer goldens hold
+// the unchanged handlers' complete answers over the same fixture seed:
 //
 //   - TestFirstLoadOptionsLeaveTheDefaultAnswer holds each default's complete bytes.
 //   - TestFirstLoadOptionsKeepTheirValidators keeps each option's validator and cached answer
@@ -156,6 +157,9 @@ type firstLoadWorld struct {
 	comments map[string]string
 	messages map[string]string
 	asks     map[string]string
+	// baselines caches response bytes only after the seed is complete and the world is read-only.
+	// A nil map leaves reads uncached for helpers whose worlds can change.
+	baselines map[string][]byte
 }
 
 // seedFirstLoadWorld starts a server whose Envoy listener holds firstLoadRoster and whose GitHub
@@ -336,6 +340,7 @@ func seedFirstLoadWorld(t *testing.T) *firstLoadWorld {
 	if _, err := database.Pool.Exec(context.Background(), `update issues set created_at = $2 where key = $1`, firstLoadIssue, firstLoadIssueBorn); err != nil {
 		t.Fatalf("give %s its fixed created_at: %v", firstLoadIssue, err)
 	}
+	w.baselines = map[string][]byte{}
 	return w
 }
 
@@ -414,13 +419,117 @@ func (w *firstLoadWorld) read(t *testing.T, caller firstLoadCaller, target strin
 }
 
 // decoded reads target as the person and answers its body decoded, failing t unless it is a 200.
+// Read-only worlds keep the response bytes, but every call decodes fresh mutable objects.
 func (w *firstLoadWorld) decoded(t *testing.T, target string) any {
 	t.Helper()
-	answer := w.read(t, firstLoadPerson, target, nil)
-	if answer.status != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", target, answer.status, answer.body)
+	body, held := w.baselines[target]
+	if !held {
+		answer := w.read(t, firstLoadPerson, target, nil)
+		if answer.status != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, answer.status, answer.body)
+		}
+		body = answer.body
+		if w.baselines != nil {
+			w.baselines[target] = body
+		}
 	}
-	return firstLoadDecode(t, target, answer.body)
+	return firstLoadDecode(t, target, body)
+}
+
+func TestFirstLoadDecodedCachesBytesWithoutSharingValues(t *testing.T) {
+	t.Parallel()
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-only=%t", readOnly), func(t *testing.T) {
+			reads := 0
+			w := &firstLoadWorld{handler: http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+				reads++
+				_, _ = response.Write([]byte(`{"rows":[{"text":"original"}]}`))
+			})}
+			if readOnly {
+				w.baselines = map[string][]byte{}
+			}
+			first := firstLoadObject(t, "the first read", w.decoded(t, "/baseline"))
+			firstLoadObject(t, "the first row", first["rows"].([]any)[0])["text"] = "changed"
+			again := firstLoadObject(t, "the second read", w.decoded(t, "/baseline"))
+			if text := firstLoadObject(t, "the second row", again["rows"].([]any)[0])["text"]; text != "original" {
+				t.Fatalf("the second read gives text %v, want original: decoded objects were shared", text)
+			}
+			wantReads := 2
+			if readOnly {
+				wantReads = 1
+			}
+			if reads != wantReads {
+				t.Fatalf("decoded sent %d requests, want %d", reads, wantReads)
+			}
+			w.decoded(t, "/another-baseline")
+			if reads != wantReads+1 {
+				t.Fatalf("a different target sent no new request: %d requests, want %d", reads, wantReads+1)
+			}
+		})
+	}
+}
+
+// A named check moves to index zero before the past-time writer removes its fields.
+// The first check is CI's, so its absent fields must not be attributed to the second check.
+func TestFirstLoadResultsAtACutNarrowBeforeOmissions(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "FLCU")
+	issue := "/api/v1/issues/" + world.issue
+	uploadDocument(t, world.handler, issue, "verification.md",
+		ciCheckBlock("first", ciCheckKept)+"\n"+ciCheckBlock("second", ciCheckOrdinary))
+	recorded := recordResult(t, world.handler, world.issue, resultBody("second", "pass", headCommit,
+		map[string]any{"role": "", "observed": "The second check's evidence."}))
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record the second check's result: status=%d body=%s", recorded.Code, recorded.Body.String())
+	}
+	cut := settledResultsCut(t, world.served.deps.Store, world.served)
+	for _, mode := range []string{"", "&results=drawn", "&results=standing", "&results=none"} {
+		t.Run("check=second"+mode, func(t *testing.T) {
+			target := withAsOf(t, issue+"/results?check=second"+mode, cut)
+			response := dispatchRequest(t, world.handler, http.MethodGet, target, nil, "alice")
+			if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+				t.Fatalf("GET %s: status=%d headers=%v body=%s", target, response.Code, response.Header(), response.Body.String())
+			}
+			body := decodeBody[struct {
+				Checks []map[string]any `json:"checks"`
+			}](t, response)
+			if len(body.Checks) != 1 || body.Checks[0]["block_id"] != "second" {
+				t.Fatalf("the narrowed answer holds %v, want the second check alone", body.Checks)
+			}
+			check := body.Checks[0]
+			for _, member := range []string{"pass_stands", "compared_with", "compared_nothing", "version", "sha256", "ci"} {
+				if value, held := check[member]; held {
+					t.Errorf("the second check gives %s=%v at the cut, want it omitted", member, value)
+				}
+			}
+			namedAbsent := response.Header().Get(contracts.DispatchAsOfAbsentHeader)
+			if strings.Contains(namedAbsent, "/checks/*/ci") {
+				t.Errorf("the second check names CI absent (%s), but only the first check is CI's", namedAbsent)
+			}
+			for _, member := range []string{"pass_stands", "compared_with", "version"} {
+				if !strings.Contains(namedAbsent, "/checks/*/"+member) {
+					t.Errorf("the second check does not name %s absent: %s", member, namedAbsent)
+				}
+			}
+			if mode != "&results=none" {
+				results := firstLoadArray(t, "the second check's results", check["results"])
+				if len(results) != 1 {
+					t.Fatalf("the second check holds %d results, want its recorded result", len(results))
+				}
+				result := firstLoadObject(t, "the second check's result", results[0])
+				for _, member := range []string{"commit_stands", "currency", "check_words_moved"} {
+					if value, held := result[member]; held {
+						t.Errorf("the second check's result gives %s=%v at the cut, want it omitted", member, value)
+					}
+				}
+				if mode == "" || mode == "&results=drawn" {
+					if result["observed"] != "The second check's evidence." {
+						t.Errorf("the named check lost its evidence: %v", result)
+					}
+				}
+			}
+		})
+	}
 }
 
 // firstLoadDefault is one default answer an option branches from: the golden it is held to
@@ -569,23 +678,17 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 
 // TestFirstLoadOptionsLeaveTheDefaultAnswer is the compatibility control of the first-load options:
 // each of the thirteen default answers an option branches from (firstLoadDefaults), read
-// over the seed as the page reads it (Dispatch-Trees: 1, as alice), answers what the base
-// answered (testdata/first_load/<name>.json): its status, its ETag, and its body, ordering, paging
-// fields and display trees included, every value that varies by run held as normalizeFirstLoad
-// writes it. Each is read twice, and the two answers must be the same bytes under the same ETag,
-// so what the golden holds is what the route answers on every read, the kept answer of the events
-// feed and the comment list (listAnswers) included.
+// over the seed as the page reads it (Dispatch-Trees: 1, as alice), answers its committed
+// compatibility golden (testdata/first_load/<name>.json): its status, its ETag, and its body,
+// ordering, paging fields and display trees included, every value that varies by run held as
+// normalizeFirstLoad writes it. Each is read twice, and the two answers must be the same bytes
+// under the same ETag. This includes the kept answers of the events feed and the comment list
+// (listAnswers).
 //
-// The goldens testdata/first_load/<route>.json were recorded at the pinned main commit
-// 605c67fb7612b3a945ad2430da92443a65069e6e, in an isolated git archive of that commit. A Go overlay
-// added only this unchanged fixture seed/test file and a recorder that required two default reads
-// to agree before writing firstLoadGoldenText's bytes, for all thirteen defaults:
-//
-//	go test -overlay=<seed-and-recorder.json> -count=1 -v -run '^TestRecordFirstLoadDefaults$' ./internal/dispatch/api/
-//
-// No route implementation was overlaid. The recorder and its output are merge evidence, not
-// a recorder in this package: recording defaults from the modified handlers would compare the
-// code with itself. A later main pin needs its own isolated recording on the same seed.
+// The default goldens hold the unchanged handlers' answers, independently of the option
+// fixtures. -update never rewrites them: recording defaults from the handlers being checked
+// would replace the compatibility control with the output it is meant to check. It writes only
+// option fixtures, after their behavioral checks pass (TestFirstLoadOptionsAnswerTheirShape).
 func TestFirstLoadOptionsLeaveTheDefaultAnswer(t *testing.T) {
 	t.Parallel()
 	w := seedFirstLoadWorld(t)
@@ -798,6 +901,12 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 			}),
 		},
 		{name: "check=<block id>", fixture: "results.check", target: results + "?check=" + firstLoadDrawn, check: firstLoadResultsCheck(results, firstLoadOneCheck(false))},
+		{
+			name: "check=<block id>&results=drawn", target: results + "?check=" + firstLoadDrawn + "&results=drawn",
+			check: firstLoadResultsCheck(results, func(t *testing.T, w *firstLoadWorld, checks []any) []any {
+				return firstLoadOneCheck(false)(t, w, firstLoadDrawnResults(t, w, checks))
+			}),
+		},
 		{name: "check=<block id>&results=none", fixture: "results.check.none", target: results + "?check=" + firstLoadDrawn + "&results=none", check: firstLoadResultsCheck(results, firstLoadOneCheck(true))},
 		// The issue read.
 		{name: "artifacts=brief", fixture: "issue.artifacts-brief", target: firstLoadIssuePath("?artifacts=brief"), check: firstLoadBriefIssue},
