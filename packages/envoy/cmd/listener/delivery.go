@@ -262,10 +262,11 @@ type listenerDeliveryHandlerConfig struct {
 	// recordedPrincipal), the window of the relay's copy to the kept lane (roleKeepPublishWindow,
 	// relayCopyFrame) and of each withdrawal mark's publish (roleForwardTimeout,
 	// withdrawLateForward), the kept lane's own windows - a keep's (roleKeepPublishWindow,
-	// keepRoleMessage), a handover's holder resolution (roleKeepHolderWindow) and a whole handover
-	// (roleKeepHandoverWindow), but not a walk's (roleKeepDrainWindow, whose doc says why) - the
-	// pauses a kept-lane handover waits between its walks (roleKeepDrainBackoff,
-	// bus.KeptRoleClaimWindow),
+	// keepRoleMessage), a handover's discovery of the role's lanes (roleKeepDrainWindow,
+	// keptRoleLanes), its holder resolution (roleKeepHolderWindow) and a whole handover
+	// (roleKeepHandoverWindow), but not a walk's or a lane-head read's (roleKeepDrainWindow, whose
+	// doc says why) - the pauses a kept-lane handover waits between its walks
+	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow),
 	// the pause before a publish is made again under a message id the stream refused as still in
 	// process (inProcessPause, publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a
 	// handover's copy to the successor (handOverDirectFrame) and a takeover's copy and withdrawal
