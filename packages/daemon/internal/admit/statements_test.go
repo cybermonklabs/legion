@@ -54,8 +54,8 @@ func slottedWorkerKey(i int) string { return fmt.Sprintf("LEGION-%d", 3000+i) }
 
 // seedSlottedWorker records key as a running root of its own tree in implementing, as
 // seedSlottedInPhase records one, whose plan holds one task, a, `implementer reviewer`, running at
-// its implementer's step: a candidate whose phase worker the slot repair names from its phases rows
-// and its plan (readSlotHolders, admit's phaseWorkersOf). Its implementer's row names no entry and
+// its implementer's step: a candidate whose phase worker the slot repair names from the open runs
+// of its steps (readSlotHolders, admit's phaseWorkersOf). Its implementer stands on no entry and
 // it holds no claim, so the repair owes it nothing and sends it nothing.
 func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	t.Helper()

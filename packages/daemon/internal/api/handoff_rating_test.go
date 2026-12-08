@@ -688,11 +688,12 @@ func (u unholding) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (inta
 	if !ok || !u[completion.Issue] {
 		return intake.Result{}, nil
 	}
-	issue, err := record.NewStore().Issue(ctx, tx, completion.Issue)
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, completion.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return intake.Result{}, err
 	}
-	_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *issue, issue.Hold.From)
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
 	return intake.Result{}, err
 }
 

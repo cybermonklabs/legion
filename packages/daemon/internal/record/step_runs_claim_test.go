@@ -27,7 +27,7 @@ func releaseBeforeTheStepRuns(t *testing.T) *store.Store {
 // The run of a step names the role's own full claim token where the release before raised it on
 // that token, so the run a reviewer's report is of, read by its claim (RunOfClaim), names the claim
 // it reports under. Two walks of the route test of a late completion
-// (api's TestALateCompletionIsOfTheTaskItsPhasesRowNames), with a reviewer: LEGION-212's plan of
+// (api's TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun), with a reviewer: LEGION-212's plan of
 // one task a, and LEGION-211's plan of task a and task b, which needs a, so the task that merges is
 // b and not the one whose step the reviewer ran. In each, the release before started a's
 // reviewer's step on the reviewer's own token (its start's write of step_starts.agent) and raised

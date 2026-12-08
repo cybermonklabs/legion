@@ -502,10 +502,9 @@ func slotRuleReaders() []slotRuleReader {
 				acmeRoot(t, pool, reviewed, phase.Reviewing, "needs_review", "a", nil, nil)
 				approvedGate(t, pool, reviewed)
 				pwPullRequest(t, pool, reviewed, record.PullRequestOpen)
-				spSeedPhase(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
+				seedStandingEntry(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
 					Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1,
-					CompletedAt: fixedNow.Add(-time.Hour)})
-				seedEntryRun(t, pool, reviewed, claim.RoleReviewer, record.RunEntry{Entry: 1}, fixedNow.Add(-2*time.Hour))
+					CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
 				// Seed an earlier release for a wait. The other issue now fills the cap, so the
 				// reviewed issue cannot get a slot through ordinary promotion.
 				takeSlot(t, pool, reviewed)
@@ -879,15 +878,7 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 // signOffOf is the sign-off of key's own architect, naming the stored run its route reads.
 func signOffOf(t *testing.T, pool *pgxpool.Pool, key string) intake.SignOff {
 	t.Helper()
-	var entry record.StepEntry
-	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		entry, err = record.NewStore().OpenStep(t.Context(), tx, key)
-		if err != nil {
-			t.Fatalf("read the acceptance run of %s: %v", key, err)
-		}
-	})
-	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: entry}
+	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: openStepOf(t, pool, key)}
 }
 
 // approvedGate registers root's design gate with a person's approval on its document's current

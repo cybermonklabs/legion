@@ -114,7 +114,7 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 			return err
 		}
 		issue.Status = "testing"
-		if _, err := seedIssueAt(ctx, tx, records, *issue, phase.Verifying); err != nil {
+		if err := seedIssueAt(ctx, tx, records, *issue, phase.Verifying); err != nil {
 			return err
 		}
 		if _, err := records.PutMergeSnapshot(ctx, tx, carryChild, merge); err != nil {

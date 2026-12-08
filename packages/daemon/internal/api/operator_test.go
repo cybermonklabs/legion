@@ -581,11 +581,12 @@ func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision || r.lingers {
 		return result, err
 	}
-	issue, err := record.NewStore().Issue(ctx, tx, retry.Issue)
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, retry.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return result, err
 	}
-	_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *issue, issue.Hold.From)
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
 	return result, err
 }
 
@@ -691,7 +692,8 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision {
 		return result, err
 	}
-	issue, err := record.NewStore().Issue(ctx, tx, retry.Issue)
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, retry.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return result, err
 	}
@@ -699,7 +701,7 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	issue.ChildrenWait = &record.ChildrenWait{Start: issue.Hold.From, Task: "Continue LEGION-209. Phase: implementing.",
 		Reason: "retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)", Since: waited}
 	issue.ChildrenWaitedAt = &waited
-	_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *issue, phase.AwaitingChildren)
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.AwaitingChildren)
 	return result, err
 }
 

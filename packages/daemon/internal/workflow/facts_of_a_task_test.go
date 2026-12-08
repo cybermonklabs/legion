@@ -217,3 +217,27 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 		})
 	}
 }
+
+// An owner's retry that names a task of an issue whose run has no plan rows, an issue at
+// admitted, is refused 409 TASK_NOT_AT_PHASE (intake.TaskOfNoPlan) and changes nothing: such a run
+// holds no task (heldScope).
+func TestARetryNamingATaskOfARunWithNoPlanRowsIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedAt(t, pool, root, phase.Admitted)
+	if stood := planStandingOf(t, pool, engine, root.Key, root.Generation); stood.plan != nil || stood.issue == nil || stood.issue.Phase != phase.Admitted {
+		t.Fatalf("%s stands %+v with the plan %+v at generation %d, want it at admitted with no plan rows: the case's own premise",
+			root.Key, stood.issue, stood.plan, root.Generation)
+	}
+	before := standingOf(t, pool, engine, root.Key, false)
+
+	result := applyFacts(t, pool, engine)("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "a", Reason: "try a again"})
+	if want := intake.TaskOfNoPlan(root.Key, "a"); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("the retry naming a = %+v, want %+v", result.Refusal, want)
+	}
+	if after := standingOf(t, pool, engine, root.Key, false); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused retry changed %s:\n before %+v\n after  %+v", root.Key, before, after)
+	}
+}

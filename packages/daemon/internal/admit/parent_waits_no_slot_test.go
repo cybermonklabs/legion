@@ -464,7 +464,7 @@ type pnTestingPath struct {
 // request open and with it merged during the wait, whose task workflow's task wrote for the held
 // phase before the wait. Five send the phase's resume task to a tester in testing: the catch-up of a
 // ready claim (readyWorkerTask), the silence repair, the boot's resume, a re-admitted tree's
-// promotion (StartPromotedWorker) and the admission pass's send of an entry whose row names no
+// promotion (StartPromotedWorker) and the admission pass's send of an entry whose run names no
 // task (sendOwedEntry's resume task).
 // Each is driven here through the fact or the pass the daemon drives it with: the engine handles
 // the ready, the silence and the boot as facts.
@@ -479,8 +479,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 	testerOnItsEntry := func(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState, by supervise.SuspendSource) claim.Token {
 		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, state, by)
 		markGivenEntry(t, pool, token, 3)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: token})
-		seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Testing)}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: token}, 3, pwTask(spParent, phase.Testing), fixedNow.Add(-time.Hour))
 		return token
 	}
 	implemented := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer),
@@ -512,9 +511,8 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				return pwAdmission(t, 2)
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				by, generation, entry := rootArchitectsRead(t, pool, spParent)
-				pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect,
-					To: phase.Testing, Reason: "the checks must run again", By: by, Generation: generation, Entry: entry})
+				pwApplied(t, pool, admission, "api", "back", pwRouted(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect,
+					To: phase.Testing, Reason: "the checks must run again"}))
 			}},
 		{name: "the architect's retry of a held testing", key: spParent, child: spChild, seed: pwHeldFromTesting,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -587,8 +585,8 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 		{name: "the pass's send of an entry whose run names no task", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				slotted(t, pool, phase.Testing)
-				spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester)})
-				seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 3}, fixedNow.Add(-time.Hour))
+				seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester)},
+					3, "", fixedNow.Add(-time.Hour))
 				return pwAdmission(t, 2)
 			},
 			move: spPass},
@@ -657,9 +655,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// entry after one review round and one move back, its tester's claim beside it.
 		plan := record.PhaseRow{Issue: spParent, Role: claim.RolePlanner, Claim: pwRoleToken(t, spParent, claim.RolePlanner), Summary: "planned", HandoffCommit: "head-41",
 			HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1", CompletedAt: fixedNow.Add(-4 * time.Hour)}
-		spSeedPhase(t, pool, plan)
-		seedEntryRun(t, pool, spParent, claim.RolePlanner, record.RunEntry{Entry: 1, Task: "Continue LEGION-300. Issue: LEGION-300. Phase: planning."},
-			fixedNow.Add(-5*time.Hour))
+		seedStandingEntry(t, pool, plan, 1, "Continue LEGION-300. Issue: LEGION-300. Phase: planning.", fixedNow.Add(-5*time.Hour))
 		implementer := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 		markGivenEntry(t, pool, implementer, 3)
 		tester := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
@@ -860,7 +856,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 
 		// The run is as it was: the plan record, the pull request and the generation.
-		if got := spPhaseRow(t, pool, spParent, claim.RolePlanner); got.HandoffRecord != plan.HandoffRecord || got.HandoffVersion != plan.HandoffVersion ||
+		if got := phaseRow(t, pool, spParent, claim.RolePlanner); got.HandoffRecord != plan.HandoffRecord || got.HandoffVersion != plan.HandoffVersion ||
 			got.Summary != plan.Summary || got.HandoffCommit != plan.HandoffCommit || !got.CompletedAt.Equal(plan.CompletedAt) {
 			t.Fatalf("the planner's row = %+v, want the plan record %+v kept", got, plan)
 		}
@@ -1262,8 +1258,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedPullRequest(t, pool, grandparent, 43, record.PullRequestOpen)
 		seedMirrorChild(t, pool, parent, "in_progress", grandparent)
 		seedMirrorChild(t, pool, grandchild, "todo", parent)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: parent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, parent, claim.RoleImplementer)})
-		seedEntryRun(t, pool, parent, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: pwTask(parent, phase.Implementing)}, fixedNow.Add(-time.Hour))
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: parent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, parent, claim.RoleImplementer)},
+			1, pwTask(parent, phase.Implementing), fixedNow.Add(-time.Hour))
 
 		// The grandparent's implementer completes while its child is open; the pass that fact runs
 		// stops the child's own implementing, since a child of it is open too.
@@ -1352,7 +1348,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// named its round once, by the raise of the return's own entry (dispatch://INFRA-3320 R12,
 	// workflow's namingTheReviewRound): the return's task names one commit and one entry, the
 	// return's. The hold keeps the task as it was composed, with none of the round's sentences.
-	// Two entries are read: one this release raised, at the tester's pass, whose phases row keeps
+	// Two entries are read: one this release raised, at the tester's pass, whose run keeps
 	// the task the reviewer was given as it was composed, and one the release before raised, whose
 	// stored task carries the round's sentences and which is held as the reviewer's resume work.
 	t.Run("a reviewer stopped in the middle of reviewing whose pull request merged during the wait comes back naming one commit and one entry", func(t *testing.T) {

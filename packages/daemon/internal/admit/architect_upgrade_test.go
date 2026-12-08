@@ -145,13 +145,8 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	underWay := upgradedRoot(working, supervise.StateIdle)
 	underWay.stands, underWay.carried = phase.Implementing, true
 	seedArchitectWakeRoot(t, pool, underWay)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: working,
-			Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer"}); err != nil {
-			t.Fatalf("record the implementer's phases row of %s: %v", working, err)
-		}
-	})
-	seedEntryRun(t, pool, working, claim.RoleImplementer, record.RunEntry{Entry: seededEntry, Task: seededEntryTask(working)}, fixedNow)
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: working, Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer"},
+		seededEntry, seededEntryTask(working), fixedNow)
 	worker := putWorkerClaim(t, pool, working, working, claim.RoleImplementer, architectUpgradeGeneration,
 		supervise.StateWorking, "")
 	markGivenEntry(t, pool, worker, seededEntry)

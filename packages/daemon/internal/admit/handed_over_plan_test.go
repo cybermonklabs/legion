@@ -76,15 +76,15 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		got, err := records.Plan(ctx, tx, child, 2)
-		if err == nil && got != nil {
-			want.Tasks[0].ID = storedTaskID(t, tx, records, child, 2, "a")
+		if row, ok := got.TaskOf("a"); err == nil && ok {
+			want.Tasks[0].ID = row.ID
 		}
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of the carried child's new generation = %#v, %v, want its task where it stood: %#v", got, err, want)
 		}
 		got, err = records.Plan(ctx, tx, child, 1)
-		if err == nil && got != nil {
-			old.Tasks[0].ID = storedTaskID(t, tx, records, child, 1, "a")
+		if row, ok := got.TaskOf("a"); err == nil && ok {
+			old.Tasks[0].ID = row.ID
 		}
 		if err != nil || !reflect.DeepEqual(got, old) {
 			t.Fatalf("the plan of the child's old generation = %#v, %v, want it as it was: %#v", got, err, old)

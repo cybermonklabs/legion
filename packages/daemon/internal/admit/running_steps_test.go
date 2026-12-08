@@ -30,6 +30,26 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
+// promoteMembers runs admission's promotion of the members of root (startMidPhaseMembers) over the
+// live records as a fact reads them (Admission.reread), in one transaction with a fact's commit
+// scope and settle (Admission.OpenFact, Admission.SettleFact).
+func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root record.Issue) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.OpenFact(ctx)
+		issues, _, _, err := admission.reread(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("promote the members of %s: %v", root.Key, err)
+	}
+}
+
 // putThreeTasks writes key's plan at generation 1 of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
 // reviewer's step 2, and c stopped at the tester's step 3, so the store reads the implementer's and
@@ -147,19 +167,7 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
 	}
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		ctx = admission.OpenFact(ctx)
-		issues, _, _, err := admission.reread(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
-			return err
-		}
-		return admission.SettleFact(ctx, tx)
-	}); err != nil {
-		t.Fatalf("promote the members of %s: %v", rmRoot, err)
-	}
+	promoteMembers(t, pool, admission, root)
 	// Each owner's start raises its role's entry on the run it starts at its own task's step
 	// (workflow's enter): the run every reader of that step's entry reads (record.EntryRunAt).
 	var runs []record.Run
@@ -211,15 +219,8 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 		}
 		// The open run of b's reviewer's step, under the claim of its agent, as its start wrote it,
 		// with the entry that start raised.
-		at := fixedNow
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), place, record.RunStart{Claim: token, StartedAt: at,
-			Entry: record.RunEntry{Entry: seededEntry},
-			Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
-			}}); err != nil {
-			t.Fatal(err)
-		}
+		startStepRun(t, tx, records, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, token,
+			record.RunEntry{Entry: seededEntry}, fixedNow)
 	})
 
 	tick(t, pool, quiet(t, 1), "converge-pass-1")

@@ -25,8 +25,7 @@ import (
 // open run of the role the plan names at place (record.Run.Role, which OpenRunOfRole reads).
 func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
-	types := map[claim.Role]plan.Type{claim.RolePlanner: plan.TypePlanning, claim.RoleImplementer: plan.TypeImplementation,
-		claim.RoleTester: plan.TypeTesting, claim.RoleReviewer: plan.TypeReview}
+	roles := plan.BuiltinRoles()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -36,7 +35,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
 		steps := make([]record.PlanStep, len(line))
 		for i, role := range line {
-			steps[i] = record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: i + 1, Role: string(role), Type: types[role]}
+			steps[i] = record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: i + 1, Role: string(role), Type: roles[string(role)].Type}
 		}
 		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{planned}, steps); err != nil {
 			return err
@@ -132,12 +131,12 @@ const acmeImplementer claim.Token = "legion-acme-acme-7-implementer"
 // returns that claim as the store holds it.
 func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	t.Helper()
-	runsStep(t, h, "ACME-7", "default", []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer, 0)
+	runsStep(t, h, "ACME-7", plan.DefaultTask, []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer, 0)
 	h.recordIssue(record.Issue{Key: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "ACME-7",
 		Project: "ACME", Title: "ACME-7", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: "ACME-7", Role: claim.RoleImplementer, Claim: acmeImplementer,
-			StepTask: "default", StepPlace: 2})
+			StepTask: plan.DefaultTask, StepPlace: 2})
 	}); err != nil {
 		t.Fatalf("seed the implementer's row of ACME-7: %v", err)
 	}
@@ -221,7 +220,7 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 			return err
 		}
 		if !found {
-			t.Fatal("the tester has no open run to move")
+			return errors.New("the tester has no open run to move")
 		}
 		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
 			return err

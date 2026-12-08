@@ -87,7 +87,7 @@ func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue re
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if !lifecycle {

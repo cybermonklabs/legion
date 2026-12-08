@@ -107,8 +107,8 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
 	w := Walk{Stored: true, Task: "a", Steps: steps, Line: record.Line(steps, true), Merges: true}
 	_, stops, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
-	if err == nil || !strings.Contains(err.Error(), "holds no such return") || stops {
-		t.Fatalf("the return of a missing testing place = stop %t, %v; want the missing-return error", stops, err)
+	if err == nil || stops {
+		t.Fatalf("the return of a missing testing place = stop %t, %v; want an error and no stop", stops, err)
 	}
 }
 

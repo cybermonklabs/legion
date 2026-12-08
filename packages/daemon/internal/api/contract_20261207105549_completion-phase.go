@@ -13,7 +13,7 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // generation, and from every issue of `GET /legion/v1/state`, which names no claim. The completion
 // route reads a completion against that same phase (`POST /legion/v1/handoff/complete`,
 // answerCompletion), and
-// so does the workflow (its reportedPhase). Why: a phase the issue's phase and the claim's role
+// so does the workflow (its reportedRun). Why: a phase the issue's phase and the claim's role
 // alone decided (phase.Of, and pi-shared's completedPhase, which mirrored it) is no answer for an
 // issue whose plan runs several tasks, nor for a role that works more than one step of a plan; the
 // `legion` tool reads the record before a handoff_complete to find the handoff record that

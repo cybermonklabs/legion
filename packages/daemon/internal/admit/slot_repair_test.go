@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seededEntry is the phase entry a row's phases row is on before the pass, and seededEntryTask
-// the work that entry names. The repair of a slot sends the role the work its entry names, at
-// that entry, raising none (workflow's SendOwedEntry), so a start carrying anything else is a
-// worker given work its record does not name and an entry a completion in flight would be
-// refused for.
+// seededEntry is the phase entry a row's role stands on before the pass, a phase worker's on its
+// run, and seededEntryTask the work that entry names. The repair of a slot sends the role the
+// work its entry names, at that entry, raising none (workflow's SendOwedEntry), so a start
+// carrying anything else is a worker given work its record does not name and an entry a
+// completion in flight would be refused for.
 const seededEntry = 3
 
 func seededEntryTask(issue string) string { return "Carry the work of " + issue + " on." }
@@ -114,7 +114,7 @@ func markStopAfterTheRow(t *testing.T, pool *pgxpool.Pool, issue string, token c
 // markGivenEntry records entry as the phase entry token's claim was last queued a task of
 // (claims.given_entry, which the supervisor writes with the delivery and the outbox writes when
 // it holds a task back: supervise's queue and EntryGiven). It is what the pass weighs the entry
-// the role's phases row names against (workflow.OwedEntry), so a fixture that leaves it at the
+// the role stands on against (workflow.OwedEntry), so a fixture that leaves it at the
 // column's default, 0, is a claim that was given nothing.
 func markGivenEntry(t *testing.T, pool *pgxpool.Pool, token claim.Token, entry int64) {
 	t.Helper()
@@ -201,9 +201,9 @@ func seedTreeAndMemberForProject(t *testing.T, pool *pgxpool.Pool, project, root
 }
 
 // slotRepairRow is one row of the repair of a slot whose worker has no task. Every row is the
-// same fixture — a running tree, a member of it holding a slot mid-phase, the phases row that
-// names the role's phase entry and the work of it, and a claim with no task it still works — and
-// each row changes the one thing it is about, which why names.
+// same fixture — a running tree, a member of it holding a slot mid-phase, the role standing on
+// its phase entry with the work of it, a phase worker on its run, and a claim with no task it
+// still works — and each row changes the one thing it is about, which why names.
 type slotRepairRow struct {
 	name string
 	// root and key are the tree's root and the member holding the slot.
@@ -227,7 +227,7 @@ type slotRepairRow struct {
 	// for a claim given none: a claim below the row's seededEntry is one the pass owes that
 	// entry's work (workflow.OwedEntry).
 	given int64
-	// queuedStart queues a start of the member's own phase, of the entry its phases row names,
+	// queuedStart queues a start of the member's own phase, of the entry its role stands on,
 	// before the pass: the row that already carries this entry's work.
 	queuedStart bool
 	// repaired is whether the pass starts the member's phase again, and slotGivenBack whether
@@ -449,11 +449,11 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				named := taskedStartEntries(t, pool, row.key)
 				onRow, work := entryOf(t, pool, row.key, role)
 				if onRow != seededEntry || work != seededEntryTask(row.key) {
-					t.Fatalf("the %s's row of %s after the pass is at entry %d naming %q, want the entry %d and work %q it already named: the repair raises none, so a completion still in flight is never refused for an entry nothing delivered",
+					t.Fatalf("the entry the %s of %s stands on after the pass is %d naming %q, want the entry %d and work %q it already stood on: the repair raises none, so a completion still in flight is never refused for an entry nothing delivered",
 						role, row.key, onRow, work, seededEntry, seededEntryTask(row.key))
 				}
 				if len(named) != 1 || named[0] != onRow {
-					t.Fatalf("the entries the starts of %s are of = %d, want the one %d its phases row names: %s",
+					t.Fatalf("the entries the starts of %s are of = %d, want the one %d its role stands on: %s",
 						row.key, named, onRow, row.why)
 				}
 			})

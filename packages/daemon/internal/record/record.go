@@ -927,12 +927,14 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 }
 
 // HeldTask is a task of an issue's plan that stands held (HeldTasks): its id, the phase its
-// hold is from, the role that works the place it stands at (PlaceRole over the plan step there,
-// the role a retry of it starts, which is never the architect's at admitted: no hold is from
-// admitted), and whether it is stopped, whose hold its stop is.
+// hold is from, the reason of that hold (HoldTaskStopped for a stopped task), the role that works
+// the place it stands at (PlaceRole over the plan step there, the role a retry of it starts, which
+// is never the architect's at admitted: no hold is from admitted), and whether it is stopped,
+// whose hold its stop is.
 type HeldTask struct {
 	Task    string
 	From    phase.Phase
+	Reason  HoldReason
 	Role    claim.Role
 	Stopped bool
 }
@@ -953,7 +955,8 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 		if at != phase.Held || hold == nil {
 			continue
 		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Role: PlaceRoleAt(steps, task.Place), Stopped: task.State == TaskStopped})
+		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place),
+			Stopped: task.State == TaskStopped})
 	}
 	return held
 }

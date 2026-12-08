@@ -133,10 +133,10 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 						waiter, got, role)
 				}
 				if want := seededEntryTask(waiter); got[0].task != want {
-					t.Fatalf("the start of %s carries %q, want the work of the entry its phases row names, %q", waiter, got[0].task, want)
+					t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
 				}
 				if entries := taskedStartEntries(t, pool, waiter); len(entries) != 1 || entries[0] != seededEntry {
-					t.Fatalf("the start of %s is of the entries %v, want the one its phases row names, %d: the repair raises none", waiter, entries, seededEntry)
+					t.Fatalf("the start of %s is of the entries %v, want the one its run stands on, %d: the repair raises none", waiter, entries, seededEntry)
 				}
 			})
 		}
@@ -172,7 +172,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				waiter, got)
 		}
 		if want := seededEntryTask(waiter); got[0].task != want {
-			t.Fatalf("the start of %s carries %q, want the work of the entry its phases row names, %q", waiter, got[0].task, want)
+			t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
 		}
 	})
 
@@ -196,11 +196,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				Failing: []string{}}); err != nil {
 				t.Fatalf("seed the pull request of %s: %v", waiter, err)
 			}
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer"}); err != nil {
-				t.Fatalf("seed the implementer's phases row of %s: %v", waiter, err)
-			}
 		})
-		seedEntryRun(t, pool, waiter, claim.RoleImplementer, record.RunEntry{Entry: seededEntry, Task: seededEntryTask(waiter)}, fixedNow)
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer"}, seededEntry, seededEntryTask(waiter), fixedNow)
 
 		tick(t, pool, admission, "the-wait-begins")
 		if holdsSlot(t, pool, waiter) {

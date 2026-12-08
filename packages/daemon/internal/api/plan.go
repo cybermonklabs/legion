@@ -248,22 +248,20 @@ func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, ge
 }
 
 // versionInForce is the version of the plan in force of issue at generation, the issue_plans row
-// of the highest version there (record.Store.Plan), read in one short read-only transaction; nil
-// where the generation holds no plan.
+// of the highest version there (record.Store.Plan), read in one short read-only transaction
+// (store.ReadOnly); nil where the generation holds no plan.
 func (s *server) versionInForce(ctx context.Context, issue string, generation uint64) (*record.PlanVersion, error) {
 	if s.pool == nil || s.records == nil {
 		return nil, errors.New("record dependencies are unavailable")
 	}
-	var inForce *record.PlanVersion
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := s.records.Plan(ctx, tx, issue, generation)
-		if err != nil || stored == nil {
-			return err
-		}
-		inForce = &stored.Version
-		return nil
-	})
-	return inForce, err
+	return store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
+		func(ctx context.Context, tx pgx.Tx) (*record.PlanVersion, error) {
+			stored, err := s.records.Plan(ctx, tx, issue, generation)
+			if err != nil || stored == nil {
+				return nil, err
+			}
+			return &stored.Version, nil
+		})
 }
 
 // runningAt is each running task of the plan of issue at generation and where it stands, as the

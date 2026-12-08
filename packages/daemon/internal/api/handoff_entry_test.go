@@ -833,8 +833,10 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 // (record.Store.StepStands): a task carries the phase and the run it was queued for, and one whose
 // step no longer stands — its claim runs no open run of that phase at that run whose task is not
 // held — is dropped rather than sent. A task of no run (generation 0) is read at the issue's run,
-// and one of another run than the issue's does not stand. The harness wires none of its own, so
-// every delivery holds until a test asks for this.
+// and one of another run than the issue's does not stand. It leaves out the production function's
+// entry fence (a task that carries an entry and names a phase, held to the entry its role stands
+// on now: entryHolds over roleEntryTx), so a task of an entry its role has left still stands
+// here. The harness wires none of its own, so every delivery holds until a test asks for this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps
 // by value into each machine it makes (supervise.NewMachine), so a machine made before this call

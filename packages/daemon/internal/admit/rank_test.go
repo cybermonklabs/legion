@@ -215,9 +215,8 @@ func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
 			rankFact(t, pool, a, "observed", intake.ControllerTick{Observed: []intake.IssueStatus{{Key: rankFirst, Status: "todo"}}})
 		}},
 		{name: "worker returns", reason: "current line", change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-			by, generation, entry := rootArchitectsRead(t, pool, returning)
-			rankFact(t, pool, a, "return", intake.BackwardMove{Issue: returning, Requester: claim.RoleArchitect,
-				To: phase.Testing, Reason: "The checks must run again.", By: by, Generation: generation, Entry: entry}, a.engine)
+			rankFact(t, pool, a, "return", pwRouted(t, pool, intake.BackwardMove{Issue: returning, Requester: claim.RoleArchitect,
+				To: phase.Testing, Reason: "The checks must run again."}), a.engine)
 		}},
 		{name: "another project", reason: "different project", edit: func(d *record.RankDecision) { d.Project = "OTHER" }},
 		{name: "missing key", reason: "current line", edit: func(d *record.RankDecision) { d.Bands[0].Starting = nil }},
