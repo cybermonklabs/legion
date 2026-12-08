@@ -1618,7 +1618,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), read unconditionally, one request after another with `cireconcile.RequestPace` (500ms) between two of them.
 
-- Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record and publishes no settlement.
+- Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record, except to restore `app_id` metadata an earlier writer dropped.
+  Restoring only that metadata writes the record without re-arming the head or changing its quiet period.
+  Neither case publishes a settlement.
   A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
   The record's ordering keeps such a write from taking the head back: a queued or running run never replaces the same run finished, nor a newer run of its name.
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.
@@ -1631,6 +1633,15 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Like the listener, Dispatch excludes the verdict App's check suites and excludes `legion-verdict` check runs from every App.
   If neither setting names an App, the pass records no `tester` or `architect` runs and leaves out no App's suites by name.
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
+
+- **CI record fields across releases.**
+  Each check keeps optional `app_id` and `merge_window` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last published settlement's snapshot.
+  The writer takes a check's App from its observation and keeps its `merge_window` mark only while `check_run_id` is unchanged.
+  A claim keeps its `id` while it stands.
+  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot.
+  Restoring `app_id` alone writes the App without changing the generation, claim, quiet period or settled hash.
+  This release marks no run, mints no claim ID and sets no `settled_hash`.
+  All four fields leave snapshot hashing unchanged, and every run still contributes, including a marked `merge-window` run.
 
 - With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).
   A record cannot tell "no more checks" from "their webhooks never reached me": on 2026-11-22 the listener answered GitHub 503 for about a minute while NATS moved, a pass then wrote the runs that had finished in that minute, and the store announced `checks settled` on heads whose CI GitHub was still running.
