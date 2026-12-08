@@ -262,6 +262,7 @@ Dispatch's merge bot reads it to find which pull requests of a red group reach e
   Only sets whose apparent or canonical external repository names occur in the target's rule-input or package-load closure are added, including those closures of its shared runner inputs.
   The sets include effective label attributes/defaults, inputs of repository dependencies, and Bun's complete frozen-install inputs for the Bun install repository.
   `tools/bazelci/repositoryinputs/inputs.go#Check` holds these per-repository sets to every `use_repo_rule` invocation and refuses unrelated files as well as missing ones, because those reads have no graph edge from the external targets they produce.
+  Grouping parentheses do not hide a declaration or invocation; a repository-rule implementation can be positional, but repository invocations must use keyword arguments.
   Each query runs with the group's own startup flags, such as its Java heap limit.
   The step's outer `bazel run` takes none of the group's startup flags, so differing options can restart the server before that command and again before the query.
 - It says whether the entry ran every target it asked for (`complete`): every group kept build events that post every event they announce and finish the command, a `result.json` records successful invocation collection and Bazel's actual exit code agrees with BuildFinished, the groups delete the same packages, and every input resolves to a file of the checkout.

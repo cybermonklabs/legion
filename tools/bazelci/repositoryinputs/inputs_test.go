@@ -130,3 +130,108 @@ func TestDeclaredInputsMustBeAList(t *testing.T) {
 	root := fixture(t, `"lock":attr.label(default="//:lock.json")`, "", `("//:lock.json",)`)
 	wantError(t, root, "r:", "repository inputs must be a label list")
 }
+
+func TestParenthesizedInvocationCannotHideARepository(t *testing.T) {
+	for _, invocation := range []string{
+		`(r(name="second", lock="//:second.json"))`,
+		`((r))(name="second", lock="//:second.json")`,
+	} {
+		t.Run(invocation, func(t *testing.T) {
+			root := fixture(t, `"lock":attr.label()`, "", `[]`)
+			put(t, root, "MODULE.bazel", "r=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\nr(name=\"first\",lock=\"//:first.json\")\n"+invocation+"\n")
+			put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"first":["//:first.json"]}`)
+			wantError(t, root, "missing repositories [second]", "//:second.json")
+		})
+	}
+}
+
+func TestGroupingDoesNotChangeRepositoryInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, text string
+	}{
+		{"binding", "MODULE.bazel", "r=((use_repo_rule(\"//bazel:rule.bzl\",\"r\")))\nr(name=\"r\")"},
+		{"binding callee", "MODULE.bazel", "r=((use_repo_rule))(\"//bazel:rule.bzl\",\"r\")\nr(name=\"r\")"},
+		{"invocation", "MODULE.bazel", "r=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\n((r(name=\"r\")))"},
+		{"invocation callee", "MODULE.bazel", "r=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\n((r))(name=\"r\")"},
+		{"declaration", "bazel/rule.bzl", `r=((repository_rule(implementation=_impl,attrs={"lock":attr.label(default="//bazel:lock.json")})))`},
+		{"declaration callee", "bazel/rule.bzl", `r=((repository_rule))(implementation=_impl,attrs={"lock":attr.label(default="//bazel:lock.json")})`},
+		{"attrs dictionary", "bazel/rule.bzl", `r=repository_rule(implementation=_impl,attrs=(({"lock":attr.label(default="//bazel:lock.json")})))`},
+		{"attribute", "bazel/rule.bzl", `r=repository_rule(implementation=_impl,attrs={"lock":((attr.label(default="//bazel:lock.json")))})`},
+		{"attribute callee", "bazel/rule.bzl", `r=repository_rule(implementation=_impl,attrs={"lock":((attr.label))(default="//bazel:lock.json")})`},
+		{"attribute namespace", "bazel/rule.bzl", `r=repository_rule(implementation=_impl,attrs={"lock":((attr)).label(default="//bazel:lock.json")})`},
+		{"Label callee", "bazel/rule.bzl", `r=repository_rule(implementation=_impl,attrs={"lock":attr.label(default=((Label))("//bazel:lock.json"))})`},
+		{"BUILD call", "bazel/BUILD.bazel", `((repository_inputs(name="repository_inputs")))`},
+		{"BUILD callee", "bazel/BUILD.bazel", `((repository_inputs))(name="repository_inputs")`},
+		{"declared dictionary", "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS=(({"r":(["//bazel:lock.json"])}))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t, `"lock":attr.label(default="//bazel:lock.json")`, "", `["//bazel:lock.json"]`)
+			put(t, root, tc.file, tc.text)
+			wantCounts(t, root, 1, 1)
+		})
+	}
+}
+
+func TestRepositoryRuleAcceptsPositionalImplementation(t *testing.T) {
+	root := fixture(t, "", "", `["//bazel:lock.json"]`)
+	put(t, root, "bazel/rule.bzl", `r=repository_rule(_impl,attrs={"lock":attr.label(default="//bazel:lock.json")})`)
+	wantCounts(t, root, 1, 1)
+}
+
+func TestRepositoryInvocationsRejectPositionalArguments(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "MODULE.bazel", "r=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\nr(_impl,name=\"r\")")
+	wantError(t, root, "r:", "repository arguments must include a literal name")
+}
+
+func TestRepositoryRuleRejectsExtraPositionalArguments(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "bazel/rule.bzl", `r=repository_rule(_impl,{},attrs={})`)
+	wantError(t, root, "repository arguments must include a literal name")
+}
+
+func TestLabelAliasesInsideContainersAreResolved(t *testing.T) {
+	t.Run("default list", func(t *testing.T) {
+		root := fixture(t, "", "", `["//bazel:lock.json"]`)
+		put(t, root, "bazel/rule.bzl", "LOCK=\"//bazel:lock.json\"\nr=repository_rule(implementation=_impl,attrs={\"files\":attr.label_list(default=[LOCK])})")
+		wantCounts(t, root, 1, 1)
+	})
+	for _, call := range []string{`files=[LOCK]`, `files={LOCK:"value"}`} {
+		t.Run(call, func(t *testing.T) {
+			kind := "label_list"
+			if strings.Contains(call, "{") {
+				kind = "label_keyed_string_dict"
+			}
+			root := fixture(t, `"files":attr.`+kind+`()`, "", `["//bazel:lock.json"]`)
+			put(t, root, "MODULE.bazel", "LOCK=\"//bazel:lock.json\"\nr=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\nr(name=\"r\","+call+")")
+			wantCounts(t, root, 1, 1)
+		})
+	}
+}
+
+func TestFalseLikeLabelValuesHaveTheLabelType(t *testing.T) {
+	root := fixture(t, `"lock":attr.label(default=None)`, "", `[]`)
+	wantCounts(t, root, 1, 0)
+	for _, value := range []string{`False`, `0`, `[]`, `()`, `{}`} {
+		t.Run(value, func(t *testing.T) {
+			root := fixture(t, `"lock":attr.label(default=`+value+`)`, "", `[]`)
+			wantError(t, root, "r:", "label is not a string")
+		})
+	}
+}
+
+func TestEmptyLabelStringsAreInvalid(t *testing.T) {
+	root := fixture(t, `"lock":attr.label(default="")`, "", `[]`)
+	wantError(t, root, "r:", "label is empty")
+	root = fixture(t, `"lock":attr.label()`, `lock=""`, `[]`)
+	wantError(t, root, "r:", "label is empty")
+}
+
+func TestRootPackageDefaultsUseTheRootPackage(t *testing.T) {
+	root := fixture(t, "", "", `["//:lock.json"]`)
+	put(t, root, "MODULE.bazel", "r=use_repo_rule(\"//:rule.bzl\",\"r\")\nr(name=\"r\")")
+	put(t, root, "rule.bzl", `r=repository_rule(implementation=_impl,attrs={"lock":attr.label(default=":lock.json")})`)
+	wantCounts(t, root, 1, 1)
+	put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"r":["//.:lock.json"]}`)
+	wantError(t, root, "missing [//:lock.json]", "unexpected [//.:lock.json]")
+}

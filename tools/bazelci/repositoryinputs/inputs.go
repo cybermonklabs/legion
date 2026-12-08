@@ -35,8 +35,18 @@ func parse(root, name string) (*build.File, error) {
 	return build.Parse(name, data)
 }
 
+func unparen(expr build.Expr) build.Expr {
+	for {
+		group, ok := expr.(*build.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = group.X
+	}
+}
+
 func ident(expr build.Expr) string {
-	if id, ok := expr.(*build.Ident); ok {
+	if id, ok := unparen(expr).(*build.Ident); ok {
 		return id.Name
 	}
 	return ""
@@ -45,7 +55,7 @@ func ident(expr build.Expr) string {
 func assignments(file *build.File) map[string]build.Expr {
 	values := map[string]build.Expr{}
 	for _, stmt := range file.Stmt {
-		if assignment, ok := stmt.(*build.AssignExpr); ok && assignment.Op == "=" && ident(assignment.LHS) != "" {
+		if assignment, ok := unparen(stmt).(*build.AssignExpr); ok && assignment.Op == "=" && ident(assignment.LHS) != "" {
 			values[ident(assignment.LHS)] = assignment.RHS
 		}
 	}
@@ -56,7 +66,7 @@ func literal(expr build.Expr, values map[string]build.Expr, active map[string]bo
 	if expr == nil {
 		return nil, nil
 	}
-	switch e := expr.(type) {
+	switch e := unparen(expr).(type) {
 	case *build.StringExpr:
 		return e.Value, nil
 	case *build.Ident:
@@ -74,8 +84,6 @@ func literal(expr build.Expr, values map[string]build.Expr, active map[string]bo
 			defer delete(active, e.Name)
 			return literal(value, values, active)
 		}
-	case *build.ParenExpr:
-		return literal(e.X, values, active)
 	case *build.CallExpr:
 		if ident(e.X) == "Label" && len(e.List) == 1 {
 			return literal(e.List[0], values, active)
@@ -123,12 +131,15 @@ func sequence(exprs []build.Expr, values map[string]build.Expr, active map[strin
 }
 
 func label(value any, pkg string) (string, error) {
-	if value == nil || value == "" || value == false {
+	if value == nil {
 		return "", nil
 	}
 	text, ok := value.(string)
 	if !ok {
 		return "", fmt.Errorf("label is not a string: %v", value)
+	}
+	if text == "" {
+		return "", fmt.Errorf("label is empty")
 	}
 	if strings.HasPrefix(text, "@@//") {
 		text = text[2:]
@@ -184,10 +195,10 @@ func labelValues(kind string, value any) ([]any, error) {
 	return nil, fmt.Errorf("unsupported %s value: %v", kind, value)
 }
 
-func keywords(call *build.CallExpr) (map[string]build.Expr, error) {
+func keywords(args []build.Expr) (map[string]build.Expr, error) {
 	out := map[string]build.Expr{}
-	for _, expr := range call.List {
-		arg, ok := expr.(*build.AssignExpr)
+	for _, expr := range args {
+		arg, ok := unparen(expr).(*build.AssignExpr)
 		if !ok || arg.Op != "=" || ident(arg.LHS) == "" {
 			return nil, fmt.Errorf("repository arguments must include a literal name")
 		}
@@ -206,15 +217,21 @@ func readSchema(root, source, symbol string) (schema, error) {
 		return schema{}, err
 	}
 	values := assignments(file)
-	rule, ok := values[symbol].(*build.CallExpr)
+	rule, ok := unparen(values[symbol]).(*build.CallExpr)
 	if !ok || ident(rule.X) != "repository_rule" {
 		return schema{}, fmt.Errorf("%s: %s is not a repository_rule declaration", source, symbol)
 	}
-	args, err := keywords(rule)
+	ruleArgs := rule.List
+	if len(ruleArgs) != 0 {
+		if _, keyword := unparen(ruleArgs[0]).(*build.AssignExpr); !keyword {
+			ruleArgs = ruleArgs[1:]
+		}
+	}
+	args, err := keywords(ruleArgs)
 	if err != nil {
 		return schema{}, err
 	}
-	attrs, ok := args["attrs"].(*build.DictExpr)
+	attrs, ok := unparen(args["attrs"]).(*build.DictExpr)
 	if !ok {
 		return schema{}, fmt.Errorf("%s: %s has no literal attrs dictionary", source, symbol)
 	}
@@ -224,11 +241,11 @@ func readSchema(root, source, symbol string) (schema, error) {
 	}
 	result := schema{attrs: map[string]attribute{}, pkg: pkg}
 	for _, entry := range attrs.List {
-		call, ok := entry.Value.(*build.CallExpr)
+		call, ok := unparen(entry.Value).(*build.CallExpr)
 		if !ok {
 			return schema{}, fmt.Errorf("%s: cannot read a repository attribute", source)
 		}
-		dot, ok := call.X.(*build.DotExpr)
+		dot, ok := unparen(call.X).(*build.DotExpr)
 		if !ok || ident(dot.X) != "attr" {
 			return schema{}, fmt.Errorf("%s: cannot read a repository attribute", source)
 		}
@@ -246,7 +263,7 @@ func readSchema(root, source, symbol string) (schema, error) {
 		if !ok {
 			return schema{}, fmt.Errorf("%s: attribute name is not a string", source)
 		}
-		args, err := keywords(call)
+		args, err := keywords(call.List)
 		if err != nil {
 			return schema{}, err
 		}
@@ -268,7 +285,7 @@ func requiredInputs(root string) (map[string]labels, error) {
 	type binding struct{ source, symbol string }
 	bindings := map[string]binding{}
 	for name, value := range values {
-		call, ok := value.(*build.CallExpr)
+		call, ok := unparen(value).(*build.CallExpr)
 		if !ok || ident(call.X) != "use_repo_rule" {
 			continue
 		}
@@ -292,7 +309,7 @@ func requiredInputs(root string) (map[string]labels, error) {
 	direct, dependencies := map[string]labels{}, map[string]labels{}
 	schemas := map[binding]schema{}
 	for _, stmt := range file.Stmt {
-		call, ok := stmt.(*build.CallExpr)
+		call, ok := unparen(stmt).(*build.CallExpr)
 		if !ok {
 			continue
 		}
@@ -315,7 +332,7 @@ func requiredInputs(root string) (map[string]labels, error) {
 			}
 			schemas[b] = s
 		}
-		supplied, err := keywords(call)
+		supplied, err := keywords(call.List)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ident(call.X), err)
 		}
@@ -424,11 +441,11 @@ func Check(root string) (int, int, error) {
 	}
 	groups := 0
 	for _, stmt := range file.Stmt {
-		call, ok := stmt.(*build.CallExpr)
+		call, ok := unparen(stmt).(*build.CallExpr)
 		if !ok || ident(call.X) != "repository_inputs" {
 			continue
 		}
-		args, err := keywords(call)
+		args, err := keywords(call.List)
 		if err != nil {
 			return 0, 0, err
 		}
