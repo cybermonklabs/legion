@@ -114,6 +114,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/specresults:all_files",
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",

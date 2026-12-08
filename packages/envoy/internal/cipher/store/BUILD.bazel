@@ -81,6 +81,7 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/*"]),
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",
         "//packages/envoy/internal/cipher/store/storetest:__pkg__",

@@ -12,8 +12,38 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
+`TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
+It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE`, which the store unit of `envoy-go-race` fetches with `.github/scripts/edited-migrations-base.sh`) and the checked-out head (`DISPATCH_MIGRATION_HEAD`), logs both commits, and pairs each migration the head adds with each migration of the base above it.
+Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
+A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
+`schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
+A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
+The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
+Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
+Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
+The order reads the catalog alone and does not know which table a trigger fills.
+A table with no INSERT trigger that an INSERT trigger fills, and that no tier-0 table needs, is in tier 2, so it holds the trigger's rows when the seed reaches it.
+A table that an INSERT trigger fills but that has an INSERT trigger of its own, or that a tier-0 table needs, can be reached before the trigger's table.
+An entry whose literal reads another table through a subquery, as `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left it.
+That table is written first where it, and each table it needs through those keys at any depth, is either a table the entry's table needs or in a lower tier than the entry's table, or in its tier and before it by name; elsewhere the entry can read it empty.
+`artifacts`, which has an INSERT trigger, is written before both tables whose entries read it so: `comments` needs it through `asks`, and `question_owner_revisions`, with no foreign key and no trigger, is in tier 2.
+The seed skips tables that already hold rows and logs their row counts.
+Such tables need no seed entry.
+It writes each remaining table in one transaction, with a savepoint for each row.
+After one row succeeds, it drops a later row refused by the table's own unique or check constraint.
+The error must name a constraint and match the table's schema and relation name.
+The seed logs each dropped row.
+Any other refusal rolls back the table's transaction and is logged.
+A deferred constraint trigger fires at commit, after the row savepoints, so its refusal rolls back the table rather than one row.
+A table left with one row is compared on that row alone, with no null row for its nullable columns.
+The seed judges empty tables after all tables are processed, because a later trigger can still fill a table.
+`TestTheApplyOrderSeedWritesRowsIntoEveryTable` reports every empty table with the refusal that prevented its seed rows.
+A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
+The entry identifies the constraint, trigger or unsupported column type it handles.
+
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
+At apply time the runner reads that statement's head, its index's name and its table with this repository's scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`), not with libpg_query, whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile in a process; `pgmigrate.Load` reads the whole statement with libpg_query in the store's tests, and a test holds the two readings equal on every marked migration of the set.
 Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
 The concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
@@ -27,6 +57,15 @@ A version with no file is left as it is.
 Any other row refuses the boot, and nothing applies:
 a database that ran another branch's or an earlier commit's migration, or an edit of one, is reset (dropped, created empty and migrated by the server), and a file edited or renamed on purpose gets the replaces line the refusal names, after the ones it has.
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
+The pre-merge check holds a landed migration, a forward migration the base commit holds, to more than that: its statements, token for token as Postgres reads them, and its `-- pgmigrate:` directive lines, byte for byte on the same lines, never change, also with a replaces line (`pgmigrate.StatementRule`, the step "Check that no landed migration changes a statement and none is edited without its replaces line" of `envoy-go-build`).
+So the replaces line a refusal names is for an edit of a comment or of the space between tokens alone that leaves every directive line as it is, on the same line; a change of behaviour is a new migration.
+
+Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
+`TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
+
+**A cold migration of the whole set stays under 20 s.**
+Leg 1 of `envoy-go-race`'s store unit, on `ubuntu-24.04-arm`, builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres before its tests, prints the time and the binary's `go version -m`, and fails above 20 s; the delivery target is at most 10 s, and the store's tests build their templates from such a migration in that same unit.
+Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 **A table past the census limit still takes a new index.**
 `pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key (`../../../cmd/dispatch/README.md`, "Pre-deploy census"), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.

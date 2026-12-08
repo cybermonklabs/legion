@@ -294,9 +294,12 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
           command: build
-      # A migration a database may already have run must keep its identity or declare -- replaces:
-      # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.
-      - name: Check that no migration a database may have run is edited without its replaces line
+      # Each store keeps its applied identities through -- replaces: lines (pgmigrate.Reconcile).
+      # Dispatch also takes pgmigrate.StatementRule: a landed statement's tokens and its
+      # -- pgmigrate: directive lines cannot change, whatever replaces lines the head declares.
+      # Such a change needs a new migration, so fresh and upgraded databases keep the same schema.
+      # The broker keeps pgmigrate.ReplacesRule alone. Building and running the binary keeps exit 2.
+      - name: Check that no landed migration changes a statement and none is edited without its replaces line
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |

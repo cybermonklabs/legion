@@ -760,6 +760,41 @@ def step_directories_declared():
 
 STEP_TRANSITIVE_READS = [
     (
+        "//.github/ci/jobs:envoy-go-build_steps",
+        "packages/envoy/internal/pgmigrate/cmd/edited-migrations/main.go",
+        "the landed-migration step builds and runs edited-migrations",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-build_steps",
+        "packages/envoy/internal/dispatch/store/migrations/",
+        "edited-migrations compares every landed Dispatch migration under the statement rule",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-build_steps",
+        "packages/envoy/internal/cipher/store/migrations/",
+        "edited-migrations compares every landed broker migration under the replaces rule",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race_steps",
+        "packages/envoy/internal/dispatch/store/cmd/coldmigration/main.go",
+        "the store unit's cold timing step builds coldmigration with -race",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race_steps",
+        "packages/envoy/internal/pgmigrate/nontransactional.go",
+        "coldmigration runs Store.Migrate, including pgmigrate's non-transactional runner",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race_steps",
+        "packages/envoy/internal/dispatch/store/migrations/",
+        "coldmigration times the whole embedded migration set",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race_steps",
+        "packages/daemon/docker/worker.Dockerfile",
+        "the store legs' PostgreSQL 18 client install reads its PGDG_KEY_SHA256 pin",
+    ),
+    (
         "//.github/ci/jobs:tool-fallback_steps",
         ".github/actions/",
         "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",

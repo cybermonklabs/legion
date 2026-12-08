@@ -24,6 +24,14 @@ type indexStatement struct {
 // build validates existing rows and must not receive this mode's census size exception. Keeping
 // this mode idempotent makes a successful statement safe to repeat if recording its version
 // fails: unlike a transactional migration, the statement and version cannot commit atomically.
+// It reads the statement with libpg_query, for Load; the census reads the same statement with
+// concurrentIndexOf, from the tree it already parsed. A runner reads a marked migration with
+// scanConcurrentIndex instead (ExecNonTransactional says why).
+// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the two readings to one answer
+// on each marked migration of Dispatch's set, and
+// TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds both to refusing each shape it lists.
+// The scanner reads the statement's head alone, so the rest of what this refuses, Postgres refuses
+// when it runs the statement.
 func concurrentIndex(sql string) (indexStatement, error) {
 	tree, err := parseTree(sql)
 	if err != nil {
@@ -62,7 +70,7 @@ func concurrentIndexOf(statements []statement) (indexStatement, error) {
 	index.Relation.Relname = build.GetRelation().GetRelname()
 	index.Relation.Schemaname = build.GetRelation().GetSchemaname()
 	if index.Unique {
-		return index, errors.New("non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit")
+		return index, errUniqueIndex
 	}
 	if !index.Concurrent || !index.IfNotExists || index.Idxname == "" || index.Relation.Relname == "" {
 		return index, errors.New("non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS")
@@ -78,6 +86,15 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 }
 
 // ExecNonTransactional runs a marked, single concurrent index build on an idle connection.
+// It reads the statement with this package's own scanner (scanConcurrentIndex), not with
+// libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
+// heap to compile at its first parse in a process, and about ten times that time under -race: a
+// runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
+// migration gets at a boot. It refuses, before it touches the session, a text that holds no
+// statement, every statement whose head is not CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON
+// [ONLY] <table>, and every second statement, and takes the index's name and its table from that
+// head for the leftover check below. The rest of what Load refuses, Postgres refuses when it runs
+// the statement, after the leftover check.
 // It takes no first lock: a concurrent index build cannot run inside a transaction that holds one.
 // Its own lock waits, and the drop's below, run under l's IndexBuildTimeout (IndexBuildLockTimeout
 // says why), which it sets for the session once the session is pinned (PinSession).
@@ -116,7 +133,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	index, err := concurrentIndex(migration.SQL)
+	index, err := scanConcurrentIndex(migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}

@@ -291,6 +291,7 @@ go_test(
         "twobuild_previous_doc_read_test.go",
         "twobuild_priority_members_test.go",
         "twobuild_read_token_test.go",
+        "twobuild_seed_test.go",
         "twobuild_staged_test.go",
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",

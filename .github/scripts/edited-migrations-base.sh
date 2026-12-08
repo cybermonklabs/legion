@@ -11,7 +11,12 @@
 # bazel/affected.sh compares the head with
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
+# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. The store unit's two
+# legs of envoy-go-race run it too (.github/workflows/ci-job-envoy-go-race.yaml, the step "Fetch
+# the base the apply-order test compares with"), and hand the base to the Dispatch store's
+# apply-order test as DISPATCH_MIGRATION_BASE, which reads that commit's migrations with git.
+# The race step also hands the run's checked-out commit to the test as DISPATCH_MIGRATION_HEAD.
+# On a merge group the
 # lint job's step "Find main's commit under this merge group" runs it once for the daemon API
 # contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
 # its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)

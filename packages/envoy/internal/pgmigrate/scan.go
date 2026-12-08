@@ -13,8 +13,9 @@ func nonTransactionalHeader(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
-// nonTransactionalMarker is the first-line marker nonTransactionalHeader reads.
-const nonTransactionalMarker = "-- pgmigrate:non-transactional"
+// nonTransactionalMarker is the first-line marker nonTransactionalHeader reads, a directive line
+// (directivePrefix).
+const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 // misplacedMarker refuses a migration name of text sql that holds the non-transactional marker as
 // a comment of its own anywhere but its first line, naming the line: the author meant the marker,
