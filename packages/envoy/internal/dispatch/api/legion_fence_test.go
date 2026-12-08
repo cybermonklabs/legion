@@ -1146,14 +1146,13 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 // <pattern>" as the table mounts it, and what it sends, so that the write would store something.
 type fenceRouteWrite struct {
 	route string
-	// also describes an extra scenario, excluded from the daemon route census.
+	// also describes an extra fixture; empty for a primary fixture in the route census.
 	also string
 	// before stores what the write needs to store something beyond the rig's issue (the claim a
 	// release gives up), before the counters are read; nil for a write that needs nothing more.
 	before  func(t *testing.T)
 	request func(t *testing.T) *http.Request
-	// key is the Idempotency-Key the write is sent under, whose request_keys row then holds its
-	// answer; empty for a write sent with none, as the daemon's client sends each of its own.
+	// key is the Idempotency-Key sent with the request, or empty for none.
 	key string
 	// file is the bytes of the file the write uploads, nil for a write that uploads none.
 	file []byte
@@ -1235,20 +1234,20 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			return request
 		}},
 	}
-	// Primary fixtures cover exactly the client's routes, whether keyed or not; also marks
-	// additional forms and legacy routes, which the loop below exercises too.
-	var daemonRoutes, exercised []string
+	// Primary fixtures cover each client route once, keyed or not; also marks extra fixtures
+	// for other forms and legacy routes, all exercised below.
+	var daemonRoutes, primary []string
 	for _, route := range daemonClientWriteRoutes(t, rig.served.routes()) {
 		daemonRoutes = append(daemonRoutes, route.Name)
 	}
 	for _, write := range writes {
-		if write.also == "" && !slices.Contains(exercised, write.route) {
-			exercised = append(exercised, write.route)
+		if write.also == "" {
+			primary = append(primary, write.route)
 		}
 	}
-	slices.Sort(exercised)
-	if !slices.Equal(exercised, daemonRoutes) {
-		t.Fatalf("the primary writes are sent to %v, want exactly the routes the daemon's client calls, %v", exercised, daemonRoutes)
+	slices.Sort(primary)
+	if !slices.Equal(primary, daemonRoutes) {
+		t.Fatalf("the primary writes are sent to %v, want exactly the routes the daemon's client calls, %v", primary, daemonRoutes)
 	}
 
 	for _, write := range writes {

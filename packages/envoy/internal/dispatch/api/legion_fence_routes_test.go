@@ -289,8 +289,8 @@ const (
 	daemonClientWriteCallCount  = 14
 )
 
-// daemonClientWriteRoute is one write route the Legion daemon's client calls: the route a
-// mounted route serves it at, "<method> <pattern>", and how many calls of the client's
+// daemonClientWriteRoute is one write route the Legion daemon's client calls: the mounted route
+// that serves it, "<method> <pattern>", and how many calls of the client's
 // own request method name it.
 type daemonClientWriteRoute struct {
 	Name  string
