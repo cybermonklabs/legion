@@ -68,9 +68,8 @@ const (
 	// sessionPullDrainPoll is how often Detach reads whether the pull's inbox subscription has
 	// gone invalid. Completion requires timely confirmation and no close or reconnect;
 	// invalidation alone does not prove nats.go handed over every unread message.
-	// It is the 10 ms the connection's own drain waits at (Client.drainDeliveries):
-	// nats.go runs a subscription's drain on a goroutine that flushes once and then re-checks on
-	// a 100 ms sleep, so a finer poll observes nothing sooner and only takes its mutex oftener.
+	// It uses the same 10 ms interval as the connection's own drain (Client.drainDeliveries).
+	// nats.go's subscription drain flushes once, then checks pending callbacks between 100 ms sleeps.
 	sessionPullDrainPoll = 10 * time.Millisecond
 	// sessionPullDroppedLogEvery is how often a pull writes its line for a message on its inbox
 	// that its consumer did not deliver (SessionPull.receive): the first, then at most one a

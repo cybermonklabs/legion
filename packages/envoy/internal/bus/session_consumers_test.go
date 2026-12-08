@@ -1784,17 +1784,17 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 }
 
 // A Release on a link that has stopped answering still ends, and says the server never confirmed
-// the drain. Detach sets no span of its own on the drain: the drain it waits for ends at nats.go's
-// own bound on the flush the drain opens with (10 s in nats.go v1.55.0), and Detach's own flush,
-// which gets no answer either, at sessionPullFlushBound, the bound Detach keeps for a caller that
-// gives no deadline, as a hand-over another cancellation began gives none; sessionPullFlushBound
-// is no shorter than nats.go's bound. So the end this row expects is sessionPullFlushBound after
-// Release began, and that span is the row's own subject: the row asserts no duration, and logs
-// when Release ended. The naks of the two messages the pull held go into the connection's buffer,
-// so Release counts them. The row runs on a server of its own, whose relay it freezes, so neither
-// flush is answered while the connection stays CONNECTED; it waits for Release with
-// testwait.Receive, so a Release that never ended would fail the row by name before the test
-// binary's deadline.
+// the drain. Detach's confirmation flush ends by the drain's start plus sessionPullFlushBound
+// (10 s in nats.go v1.55.0), even with a later caller deadline or none.
+// That boundary applies to the initial flush, not the pending-callback wait. nats.go's checkDrained
+// ignores its initial Flush error, then waits for pending callbacks with no deadline of its own.
+// This row gives Release no caller deadline and does not deliberately hold callbacks.
+// It expects nats.go to end the drain after the unanswered initial flush times out.
+// The row asserts no duration, and logs when Release ended. The naks of the two messages the pull
+// held go into the connection's buffer, so Release counts them. The row runs on a server of its
+// own, whose relay it freezes, so neither flush is answered while the connection stays CONNECTED.
+// It waits for Release with testwait.Receive, so a Release that never ended would fail the row by
+// name before the test binary's deadline.
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -1869,11 +1869,14 @@ func (f *detachFlushes) seen() []SessionPullFlushEnd {
 // (SetDrainObserver) says the drain has begun. The call that began the drain sends its flush
 // whatever its context, so that flush ends by its caller (SessionPullFlushEndedByCaller) however
 // soon the row's cancel comes, and the server takes the drain's UNSUB only once the row thaws the
-// link. The first Detach's context carries the shared wait's deadline (forgedWait), so its flush
-// keeps no bound of Detach's own that could end it first. The row thaws the link once that Detach
-// has returned. The next pull is then delivered both messages, each as a second delivery, by
-// Release's naks: the consumers' ack wait ends after the test binary's deadline (pastTheDeadline,
-// checked by requireAckWait), so no ack wait delivers them again while the row runs.
+// link. The first Detach's context carries the shared wait's deadline (forgedWait), but its
+// confirmation flush still ends by the drain's start plus sessionPullFlushBound (10 s), even
+// with a later caller deadline or none. The row cancels the caller before that fixed boundary.
+// That initial-flush boundary does not bound nats.go's subsequent wait for pending callbacks.
+// The row thaws the link once that Detach has returned. The next pull is then delivered both
+// messages, each as a second delivery, by Release's naks. The consumers' ack wait ends after the
+// test binary's deadline (pastTheDeadline, checked by requireAckWait), so no ack wait delivers them
+// again while the row runs.
 func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
