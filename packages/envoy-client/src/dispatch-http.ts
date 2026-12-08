@@ -37,6 +37,9 @@ import type {
   CreateProjectInput,
   CreateVersionInput,
   CredentialPendingResponse,
+  DeliveryRankDecision,
+  DeliveryRankRequest,
+  DeliveryRankUnread,
   DeployInput,
   DeployResponse,
   DeploysResponse,
@@ -141,11 +144,6 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type {
-  DeliveryRankDecision,
-  DeliveryRankRequest,
-  DeliveryRankUnread,
-} from "@legion/contracts/dispatch-api";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
@@ -518,8 +516,8 @@ export class DispatchWriteLandedError extends Error {
 }
 
 /**
- * A call that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`, `deliveryRank`,
- * `dryRunResult`) whose repeat under its key Dispatch answered with a replayed 2xx reading
+ * A call that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`)
+ * whose repeat under its key Dispatch answered with a replayed 2xx reading
  * `IDEMPOTENCY_ANSWER_NOT_KEPT`: Dispatch kept no copy of the answer, and the call made nothing, so
  * there is nothing to read back and no landing. The client asks such a call once more under a new
  * key before it throws this (`#writingNothing`); this is what reaches the caller when that ask is
@@ -1614,8 +1612,9 @@ function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
 }
 
-/** The methods of a read, and of a write sent with no key (`PUT`, `DELETE`). */
-type ReadMethod = "GET" | "PUT" | "DELETE";
+/** Methods sent with no key: a GET, a read-only POST declared `NoRequestKey`, or a PUT/DELETE
+ *  write. Other POSTs and PATCHes use `WriteMethod`. */
+type ReadMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 /** The methods of a write under a key (`WriteCall`), whose 2xx is read into its row. */
 type WriteMethod = "POST" | "PATCH";
@@ -2201,16 +2200,13 @@ export class DispatchClient {
     );
   }
 
-  /** Read a project's delivery rank without storing anything, as the related-item POST does. */
+  /** `POST /api/v1/projects/{key}/delivery-rank`: a read-only computation declared `NoRequestKey`.
+   *  Unlike the related-item POST, it sends no key and requires no key echo. */
   async deliveryRank(
     project: string,
     input: DeliveryRankRequest
   ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
-    return this.#writingNothing(
-      ["api", "v1", "projects", project, "delivery-rank"],
-      WRITE_ROWS.deliveryRank,
-      input
-    );
+    return this.#json("POST", ["api", "v1", "projects", project, "delivery-rank"], input);
   }
 
   async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
@@ -3831,8 +3827,8 @@ export class DispatchClient {
       throw error;
     }
   }
-  /** A read, or a write sent with no key (`PUT`, `DELETE`): its payload. It takes no row and
-   *  no key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
+  /** An unkeyed request: a GET, a read-only POST, or a PUT/DELETE write. It takes no row or
+   *  key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
    *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
    *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
    *  cut (`#answerAtCut`). `headers` are a read's own request headers, which it sends beside the
@@ -4031,7 +4027,7 @@ export class DispatchClient {
 
   /**
    * A `POST` of JSON to a route that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`,
-   * `deliveryRank`, `dryRunResult`), `row` its row of the write table, which stores nothing (`rowStores`). It is
+   * `dryRunResult`), `row` its row of the write table, which stores nothing (`rowStores`). It is
    * sent as a write is, under a key of its own, so an attempt with no definitive answer is asked
    * again under that key (`#writeAnswer`). Such a repeat can come back as a replayed 2xx reading
    * `IDEMPOTENCY_ANSWER_NOT_KEPT`: an earlier attempt ran, and Dispatch kept no copy of its

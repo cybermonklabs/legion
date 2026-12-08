@@ -1865,6 +1865,7 @@ a machine that keeps a machine login and a Dispatch sign-in names another file f
 `dispatch delivery-rank --project <KEY> --body-json <json>` reads the project's delivery rank
 through `POST /api/v1/projects/<KEY>/delivery-rank`.
 It writes no row and appends no event.
+It sends no `Idempotency-Key` because the read-only route neither stores nor replays its answer.
 It works with block-mode AskGate without a review or marker.
 The body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.

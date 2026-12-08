@@ -54,7 +54,6 @@ interface WriteRowCase {
 
 /** The methods no caller reads the answer of, whose row is any object: `{}` is their row. */
 const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
-  deliveryRank: true,
   deliveryReply: true,
   nameArtifactVersion: true,
 };
@@ -79,11 +78,6 @@ const CASES: readonly WriteRowCase[] = [
     method: "related",
     route: "POST /api/v1/projects/{key}/related",
     call: (client) => client.related("ACME", { title: "A title" }),
-  },
-  {
-    method: "deliveryRank",
-    route: "POST /api/v1/projects/{key}/delivery-rank",
-    call: (client) => client.deliveryRank("ACME", { returned: [], starting: ["ACME-1"] }),
   },
   {
     method: "dryRunResult",
@@ -580,10 +574,9 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     expect(driven).toEqual(Object.keys(WRITE_ROWS).sort());
   });
 
-  test("the round trip, related-item check, delivery rank and dry-run result store nothing", () => {
+  test("the round trip, related-item check and dry-run result store nothing", () => {
     const stores = Object.entries(WRITE_ROWS).filter(([, row]) => !rowStores(row));
     expect(stores.map(([method]) => method).sort()).toEqual([
-      "deliveryRank",
       "dryRunResult",
       "fileRoundTrip",
       "markdownRoundTrip",

@@ -2,6 +2,7 @@ import type {
   Advised,
   CheckResultRecorded,
   ClaimedIssue,
+  DeliveryRankRequest,
   DuplicateCandidate,
   Issue,
   IssueComponents,
@@ -12,7 +13,6 @@ import type {
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
-import type { DeliveryRankRequest } from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {

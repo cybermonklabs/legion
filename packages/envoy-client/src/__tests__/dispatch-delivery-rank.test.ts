@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { selfOwner, writeAskgateRecord } from "../askgate-marker";
 
@@ -30,6 +30,7 @@ interface RecordedRequest {
   path: string;
   body: unknown;
   contentType: string | null;
+  idempotencyKey: string | null;
 }
 
 let home: string;
@@ -60,7 +61,7 @@ beforeEach(() => {
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: keyedLayer(async (request: Request) => {
+    fetch: async (request: Request) => {
       const path = new URL(request.url).pathname;
       const text = await request.text();
       requests.push({
@@ -68,12 +69,13 @@ beforeEach(() => {
         path,
         body: text === "" ? null : JSON.parse(text),
         contentType: request.headers.get("content-type"),
+        idempotencyKey: request.headers.get(IDEMPOTENCY_KEY_HEADER),
       });
       if (request.method !== "POST" || path !== ROUTE) {
         return Response.json({ code: "UNEXPECTED_ROUTE", error: path }, { status: 400 });
       }
       return Response.json(answer, { status });
-    }),
+    },
   });
 });
 afterEach(() => server?.stop(true));
@@ -118,7 +120,7 @@ async function run(
 
 function expectRequest(body: unknown): void {
   expect(requests).toEqual([
-    { method: "POST", path: ROUTE, body, contentType: "application/json" },
+    { method: "POST", path: ROUTE, body, contentType: "application/json", idempotencyKey: null },
   ]);
 }
 
