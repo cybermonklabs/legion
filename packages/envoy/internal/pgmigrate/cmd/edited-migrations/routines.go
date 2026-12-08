@@ -141,6 +141,9 @@ func (w *writeReader) checkDeferred() error {
 			case call.fired.found():
 				return w.readFired(call.fired)
 			}
+			if err := refusedBuiltin(call.name); err != nil {
+				return err
+			}
 			routines, err := w.readFunctions(call.name)
 			if err != nil {
 				return err

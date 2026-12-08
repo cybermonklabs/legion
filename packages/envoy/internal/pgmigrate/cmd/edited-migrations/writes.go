@@ -730,14 +730,50 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 	return nil
 }
 
-// call checks a call of a function: a built-in that changes an index or a sequence by the owner of
-// what it names, a function of a schema through its own body, any other built-in by its rule
-// (sqltree.BuiltinCallRule). A body the file stores reads its calls of schema functions at the end
-// of the file, since it may call one that the file defines after it.
+// refusedBuiltins lists pg_catalog built-ins that run a query, cursor or relation chosen by their
+// arguments, so the check refuses each call by name instead of trusting its catalog volatility.
+var refusedBuiltins = map[string]string{
+	"table_to_xml":                  "reads rows of a relation chosen by its argument",
+	"table_to_xmlschema":            "reads a relation chosen by its argument",
+	"table_to_xml_and_xmlschema":    "reads rows of a relation chosen by its argument",
+	"schema_to_xml":                 "reads rows of an unresolved set of relations in a schema",
+	"schema_to_xmlschema":           "reads an unresolved set of relations in a schema",
+	"schema_to_xml_and_xmlschema":   "reads rows of an unresolved set of relations in a schema",
+	"database_to_xml":               "reads rows of an unresolved set of relations in the database",
+	"database_to_xmlschema":         "reads an unresolved set of relations in the database",
+	"database_to_xml_and_xmlschema": "reads rows of an unresolved set of relations in the database",
+	"query_to_xml":                  "runs a SQL query passed as text",
+	"query_to_xmlschema":            "runs a SQL query passed as text",
+	"query_to_xml_and_xmlschema":    "runs a SQL query passed as text",
+	"cursor_to_xml":                 "fetches from a cursor whose query the check cannot read",
+	"cursor_to_xmlschema":           "describes a cursor whose query the check cannot read",
+	"ts_stat":                       "runs a SQL query passed as text",
+	"ts_rewrite":                    "runs a SQL query passed as text",
+}
+
+func refusedBuiltin(name sqltree.FunctionName) error {
+	if name.Schema != "" && name.Schema != "pg_catalog" {
+		return nil
+	}
+	reason, refused := refusedBuiltins[name.Name]
+	if !refused {
+		return nil
+	}
+	return fmt.Errorf("built-in %s is not allowed: %s", name, reason)
+}
+
+// call checks a call of a function: a refused query/cursor/relation-reading built-in by name, a
+// built-in that changes an index or a sequence by the owner of what it names, a function of a
+// schema through its own body, any other built-in by its rule (sqltree.BuiltinCallRule). A body
+// the file stores reads its calls of schema functions at the end of the file, since it may call
+// one that the file defines after it.
 func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	name, ok := sqltree.CallName(fn)
 	if !ok {
 		return fmt.Errorf("unreadable SQL function name")
+	}
+	if err := refusedBuiltin(name); err != nil {
+		return err
 	}
 	if targetKind := sqltree.ObjectCall(name); targetKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 		return w.changeRelationArgument(name.Name, targetKind, fn)
