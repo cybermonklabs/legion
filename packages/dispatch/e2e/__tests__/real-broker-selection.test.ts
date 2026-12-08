@@ -104,6 +104,14 @@ describe("the files a `playwright test` command line keeps", () => {
       argv: playwrightArgv("--shuffle", unrelatedSpec),
     },
     {
+      title: "a row's title as the value of a `-g` that ends a cluster of short options",
+      argv: playwrightArgv("-xg", "a live broker session"),
+    },
+    {
+      title: "the same title with `-x` and `-g` written apart",
+      argv: playwrightArgv("-x", "-g", "a live broker session"),
+    },
+    {
       // Playwright's own `new RegExp` throws on `[` when it reads the files, and that run ends.
       title: "a filter that is no regular expression, beside an unrelated spec",
       argv: playwrightArgv(unrelatedSpec, "["),
@@ -135,6 +143,18 @@ describe("the files a `playwright test` command line keeps", () => {
     {
       title: "the spec's name as `--grep`'s value, a title pattern and no filter",
       argv: playwrightArgv("--grep", "broker-approval", unrelatedSpec),
+    },
+    {
+      title: "the spec's name as the value of a `-g` that ends a cluster of short options",
+      argv: playwrightArgv("-xg", "broker-approval", unrelatedSpec),
+    },
+    {
+      title: "the spec's name as `-g`'s value with `-x` and `-g` written apart",
+      argv: playwrightArgv("-x", "-g", "broker-approval", unrelatedSpec),
+    },
+    {
+      title: "the spec's name as `-g`'s value inside its own token",
+      argv: playwrightArgv("-gbroker-approval", unrelatedSpec),
     },
     {
       title: "the spec's path as `--output`'s value",

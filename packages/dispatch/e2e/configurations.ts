@@ -517,9 +517,9 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
  *  reads them (`filesOnCommandLine` below says where): the positional filters before the first
  *  `--` that no option took, every token after that `--`, and whether the scan met a
  *  user-interface spelling. An option's values, as many as `valuesTakenAt` counts, are stepped
- *  over, and every other token of two or more characters that begins with `-` is a flag or a
- *  self-contained `--name=value`. `clockFileOnCommandLine` and `filesOnCommandLine` each read
- *  their answer from this one scan. */
+ *  over, and every other token of two or more characters that begins with `-` is a flag, a
+ *  cluster of short options, or a self-contained `--name=value` or `-g<value>`.
+ *  `clockFileOnCommandLine` and `filesOnCommandLine` each read their answer from this one scan. */
 function commandLineTokens(
   argv: readonly string[],
   from: number
@@ -585,7 +585,8 @@ export interface FileSelection {
  *  The tokens after the word are read as Playwright's parser, commander, reads them
  *  (`parseOptions`, playwright-core/lib/utilsBundle.js:55070 at playwright 1.64.1). An option
  *  takes the values `valuesTakenAt` (`e2e/playwright-argv.ts`) says it takes. Any other token of
- *  two or more characters that begins with `-` is a flag or a self-contained `--name=value`.
+ *  two or more characters that begins with `-` is a flag, a cluster of short options, or a
+ *  self-contained `--name=value` or `-g<value>`.
  *  Every other token is a positional filter, and every token after a `--` that no option took is
  *  one too. Playwright then keeps `args.slice(0, args.length - postDashCount)` of those filters,
  *  where `postDashCount` counts the tokens after the FIRST `--` of its argv, whether or not an

@@ -43,6 +43,10 @@ describe("a `--project` that is no project of the run", () => {
     // (dispatch://INFRA-1410).
     expect(projectsOnCommandLine(["--output", "--project=stub", "e2e/smoke.e2e.ts"])).toEqual([]);
     expect(projectsOnCommandLine(["--grep", "--project", "chromium"])).toEqual([]);
+    // A `-g` that ends a cluster of short options takes the token after it as `--grep` does.
+    expect(projectsOnCommandLine(["-xg", "--project", "chromium"])).toEqual([]);
+    // That `-g` takes one token and no more, so the `--project` after its value is the run's own.
+    expect(projectsOnCommandLine(["-xg", "smoke", "--project", "chromium"])).toEqual(["chromium"]);
     // An optional-value option leaves a dash token alone, so this `--project` is the run's own.
     expect(projectsOnCommandLine(["--shuffle", "--project", "chromium"])).toEqual(["chromium"]);
   });

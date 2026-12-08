@@ -80,7 +80,48 @@
  *  filters no file. That is the half `clockFileOnCommandLine` rests on, and the two rows named
  *  above are its evidence. A VARIADIC option (`--project <project-name...>`) behaves as a
  *  required one for its first value and stops at the next dash token, so `--project --ui` reads
- *  `--ui` as a project name and `--project chromium --ui` leaves `--ui` a flag.
+ *  `--ui` as a project name and `--project chromium --ui` leaves `--ui` a flag. Two tokens that
+ *  begin with a dash are values all the same, to an optional option and to a variadic one: a lone
+ *  `-`, and a negative number such as `-5`, since commander reads an option only in a token of two
+ *  or more characters and reads a negative number as a value where no short option is a digit
+ *  (`maybeOption` and `negativeNumberArg`, playwright-core/lib/utilsBundle.js:55074-55082).
+ *
+ *  A CLUSTER of short options, one dash and two or more letters such as `-xg`, measured in this
+ *  tree against a configuration of two trivial specs - `broker-approval.e2e.ts`, whose one row is
+ *  titled `a live broker session`, and `other-row.e2e.ts` with one row of its own - where
+ *  `--list` alone gave `Total: 2 tests in 2 files`:
+ *
+ *    --list -xg 'a live broker session'         Total: 1 test in 1 file, exit 0: the broker row
+ *    --list -x -g 'a live broker session'       Total: 1 test in 1 file, exit 0: the broker row
+ *    --list -xj 1                               Total: 2 tests in 2 files, exit 0, where `--list
+ *                                               -x 1`, the `1` a file filter, gave `Total: 0
+ *                                               tests in 0 files`, exit 1
+ *    --list -gbroker-approval                   Total: 1 test in 1 file, exit 0: the broker row,
+ *                                               whose file name the grep matches
+ *    --list -gbroker-approval other-row.e2e.ts  Total: 0 tests in 0 files, exit 1: the filter
+ *                                               keeps the other file, whose row the grep misses
+ *    --list -uall other-row.e2e.ts              Total: 1 test in 1 file, exit 0: the other row
+ *    --list -uj 1                               exit 1, `option '-u, --update-snapshots [mode]'
+ *                                               argument 'j' is invalid`
+ *    --list -xu other-row.e2e.ts                exit 1, the same refusal, its argument
+ *                                               'other-row.e2e.ts'
+ *    -xu --list other-row.e2e.ts                Total: 1 test in 1 file, exit 0: the other row
+ *    --list -zg 'a live broker session'         exit 1, `error: unknown option '-zg'`
+ *
+ *  Those readings are commander's rule for such a token (`parseOptions`,
+ *  playwright-core/lib/utilsBundle.js:55119-55129 at playwright 1.64.1), which reads it a letter
+ *  at a time. A letter that takes a value takes the rest of the token as that value, an
+ *  OPTIONAL-value letter as much as a REQUIRED one, since Playwright leaves commander's
+ *  `_combineFlagAndOptionalValue` at its default, true (:53651). Any other letter is a flag, and
+ *  commander reads the rest of the token again as a token of its own, `-<rest>`. So the last
+ *  letter of a cluster stands as that option alone where no letter before it took a value:
+ *  `-xg` takes the title after it as `-g` would, `-xj` takes the `1`, and `-xu` takes a path as
+ *  its mode and leaves `--list` alone. A letter before the last that takes a value takes the rest
+ *  of its token and leaves the next token a filter: `-gbroker-approval` greps for
+ *  `broker-approval`, and `-uj` hands `-u` the mode `j`, so no `-j` takes the `1`. Commander
+ *  refuses a letter that is no option (`-zg`), and the run does nothing. `valuesTakenAt` reads
+ *  such a letter as a flag, as the scan of `e2e/visual-run.sh` does, so the two readers agree on
+ *  a line Playwright refuses.
  */
 
 /** The class an option's value belongs to, as `bunx playwright test --help` writes it: a required
@@ -136,17 +177,54 @@ export const optionValueClasses: Readonly<Record<OptionValueClass, ReadonlySet<s
  *  an option or a positional.
  *
  *  A required-value option takes the next token whatever it looks like. An optional-value one
- *  takes it only when it does not begin with a dash. A variadic one takes its first value like a
- *  required option and then every further token up to the next dash token. Anything else - a flag,
- *  a `--name=value` token, which is self-contained, a positional, a bare `--` - takes nothing. */
+ *  takes it only when it does not read as an option (`readsAsAnOption`). A variadic one takes its
+ *  first value like a required option and then every further token up to the next one that reads
+ *  as an option. A cluster of short options takes what its last letter takes standing alone, so
+ *  `-xg` takes the next token as `-g` does, unless a letter before the last takes a value: that
+ *  letter takes the rest of the token, and the cluster takes nothing after it (`-gbroker`,
+ *  `-uj`). A letter that is no option of Playwright's reads as a flag. Anything else - a flag, a
+ *  `--name=value` token, which is self-contained, a positional, a bare `--` - takes nothing. The
+ *  module header holds the readings of each class and of clusters. */
 export function valuesTakenAt(argv: readonly string[], index: number): number {
-  const option = argv[index] ?? "";
+  const option = optionThatEnds(argv[index] ?? "");
   const next = argv[index + 1];
-  if (next === undefined) return 0;
+  if (option === undefined || next === undefined) return 0;
   if (optionValueClasses.required.has(option)) return 1;
-  if (optionValueClasses.optional.has(option)) return next.startsWith("-") ? 0 : 1;
+  if (optionValueClasses.optional.has(option)) return readsAsAnOption(next) ? 0 : 1;
   if (!optionValueClasses.variadic.has(option)) return 0;
   let taken = 1;
-  while (!(argv[index + taken + 1] ?? "-").startsWith("-")) taken += 1;
+  while (index + taken + 1 < argv.length && !readsAsAnOption(argv[index + taken + 1] ?? "")) {
+    taken += 1;
+  }
   return taken;
+}
+
+/** Whether commander reads `token` as an option, not a value (`maybeOption` and
+ *  `negativeNumberArg` in `parseOptions`, playwright-core/lib/utilsBundle.js:55074-55082 at
+ *  playwright 1.64.1): two or more characters that begin with a dash, unless the token is a
+ *  negative number, which commander reads as a value because Playwright defines no short option
+ *  that is a digit. So a lone `-` and `-5` are values an optional or variadic option takes. */
+function readsAsAnOption(token: string): boolean {
+  return token.length > 1 && token.startsWith("-") && !/^-(\d+|\d*\.\d+)(e[+-]?\d+)?$/.test(token);
+}
+
+/** The option the tokens after `token` are read against: `token` itself, or, for a cluster of
+ *  short options - one dash and two or more letters - its last letter as that short option alone,
+ *  or undefined when a letter before the last takes a value, since that letter takes the rest of
+ *  the token and leaves no option for the tokens after it. */
+function optionThatEnds(token: string): string | undefined {
+  if (token.length < 3 || token[0] !== "-" || token[1] === "-") return token;
+  for (let letter = 1; letter < token.length - 1; letter += 1) {
+    if (takesAValue(`-${token.charAt(letter)}`)) return undefined;
+  }
+  return `-${token.slice(-1)}`;
+}
+
+/** Whether `option` is in one of the classes of `optionValueClasses`. */
+function takesAValue(option: string): boolean {
+  return (
+    optionValueClasses.required.has(option) ||
+    optionValueClasses.optional.has(option) ||
+    optionValueClasses.variadic.has(option)
+  );
 }
