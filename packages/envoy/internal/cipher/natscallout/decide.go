@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -200,8 +201,10 @@ func credentialKind(req Request) string {
 // natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
 // consumer of the notification stream, which serves every project, and is held to no project:
 // config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
-// scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
-// reads, and is none of this function's.
+// scopeGrant passes it whole. The proof-frontier grant reaches only Dispatch consumers
+// for the entry's validated project list. A proof-frontier entry with any other scope
+// returns zero Permissions for the guard to refuse. The operator's grant is the hold row's
+// phase's, which decideOperator reads.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -219,6 +222,12 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Measure()
 	case config.NATSJSRead:
 		return natsgrant.JSRead()
+	case config.NATSProofFrontier:
+		if entry.AllProjects {
+			return natsgrant.Permissions{}
+		}
+		grant, _ := natsgrant.ProofFrontier(entry.Projects)
+		return grant
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
 	case config.NATSOSSVFind:
@@ -403,7 +412,8 @@ const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClo
 // req sent, natscred.StepDownUser for a stepdown entry and natscred.ServiceUser for every other.
 // One account may be named in a stepdown entry and in an entry of another kind, and each
 // connection is answered one entry's grant, never both; a token whose account has no entry for
-// the user sent is refused service_not_listed, whatever other entry its account has.
+// the user sent is refused service_not_listed, whatever other entry its account has. A
+// proof-frontier entry admits only a verified Kubernetes ServiceAccount.
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
@@ -428,7 +438,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
-	if entry == nil {
+	if entry == nil || (entry.Kind == config.NATSProofFrontier && caller.Account.Kind != kubernetes.Kind) {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User
