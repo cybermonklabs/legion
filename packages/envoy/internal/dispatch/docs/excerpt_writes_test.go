@@ -179,7 +179,11 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 	return out
 }
 
-func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *Service, artifactID string, version int, requireStamp int) {
+// assertStoredExcerptsEqualCut checks that the document's stored mention rows are the targets of
+// its version's cut (refs.MentionExcerpts), each stamped (at requireStamp, where it is above 0),
+// with no source sequence and with the cut's block and text, and returns the rows it read, for a
+// caller that checks their stamps with no write in between.
+func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *Service, artifactID string, version int, requireStamp int) map[refs.Target]storedRefRow {
 	t.Helper()
 	ctx := context.Background()
 	markdown, blocks, err := service.TextWithBlocks(ctx, artifactID)
@@ -225,6 +229,7 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 			t.Fatalf("document %s target %v excerpt_text = %v, want %q", artifactID, target, row.ExcerptText, expected.Text)
 		}
 	}
+	return got
 }
 
 func assertOnlyExcerptColumnsChanged(t *testing.T, contextLabel string, cols []string, wantCutChange bool) {
@@ -315,7 +320,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		t.Fatalf("version 3 updated (%s, %s, %s, %s), want (artifact, %s, issue, CORE-25)", u.FromKind, u.FromID, u.ToKind, u.ToID, fiftyDoc)
 	}
 	assertOnlyExcerptColumnsChanged(t, "version 3 cited edit", u.ChangedColumns, true)
-	storedFifty := readStoredRefs(t, database, fiftyDoc)
+	storedFifty := assertStoredExcerptsEqualCut(t, database, service, fiftyDoc, 3, 0)
 	for i := 1; i <= 50; i++ {
 		target := refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)}
 		row, ok := storedFifty[target]
@@ -330,7 +335,6 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 			t.Fatalf("fiftyDoc target %v excerpt_version = %v, want %d", target, row.ExcerptVersion, wantStamp)
 		}
 	}
-	assertStoredExcerptsEqualCut(t, database, service, fiftyDoc, 3, 0)
 	if freshness := excerptFreshnessOf(t, database, fiftyDoc); freshness == nil || *freshness != 3 {
 		t.Fatalf("version 3 freshness = %v, want 3", freshness)
 	}
@@ -421,8 +425,8 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		}
 		assertOnlyExcerptColumnsChanged(t, order.name+" CORE-102 (changed)", byTarget["CORE-102"][0].ChangedColumns, true)
 		assertOnlyExcerptColumnsChanged(t, order.name+" CORE-104 (new)", byTarget["CORE-104"][0].ChangedColumns, true)
-		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 0)
-		if row := readStoredRefs(t, database, doc)[refs.Target{Kind: "issue", ID: "CORE-101"}]; row.ExcerptVersion == nil || *row.ExcerptVersion != 1 {
+		storedLarge := assertStoredExcerptsEqualCut(t, database, service, doc, 2, 0)
+		if row := storedLarge[refs.Target{Kind: "issue", ID: "CORE-101"}]; row.ExcerptVersion == nil || *row.ExcerptVersion != 1 {
 			t.Fatalf("%s: the unchanged CORE-101 is stamped %v after the drains, want 1, the version that wrote it", order.name, row.ExcerptVersion)
 		}
 		if freshness := excerptFreshnessOf(t, database, doc); freshness == nil || *freshness != 2 {

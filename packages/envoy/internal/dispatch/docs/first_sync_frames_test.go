@@ -512,34 +512,40 @@ func heldMemory() int64 {
 // structs chain from the first client to the last and no struct but the first integrates until
 // the one before it has.
 //
-// Each link is built from two documents of its own rather than from the whole chain, so building
-// the chain costs the clients and not their square: the writer of a link holds nothing but the
-// paragraph of the client before it, written as a document of its own, which carries the same
-// struct ids as that client's paragraph in the chain and so leaves the writer naming the same left
-// origin.
+// Each link is built from two documents of its own rather than from the whole chain: the writer of
+// a link holds nothing but the paragraph of the client before it, written as a document of its
+// own, which carries the same struct ids as that client's paragraph in the chain and so leaves the
+// writer naming the same left origin. The links are merged at the struct level, which integrates
+// nothing (crdt.MergeUpdatesV1), and the merge is applied to the chain in one transaction, so
+// building the chain costs the clients and not their square: a transaction reads the whole state
+// vector of its document as it opens and as it commits, which applying each link in a transaction
+// of its own would do once per link over the growing chain.
 func chainedClientsUpdate(t *testing.T, clients int) []byte {
 	t.Helper()
-	chain := newDocumentCopy()
-	add := func(update []byte, what string) {
-		if err := crdt.ApplyUpdateV1(chain, update, nil); err != nil {
-			t.Fatalf("add %s to the chain: %v", what, err)
-		}
-	}
+	links := make([][]byte, 0, clients)
 	var alone []byte // the paragraph of the client before this one, as a document of its own
 	for i := range clients {
 		client := firstChainedClient + crdt.ClientID(i)
 		standalone := crdt.New(crdt.WithClientID(client))
 		standaloneUpdate := docspeer.Transact(standalone, paragraphAt(standalone, 0, chainedParagraph))
 		if i == 0 {
-			add(standaloneUpdate, "the chain's first paragraph")
+			links = append(links, standaloneUpdate)
 		} else {
 			writer := crdt.New(crdt.WithClientID(client))
 			if err := crdt.ApplyUpdateV1(writer, alone, nil); err != nil {
 				t.Fatalf("give client %d the paragraph it appends after: %v", i, err)
 			}
-			add(docspeer.Transact(writer, paragraphAt(writer, 1, chainedParagraph)), fmt.Sprintf("the paragraph of client %d", i))
+			links = append(links, docspeer.Transact(writer, paragraphAt(writer, 1, chainedParagraph)))
 		}
 		alone = standaloneUpdate
+	}
+	merged, err := crdt.MergeUpdatesV1(links...)
+	if err != nil {
+		t.Fatalf("merge the paragraphs of %d clients: %v", clients, err)
+	}
+	chain := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(chain, merged, nil); err != nil {
+		t.Fatalf("add the paragraphs of %d clients to the chain: %v", clients, err)
 	}
 	if held := len(chain.StateVector()); held != clients {
 		t.Fatalf("the chain holds the structs of %d clients, want %d", held, clients)
