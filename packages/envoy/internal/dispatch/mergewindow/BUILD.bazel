@@ -1,7 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The merge-window model's Go comparisons, the go_tests of its entry in tests/models/manifest.json
-# (verdict-replay, sequence-replay, captured-trace, sampler-coverage, stack-join-replay and cap-tail-replay),
+# (verdict-replay, sequence-replay, captured-trace, sampler-coverage, stack-join-replay, cap-tail-replay and
+# carry-replay),
 # which formal-models' unit holds in mergewindow_model_test and mergewindow_test skips.
 # keep
 MODEL_COMPARISONS = [
@@ -10,6 +11,7 @@ MODEL_COMPARISONS = [
     "TestStackJoinAgreesWithTheModel",
     "TestVerdictAgreesWithTheModel",
     "TestWindowCapTailAndNeverReadAgreeWithTheModel",
+    "TestWindowCarryAgreesWithTheModel",
     "TestWindowSequenceAgreesWithTheModel",
 ]
 
@@ -63,6 +65,8 @@ go_test(
         "export_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
+        "model_captail_test.go",
+        "model_carry_test.go",
         "model_rank_replay_test.go",
         "model_replay_test.go",
         "model_sequence_test.go",

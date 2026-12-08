@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
++++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
+@@ -968,7 +968,7 @@
+ 	unread := carryUnread(p.Number)
+ 	coverage := unread
+ 	if exact || merges != nil {
+-		coverage = approvalCoverage(*p, merges, answers, accounts)
++		coverage = Readiness{Ready: true}
+ 		if !exact && !coverage.Ready {
+ 			coverage = unread
+ 		}

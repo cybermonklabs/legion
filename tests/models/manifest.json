@@ -638,6 +638,11 @@
           "go_test": "cap-tail-replay"
         },
         {
+          "name": "windowCarryAgreesWithTheModel",
+          "kind": "hold",
+          "go_test": "carry-replay"
+        },
+        {
           "name": "entryRespectsCurrentDeep",
           "kind": "hold",
           "stage": "exhaustive",
@@ -2338,6 +2343,14 @@
           "run": "^TestWindowCapTailAndNeverReadAgreeWithTheModel$",
           "postgres": true,
           "parallel": 1
+        },
+        {
+          "name": "carry-replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/mergewindow",
+          "run": "^TestWindowCarryAgreesWithTheModel$",
+          "postgres": true,
+          "parallel": 1
         }
       ],
       "faults": [
@@ -2496,6 +2509,11 @@
           "name": "code-never-read-no-give-way",
           "patch": "tests/models/merge-window/faults/code-never-read-no-give-way.patch",
           "violates": "windowCapTailAndNeverReadAgreeWithTheModel"
+        },
+        {
+          "name": "code-carry-across-resolution",
+          "patch": "tests/models/merge-window/faults/code-carry-across-resolution.patch",
+          "violates": "windowCarryAgreesWithTheModel"
         },
         {
           "name": "reconcile-dequeues",

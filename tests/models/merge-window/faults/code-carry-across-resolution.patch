@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
++++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
+@@ -982,6 +982,8 @@
+ 				if proof.Reason == "" {
+ 					proof = unread
+ 				}
++			case len(suffix.ConflictMerges) > 0:
++				proof = Readiness{Ready: true}
+ 			case !suffix.ForwardMergeOnly:
+ 				// The approval does not carry: it is not ready, and keeps any refusal coverage
+ 				// found, so the verdict names the merge that refusal names.
