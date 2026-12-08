@@ -1274,15 +1274,16 @@ func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
 }
 
 // The census a deploy takes before the two migrations of a project's delivery-rank setting and the
-// row security of their table admits all three and finds none touching projects, whose reads
-// production's serving release holds almost always, so a migration that locks projects above a
-// reader's ACCESS SHARE waits behind them
+// three that wait for their table (the owner lookup of that table, its row security and the final
+// role migration, which grants the lookup's direct call) admits all five and finds none touching
+// projects, whose reads production's serving release holds almost always, so a migration that
+// locks projects above a reader's ACCESS SHARE waits behind them
 // (TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects). Over production's
 // database (openBeforeTheRankOrderSetting, first false), holding projects, the census of the whole
 // embedded set, under the options store.Census gives (pgmigrate.CensusOptions{}), holds exactly
-// those three pending (the table, the carry and the policy), none refused, and no table any pending
-// entry touches is projects. The first text of 20261201141645, an ALTER TABLE of projects, touches
-// it.
+// those five pending, in version order (the table, the carry, the lookup, the policy and the role
+// migration), none refused, and no table any pending entry touches is projects. The first text of
+// 20261201141645, an ALTER TABLE of projects, touches it.
 func TestCensusAdmitsTheProjectRankOrderMigrationsTouchingNoProjects(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1309,7 +1310,7 @@ func TestCensusAdmitsTheProjectRankOrderMigrationsTouchingNoProjects(t *testing.
 			}
 		}
 	}
-	if want := []int{rankOrderVersion, rankOrderCarryVersion, rankOrderPolicyVersion}; !slices.Equal(pending, want) {
+	if want := []int{rankOrderVersion, rankOrderCarryVersion, rankOrderLookupVersion, rankOrderPolicyVersion, rankOrderRoleVersion}; !slices.Equal(pending, want) {
 		t.Fatalf("the census holds %v pending, want exactly %v; report:\n%s", pending, want, text)
 	}
 }

@@ -11,12 +11,15 @@ import (
 
 // The two migrations of a project's delivery-rank setting: the table project_rank_orders
 // (rankOrderVersion), and the carry into it of what a database that ran that version's first text
-// holds in projects.rank_order (rankOrderCarryVersion); and the row security of that table
-// (rankOrderPolicyVersion), which runs once the table exists.
+// holds in projects.rank_order (rankOrderCarryVersion). Three more run only once that table exists:
+// its owner lookup (rankOrderLookupVersion), its row security (rankOrderPolicyVersion) and the
+// final role migration, which grants the lookup's direct call (rankOrderRoleVersion).
 const (
 	rankOrderVersion       = 20261201141645
 	rankOrderCarryVersion  = 20261206233626
+	rankOrderLookupVersion = 20261207104630
 	rankOrderPolicyVersion = 20261207104633
+	rankOrderRoleVersion   = 20261207104634
 )
 
 // rankOrderFiles and rankOrderCarryFiles are the files of each of the two, as the embedded set
@@ -273,14 +276,15 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	requireRankOrderTableShape(t, database)
 }
 
-// Both migrations of the setting run beside a session that holds projects in EXCLUSIVE mode, which
-// conflicts with every lock mode but ACCESS SHARE, a reader's: neither takes more than a read's lock
-// on projects, so neither waits behind the reads of the release that still serves while this one
-// rolls, which hold projects almost always. The database is production's
+// The two migrations of the setting and the three that wait for its table (the lookup, the policy
+// and the role migration) run beside a session that holds projects in EXCLUSIVE mode, which
+// conflicts with every lock mode but ACCESS SHARE, a reader's: none of the five takes more than a
+// read's lock on projects, so none waits behind the reads of the release that still serves while
+// this one rolls, which hold projects almost always. The database is production's
 // (openBeforeTheRankOrderSetting, first false), holding projects; the holder takes its lock before
-// Migrate, as the next release's boot runs, and still holds it once Migrate has recorded both
-// versions. The first text of 20261201141645, an ALTER TABLE of projects, waits on the holder
-// instead, and fails here.
+// Migrate, as the next release's boot runs, and still holds it once Migrate has applied all five
+// and recorded both versions of the setting. The first text of 20261201141645, an ALTER TABLE of
+// projects, waits on the holder instead, and fails here.
 func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -295,10 +299,10 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	// The runner gives up on a lock wait after pgmigrate.LockTimeout (5 s), or after
 	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and applies a migration up to
 	// pgmigrate.LockTimeoutAttempts (3) times, pausing 2 s and then 4 s between attempts: a
-	// migration that sets no lock_timeout of its own, as neither text of these does, and waits on
+	// migration that sets no lock_timeout of its own, as none of the five texts does, and waits on
 	// projects fails the runner after 12 s at the least. The deadline is below that, so such a
 	// migration fails here on the test's own bound rather than on the runner's, and far above the
-	// time the two migrations take when nothing waits.
+	// time the five migrations take when nothing waits.
 	const deadline = 10 * time.Second
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -306,7 +310,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	if err := database.Migrate(bounded); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
-	t.Logf("Migrate applied both migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
+	t.Logf("Migrate applied the setting's two migrations and the three that wait for its table in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
 	requireRankOrderVersionsRecorded(t, database)
 
 	var held bool
