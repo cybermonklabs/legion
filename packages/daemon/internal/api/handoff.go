@@ -602,13 +602,14 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 //
 // The merger's merge can move the issue to verifying before the merger completes it. Such a
 // completion is the merge's: the workflow records it while the issue owes it
-// (Issue.MergerCompletionOwed, leftItsPhase), and clears that mark (mergerCompleted). So a merger
-// claim that has retired no run and holds its merging task undelivered and unconfirmed (ServingAt's
-// fallback, read at merging) takes the run and the entry from that task in verifying, where the
-// task is of the current generation and its entry and the merger's row's do not differ
-// (record.EntriesDiffer). The exception reads the held task and its entry, never the owed mark:
-// after a completion clears the mark, the same held task still backs its retry, which reaches
-// the completion's idempotency key and is answered HANDOFF_ALREADY_RECORDED.
+// (record.Issue.MergerCompletionOwed, workflow's leftItsPhase), and clears that mark (workflow's
+// mergerCompleted). So a merger claim that has retired no run and holds its merging task
+// undelivered and unconfirmed (ServingAt's fallback, read at merging) takes the run and the entry
+// from that task in verifying, where the task is of the current generation and its entry and the
+// merger's row's do not differ (record.EntriesDiffer). The exception reads the held task and its
+// entry, never the owed mark: after a completion clears the mark, that task backs a retry while
+// the claim still holds it. The retry reaches the completion's idempotency key and is answered
+// HANDOFF_ALREADY_RECORDED.
 //
 // The fallback to the held task is narrow: apart from that merger's merging task in verifying,
 // a held task of another run, of another phase, or of no phase at all is none of the work a
@@ -660,8 +661,8 @@ func claimServes(c supervise.Claim, issue record.Issue, rowEntry int64) (serving
 //
 // For a merger holding its merging task in verifying, a task of the current generation but of
 // another entry than the merger's row is refused naming both entries, before the phase case:
-// claimServes admits that task's completion only where the entries do not differ. A task of an
-// earlier generation keeps the generation's reason, and one of another phase keeps the phase's.
+// claimServes admits that task's completion only where the entries do not differ. A task of
+// another generation gets the generation's reason, and one of another phase gets the phase's.
 //
 // Every case after the first reads a task: the first asks supervise.HoldsTask. A claim holds
 // none when it holds nothing and when it holds only the daemon's own delivery of a relaunch's

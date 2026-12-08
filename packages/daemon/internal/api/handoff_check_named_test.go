@@ -115,9 +115,8 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 
 	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
 	completion(t, h.complete(request))
-	var owed bool
-	if err := h.store.Pool().QueryRow(t.Context(), `select merger_completion_owed from issues where key = $1`, statusRoot).Scan(&owed); err != nil || owed {
-		t.Fatalf("merger completion owed after reporting = %t, %v; want false", owed, err)
+	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
+		t.Fatalf("the record of %s after reporting = %+v, want it to owe no merger completion", statusRoot, stored)
 	}
 	request.GrantID = merger.grant(t)
 	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
@@ -125,9 +124,10 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 
 // The merger's held-task exception is only for its own merging task, of the issue's current
 // generation and of the entry its row stands on. A merger's held merging task of another entry is
-// refused naming both entries. A task of another generation, a task of another phase, and another
-// role's claim holding the merging task each keep today's code and reason. None records a
-// completion or clears what the issue still owes its merger.
+// refused naming both entries. A task of another generation, a task of another phase, whether an
+// implementer's or a merger's own of another entry, and another role's claim holding the merging
+// task are each refused HANDOFF_NO_RUN with their case's reason. None records a completion or
+// clears what the issue still owes its merger.
 func TestAMergersCompletionInVerifyingFromAHeldTaskOfNoMergeOfThisEntryIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -150,6 +150,11 @@ func TestAMergersCompletionInVerifyingFromAHeldTaskOfNoMergeOfThisEntryIsRefused
 			name: "an implementing task", role: claim.RoleImplementer, mergerEntry: 1,
 			task: supervise.RequestDeliver{ID: "outbox:implement-1", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 1},
 			says: []string{"the task this claim holds (outbox:implement-1) is the implementing phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a merger holding a task of another phase", role: claim.RoleMerger, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:implement-2", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 2},
+			says: []string{"the task this claim holds (outbox:implement-2) is the implementing phase's, and LEGION-208 is in verifying"},
 		},
 		{
 			name: "a reviewer holding the merging task", role: claim.RoleReviewer, mergerEntry: 1,
@@ -185,9 +190,8 @@ func TestAMergersCompletionInVerifyingFromAHeldTaskOfNoMergeOfThisEntryIsRefused
 					t.Fatalf("the refusal = %q, want it to say %q", message, want)
 				}
 			}
-			var owed bool
-			if err := h.store.Pool().QueryRow(t.Context(), `select merger_completion_owed from issues where key = $1`, statusRoot).Scan(&owed); err != nil || !owed {
-				t.Fatalf("merger completion owed after refusal = %t, %v; want true", owed, err)
+			if stored := readIssue(t, h, statusRoot); stored == nil || !stored.MergerCompletionOwed {
+				t.Fatalf("the record of %s after the refusal = %+v, want it still to owe the merger's completion", statusRoot, stored)
 			}
 			if stored := recordedCompletions(t, h, tc.role); stored != 0 {
 				t.Fatalf("the refused completion was recorded as processed %d times, want none", stored)
