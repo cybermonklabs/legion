@@ -75,17 +75,17 @@ const FirstLockTimeout = 2 * time.Second
 // UPDATE EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on
 // that table, and that it delays the boot. Each wait is bounded, not the attempt: a build waits
 // more than once (for the table's writers, then for older snapshots), and an attempt that follows
-// a timed-out one first drops its leftover. A build that gives up on its first wait spends more
-// than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the next
-// start tries again (RetryLockTimeouts); a build that succeeds spends none of the budget, however
-// long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait that holds
-// readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not cancelled
-// once its attempt would take the run past the budget: the build still makes each of its
+// a timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
+// more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
+// next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
+// budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
+// that holds readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not
+// cancelled once its attempt would take the run past the budget: the build still makes each of its
 // remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
 // IndexBuildLockTimeout (which the census already judges a build's holders against). Nothing
-// stops a build at the Deployment's 600 s progress deadline: the deploy's apply reports a roll
-// whose build runs past it as failed, and the build goes on, up to the app container's startup
-// probe of 30 minutes (packages/envoy/infra/gcp/dispatch_kube.go).
+// stops a build or drop at the Deployment's 600 s progress deadline: the deploy's apply reports a
+// roll whose build or drop runs past it as failed, and the build or drop goes on, up to the app
+// container's startup probe of 30 minutes (packages/envoy/infra/gcp/dispatch_kube.go).
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
@@ -488,10 +488,10 @@ const (
 // long they run, and the attempt running when the budget runs out overruns it. Where that
 // attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and its
 // retry returns within deadlineCleanup (8 s) after that; where its waits hold none, it keeps each
-// wait up to its own bound (its lock_timeout, or IndexBuildLockTimeout for a concurrent build),
-// and the diagnosis after it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases
-// the rollback follows, and in Dispatch the advisory key's release. The deploy's Pulumi apply waits
-// for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's default
+// wait up to its own bound (its lock_timeout, or IndexBuildLockTimeout for a concurrent build or
+// drop), and the diagnosis after it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In
+// both cases the rollback follows, and in Dispatch the advisory key's release. The deploy's Pulumi
+// apply waits for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's default
 // progressDeadlineSeconds, which Dispatch's Deployment in
 // packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run long must fit
 // that deadline itself, since the runner does not enforce it.
@@ -518,9 +518,9 @@ const deadlineInterval = 100 * time.Millisecond
 // diagnosisCleanupTimeout, 1 s), 8 s in all. The rollback of the attempt's transaction comes on
 // top: one round trip on the attempt's open connection, of a transaction the cancel has already
 // aborted, which no constant of this package bounds, since the transaction is the caller's. A
-// concurrent build has no transaction: ExecNonTransactional gives its session's settings back
-// within diagnosisCleanupTimeout more, and its caller closes the connection under a bound of its
-// own.
+// concurrent build or drop has no transaction: ExecNonTransactional gives its session's settings
+// back within diagnosisCleanupTimeout more, and its caller closes the connection under a bound of
+// its own.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 // errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts, before their
@@ -1382,10 +1382,10 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // transactional attempt back so the next start runs the migration again. The guarantee holds while
 // the watch can read: each reader-holding lock wait the watch sees from the cut on is cancelled,
 // failing the start by the cut + deadlineInterval + deadlineCleanup, plus diagnosisCleanupTimeout
-// and the close of its connection for a build, plus the rollback (and, in Dispatch, the advisory
-// key's release); where the watch cannot read at all past the cut (the dial or the query fails),
-// nothing cancels the wait. It is not a promise that no work of the
-// migration is ever interrupted.
+// and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the
+// advisory key's release); where the watch cannot read at all past the cut (the dial or the query
+// fails), nothing cancels the wait. It is not a promise that no work of the migration is ever
+// interrupted.
 const cancelWaitQuery = lockWaitColumns + `,
 		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (

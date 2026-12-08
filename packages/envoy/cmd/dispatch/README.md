@@ -3420,10 +3420,10 @@ It does not bound a transaction: one that runs several statements, or one of the
 The longer wait blocks no read or write: while it waits, a concurrent build or drop holds only `SHARE UPDATE EXCLUSIVE` on its table, and the drop's last `ACCESS EXCLUSIVE` is on an index that no session can use any more.
 Its cost is that the build holds `SHARE UPDATE EXCLUSIVE` longer, which holds up an autovacuum, an `ANALYZE`, another index build or DDL on that table.
 It also delays the boot, and each wait is bounded, not the attempt: a build waits more than once (for the table's writers, then for older snapshots), and an attempt that follows a timed-out one first drops its leftover.
-A build that gives up on its first wait spends more than the runner's three-minute budget (below) in that one wait, so that attempt is the start's last.
-A build that succeeds spends none of the budget, however long it ran.
+A build or drop that gives up on its first wait spends more than the runner's three-minute budget (below) in that one wait, so that attempt is the start's last.
+A build or drop that succeeds spends none of the budget, however long it ran.
 The cut of the run's budget (`D`, below) does not cancel a build's wait on a `virtualxid`, which holds only `SHARE UPDATE EXCLUSIVE` and no reader: past `D` a build still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes).
-Nothing stops a build at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build runs past it as failed, and the build goes on, up to the app container's startup probe of 30 minutes (`answersProbe(8766, 10, 180)` in `infra/gcp/dispatch_kube.go`).
+Nothing stops a build or drop at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the build or drop goes on, up to the app container's startup probe of 30 minutes (`answersProbe(8766, 10, 180)` in `infra/gcp/dispatch_kube.go`).
 The pre-deploy census judges a non-transactional migration's lock holders against the same five minutes ("Pre-deploy census" below).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
 The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
@@ -3450,7 +3450,7 @@ From `D` on, the lock watch reads on its own short interval, `min(watchInterval,
   `20261125163550_asks_node` is this case: it holds `ACCESS EXCLUSIVE` on `asks` while it waits for `SHARE ROW EXCLUSIVE` on `graph_nodes`, for its foreign key.
   A relation that the migration's own transaction creates does not count, though Postgres takes `ACCESS EXCLUSIVE` on it too, because no reader can wait on a relation that is not committed: the watch's session cannot see its uncommitted `pg_class` row, so the query's join to `pg_class` leaves its lock out.
 
-Every other wait keeps its own bound: its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build.
+Every other wait keeps its own bound: its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build or drop.
 That covers a concurrent build's wait for older snapshots (a `virtualxid`) and a backfill's wait on a row lock while it holds no `ACCESS EXCLUSIVE` on a committed relation, a migration that creates a table and then waits on a row lock among them: such a wait holds no reader, so a cancel gains nothing, and it can stop the migration from ever applying.
 Past `D`, a concurrent build already running at `D` that `D` does not cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes, which the census already judges a build's holders against).
 Where it then times out, it has spent the budget, its step gives up and no later step begins, so no later build adds waits of its own; where it succeeds, it spent none of the budget, and the run goes on.
@@ -3463,15 +3463,15 @@ The bound after `D` holds while the watch can read: where its dial or its query 
 The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
 So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
 The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis (`pgmigrate.LockTimeout`, 5 s, plus `diagnosisCleanupTimeout`, 1 s) = 8 s (`deadlineCleanup`), plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-For a concurrent build, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
-A start that a cancel fails therefore fails by `D` + `deadlineInterval` + 8 s (the cut plus 8 s of cleanup, and the interval), plus `diagnosisCleanupTimeout` and the close of its connection for a build, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
+For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
+A start that a cancel fails therefore fails by `D` + `deadlineInterval` + 8 s (the cut plus 8 s of cleanup, and the interval), plus `diagnosisCleanupTimeout` and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
 
 So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
 A start also takes its migrations' successful attempts, however long they run, and the attempt running when the budget runs out overruns it in one of two ways:
 
 - where its wait holds readers, the watch cuts it within `deadlineInterval` of `D`, and its retry returns within the 8 s of cleanup (`deadlineCleanup`);
 
-- where its waits hold none, it keeps each wait up to its own bound (its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build), and the diagnosis after it follows (`pgmigrate.LockTimeout` plus `diagnosisCleanupTimeout`, 6 s).
+- where its waits hold none, it keeps each wait up to its own bound (its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build or drop), and the diagnosis after it follows (`pgmigrate.LockTimeout` plus `diagnosisCleanupTimeout`, 6 s).
 
 In both cases the rollback follows, and in Dispatch the advisory key's release.
 The deploy's Pulumi apply waits for the Deployment's roll up to its 600 s progress deadline (Kubernetes's default `progressDeadlineSeconds`, which Dispatch's Deployment in `infra/gcp/dispatch_kube.go` keeps): a release whose migrations run long must fit within it, since the runner does not enforce it.
