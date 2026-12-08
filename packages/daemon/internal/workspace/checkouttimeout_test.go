@@ -10,20 +10,19 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// checkoutDelay is how long the jj the cases below start sleeps before a checkout, and
-// checkoutBudget the runner's slow-command budget under them: the delay outlasts that budget by
-// three seconds, so neither case turns on how fast this machine is. Every other provisioning
-// command of the fixture's one-commit repository answers in milliseconds, well inside whichever
-// bound it carries.
+// checkoutDelay is how long the fixture's jj sleeps before a checkout.
+// checkoutBudget is the runner's slow-command budget in TestProvisionChecksOutPastTheRunnersBudget.
+// The delay outlasts that budget by three seconds.
 const (
 	checkoutDelay  = 8 * time.Second
 	checkoutBudget = 5 * time.Second
 )
 
 // slowCheckoutTools is testTools with a jj that sleeps delay whenever its arguments hold `sparse
-// reset`, so the checkout alone outlasts a runner budget shorter than delay. The sleeping script
+// reset`, so the checkout outlasts any shorter runner budget or Request.CheckoutBound. The script
 // is first on the runner's jj entry and execs testTools' own jj wrapper with every argument it was
 // given, so whatever that wrapper does for GIT_ALLOW_PROTOCOL still happens: the fixture's remote
 // is a local path, which git reaches over its file transport alone. It reads the two words
@@ -124,19 +123,19 @@ func TestProvisionChecksOutPastTheRunnersBudget(t *testing.T) {
 	}
 }
 
-// A checkout that outlives its own bound fails the provision, naming the checkout: the checkout
-// is bounded by that bound and by no other, so a request that gives it one second (CheckoutBound)
-// ends the checkout there, inside the five seconds the runner's own budget would have allowed it.
+// A checkout that outlives its own bound fails the provision, naming the checkout.
+// CheckoutBound is shorter than checkoutDelay, so the checkout ends at that bound.
+// Other commands use the test's remaining budget because their duration is not under test.
 func TestProvisionFailsWhenTheCheckoutOutlivesItsBound(t *testing.T) {
 	t.Parallel()
-	run := slowCheckoutRunner(t, checkoutDelay, checkoutBudget)
+	run := slowCheckoutRunner(t, checkoutDelay, testwait.Remaining(t))
 	req := provisionRequest(t)
 	req.CheckoutBound = time.Second
 	working, err := Location(req.StateDir, req.Repo, req.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Provision(context.Background(), run, req)
+	_, err = Provision(testwait.Context(t), run, req)
 	want := "check out workspace " + working.Dir + ": command timed out: jj sparse reset"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Provision whose checkout outlived its one-second bound = %v, want an error holding %q", err, want)
