@@ -42,8 +42,8 @@ export interface OrderGraphNode {
   readonly edges: readonly { step: OrderStep; target: OrderGraphNode }[];
   readonly paths: bigint;
   readonly excluded: readonly ExcludedOrders[];
-  readonly parent?: OrderGraphNode;
-  readonly via?: OrderStep;
+  readonly parent?: OrderGraphNode | undefined;
+  readonly via?: OrderStep | undefined;
 }
 export interface GeneratedOrders extends OrderVariant {
   /** Lazy and exhaustive: equivalent outcomes or reference states never deduplicate paths. */
@@ -151,8 +151,8 @@ export function ordersFor(
 
 /** One link of a prefix chain: the state an order leaves and the step it takes there. */
 export interface OrderPrefixLink {
-  readonly parent?: OrderGraphNode;
-  readonly via?: OrderStep;
+  readonly parent?: OrderGraphNode | undefined;
+  readonly via?: OrderStep | undefined;
 }
 
 /**
@@ -174,7 +174,18 @@ export function witnessOrder(
 }
 
 export type DispatchRoute = "accept" | "recover" | "written" | "reply" | "stop-answer";
-type JsonObject = Record<string, unknown>;
+/** A JSON object. The fields this fake reads are named, so a reader under
+ *  `noPropertyAccessFromIndexSignature` takes them by name. */
+interface JsonObject {
+  [key: string]: unknown;
+  actor?: unknown;
+  attempt?: unknown;
+  body?: unknown;
+  command_outcome?: unknown;
+  error?: unknown;
+  id?: unknown;
+  withdrawn?: unknown;
+}
 type StopAnswer = {
   readonly v: 1;
   readonly outcome: "stopped";
@@ -327,6 +338,7 @@ export class FakeDispatch {
           );
         if (
           match === null ||
+          match[1] === undefined ||
           decodeURIComponent(match[1]) !== this.messageID ||
           (match[2] !== undefined && Number(match[2]) !== this.attempt)
         ) {
@@ -1048,6 +1060,13 @@ function orderCell(state: OrderModelState, step: OrderStep): string {
   return `${modelStateName(state)}/${step.event}/order`;
 }
 
+/** `items[index]` at an index its caller has bounded; a miss is a defect of this file. */
+function at<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new RangeError(`index ${index} is outside ${items.length} items`);
+  return item;
+}
+
 /** Walk `order` through the graph from its root, handing each edge it takes to `take`. */
 function follow(
   generated: GeneratedOrders,
@@ -1064,7 +1083,7 @@ function follow(
         `${generated.host}/${generated.kind}/${generated.mode}: ${formatOrderStep(step)} is no allowed step after [${formatOrder(order.slice(0, position))}]`
       );
     take(node, index);
-    node = node.edges[index].target;
+    node = at(node.edges, index).target;
   }
   return node;
 }
@@ -1086,7 +1105,7 @@ function greedyCover(
   const links = new Map<OrderGraphNode, OrderPrefixLink>([[generated.root, {}]]);
   const nodes = [generated.root];
   for (let position = 0; position < nodes.length; position++) {
-    const node = nodes[position];
+    const node = at(nodes, position);
     for (const edge of node.edges) {
       if (links.has(edge.target)) continue;
       links.set(edge.target, { parent: node, via: edge.step });
@@ -1104,7 +1123,7 @@ function greedyCover(
   };
   const taken = new Uint8Array(targets);
   const take = (node: OrderGraphNode, index: number): void => {
-    taken[idsOf(node)[index]] = 1;
+    taken[at(idsOf(node), index)] = 1;
   };
   const untaken = (node: OrderGraphNode): number => idsOf(node).findIndex((id) => taken[id] === 0);
   const orders: AttemptOrder[] = [];
@@ -1112,13 +1131,14 @@ function greedyCover(
     for (let index = untaken(node); index >= 0; index = untaken(node)) {
       const order = [
         ...witnessOrder(node, (state) => links.get(state) ?? {}),
-        node.edges[index].step,
+        at(node.edges, index).step,
       ];
       let cursor = follow(generated, order, take);
       for (let next = untaken(cursor); next >= 0; next = untaken(cursor)) {
         take(cursor, next);
-        order.push(cursor.edges[next].step);
-        cursor = cursor.edges[next].target;
+        const edge = at(cursor.edges, next);
+        order.push(edge.step);
+        cursor = edge.target;
       }
       orders.push(order);
     }
@@ -1206,7 +1226,7 @@ export function randomOrder(variant: OrderVariant, seed: number, index: number):
   for (;;) {
     const { steps } = nextOrderSteps(state, checked);
     if (steps.length === 0) return order;
-    const step = steps[below(steps.length)];
+    const step = at(steps, below(steps.length));
     order.push(step);
     state = advanceOrderState(state, step, checked);
   }
@@ -1266,7 +1286,7 @@ export function orderCoverage(
   for (const order of orders) {
     states.add(generated.root);
     follow(generated, order, (node, index) => {
-      const edge = node.edges[index];
+      const edge = at(node.edges, index);
       transitions.add(edge);
       states.add(edge.target);
       cells.add(orderCell(node.state, edge.step));

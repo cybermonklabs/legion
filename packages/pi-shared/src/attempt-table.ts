@@ -201,8 +201,11 @@ export const ATTEMPT_KINDS = ["plain", "command"] as const;
 export type AttemptKind = (typeof ATTEMPT_KINDS)[number];
 export const ATTEMPT_HANDOFF_MODES = ["bridge", "mod-prompt", "not-applicable"] as const;
 export type AttemptHandoffMode = (typeof ATTEMPT_HANDOFF_MODES)[number];
-/** Claude has two production handoff paths; the other hosts have one native path. */
-export function handoffModesFor(host: AttemptHost): readonly AttemptHandoffMode[] {
+/** Claude has two production handoff paths; the other hosts have one native path. The first
+ *  is a host's default, so the list is never empty. */
+export function handoffModesFor(
+  host: AttemptHost
+): readonly [AttemptHandoffMode, ...AttemptHandoffMode[]] {
   return host === "claude" ? ["bridge", "mod-prompt"] : ["not-applicable"];
 }
 export interface AttemptCell {
@@ -1249,8 +1252,11 @@ function addRequest(
   afterNoAcceptance = false
 ): void {
   const slot = state.generation * routes.length + routes.indexOf(route);
+  // Every slot starts at 0 (`initialOrderState`).
+  const ordinal = (state.ordinals[slot] ?? 0) + 1;
+  state.ordinals[slot] = ordinal;
   state.requests.push({
-    id: { generation: state.generation, route, ordinal: ++state.ordinals[slot] },
+    id: { generation: state.generation, route, ordinal },
     committed: false,
     purpose,
     entry,
@@ -2254,11 +2260,12 @@ export function expectedOutcome(
       row.modes.includes(mode) &&
       row.when(order)
   );
-  if (rows.length !== 1)
+  const [row] = rows;
+  if (row === undefined || rows.length !== 1)
     throw new Error(
       `${rows.length} outcomes for ${host}/${kind}/${mode}: ${order.map(formatOrderStep).join(" → ")}`
     );
-  return { key: rows[0].key, expect: rows[0].expect };
+  return { key: row.key, expect: row.expect };
 }
 export function cellBefore(
   prefix: AttemptOrder,
