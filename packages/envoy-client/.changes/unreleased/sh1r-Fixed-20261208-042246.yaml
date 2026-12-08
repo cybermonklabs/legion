@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `Left out at` line recognizes concrete array indexes, such as
+  `/open_asks/0/options/1/id` and `/artifacts/2/versions/0/token`. It describes them as ask-option
+  ids and document-version tokens, not block ids and block tokens. Whole-pointer entries keep
+  precedence, and an unknown field keeps its original JSON Pointer.
+time: 2026-12-08T04:22:46Z
+custom:
+  Issue: sh1r

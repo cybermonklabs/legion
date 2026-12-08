@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { DISPATCH_AS_OF_ABSENT_HEADER, DISPATCH_AS_OF_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -12,14 +13,23 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 // a `Content: sha256:` line, as document reads print them. The line goes in the header, so the
 // text after it is the stored file unchanged, a leading byte order mark included, but for the line
 // feed the dispatch command adds after a file that ends without one. The header's own wording is
-// dispatch-execute.test.ts's to pin; these rows read only where the hash line sits, what it
-// holds, and the requests made. The command runs whole, through runDispatchCli, against a stub
-// Dispatch that records every path it is asked.
+// dispatch-execute.test.ts's to pin; the rows of uploaded files read only where the hash line
+// sits, what it holds, and the requests made. The command runs whole, through runDispatchCli,
+// against a stub Dispatch that records every path it is asked.
+//
+// These hand-authored answers isolate the reader's handling of an omitted kind at a cut.
+// plan.md's newest version carries sha256 and stores bytes. notes.md's newest version stores
+// no markdown, bytes or hash. The stand-in refuses its text route with FILE_STORE_UNAVAILABLE.
+// The command must preserve that refusal and must not read an older version instead.
 
 const makeDirectory = temporaryDirectories("doc-read-file-token");
 
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
+
+/** The cut a read at a cut sends, and the cut each answer at it names, as Dispatch names it. */
+const CUT = "2026-11-10T12:00:00Z";
+const ANSWERED_CUT = "2026-11-10T12:00:00.000000Z";
 
 const hexOf = (digit: string) => digit.repeat(64);
 
@@ -42,6 +52,12 @@ const SWEEP = ['{"rows":1}', '{"rows": [1, 2]}\n'] as const;
 /** A file that begins with a UTF-8 byte order mark, which the read keeps. */
 const WITH_BOM = new Uint8Array([0xef, 0xbb, 0xbf, 0x41, 0x0a]);
 
+/** The bytes plan.md's version 1 stores. */
+const PLAN_TEXT = "The plan, typed in an editor.\n";
+
+/** The stand-in's refusal when it cannot read a version's bytes. */
+const NO_FILE_STORE = "this file's bytes are in a store this server is not configured to read";
+
 const issue = {
   key: "DSP-1",
   primary_artifact_id: "spec-1",
@@ -53,7 +69,7 @@ const issue = {
       name: "sweep.json",
       kind: "file",
       primary: false,
-      versions: [version(1, "application/json", 10, "1"), version(2, "application/json", 17, "2")],
+      versions: [version(2, "application/json", 17, "2"), version(1, "application/json", 10, "1")],
     },
     {
       id: "image-8",
@@ -100,6 +116,32 @@ const issue = {
   open_asks: [],
 };
 
+/** plan.md at the cut: its kind left out, its version 1 the file's bytes. */
+const plan = {
+  id: "plan-1",
+  slug: "plan-md",
+  name: "plan.md",
+  primary: false,
+  versions: [version(1, "text/plain", PLAN_TEXT.length, "8")],
+};
+
+/** notes.md at the cut: its kind left out, its version 1 bytes with their token left out, as
+ *  Dispatch reads it as a document, and its version 2 a version that stores nothing. */
+const notes = {
+  id: "notes-1",
+  slug: "notes-md",
+  name: "notes.md",
+  primary: false,
+  versions: [version(1, "text/plain", 4, "9", false), { number: 2 }],
+};
+
+/** DSP-1 at the cut: its files, then plan.md and notes.md, whose kinds the answer leaves out with
+ *  notes.md's version token, each named by its place in `artifacts`. */
+const issueAtCut = { ...issue, artifacts: [...issue.artifacts, plan, notes] };
+const planAt = `/artifacts/${issueAtCut.artifacts.indexOf(plan)}`;
+const notesAt = `/artifacts/${issueAtCut.artifacts.indexOf(notes)}`;
+const LEFT_OUT_AT_CUT = [`${planAt}/kind`, `${notesAt}/kind`, `${notesAt}/versions/0/token`];
+
 const served: Record<string, readonly [string, Uint8Array<ArrayBuffer>]> = {
   "/api/v1/artifacts/file-7/versions/1": ["application/json", new TextEncoder().encode(SWEEP[0])],
   "/api/v1/artifacts/file-7/versions/2": ["application/json", new TextEncoder().encode(SWEEP[1])],
@@ -110,6 +152,7 @@ const served: Record<string, readonly [string, Uint8Array<ArrayBuffer>]> = {
   ],
   "/api/v1/artifacts/file-11/versions/1": ["text/plain", new TextEncoder().encode("old\n")],
   "/api/v1/artifacts/file-12/versions/1": ["text/plain", WITH_BOM],
+  "/api/v1/artifacts/plan-1/versions/1": ["text/plain", new TextEncoder().encode(PLAN_TEXT)],
 };
 
 const requests: string[] = [];
@@ -122,25 +165,45 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-/** A Dispatch that answers DSP-1's read and its files' versions, and nothing else. */
+/** The headers of a stand-in answer at the cut, including each omitted member. */
+const atCut = (absent: readonly string[] = []): Record<string, string> => ({
+  [DISPATCH_AS_OF_HEADER]: ANSWERED_CUT,
+  ...(absent.length === 0 ? {} : { [DISPATCH_AS_OF_ABSENT_HEADER]: absent.join(",") }),
+});
+
+/** A Dispatch that answers DSP-1's read and its files' versions, and nothing else.
+ *  A read that sends `as_of` is answered at the cut, with notes.md's text refused. */
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   requests.push(`${request.method} ${pathname}`);
+  const atTheCut = searchParams.has("as_of");
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
-    return Response.json(issue);
+    return atTheCut
+      ? Response.json(issueAtCut, { headers: atCut(LEFT_OUT_AT_CUT) })
+      : Response.json(issue);
+  }
+  if (pathname === "/api/v1/artifacts/notes-1/text") {
+    // A refusal names no cut.
+    return Response.json({ code: "FILE_STORE_UNAVAILABLE", error: NO_FILE_STORE }, { status: 503 });
   }
   const file = served[pathname];
   if (request.method === "GET" && file !== undefined) {
-    return new Response(file[1], { status: 200, headers: { "Content-Type": file[0] } });
+    return new Response(file[1], {
+      status: 200,
+      headers: { "Content-Type": file[0], ...(atTheCut ? atCut() : {}) },
+    });
   }
   return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
 }) as typeof fetch;
 
-async function run(argv: readonly string[]): Promise<{ code: number; stdout: string }> {
+async function run(
+  argv: readonly string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
+  let stderr = "";
   const code = await runDispatchCli(
     argv,
     {
@@ -155,13 +218,15 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
       stdout: (text) => {
         stdout += text;
       },
-      stderr: () => {},
+      stderr: (text) => {
+        stderr += text;
+      },
       readText: (path) => readFileSync(path, "utf-8"),
       cwd: stateDir,
       fetchImpl: stubDispatch,
     }
   );
-  return { code, stdout };
+  return { code, stdout, stderr };
 }
 
 /** The read's second line, where the header names the version's hash. */
@@ -170,7 +235,7 @@ const secondLine = (stdout: string) => stdout.split("\n")[1];
 describe("dispatch doc-read of an uploaded file or picture", () => {
   // R1: the latest version's token on the header's second line, and after the header's blank
   // line the stored file whole, ending where it ends.
-  test("prints the latest version's token in the header, and the stored file after it", async () => {
+  test("prints the highest-numbered version's token and bytes when the version list is unsorted", async () => {
     const { code, stdout } = await run([
       "doc-read",
       "--issue",
@@ -247,5 +312,68 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).not.toContain("Document token:");
     expect(stdout.endsWith("\n\nold\n")).toBe(true);
+  });
+});
+
+describe("dispatch doc-read of a document whose kind Dispatch left out at the cut", () => {
+  test("doc-read reads one whose newest version stores bytes as the file it was, not through its text route", async () => {
+    const { code, stdout } = await run([
+      "doc-read",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "plan-md",
+      "--as-of",
+      CUT,
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/artifacts/plan-1/versions/1",
+    ]);
+    const [leftOut, header] = stdout.split("\n");
+    expect(leftOut).toStartWith(`Left out at ${CUT}: `);
+    expect(leftOut).toContain(
+      "the kind of each document that a Markdown upload may have made of a file"
+    );
+    expect(header).toBe(`File plan.md: text/plain, version 1, ${PLAN_TEXT.length} bytes.`);
+    expect(stdout.endsWith(`\n\n${PLAN_TEXT}`)).toBe(true);
+  });
+
+  test("doc-read of an explicit version keeps its hash and bytes when the kind is omitted", async () => {
+    const { code, stdout } = await run([
+      "doc-read",
+      "--ref",
+      "dispatch://DSP-1/artifact/plan-md@v1",
+      "--as-of",
+      CUT,
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/artifacts/plan-1/versions/1",
+    ]);
+    expect(stdout).toContain(`\nContent: sha256:${hexOf("8")}\n\n${PLAN_TEXT}`);
+    expect(stdout).not.toContain("Document token:");
+    expect(stdout.endsWith(`\n\n${PLAN_TEXT}`)).toBe(true);
+  });
+
+  test("doc-read fails with Dispatch's refusal of one whose newest version names no type, and reads no older version", async () => {
+    const { code, stdout, stderr } = await run([
+      "doc-read",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "notes-md",
+      "--as-of",
+      CUT,
+    ]);
+
+    expect(code, `${stdout}${stderr}`).toBe(1);
+    expect(`${stdout}${stderr}`).toContain(`FILE_STORE_UNAVAILABLE: ${NO_FILE_STORE}`);
+    expect(requests).toContain("GET /api/v1/artifacts/notes-1/text");
+    expect(requests.filter((request) => request.includes("/versions/"))).toEqual([]);
   });
 });

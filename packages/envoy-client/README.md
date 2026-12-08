@@ -2064,14 +2064,31 @@ the message at the cut. `search` sends a search at a cut to `GET /api/v1/search/
 At a cut the first line of the output is always `Left out at <cut>: …`, except with `--json`,
 where the line goes to stderr and stdout is the JSON alone (`withLeftOut`). It names each part
 that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in
-words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
-member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
-test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
-for no member. A member that a newer Dispatch names and this table does not is named by its JSON
-Pointer. Every age and window counts from the cut. `answers` lists what people wrote in the 72
+words (`absentFieldWords`), or it says `nothing`.
+`ABSENT_FIELD_WORDS` holds words for each member that `asof.AbsentFields`
+(`packages/envoy/internal/dispatch/asof/absent.go`) names, and a test of `dispatch-as-of.test.ts`
+reads that file and fails on a member with no words and on words for no member.
+It also holds words for `kind`, `role`, `approval` and `versions/*/token`, which a later server
+leaves out, so that the readers already deployed can read its answers.
+The test lists those four keys and fails once `AbsentFields` names one of them, until that key
+leaves the list.
+An answer identifies an array element by its index (`/open_asks/0/options/1/id`).
+The matcher treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
+Whole-pointer entries take precedence, so `/token` means the document token, not a block token.
+Version-token pointers mean version tokens, not block tokens.
+An unknown field keeps its original JSON Pointer.
+Every age and window counts from the cut. `answers` lists what people wrote in the 72
 hours before the cut, and says so. `open-asks` counts each age from the cut. `inbox` counts its
 bands and ages from the cut, and leaves out its `Later` band, because no event records a snooze.
 `read` prints no present-tense route or claim line for a field that the answer left out.
+
+Without an explicit version, `doc-read` checks the version with the highest number, regardless of list order.
+If kind is omitted and that version carries `sha256`, it reads the version's bytes instead of the text route.
+It does not infer file versus image, select an earlier version, or invent a missing token.
+If the newest version stores neither Markdown nor bytes, the command preserves Dispatch's refusal.
+Document lists describe an omitted kind as `left out at <cut>`.
+The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
+Known-kind document and picture rendering stays unchanged.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and

@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { dispatchToolSchema, dispatchToolSpecs, zodSchemaApi } from "@legion/contracts";
 import { z } from "zod";
-import { ABSENT_FIELD_WORDS, absentFieldWords, LEFT_OUT } from "../dispatch-commands/as-of";
+import {
+  ABSENT_FIELD_WORDS,
+  absentFieldWords,
+  LEFT_OUT,
+  ReadCut,
+} from "../dispatch-commands/as-of";
 import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
@@ -116,7 +121,8 @@ const ASK_WORDING_FIELDS = [
 ];
 
 /** The words for the fields the issue read leaves out at the cut: its route, its holder's
- *  liveness, its components, its place in the reference graph and its open ask's wording. */
+ *  liveness, its components, its place in the reference graph, its plan's kind and its open ask's
+ *  wording. */
 const ISSUE_FIELDS = [
   "the route's state now",
   "the route's holder now",
@@ -128,6 +134,7 @@ const ISSUE_FIELDS = [
   "how many nodes reference each item now",
   "the component ids",
   "the unknown components",
+  "the kind of each document that a Markdown upload may have made of a file",
   ...ASK_WORDING_FIELDS,
 ];
 
@@ -162,6 +169,7 @@ describe("each read command with and without --as-of", () => {
         `Claimed by: ${HOLDER_TITLE} since ${AT}`,
         `Route: role:implementer (held by ${HOLDER_TITLE})`,
         "Components: cli",
+        "- plan-md (plan.md, doc)",
         "- a5c00001-0000-4000-8000-000000000001: Which way should the release go?",
       ])
     );
@@ -173,6 +181,7 @@ describe("each read command with and without --as-of", () => {
         `Route: role:implementer (whether it reaches anyone is left out at ${CUT})`,
         `Components: left out at ${CUT}`,
         `Coverage: left out at ${CUT}`,
+        `- plan-md (plan.md, left out at ${CUT})`,
         `- a5c00001-0000-4000-8000-000000000001: left out at ${CUT}`,
       ])
     );
@@ -547,12 +556,22 @@ const ABSENT_FIELDS = join(
   "../../../envoy/internal/dispatch/asof/testdata/absent-fields.json"
 );
 
+/** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
+ *  reader ships first, so the clients already deployed can read that server's answers. Remove a
+ *  key once `AbsentFields` names it; the roster test fails until then. */
+const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
+
 describe("the words of the Left out at line", () => {
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
     );
     const pointers = [...new Set(Object.values(byRoute).flat())].sort();
+    // A key that starts with `/` is a whole pointer, any other a pointer's end.
+    const namesAField = (end: string) =>
+      pointers.some((pointer) =>
+        end.startsWith("/") ? pointer === end : pointer.endsWith(`/${end}`)
+      );
     expect({
       // A few pointers of each kind, so a file that holds none fails here.
       notRead: [
@@ -562,13 +581,47 @@ describe("the words of the Left out at line", () => {
         "/results/*/href",
       ].filter((pointer) => !pointers.includes(pointer)),
       withoutWords: pointers.filter((pointer) => absentFieldWords(pointer) === pointer),
-      // A key that starts with `/` is a whole pointer, any other a pointer's end.
       wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter(
-        (end) =>
-          !pointers.some((pointer) =>
-            end.startsWith("/") ? pointer === end : pointer.endsWith(`/${end}`)
-          )
+        (end) => !READER_FIRST_WORDS.includes(end) && !namesAField(end)
       ),
-    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [] });
+      readerFirstNamed: READER_FIRST_WORDS.filter(namesAField),
+    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [], readerFirstNamed: [] });
+  });
+
+  test("word a version token and an option id by their own field, keep a whole pointer and a block token, and name a pointer of no field as itself", () => {
+    expect(
+      [
+        "/artifacts/2/versions/0/token",
+        "/versions/1/token",
+        "/open_asks/0/options/1/id",
+        "/ask/options/12/id",
+        "/blocks/3/token",
+        "/blocks/*/token",
+        "/token",
+        "/made/0/up",
+      ].map(absentFieldWords)
+    ).toEqual([
+      "the version tokens of each document whose kind no record gives",
+      "the version tokens of each document whose kind no record gives",
+      "the ids of ask options",
+      "the ids of ask options",
+      "the block tokens",
+      "the block tokens",
+      "the document token",
+      "/made/0/up",
+    ]);
+  });
+
+  test("the Left out at line names each field of the members an answer left out by index once", () => {
+    const cut = new ReadCut(CUT);
+    cut.absent([
+      "/artifacts/2/versions/0/token",
+      "/artifacts/2/versions/1/token",
+      "/open_asks/0/options/0/id",
+      "/open_asks/0/options/1/id",
+    ]);
+    expect(cut.line()).toBe(
+      `Left out at ${CUT}: the version tokens of each document whose kind no record gives, the ids of ask options`
+    );
   });
 });
