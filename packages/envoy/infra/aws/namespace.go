@@ -17,7 +17,8 @@ const dnsLabelMax = 63
 // the namespace it makes when no namespace is named. A cloudMapServiceName you give may hold dots,
 // as an SRV-style _name._tcp does, and is yours. namePrefix shortens neither derived name, so
 // checkRoleNames's bound, which namePrefix lifts, does not hold them. When both derived names are
-// too long, the one refusal names both inputs, so one change settles it.
+// too long, the one refusal, on cloudMapServiceName, tells the operator to set it and to name a
+// namespace too, so one change settles it.
 func checkCloudMapNames(name string, namesService, makesNamespace bool) error {
 	if len(name) <= dnsLabelMax {
 		return nil

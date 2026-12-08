@@ -510,7 +510,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	if b.network.made != nil {
 		// As NatsService's and WebhookListener's do: a second component given them waits for the
 		// made network's egress (taskNetwork.exported).
-		comp.VpcId, comp.SubnetIds = b.network.exported()
+		comp.VpcId, comp.SubnetIds = b.network.exported(b.ctx)
 	}
 	comp.TaskSecurityGroupId = b.taskGroup
 	comp.Region = b.region

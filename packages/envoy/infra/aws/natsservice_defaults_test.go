@@ -237,7 +237,7 @@ func TestNatsServiceRefusesANameTooLongForItsRoles(t *testing.T) {
 
 // NATS bounds the Cloud Map names it derives from its own name as the listener does: 63 characters
 // fit and 64 do not, and when it would derive both the service's name and the namespace's, the one
-// refusal names both inputs. A 64-character name registers once both are given.
+// refusal says to give both. A 64-character name registers once both are given.
 func TestNatsServiceBoundsTheCloudMapNamesItDerives(t *testing.T) {
 	named := func(args *envoyaws.NatsServiceArgs) *envoyaws.NatsServiceArgs {
 		args.NamePrefix = "example-" // lifts the role bound, which is not under test here
@@ -262,7 +262,7 @@ func TestNatsServiceBoundsTheCloudMapNamesItDerives(t *testing.T) {
 	tooLong := strings.Repeat("n", 64)
 	registered, err := register(tooLong, named(minimalNatsArgs()))
 	requireInputError(t, err, "cloudMapServiceName")
-	require.ErrorContains(t, err, "name a namespace", "the one refusal names both inputs")
+	require.ErrorContains(t, err, "name a namespace", "the one refusal says to give both")
 	require.Equal(t, 1, registered, "only the provider registers before the refusal")
 
 	given := named(minimalNatsArgs())
