@@ -27,7 +27,10 @@ package legionfacts
 // Two statements of the file are not 6fe28d84's: it holds legionProjects' read (scope.go's
 // legionProjectsQuery) and the server registry's read (processes.Live) as this head sends them,
 // each in the place of 6fe28d84's text, which a recording writes and which is replaced again after
-// it. Neither is one of the eight rewritten reads, so the comparison counts each among the rest.
+// it. The registry reads keyword registration from server_process_keyword_spec_vectors (missing
+// reads as 0) and whether it registered a row in server_process_excerpts_owed_by_document. These
+// registrations have their own tables so their migrations take no lock on server_processes.
+// Neither read is one of the eight rewritten reads, so the comparison counts each among the rest.
 
 import (
 	"bytes"

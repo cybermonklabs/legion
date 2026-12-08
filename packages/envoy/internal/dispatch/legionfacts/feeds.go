@@ -503,13 +503,13 @@ func sessionFilings(ctx context.Context, q Querier, filed []sessionFiling) ([]fi
 // Its bound, in rows read of each table it reads:
 //
 //   - events: the `issue.created` events of the page's sessions, one per filing answered, through
-//     events_session_issue_created (migration 20261206231428), the partial index on
+//     events_session_issue_created (migration 20261208052505), the partial index on
 //     (actor->>'id') of the `issue.created` events a session wrote on an issue. No other event of
 //     those sessions is read. The statement writes the index's three conditions as literals,
 //     which is what lets the planner prove its predicate under the generic plan as under the plan
 //     for its values.
 //   - issue_sessions: one row per issue each retitled session wrote on, through
-//     issue_sessions_session (migration 20261206231429), by session_id. The table holds exactly
+//     issue_sessions_session (migration 20261208052545), by session_id. The table holds exactly
 //     the (issue, session) pairs that events holds for a session actor and an issue key
 //     (migration 20261204124951's triggers, and store.FillIssueSessions, which boot runs before
 //     this consumer starts), so these are the issues the retitled sessions wrote an event on,

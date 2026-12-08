@@ -94,6 +94,11 @@ const tables = [
   "issue_external_links",
   "issues",
   "projects",
+  // Each project's delivery-rank setting (migration 20261201141645_project_rank_order), a row of
+  // which every project create writes. No foreign key reaches it, so the closure below does not
+  // find it: a row a scenario left would refuse the next scenario's create of the same project key
+  // with 409 PROJECT_EXISTS.
+  "project_rank_orders",
   "people",
   // The cross-project priority and its tuple log (INFRA-2947, migration
   // 20261112024320_priority_nodes). No foreign key reaches either table, so the closure below
@@ -153,6 +158,10 @@ const tables = [
   "refs_decisions_forms_owed",
   // kept for one release: decisions-ref-repair
   "refs_decisions_forms_seed_owed",
+  // The queue of the reference forms only this build reads carries no foreign key either, and the
+  // delete of refs_forms_owed relays into it as it does into the Decisions read's live queue.
+  // kept for one release: store-forms-ref-repair
+  "refs_store_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
@@ -232,11 +241,26 @@ const truncated = `WITH RECURSIVE truncated(rel) AS (
 // so a reset that took them would leave the instance with no block type at all. `source_event`
 // tells them apart for nothing: the kind does, and that is what these predicates keep.
 //
+// The lens catalogue stays too (migrations 20261123174710 and 20261123174720): each `lens_kind`
+// node with its tuples, its `constrained_by` to its source among them, and each `constraint` node
+// at the far end of one of those with its own tuples, so a driver finds the seeded kinds after a
+// reset. A constraint under an issue, and a lens's `has_kind` into a kind, go with everything else.
+//
 // Each entry's `rows` is the one text of the rows the reset takes from its table, which the probe
 // counts and the delete takes, so "rows at the start" counts exactly what the delete removes.
+const catalogueSources =
+  "(SELECT source.to_id FROM graph_tuples source WHERE source.from_kind = 'lens_kind'" +
+  " AND source.kind = 'constrained_by' AND source.to_kind = 'constraint')";
+
 const storeDeletes = [
-  { table: "graph_tuples", keep: "from_kind IN ('supertag', 'attribute')" },
-  { table: "graph_nodes", keep: "kind IN ('supertag', 'attribute')" },
+  {
+    table: "graph_tuples",
+    keep: `from_kind IN ('supertag', 'attribute', 'lens_kind') OR (from_kind = 'constraint' AND from_id IN ${catalogueSources})`,
+  },
+  {
+    table: "graph_nodes",
+    keep: `kind IN ('supertag', 'attribute', 'lens_kind') OR (kind = 'constraint' AND id IN ${catalogueSources})`,
+  },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
 // The singleton rows the reset keeps and writes back to the value their migration seeded, because
@@ -270,6 +294,10 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_excerpts_owed_by_document:
+    "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  server_process_keyword_spec_vectors:
+    "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
@@ -695,8 +723,9 @@ async function resetDatabaseOnce(): Promise<void> {
         -- text or a document queues search_items_queue and search_term_queue. So a pass that
         -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
         -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
-        -- 20261126040100): its relay writes refs_decisions_forms_owed only for a source that still
-        -- exists, so once the sources are gone a later pass empties what it wrote.
+        -- 20261126040100, and refs_forms_owed_store_relay, migration 20261206140100): each relay
+        -- writes its queue only for a source that still exists, so once the sources are gone a
+        -- later pass empties what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

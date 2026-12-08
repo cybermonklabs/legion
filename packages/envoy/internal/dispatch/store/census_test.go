@@ -1255,12 +1255,12 @@ func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
 // filedIssuesIndexVersion builds events_issue_created_by_session, the partial index of issue_key
 // over the `issue.created` events a session wrote, that metrics.Population.readFiledIssues reads
 // each filed issue's filing through.
-const filedIssuesIndexVersion = 20261206231427
+const filedIssuesIndexVersion = 20261208052422
 
 // sessionFilingsIndexVersion builds events_session_issue_created, the partial index of the
 // session's id over the `issue.created` events a session wrote with an issue key, that
 // legionfacts' sessionIssues reads the filings of a page's sessions through.
-const sessionFilingsIndexVersion = 20261206231428
+const sessionFilingsIndexVersion = 20261208052505
 
 // filedIssuesIndexVersion and sessionFilingsIndexVersion, one right after the other, are each one
 // marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the census admits over events
@@ -1284,7 +1284,7 @@ func TestCensusAdmitsTheFilingsIndexesOfEventsAtAnyTableSize(t *testing.T) {
 // sessionPairsIndexVersion builds issue_sessions_session, the index of (session_id, issue_key) on
 // issue_sessions that legionfacts' sessionIssues reads the issues each retitled session of a page
 // wrote on through.
-const sessionPairsIndexVersion = 20261206231429
+const sessionPairsIndexVersion = 20261208052545
 
 // sessionPairsIndexVersion is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which
 // the census admits over issue_sessions at any size: over a database at the version before it, with
@@ -1318,6 +1318,45 @@ func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
 			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
 				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
 		}
+	}
+}
+
+// The census a deploy takes before the two migrations of a project's delivery-rank setting admits
+// both and finds neither touching projects, whose reads production's serving release holds almost
+// always, so a migration that locks projects above a reader's ACCESS SHARE waits behind them
+// (TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects). Over production's
+// database (openBeforeTheRankOrderSetting, first false), holding projects, the census of the whole
+// embedded set, under the options store.Census gives (pgmigrate.CensusOptions{}), holds exactly
+// those two pending, neither refused, and no table any pending entry touches is projects. The
+// first text of 20261201141645, an ALTER TABLE of projects, touches it.
+func TestCensusAdmitsTheProjectRankOrderMigrationsTouchingNoProjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openBeforeTheRankOrderSetting(t, false)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice'), ('WEB', 'Web', 'bob')
+	`); err != nil {
+		t.Fatalf("create the projects: %v", err)
+	}
+	report, err := census(ctx, store.Pool.Config().ConnString(), migrationFiles, pgmigrate.CensusOptions{})
+	if err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	text := reportText(report)
+	var pending []int
+	for _, entry := range report.Pending {
+		pending = append(pending, entry.Migration.Version)
+		if len(entry.Refusals) != 0 {
+			t.Errorf("the census refuses %s: %q; report:\n%s", entry.Migration.Name, entry.Refusals, text)
+		}
+		for _, table := range entry.Tables {
+			if table.Name == "projects" {
+				t.Errorf("%s touches projects (%+v), want no lock on it above ACCESS SHARE; report:\n%s", entry.Migration.Name, table, text)
+			}
+		}
+	}
+	if want := []int{rankOrderVersion, rankOrderCarryVersion}; !slices.Equal(pending, want) {
+		t.Fatalf("the census holds %v pending, want exactly %v; report:\n%s", pending, want, text)
 	}
 }
 

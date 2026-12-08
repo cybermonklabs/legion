@@ -39,7 +39,7 @@ function reachableRows(nodes: readonly HTMLElement[]): HTMLElement[] {
 
 /** The index one step from `at` through a list of `count` rows: its neighbour, clamped at both
  *  ends; from no row (`at` of -1), the first going down and the last going up. */
-function roveIndex(count: number, at: number, delta: 1 | -1): number {
+export function roveIndex(count: number, at: number, delta: 1 | -1): number {
   if (at === -1) return delta === 1 ? 0 : count - 1;
   return Math.max(0, Math.min(count - 1, at + delta));
 }
