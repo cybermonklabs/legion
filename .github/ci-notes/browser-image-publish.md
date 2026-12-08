@@ -8,14 +8,8 @@ rests on. In the text here, "this workflow" refers to `.github/workflows/browser
 
 Browser targets that can launch WebKit or Firefox use this image through `.github/scripts/dispatch-browser-target.sh`.
 That script pins the digest of the `built:` row in `.github/ci-images.yaml`.
-Pull requests and merge groups request the existing `//:browser_image` Bazel target.
-It builds, labels and loads a local candidate, then runs `.github/scripts/browser-image.sh`'s shared probe.
-The probe starts PostgreSQL as UID 1001, loads vector, stops PostgreSQL, runs `weed version` and checks browser directories.
-It uses `--ipc=host --init` and does not launch Chromium, Firefox or WebKit.
-Native input-keyed reuse decides whether the target executes. No registry label skips a build.
-Its data include the Docker context, build workflow, hash module and helper.
-The helper is outside the Docker context and participates in `recipe_sha256`.
-The main-only publisher uses the reusable `browser-image.yaml` build and the same loaded-image probe.
+
+The main-only publisher uses the reusable `browser-image.yaml` build and the [same loaded-image probe](ci-job-browser-image.md#why-only-main-publishes-the-browser-image).
 Only that publisher requests an OCI archive. Candidates push nothing and export no large archive.
 The reusable build and its caller grant only `contents: read`.
 The workflow check enforces that ceiling on the build and every caller.
@@ -33,11 +27,7 @@ the row and every matching pin under `.github`, including the shell-script consu
 Rule 10 compares the current recipe with the recipe of the merge base of the run's base with `main`, under that commit's own hash rule.
 The change that reaches `main` is the whole stack: a pull request stacked on another's branch has that branch's head as its base, which already holds the stack's recipe edit, and that edit reaches `main` with the stack.
 The run chooses `CI_BASE_SHA` once in `changes`, preserving main underneath the whole merge group.
-Only the package check's `arm64-base` configuration forwards that SHA into its native key.
-The check runs at the checkout and finds the merge base of that SHA with `main` with `.github/scripts/edited-migrations-base.sh --main-merge-base`, which fetches both histories as deep as that merge base needs; it passes that commit as `RECIPE_BASE`.
-Where `CI_BASE_SHA` is a commit of `main`, as for a pull request into `main`, a merge group, a scheduled run or a dispatch with `migration-base`, that merge base is `CI_BASE_SHA` itself.
-Main's queue squashes each pull request into a new commit, so each commit `main` gains is one no earlier base holds, and the key's SHA names one merge base however far `main` moves.
-Its reads of the recipe and the pin use that commit, not a branch ref.
+The package check reads that SHA as the [ci-images note](ci-job-ci-images.md#why-only-main-publishes-the-browser-image) says.
 It extracts the base's context, workflow, hash module and helper when present.
 Older rules run without a helper. A base rule that requires a missing helper fails.
 A current recipe label passes.

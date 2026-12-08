@@ -120,7 +120,6 @@ func declaredFieldsFixture() File {
 			PatternSets: []PatternSet{{From: from + "/unit", Patterns: []string{"//" + from + ":unit"}}}}
 	}
 	file := File{
-		HeldBackSuites: map[string]string{"slow": "slow_lane"},
 		Configurations: []Configuration{
 			configuration("reads-git", "shard", "fast"),
 			configuration("counts-broker", "shard", "slow"),
@@ -133,6 +132,7 @@ func declaredFieldsFixture() File {
 	file.Configurations[0].Restores = []string{"airlock-fuzz"}
 	file.Configurations[1].DatabaseSkips = BrokerSkips
 	file.Configurations[1].Restores = []string{"airlock-fuzz"}
+	file.Configurations[1].PatternSets[0].HeldBack = "slow_lane"
 	file.Configurations[1].PatternSets[0].DispatchAdmission = true
 	file.Configurations[2].DatabaseSkips = DispatchAPISkips
 	file.Configurations[3].GitReads = []string{"order"}
@@ -151,6 +151,9 @@ func TestReadTakesEachDeclaredField(t *testing.T) {
 	file, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
 	if err != nil {
 		t.Fatalf("Read: %v; want each declared field taken", err)
+	}
+	if len(file.HeldBackSuites) != 1 || file.HeldBackSuites["slow"] != "slow_lane" {
+		t.Errorf("derived held-back lanes = %v; want slow -> slow_lane", file.HeldBackSuites)
 	}
 	if got, err := json.Marshal(file); err != nil || string(got) != string(raw) {
 		t.Errorf("Read gave\n%s\nwant\n%s", got, raw)

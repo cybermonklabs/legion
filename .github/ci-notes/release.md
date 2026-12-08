@@ -112,18 +112,11 @@ build constraint keeps to one target links its imports into that target's binary
 what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
-Two checks hold the list. packages/daemon/cmd/legion/release_list_test.go
-(TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
-and fails naming each package the list misses, with the targets that link it, or that no target
-links any longer. It fails too naming each module file the build reads that no listed path
-covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
-list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) in
-every run whose plan requests //.github/scripts:check_legion_release_paths, a target of the lint
-configuration: it reads the step that
-expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
-and the files git reads them as, so it also holds go.work, the release scripts and the target list,
-which no `go list` names. The check's header says which program it asks each question of, and
-what it fails on.
+Two checks hold the list:
+
+- [daemon-go's release-list test](ci-job-daemon-go.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages)
+
+- [lint's release-paths check](ci-job-lint.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages)
 
 ## Why GOPROXY falls through to direct
 

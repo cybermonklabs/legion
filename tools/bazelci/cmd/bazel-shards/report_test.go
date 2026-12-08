@@ -67,12 +67,11 @@ func TestPlantedSkip(t *testing.T) {
 // .github/ci/configurations.json holds them. The configuration named arm64-envoy declares no
 // database_skips, so it feeds no report.
 const skipsConfigurations = `{
-  "held_back_suites": {"cipher-legs": "cipher_legs", "api-race": "api_race"},
   "configurations": [
     {"name": "arm64-cipher", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--test_timeout=1200"], "database_skips": "broker",
-     "pattern_sets": [{"from": "cipher-legs/legs", "patterns": ["//packages/envoy/..."]}]},
+     "pattern_sets": [{"from": "cipher-legs/legs", "held_back": "cipher_legs", "patterns": ["//packages/envoy/..."]}]},
     {"name": "arm64-api-race", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race", "--test_timeout=3000"], "database_skips": "dispatch-api",
-     "pattern_sets": [{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]},
+     "pattern_sets": [{"from": "api-race/legs", "held_back": "api_race", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]},
     {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--test_timeout=1200"],
      "pattern_sets": [{"from": "envoy-go/legs", "patterns": ["//packages/envoy/..."]}]}
   ]

@@ -2,8 +2,10 @@
 
 The derivation of how internal/dispatch/api's tests split into groups, measured while the
 envoy-go-race-api job ran them in legs of its own. Its targets run in the shard jobs now, in the
-configuration arm64-race-3000 of `.github/ci/configurations.json`, whose pattern set comes from
-envoy-go-race-api/legs. A value's own arithmetic stays beside the value.
+configuration of `.github/ci/configurations.json` whose pattern set comes from
+envoy-go-race-api. A value's own arithmetic stays beside the value.
+
+[Source context for “The race lane: what it runs, why it is three jobs, and what is not in it” copied from ci.md](ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it)
 
 ## Why the API's tests run in three legs
 
@@ -50,3 +52,12 @@ envoy-go-claim-model, envoy-go-checks, text-checks and envoy-go-build), and the 
 envoy-infra-build `//packages/envoy/infra/...`, the infra module's, so a package added later is
 picked up without a hand edit; `bazel/test-inventory.sh` holds every test file to a test target,
 and `.github/scripts/ci-bazel-jobs.test.sh` every configuration's patterns to the Bazel graph.
+
+## The race lane: what it runs, why it is three jobs, and what is not in it
+
+api then sat apart, on a runner of its own, because isolation is what made it fast: sharing a
+runner, the race binaries contended for the four vCPUs, and alone api fell from 1099.487 s to
+746.718 s.
+
+envoy-go-race-api's tests drive the Dispatch store, so its job carries the lane's Postgres
+service.

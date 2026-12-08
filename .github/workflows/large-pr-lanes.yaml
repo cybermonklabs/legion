@@ -71,7 +71,7 @@ jobs:
     # GitHub leaves a skipped job's name unevaluated, so a review that tests nothing leaves the
     # text of this expression on the head, not a skipped ci-ok, which GitHub and every reader by
     # name would count as a pass
-    # (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). The
+    # (.github/ci-notes/ci-job-pr-title.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). The
     # name repeats the job's whole condition, so it is ci-ok only where the job runs even if
     # GitHub did evaluate it.
     name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)' }}

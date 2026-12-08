@@ -7,8 +7,8 @@ Each `# why:` line of `.github/workflows/dispatch-browser.yaml` names the sectio
 
 Every browser row of the Dispatch suite runs in a Bazel test target of `packages/dispatch/BUILD.bazel`, and no job step runs a row, starts a store or installs a tool for it.
 The full lane's targets are the shard legs `e2e_full_shard_1` to `_<n>`, as many as `packages/dispatch/BUILD.bazel#_SHARDS` says (#where-the-leg-count-is-written-and-how-it-was-chosen), the four alone legs `e2e_chromium_alone`, `e2e_chromium_bus`, `e2e_firefox_alone` and `e2e_webkit_alone`, and `e2e_multiprocess`, `e2e_embedder` and `e2e_visual`.
-`ci.yaml` requests these full-lane targets on merge groups, full dispatches, schedules, trusted large-PR approvals and pull requests carrying `lane:dispatch_browser`; an ordinary pull request holds them back but for `e2e_embedder`, which the fast `dispatch-browser-pr/embedder` set requests on every run (`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`).
-The remote cache decides which requested targets run: the x86-64 shard entries hold the shard legs, the `browser` job's four entries hold the rest, and `browser-report` merges what the targets that ran wrote (`.github/ci-notes/ci.md#the-browser-report-job`).
+`ci.yaml` requests these full-lane targets on merge groups, full dispatches, schedules, trusted large-PR approvals and pull requests carrying `lane:dispatch_browser`; an ordinary pull request holds them back but for `e2e_embedder`, which the fast `dispatch-browser-pr/embedder` set requests on every run (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+The remote cache decides which requested targets run: the x86-64 shard entries hold the shard legs, the `browser` job's four entries hold the rest, and `browser-report` merges what the targets that ran wrote (`.github/ci-notes/ci-job-browser-report.md#the-browser-report-job`).
 `.github/workflows/dispatch-browser.yaml`, which `dispatch-browser-nightly.yaml` calls, runs the same targets with the same flags every night (#the-nightly-full-lane).
 The pull-request lane and the references lane have no targets, since the full lane holds every one of their rows (the plan of dispatch://INFRA-7803, departure 6).
 Their arms stay in `.github/scripts/dispatch-browser-shard-suite.sh`, and no target runs them: `packages/dispatch/web/src/__tests__/reference-lane.ts` reads them for the tests that hold the pull-request lane's `@pr` budget and the references lane's spec files.
@@ -37,18 +37,16 @@ Each suite runs Playwright through the target's own Bun, `bun x playwright`: the
 
 Where a leg runs:
 
-- The shard and alone legs run in the browser image of .github/ci-images.yaml, which .github/docker/browser.Dockerfile builds, by its digest, through `docker run --network host` with the checkout and Bazel's output base mounted at their own paths.
+- The legs whose targets run `.github/scripts/dispatch-browser-target.sh` with `--in-image` (`packages/dispatch/BUILD.bazel`) run in the browser image of .github/ci-images.yaml, which .github/docker/browser.Dockerfile builds, by its digest, through `docker run --network host` with the checkout and Bazel's output base mounted at their own paths.
   Main's `browser-image-publish.yaml` publishes this image after a recipe change merges.
   A later trusted `mirror-ci-images.sh pin-built` operation verifies main's attestation and updates the row and this shell-script consumer.
   A full-lane shard leg runs WebKit and Firefox projects beside Chromium's, and `firefox-alone` and `webkit-alone` are alone legs, so these legs need the browsers' system libraries and the DejaVu font the image installs: without that font a layout row of the reasoning link measured 0.8 px off (the Dockerfile's comment names the runs).
   The leg's Playwright runs there whole, and not against a browser server in the image: `download.path()`, which `e2e/download-names.e2e.ts` reads, throws on a remote browser.
   In the image the leg's stacks take PostgreSQL 18 with pgvector from the image's own binaries (`DISPATCH_E2E_PG_BIN`) and a shard leg's file store is the image's `weed`, since a process in the container reaches no Docker daemon to run their images.
   The container takes the runner's four CPUs and all but a gigabyte of its 16 GB, which a leg had in the `container:` job that ran it before, and the wrapper removes it however the test ends, since a container whose `docker run` client Bazel's timeout kills keeps running.
-- The multiprocess, embedder and visual legs run on the runner, and each stack's Postgres is a `docker run` of `DISPATCH_E2E_PG_IMAGE` (`e2e/harness-postgres.ts`).
+- The legs whose targets run `.github/scripts/dispatch-browser-target.sh` without `--in-image` (`packages/dispatch/BUILD.bazel`) run on the runner, and each stack's Postgres is a `docker run` of `DISPATCH_E2E_PG_IMAGE` (`e2e/harness-postgres.ts`).
   They hold the Chromium of the pinned `@playwright/test` (`bazel/playwright`, the `chromium` tool of `bazel/tools/defs.bzl`), the pinned Bun with `@bun_deps`' install placed in the checkout, the Go SDK and PostgreSQL's `psql`, which the seed runs (`e2e/psql.ts`).
   The visual leg runs its Playwright in the pinned Playwright image (`e2e/visual-run.sh`), whose own comments say why.
-
-The two cross-build targets of the two-build tests (`e2e_cross_build_previous`, `e2e_cross_build_first_rollout`) place this tree's binaries, dashboard and contracts' dist through the same wrapper and run on the runner as the multiprocess leg does.
 
 ## The values a browser target reads, fixed in its configuration
 
@@ -56,11 +54,11 @@ A value a target reads that is no file is a fixed `--test_env` of its configurat
 
 - `DISPATCH_E2E_PG_CONNECTIONS=1012`, the connections each stack's Postgres must allow beyond its superuser reserve: `testlimits.ServerConnections`, 8 processes at once times `store.ConnectionsPerProcess` (124) plus 20, which `internal/dispatch/store/cmd/connections` prints.
   The wrapper runs that binary, which the target holds, and refuses another value, naming the one to write, so a change to the store's pools fails the targets by name rather than starving a stack.
-- `DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333` and `DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files`, the address and the bucket of the store a shard leg starts (#the-file-store-the-shard-job-starts-and-the-flags-it-needs).
+- `DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333` and `DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files`, the address and the bucket of the store that a leg whose configuration sets them starts (.github/ci-notes/ci-job-dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs).
 - `DISPATCH_E2E_PG_IMAGE`, the pgvector copy by digest, for the legs on the runner.
 - `LC_ALL=C.UTF-8` and `LANG=C.UTF-8`: Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 
-The values the jobs set before are gone from the configurations: `GITHUB_WORKSPACE` and `RUNNER_TEMP` (the scripts find the checkout from their own path and write under the test's directories), `PLAYWRIGHT_BROWSERS_PATH` and `HOME` (the browsers are the image's or the target's own), `DISPATCH_E2E_PG_STALL_DIR` (the multiprocess leg sets it under its `$TEST_TMPDIR`), and `DISPATCH_E2E_RETENTION_BUILD` (the two-builds rows run the retention tool themselves where the pair they were given lacks a witness, #why-the-multiprocess-leg-fetches-mains-history-and-the-release-tags).
+The values the jobs set before are gone from the configurations: `GITHUB_WORKSPACE` and `RUNNER_TEMP` (the scripts find the checkout from their own path and write under the test's directories), `PLAYWRIGHT_BROWSERS_PATH` and `HOME` (the browsers are the image's or the target's own), `DISPATCH_E2E_PG_STALL_DIR` (the multiprocess leg sets it under its `$TEST_TMPDIR`), and `DISPATCH_E2E_RETENTION_BUILD` (the two-builds rows run the retention tool themselves where the pair they were given lacks a witness, .github/ci-notes/ci-job-dispatch-browser.md#why-the-multiprocess-leg-fetches-mains-history-and-the-release-tags).
 
 ## What a leg keeps after its run
 
@@ -102,37 +100,6 @@ Why six and not four, measured on 2026-11-27 with the row placement at both coun
 
 More legs again would be read the same way, now that a leg is a target: on a served run a leg costs nothing, and on a miss each leg pays its own setup.
 
-## The file store the shard job starts, and the flags it needs
-
-A shard leg starts the file store its stacks upload through: the server runs with `DISPATCH_FILE_STORE_BUCKET` set (`e2e/run-server.sh` reads `DISPATCH_E2E_FILE_STORE_ENDPOINT`), so every upload and download the dashboard makes goes through the store, as production's does.
-The store is the browser image's `weed`, copied out of this repository's SeaweedFS image (`.github/docker/browser.Dockerfile#weed`), started in the background by the shard suite on 127.0.0.1:18333, with its data directory and its log under the test's `$TEST_TMPDIR`, and stopped by the suite's trap.
-
-The three flags after `-dir` are the image's, which its entrypoint adds to every `server` it runs and which copying the binary out left behind: `-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024`.
-`-volume.max=0` is the one that bites: without it a volume server takes 8 volumes and no more, and every bucket after the first is refused with `topo failed to pick 1 from 0 node candidates`, which failed ten upload rows of run 42409479235, one bucket being made per stack.
-
-The two flags after those, `-master.raftHashicorp -master.raftBootstrap`, make a one-node master leader within about a second of its start, where weed's default raft elects itself after about 19 s (run 45048924209's shard 4).
-Neither changes what the store keeps or serves: the data directory is new in every run.
-
-Whoever moves the seaweedfs row of `.github/ci-images.yaml` to a new version reads that image's /entrypoint.sh again and reconciles the three image flags with its `server` case: `crane export ghcr.io/cybermonklabs/legion/ci@<the row's digest> - | tar -xO entrypoint.sh`.
-
-## Why the store's readiness wait writes, reads and deletes an object
-
-The shard suite runs `.github/scripts/dispatch-browser-wait-for-store.sh` once the store has started, under `timeout 180`.
-An anonymous PUT makes the bucket, as each stack makes its own with the same request (`e2e/harness-pool.ts`), and then an object is written, read back and deleted, because a bucket PUT is answered by the filer alone and says nothing about the volume server the objects land in: run 42404500479's job 128499619657 passed a wait with a bucket and then failed ten upload rows nineteen minutes later.
-
-One collection is grown before anything is written, so that no write the run makes grows a collection: `packages/envoy/internal/tests3/one-collection.sh` says why a write must not, and it is the one implementation of the rule, which the Go tests' SeaweedFS container (`tests3.Start`) runs too.
-The wait script runs its `prepare` once the S3 port answers and before the first write, and its `check` after the readiness object.
-
-Every request to the store has a bound, and every wait ends by its seconds: each request goes through the script's `s3`, under curl's `--max-time` of 10 s, where the store answered every request of CI run 44425048628's four shard legs within 0.29 s.
-The S3 port's wait has 2 minutes: over 77 starts the port opened 16.0 to 23.0 s after the master's start but once, 66.2 s (run 44755108072's shard 1), and 66.2 s plus 15 per cent rounds up to 2 minutes, which is also the rule's floor.
-The suite's 3 minutes hold that wait and the 24 s the script takes once the store answers.
-`packages/envoy/internal/tests3/storesteps_test.go` holds the suite's two store lines to their timeouts and to running as statements of their own under `set -euo pipefail`, the wait script to `set -eu` and to running the prepare and the check of one-collection.sh each as a line of its own, and the S3 port's wait to the Go tests' bound for the same start.
-
-## Why the file store is checked again after the browser step
-
-After its Playwright run the shard suite runs the check of one-collection.sh again over the whole run, under `timeout 120`: no write of the suite grew storage, and the one collection is still the store's only one.
-It runs after a failed run as after a green one, after the leg's record is kept, since a write that grew storage is what a failed upload row then needs said by name; a failed check fails the leg.
-
 ## Why every job that runs the suite builds contracts first
 
 Playwright loads `packages/dispatch/e2e/playwright.config.ts` before it runs anything of the suite's own, and that config imports `e2e/api.ts`, which imports `@legion/contracts`.
@@ -147,13 +114,6 @@ The shard and alone legs ran in a job with a `container:` of the browser image u
 What held there still decides where a job of these workflows runs: a `container:` job's `run:` steps run under `sh -e`, and a process in the container reaches no Docker daemon, so a job that starts a container, as the harness's Postgres image provider does, or runs `go` through the harness, runs on the runner.
 `dispatch-browser-nightly.yaml`'s re-record job runs on the runner for those two reasons, and its budget is the rule of #the-suite-its-full-lane-and-the-budget-rule-every-job-follows.
 A browser target that needs the image runs it from its own command (#what-a-browser-target-runs), so no job of `ci.yaml` or of `dispatch-browser.yaml` runs in a container.
-
-## Why the multiprocess leg fetches main's history and the release tags
-
-The two-builds rows of the multiprocess leg serve B the previous release's dashboard, and where that pair lacks a witness either way they walk the release tags for a retention pair (`packages/dispatch/e2e/tools/retention-pair.ts`), which reads `origin/main`, the `legion-envoy-v*` tags and the history that joins them to HEAD.
-The checkout takes one commit, so `.github/scripts/dispatch-browser-multiprocess-suite.sh` first runs `.github/scripts/fetch-main-history.sh`, which fetches main and the release tags with their history but no file contents, three attempts of 30 s each.
-The repository is public, so the fetch needs no token.
-The walk's result depends on the tags as well as on the target's inputs, so a release tagged after a cached pass is read only when the target runs again; a pair with witnesses both ways builds and reads nothing of it.
 
 ## The report of a run's browser targets
 
@@ -187,7 +147,7 @@ So the report takes, for each target, the blob report of the highest attempt, pr
 
 ## Why the merge job runs on arm64
 
-arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 gives (INFRA-4222).
+arm64, for the reason .github/ci-notes/ci.md#why-a-job-runs-on-arm64-when-nothing-it-runs-depends-on-the-architecture gives (INFRA-4222).
 The report runs `playwright merge-reports`, which starts no browser, and two scripts over jq, with the Bun Bazel fetched for the runner's machine.
 At busy hours the x64 pool held the 35-second merge job for about 35 minutes (run 44126172228 on 2026-11-17), and it holds every browser run's report.
 

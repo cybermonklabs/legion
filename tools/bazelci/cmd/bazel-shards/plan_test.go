@@ -1039,6 +1039,91 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 	}
 }
 
+func TestReadHeldBackPatternSets(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sets []configurations.PatternSet
+		want map[string]string
+		err  []string
+	}{
+		{name: "ordinary", sets: []configurations.PatternSet{{From: "fast/unit", Patterns: []string{"//fast:unit"}}}},
+		{name: "same lane", sets: []configurations.PatternSet{
+			{From: "slow/one", HeldBack: "slow_lane", Patterns: []string{"//slow:one"}},
+			{From: "slow/two", HeldBack: "slow_lane", Patterns: []string{"//slow:two"}},
+			{From: "fast/unit", Patterns: []string{"//fast:unit"}},
+		}, want: map[string]string{"slow": "slow_lane"}},
+		{name: "different lanes", sets: []configurations.PatternSet{
+			{From: "slow/one", HeldBack: "first_lane", Patterns: []string{"//slow:one"}},
+			{From: "slow/two", HeldBack: "second_lane", Patterns: []string{"//slow:two"}},
+		}, err: []string{`source job "slow"`, `"first_lane"`, `"second_lane"`}},
+		{name: "missing later", sets: []configurations.PatternSet{
+			{From: "slow/one", HeldBack: "slow_lane", Patterns: []string{"//slow:one"}},
+			{From: "slow/two", Patterns: []string{"//slow:two"}},
+		}, err: []string{"slow/two", "held_back", `"slow"`, `"slow_lane"`}},
+		{name: "missing earlier", sets: []configurations.PatternSet{
+			{From: "slow/one", Patterns: []string{"//slow:one"}},
+			{From: "slow/two", HeldBack: "slow_lane", Patterns: []string{"//slow:two"}},
+		}, err: []string{"slow/one", "held_back", `"slow"`, `"slow_lane"`}},
+		{name: "invalid source job", sets: []configurations.PatternSet{
+			{From: "Slow/unit", HeldBack: "slow_lane", Patterns: []string{"//slow:unit"}},
+		}, err: []string{`"Slow"`, "source-job name"}},
+		{name: "invalid lane", sets: []configurations.PatternSet{
+			{From: "slow/unit", HeldBack: "slow-lane", Patterns: []string{"//slow:unit"}},
+		}, err: []string{`"slow"`, `"slow-lane"`, "underscores"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := configurations.File{}
+			// Separate configurations prove that a source job's lane is consistent across the file.
+			for i, set := range tc.sets {
+				file.Configurations = append(file.Configurations, configurations.Configuration{
+					Name: fmt.Sprintf("config-%d", i), Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
+					PatternSets: []configurations.PatternSet{set},
+				})
+			}
+			path := filepath.Join(t.TempDir(), "configurations.json")
+			writeJSON(t, path, file)
+			got, err := configurations.Read(path, writeWorkflow(t))
+			if len(tc.err) != 0 {
+				if err == nil {
+					t.Fatal("accepted inconsistent or invalid held-back metadata")
+				}
+				for _, text := range tc.err {
+					if !strings.Contains(err.Error(), text) {
+						t.Errorf("error %q does not contain %q", err, text)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.HeldBackSuites, tc.want) {
+				t.Errorf("derived lanes = %v; want %v", got.HeldBackSuites, tc.want)
+			}
+			if !reflect.DeepEqual(got.Configurations, file.Configurations) {
+				t.Error("reading changed the configurations")
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(raw, []byte(`"held_back_suites"`)) {
+				t.Error("marshaling wrote the derived map")
+			}
+		})
+	}
+}
+
+func TestReadRefusesOldHeldBackSuites(t *testing.T) {
+	for _, value := range []any{map[string]string{"slow": "slow_lane"}, nil} {
+		path := filepath.Join(t.TempDir(), "configurations.json")
+		writeJSON(t, path, map[string]any{"held_back_suites": value})
+		if _, err := configurations.Read(path, writeWorkflow(t)); err == nil || !strings.Contains(err.Error(), "held_back_suites moved to each pattern set's held_back field") {
+			t.Errorf("old held_back_suites %v: error = %v; want the field's new location", value, err)
+		}
+	}
+}
+
 // TestPlanRefusesAShardTestTimeoutTheJobEndsFirst: a shard configuration that states no
 // --test_timeout, or whose --test_timeout has a value at or above the fixture workflow's shard
 // deadline, is refused before any query, and the refusal names the configuration and why.
@@ -1099,15 +1184,14 @@ func TestPlanRecordsDispatchAdmissionWithoutSelectingWork(t *testing.T) {
 	root, commits := gitRepo(t, "previous", "head")
 	writePreviousPin(t, root, commits[0])
 	file := configurations.File{
-		HeldBackSuites: map[string]string{"pair-builds": "pair_builds"},
 		Configurations: []configurations.Configuration{
 			{Name: "pair", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=1800"},
 				PatternSets: []configurations.PatternSet{
 					{From: "dispatch-two-builds/unit", Patterns: []string{"//fast:unit"}},
-					{From: "pair-builds/previous", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}},
+					{From: "pair-builds/previous", HeldBack: "pair_builds", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}},
 				}},
 			{Name: "pair-same", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--config=twobuild-same", "--test_timeout=1800"},
-				PatternSets: []configurations.PatternSet{{From: "pair-builds/same", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}}}},
+				PatternSets: []configurations.PatternSet{{From: "pair-builds/same", HeldBack: "pair_builds", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}}}},
 		},
 	}
 	configs := filepath.Join(root, "configurations.json")

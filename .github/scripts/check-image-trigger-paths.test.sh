@@ -1072,21 +1072,41 @@ echo "case: a file computed into a build's inputs is data, and then read like th
 # the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
-# computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
-# copy whose COMPUTED_BUILD_INPUTS names one reviewed file.
-computed_input() {
-  local root=$1
-  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
-  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" <<'PYEOF'
+# owner_entry <root> <table> <workflow file> <job id> <key> <reason> [<texts>]: adds one entry to
+# <table> in the fixture's owner file for <workflow file>, .github/ci/image-builds/<stem>.py,
+# creating the file, or the table in it, where there is none, in the form this repository's own
+# owner files state their tables in. The entry is (<workflow file>, <job id>, <key>, <reason>),
+# the form of COMPUTED_BUILD_INPUTS; with <texts>, the Python text of a step's commands, it is
+# (<workflow file>, <job id>, <key>, (<texts>,), <reason>), the form of NOT_A_BUILD_STEPS and
+# BUILD_PLUMBING_STEPS. Writing the owner file is the point: each table is data in a reviewed
+# file, not something a step can claim for itself.
+owner_entry() {
+  python3 - "$@" <<'PYEOF'
+import ast
+import os
 import sys
-source, destination, workflow, job, path = sys.argv[1:6]
-text = open(source).read()
-anchor = "COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [\n"
-entry = f"    ({workflow!r}, {job!r}, {path!r}, 'the argument a reviewer read'),\n"
-assert anchor in text
-open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
+root, table, workflow, job, key, reason, *texts = sys.argv[1:]
+entry = (workflow, job, key, *(ast.literal_eval(f"({commands},)") for commands in texts), reason)
+types = {
+    "COMPUTED_BUILD_INPUTS": "list[tuple[str, str, str, str]]",
+    "NOT_A_BUILD_STEPS": "list[tuple[str, str, str, tuple[str, ...], str]]",
+    "BUILD_PLUMBING_STEPS": "list[tuple[str, str, str, tuple[str, ...], str]]",
+}
+stem = os.path.splitext(os.path.basename(workflow))[0]
+path = os.path.join(root, ".github/ci/image-builds", f"{stem}.py")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+text = open(path).read() if os.path.exists(path) else f"# The fixture's entries for {workflow}.\n"
+anchor = f"{table}: {types[table]} = [\n"
+if anchor not in text:
+    text += f"{anchor}]\n"
+open(path, "w").write(text.replace(anchor, anchor + f"    {entry!r},\n", 1))
 PYEOF
-  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
+}
+
+# computed_input <root> <workflow file> <job id> <path>: lists one reviewed file in
+# COMPUTED_BUILD_INPUTS, in the fixture's owner file for <workflow file>.
+computed_input() {
+  owner_entry "$1" COMPUTED_BUILD_INPUTS "$2" "$3" "$4" "the argument a reviewer read"
 }
 
 root=$(fixture computed-input-unlisted)
@@ -1134,6 +1154,32 @@ run_check "$root"
 check "an entry naming a file this tree has not got fails" "$(is "$status" 1)"
 check "  and says which path" \
   "$(contains "$out" 'COMPUTED_BUILD_INPUTS names scripts/gone.py, which this tree has not got')"
+
+echo "case: an owner file holds its own workflow's entries, and its tables alone"
+# Each image workflow's entries live in its own owner file. An entry filed in another workflow's
+# file is refused even where it would hold, as it does in image.py above; and so is a name that
+# is no table, since the entries of a misspelt table would otherwise go unread.
+root=$(fixture owner-file-other-workflow)
+mkdir -p "$root/scripts"
+echo 'print("the hash the labels: carries")' > "$root/scripts/recipe.py"
+sed -i 's|      - "docker/\*\*"|      - "docker/**"\n      - "scripts/recipe.py"|' \
+  "$root/.github/workflows/image.yaml"
+computed_input "$root" ".github/workflows/image.yaml" "docker" "scripts/recipe.py"
+mv "$root/.github/ci/image-builds/image.py" "$root/.github/ci/image-builds/other.py"
+run_check "$root"
+check "an entry in another workflow's owner file is refused" "$(is "$status" 1)"
+check "  naming the file, the workflow the entry names and the file's own" \
+  "$(contains "$out" '::error file=.github/ci/image-builds/other.py::.github/ci/image-builds/other.py names .github/workflows/image.yaml, but it holds the entries of .github/workflows/other.yaml alone')"
+
+root=$(fixture owner-file-unknown-name)
+mkdir -p "$root/scripts"
+echo 'print("the hash the labels: carries")' > "$root/scripts/recipe.py"
+computed_input "$root" ".github/workflows/image.yaml" "docker" "scripts/recipe.py"
+sed -i 's|^COMPUTED_BUILD_INPUTS:|COMPUTED_BUILD_INPUT:|' "$root/.github/ci/image-builds/image.py"
+run_check "$root"
+check "an owner file holding a name that is no table is refused" "$(is "$status" 1)"
+check "  naming the file and the name" \
+  "$(contains "$out" '::error file=.github/ci/image-builds/image.py::.github/ci/image-builds/image.py holds COMPUTED_BUILD_INPUT, which is no table this check reads')"
 
 root=$(fixture tripwire-bake-action)
 python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
@@ -1286,26 +1332,12 @@ open(path, "w").write(text.replace(marker, marker + f"        id: {identifier}\n
 PYEOF
 }
 
-# list_step <root> <table> <step id> <texts> <reason>: replaces the symlinked checker with a copy
-# whose <table> - NOT_A_BUILD_STEPS or BUILD_PLUMBING_STEPS, which carry the same five fields -
-# names one step of the fixture's docker job, pinned to <texts> and carrying <reason>. Editing the
-# script is the point: each list is data in a reviewed file, not something a step can claim for
-# itself.
+# list_step <root> <table> <step id> <texts> <reason>: names one step of the fixture's docker job
+# in <table> - NOT_A_BUILD_STEPS or BUILD_PLUMBING_STEPS, which carry the same five fields -
+# pinned to <texts> and carrying <reason>, in the fixture's owner file for image.yaml
+# (owner_entry).
 list_step() {
-  local root=$1
-  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
-  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" "$5" <<'PYEOF'
-import sys
-source, destination, table, identifier, texts, reason = sys.argv[1:7]
-text = open(source).read()
-anchor = f"{table}: list[tuple[str, str, str, tuple[str, ...], str]] = [\n"
-entry = (
-    f"    ('.github/workflows/image.yaml', 'docker', {identifier!r}, ({texts},), {reason!r}),\n"
-)
-assert anchor in text
-open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
-PYEOF
-  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
+  owner_entry "$1" "$2" .github/workflows/image.yaml docker "$3" "$5" "$4"
 }
 
 allowlist() {

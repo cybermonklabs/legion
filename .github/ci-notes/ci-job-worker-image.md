@@ -1,10 +1,13 @@
 # Notes for the worker-image job
 
-ci.yaml has no worker-image job: the targets it ran, the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`, are the pattern set `worker-image/worker-image` of `.github/ci/configurations.json#x86-64-worker-image`, which a `shard` job of `.github/workflows/ci.yaml` runs where the run's plan requests it.
+ci.yaml has no worker-image job: the targets it ran, the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`, are the pattern set of `.github/ci/configurations.json` from worker-image, which a `shard` job of `.github/workflows/ci.yaml` runs where the run's plan requests it.
 This file holds the derivations and the history of those targets, of steps of `.github/workflows/worker-image.yaml`, and of the `.github/workflows/e2e.yaml#head-worker-image` job, which dispatches that workflow.
 Each `# why:` line that points into this file names the section below that holds the derivation or the record its job, step or line rests on.
 worker-image.yaml keeps the derivations of its other jobs and steps in its own comments.
 A value's own arithmetic stays beside the value.
+
+[Source context for “A lane label turns on one slow suite on a pull request” copied from ci.md](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request)
+[Source context for “The shard, browser and lint jobs run the plan's entries” copied from ci.md](ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries)
 
 ## Why no pull request's plan requests the image's targets
 
@@ -27,7 +30,8 @@ The approval run of a large pull request (.github/ci-notes/ci.md#a-large-pull-re
 
 Why a field of the set, and no held-back suite.
 A `lane:` label enables a held-back suite on a pull request, and a trusted approval requests every held-back suite.
-Neither may add the image's targets, so the set is no entry of `held_back_suites`, and the plan's rule for a `full_runs_only` set reads neither the lanes nor that map; `tools/bazelci/configurations/configurations.go#Read` refuses the field on a set whose source job is a held-back suite.
+Neither may add the image's targets, so the set declares no `held_back` lane, and its source job is no key of `tools/bazelci/configurations/configurations.go#HeldBackSuites`, the map that Read derives from the sets' `held_back` fields.
+The plan's rule for a `full_runs_only` set reads neither the lanes nor that map, and `tools/bazelci/configurations/configurations.go#Read` refuses `full_runs_only` on a set whose source job is a held-back suite.
 The rule reads the field and no set's name, so the planner names no configuration or unit for it.
 `tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of each event to the pairs it requests: no pull request's plan holds a `full_runs_only` set's labels, whatever its labels, lanes or approval, each full run's plan holds them, and a set named `worker-image/worker-image` that does not declare the field is in every plan.
 
@@ -170,3 +174,15 @@ The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothin
 The build job's concurrency group is the built commit on a dispatch and on `release.yaml`'s calls (`.github/workflows/worker-image.yaml#concurrency`), so a dispatch at a commit another run is building waits for that build.
 A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and the build job's comment says how the two end.
 
+## A lane label turns on one slow suite on a pull request
+
+The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) declares `"full_runs_only": true`, and is no held-back suite and has no lane.
+The plan of a `pull_request` run leaves out each set that declares the field, whatever the run's labels, and so does the plan of a trusted approval, which requests every held-back suite (ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+A check request cannot add such a set either: the plan's rule reads the field, and no lane, label or set name.
+`tools/bazelci/configurations/configurations.go#Read` refuses the field on a set whose source job is a held-back suite, since a lane would enable that set on a pull request.
+Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan with no event request such a set with every other configured target.
+.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets says why the worker image's set declares it.
+
+## The shard, browser and lint jobs run the plan's entries
+
+An entry whose groups' `git_reads` hold `stamp`, as `x86-64-worker-image`'s do, then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).

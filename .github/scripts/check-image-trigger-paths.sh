@@ -163,6 +163,7 @@ cd "$(dirname "$0")/../.."
 # The path model (workflow_paths.py), in the repository this check inspects.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+import importlib.util
 import json
 import posixpath
 import re
@@ -217,7 +218,7 @@ PATH_EVENTS = ("push", "pull_request", "pull_request_target", "merge_group")
 # `github.run_attempt == '1'` is neutral in the same sense: a re-run attempt runs on the commit
 # attempt 1 ran on, so a term that admits attempt 1 alone narrows by attempt and never by path,
 # and every change still reaches the build on its first attempt. ci.yaml's merge-group runs carry
-# it (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step says
+# it (.github/ci-notes/ci-job-ci-ok.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step says
 # why a re-run of a group must do nothing). Only
 # that one comparison is admitted: `github.run_attempt` against any other value, or against
 # nothing at all, can skip the first attempt of a change, so it stays refused.
@@ -366,6 +367,62 @@ class Unreadable(ValueError):
 # So, exactly: a build is admitted only when the detector misses it (e.g. the list above), or
 # when its step is listed in NOT_A_BUILD_STEPS.
 
+# NOT_A_BUILD_STEPS, COMPUTED_BUILD_INPUTS and BUILD_PLUMBING_STEPS, the three tables below, are
+# DATA about image workflows, and each entry names the workflow file it is about. Their entries
+# live in that workflow's own OWNER FILE: .github/ci/image-builds/<stem>.py holds the entries for
+# .github/workflows/<stem>.yaml alone, under the same three names and in the same tuple form, and
+# leaves out a table it has no entry for. So two pull requests that change the entries of two
+# image workflows edit two files, never the same or adjacent lines. Every owner file is loaded as
+# a module, in path order, and each table holds their entries in that order; with no owner file,
+# all three are empty. An owner file is refused, naming it, before anything else is read: when an
+# entry of it names a workflow other than its own, since that entry is another workflow's data
+# outside that workflow's file, and when it holds any other top-level name, such as a misspelt
+# table whose entries would otherwise go unread.
+IMAGE_BUILDS = Path(".github/ci/image-builds")
+OWNED_TABLES = ("NOT_A_BUILD_STEPS", "COMPUTED_BUILD_INPUTS", "BUILD_PLUMBING_STEPS")
+
+
+def owned_tables(directory: Path) -> tuple[dict[str, list[tuple]], list[str]]:
+    """({each name of OWNED_TABLES: the entries every owner file under directory holds under it,
+    in path order}, the refusals of the owner files that hold anything else). A name dunder on
+    both sides is the module machinery's, such as __builtins__ or the __annotations__ of a table
+    that states its type, and no top-level name of the file's."""
+    tables: dict[str, list[tuple]] = {name: [] for name in OWNED_TABLES}
+    refusals: list[str] = []
+    for path in sorted(directory.glob("*.py")):
+        spec = importlib.util.spec_from_file_location(f"image_builds_{path.stem}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        names = {name for name in vars(module) if not (name.startswith("__") and name.endswith("__"))}
+        unknown = sorted(names - set(OWNED_TABLES))
+        if unknown:
+            refusals.append(
+                f"::error file={path}::{path} holds {', '.join(unknown)}, which is no table this "
+                f"check reads; an owner file holds only {', '.join(OWNED_TABLES)}, so correct the "
+                f"name or remove it"
+            )
+            continue
+        own = str(WORKFLOWS / f"{path.stem}.yaml")
+        foreign = sorted({str(entry[0]) for name in names for entry in getattr(module, name)} - {own})
+        if foreign:
+            refusals.append(
+                f"::error file={path}::{path} names {', '.join(foreign)}, but it holds the entries "
+                f"of {own} alone; move each entry to the owner file of its workflow, "
+                f"{directory}/<stem>.py for {WORKFLOWS}/<stem>.yaml"
+            )
+            continue
+        for name in names:
+            tables[name].extend(getattr(module, name))
+    return tables, refusals
+
+
+OWNED, owner_refusals = owned_tables(IMAGE_BUILDS)
+if owner_refusals:
+    for refusal in owner_refusals:
+        print(refusal, file=sys.stderr)
+    print(f"::error::{len(owner_refusals)} image trigger problem(s)", file=sys.stderr)
+    raise SystemExit(1)
+
 # Steps this check flags that build no image. A step is named by its `id:`, which GitHub
 # requires to be unique within a job, because a step's NAME is neither required nor unique: two
 # steps can share one, and an unnamed step has none at all, so a name-keyed entry could excuse
@@ -395,10 +452,10 @@ class Unreadable(ValueError):
 # whose own text grows a build is refused rather than riding its entry. An entry matching no
 # step, or more than one, fails.
 #
-# Empty: this repository has no false positive today. Adding an entry is a reviewed edit here.
-NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
-    # (workflow file, job id, step id, the step's exact hitting commands, why it builds nothing)
-]
+# Empty: this repository has no false positive today, so no owner file holds this table. Adding
+# an entry is a reviewed edit of the owner file of its workflow (owned_tables above), each entry
+# (workflow file, job id, step id, the step's exact hitting commands, why it builds nothing).
+NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = OWNED["NOT_A_BUILD_STEPS"]
 
 
 # A file of this tree that decides what a build pushes and that no Dockerfile names: a build
@@ -408,62 +465,9 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # reverse check below counts it as read rather than calling it a path no build reads. It is
 # DATA, by (workflow file, job id, the path, the argument for it), so a file joins the reading
 # of a build only where a reviewer wrote down which build computes what from it, and an entry
-# naming no build of a tree that holds its workflow fails rather than rotting.
-COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
-    (
-        ".github/workflows/browser-image.yaml",
-        "build",
-        ".github/scripts/ci_images.py",
-        "that job's build step writes one label, "
-        "legion.browser-image.source-sha256=<the row step's `source` output>, and the row "
-        "step computes that output with this file's recipe_sha256, so this file's bytes "
-        "decide a label of the image the build makes as surely as a `RUN` line does. A change "
-        "here that main's publisher did not build from would leave the pinned image carrying a "
-        "hash this file no longer computes, which rule 10 of .github/scripts/check-ci-images.sh "
-        "refuses, so the build the publisher's trigger starts is the only way the row can move "
-        "onto an image that gate admits.",
-    ),
-    (
-        ".github/workflows/browser-image.yaml",
-        "build",
-        ".github/scripts/browser-image.sh",
-        "recipe_sha256 hashes this shared candidate/probe helper into the image label; "
-        "the workflow and //:browser_image both probe the loaded image through it.",
-    ),
-    (
-        ".github/workflows/worker-image.yaml",
-        "build",
-        "scripts/daemon-contract-order.sh",
-        "that job's contract_order step runs this file over the built commit's history and "
-        "hands what it prints to the build as LEGION_CONTRACT_ORDER, which the Dockerfile's go "
-        "stage links into `legion` as api.contractOrder, the order the daemon numbers its "
-        "contract entries in. So this file's bytes decide the binary the image ships as surely "
-        "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
-        "leaves out the .git it reads.",
-    ),
-    # The files bazel-pins reads and the code that turns them into the build's arguments.
-    *(
-        (
-            ".github/workflows/worker-image.yaml",
-            "build",
-            path,
-            "that job's pins step runs `bazel-pins build-args` and hands each NAME=value line it "
-            "prints to the build as a build argument: the pins the image shares with CI, which "
-            "worker.Dockerfile declares with no default. "
-            f"{what} So this file's bytes decide the tools the image ships as surely as a COPY "
-            "of it would, while the Docker build itself never reads it.",
-        )
-        for path, what in (
-            (".github/ci-tools.yaml", "This file holds the rows each pin's version, address and digest are read from."),
-            ("go.work", "This file's go line is the image's GO_VERSION."),
-            ("MODULE.bazel.lock", "This file's Go SDK entry holds the digest of that release's linux/amd64 archive, the image's GO_SHA256."),
-            ("tools/bazelci/cmd/bazel-pins/main.go", "This file is the command the step runs."),
-            ("tools/bazelci/pins/rows.go", "This file reads the rows."),
-            ("tools/bazelci/pins/buildargs.go", "This file says which value each argument takes."),
-            ("tools/bazelci/pins/inventory.go", "This file names the files the pins are read from."),
-        )
-    ),
-]
+# naming no build of a tree that holds its workflow fails rather than rotting. Each entry is a
+# reviewed edit of the owner file of its workflow (owned_tables above).
+COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = OWNED["COMPUTED_BUILD_INPUTS"]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
 
 
@@ -1197,7 +1201,8 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
         f"with docker/build-push-action so this check can read it, reword the command so it "
         f"does not read as a build (`--flag=value`), or {naming} and add "
         f"({str(workflow)!r}, {job_name!r}, its id, its commands, why it builds nothing) to "
-        f"NOT_A_BUILD_STEPS in this script in a reviewed PR"
+        f"NOT_A_BUILD_STEPS in {IMAGE_BUILDS / Path(workflow).stem}.py, the owner file of "
+        f"{workflow}, in a reviewed PR"
     )
 
 def scan_local_action(workflow, job_name, action: str, gate_step: dict, place: str, depth: int, checkouts: set[str], prefix: str) -> None:
@@ -1390,101 +1395,10 @@ BUILD_PLUMBING = {
 # What may be listed: a step that prepares or publishes the image and reads no file of the
 # tree, or none that the job's trigger would owe a pattern for. What may not: work of the
 # job's own, which is what makes the job do more than build — the filter gating it then owes
-# that work's files, and rule 6's other direction must leave that trigger alone.
-BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
-    # (workflow file, job id, step id, the step's exact commands, why it is the build's plumbing)
-    (
-        ".github/workflows/worker-image.yaml", "build", "image",
-        (
-            'image=$(.github/scripts/repo-paths.sh worker_image)',
-            'echo "IMAGE=$image" >> "$GITHUB_ENV"',
-        ),
-        "derives the repository this build pushes to and hands it to the build and push steps "
-        "through $GITHUB_ENV; .github/scripts/repo-paths.sh is the one file of the tree it "
-        "reads, which the job's own step target holds and the image target's data do not, so "
-        "the step justifies no breadth of the trigger",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "meta",
-        (
-            'short="${BUILT_SHA::12}"',
-            'version_label="sha-$short"',
-            'if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then',
-            'version_label="$LEGION_VERSION"',
-            'fi',
-            '{',
-            'echo "built_sha=$BUILT_SHA"',
-            'echo "version_label=$version_label"',
-            'echo "tags=${IMAGE}:sha-${short}"',
-            '} >> "$GITHUB_OUTPUT"',
-        ),
-        "computes the image's tags and labels from the built commit and the caller's "
-        "legion_version input, and writes them to $GITHUB_OUTPUT for the push: it reads the "
-        "event context and no file at all",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "record",
-        (
-            'test -n "$DIGEST"',
-            'REF="${IMAGE}@${DIGEST}"',
-            '{',
-            'echo "image=$IMAGE"',
-            'echo "digest=$DIGEST"',
-            'echo "ref=$REF"',
-            '} >> "$GITHUB_OUTPUT"',
-            '{',
-            'echo "### Worker image"',
-            'echo',
-            'echo "\\`$REF\\`"',
-            'echo',
-            'echo "Tag: \\`$TAG\\`"',
-            'echo',
-            'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
-            '} >> "$GITHUB_STEP_SUMMARY"',
-        ),
-        "publishes what the push produced — the digest the build step output, as this job's "
-        "outputs and as the run's summary: it reads earlier steps' outputs and no file at all",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "contract_order",
-        (
-            "if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then",
-            'echo "stamp=" >> "$GITHUB_OUTPUT"',
-            'exit 0',
-            'fi',
-            'git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
-            'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
-            'if [ -z "$stamp" ]; then',
-            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
-            'exit 1',
-            'fi',
-            'echo "stamp=$stamp" >> "$GITHUB_OUTPUT"',
-        ),
-        "writes an empty stamp for a head from before the cutover to entry files, whose version.go "
-        "still declares `const DaemonAPIVersion = <n>` and whose Dockerfile takes no stamp; for any "
-        "other head it fetches the built commit's history and main's, with no blob, reads from "
-        "them the stamp of the built commit's contract entries, refuses an empty one, and writes "
-        "it to $GITHUB_OUTPUT for the build's LEGION_CONTRACT_ORDER argument. Beside "
-        "packages/daemon/internal/api/version.go, which the build's context holds, "
-        "scripts/daemon-contract-order.sh is the one file of the tree it reads, which "
-        "COMPUTED_BUILD_INPUTS holds the trigger to",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "pins",
-        (
-            'args=$(GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins build-args -root ..)',
-            '{',
-            "echo 'args<<PINS'",
-            'echo "${args//--build-arg /}"',
-            "echo 'PINS'",
-            '} >> "$GITHUB_OUTPUT"',
-        ),
-        "runs bazel-pins, which prints the pins the image shares with CI from the files they live "
-        "in, and writes them to $GITHUB_OUTPUT for the build's arguments, as NAME=value lines; "
-        "the files it reads and the code it runs are what COMPUTED_BUILD_INPUTS holds the "
-        "trigger to",
-    ),
-]
+# that work's files, and rule 6's other direction must leave that trigger alone. Each entry,
+# (workflow file, job id, step id, the step's exact commands, why it is the build's plumbing),
+# is a reviewed edit of the owner file of its workflow (owned_tables above).
+BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = OWNED["BUILD_PLUMBING_STEPS"]
 
 PINNED_PLUMBING = {(w, j, i): texts for w, j, i, texts, _ in BUILD_PLUMBING_STEPS}
 

@@ -56,7 +56,7 @@ func TestPlanRunPolicy(t *testing.T) {
 	requestedBy := map[[2]string]string{}
 	for job, lane := range slowSuites {
 		c := configurations.Configuration{Name: "suite-" + job, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=600"},
-			PatternSets: []configurations.PatternSet{{From: job + "/unit", Patterns: []string{"//" + job + ":slow"}}}}
+			PatternSets: []configurations.PatternSet{{From: job + "/unit", HeldBack: lane, Patterns: []string{"//" + job + ":slow"}}}}
 		// The Dispatch admission evidence is the sets that declare it.
 		c.PatternSets[0].DispatchAdmission = lane == "dispatch_two_builds"
 		if lane == "dispatch_browser" {
@@ -72,7 +72,7 @@ func TestPlanRunPolicy(t *testing.T) {
 	mixed := configurations.Configuration{Name: "mixed", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
 		PatternSets: []configurations.PatternSet{
 			{From: "fast/unit", Patterns: []string{"//fast:unit"}},
-			{From: "envoy-go/unit", Patterns: []string{"//envoy-go:other", "//fast:unit"}},
+			{From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//envoy-go:other", "//fast:unit"}},
 		}}
 	answers[mixed.Expression()] = []target{{Label: "//fast:unit"}, {Label: "//envoy-go:other"}, {Label: "//fast:unit"}}
 	fast := mixed
@@ -97,7 +97,7 @@ func TestPlanRunPolicy(t *testing.T) {
 			{From: "fast/before", Patterns: []string{"//around:before"}},
 			{From: "image-build/around", FullRunsOnly: true, Patterns: []string{"//around:image"}},
 			{From: "fast/between", Patterns: []string{"//around:between"}},
-			{From: "envoy-go/unit", Patterns: []string{"//around:envoy_go"}},
+			{From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//around:envoy_go"}},
 			{From: "fast/after", Patterns: []string{"//around:after"}},
 		}}
 	// answer makes the query of the sets of c at the indexes keep give each pattern of them as
@@ -337,7 +337,7 @@ func TestPlanKeepsTaggedFilterAcrossPolicy(t *testing.T) {
 	goFile(t, filepath.Join(root, "fast", "memory_test.go"), "memory", "func TestFast(t *testing.T) {}")
 	goFile(t, filepath.Join(root, "slow", "memory_test.go"), "memory", "func TestSlow(t *testing.T) {}")
 	c := configurations.Configuration{Name: "memory", Architecture: "arm64", Job: "shard", Command: "test", Tag: "memory", Flags: []string{"--config=memory"},
-		PatternSets: []configurations.PatternSet{{From: "fast/unit", Patterns: []string{"//fast:test"}}, {From: "envoy-go/unit", Patterns: []string{"//slow:test"}}}}
+		PatternSets: []configurations.PatternSet{{From: "fast/unit", Patterns: []string{"//fast:test"}}, {From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//slow:test"}}}}
 	fast := c
 	fast.PatternSets = fast.PatternSets[:1]
 	file := configurations.File{HeldBackSuites: slowSuites, Configurations: []configurations.Configuration{c}}
@@ -366,7 +366,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	embedder := configurations.Configuration{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{"--test_env=LANG=C.UTF-8"},
 		PatternSets: []configurations.PatternSet{
-			{From: "dispatch-browser/embedder", Patterns: []string{"//.github/ci/jobs:dispatch-browser_steps", "//packages/dispatch:e2e_embedder"}},
+			{From: "dispatch-browser/embedder", HeldBack: "dispatch_browser", Patterns: []string{"//.github/ci/jobs:dispatch-browser_steps", "//packages/dispatch:e2e_embedder"}},
 			{From: "dispatch-browser-pr/embedder", Patterns: []string{"//.github/ci/jobs:dispatch-browser-pr_steps", "//packages/dispatch:e2e_embedder"}},
 		}}
 	fast := embedder
@@ -376,7 +376,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 		fast.Expression():     {{Label: "//.github/ci/jobs:dispatch-browser-pr_steps"}, {Label: "//packages/dispatch:e2e_embedder"}},
 	}
 	configs := filepath.Join(root, "configurations.json")
-	writeJSON(t, configs, configurations.File{HeldBackSuites: slowSuites, Configurations: []configurations.Configuration{embedder}})
+	writeJSON(t, configs, configurations.File{Configurations: []configurations.Configuration{embedder}})
 	cold := evenColdSeconds(t, configurations.File{Configurations: []configurations.Configuration{embedder}})
 	event := filepath.Join(t.TempDir(), "event.json")
 	writeJSON(t, event, map[string]any{"pull_request": map[string]any{"labels": []any{}}})

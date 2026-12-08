@@ -72,7 +72,7 @@ const requestDeadline = time.Minute
 // TestTheStoreStepsRunTheRuleWholeUnderTheirBounds holds to this. The wait ends when the
 // port answers; its 2 minutes decide only a store that never does, and come from the budget rule
 // over the slowest store start read in CI, 66.2 s
-// (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
+// (.github/ci-notes/ci-job-dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
 const portDeadline = 2 * time.Minute
 
 // Start runs an S3-compatible server holding the empty bucket, removed when t ends, points this

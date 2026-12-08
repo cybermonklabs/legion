@@ -47,6 +47,8 @@ On success or failure, the shell harness signals only those recorded origin/faul
 A live PID whose command line names no rig path is read again, 0.05 s apart, for up to half a second before the harness leaves it alone, because a server inside its exec shows such a command line for a moment; a PID that is gone is left at once.
 The stop-fault verb still clears proxy variables without stopping the servers early.
 
+[Source context for “The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red” copied from ci.md](ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red)
+
 ## The job's budget, and the bound every install step carries
 
 The budget, added up from the slowest run this job can have, the way the
@@ -532,3 +534,11 @@ reported ci-ok for it, which called GitHub's API and so must not go through a pr
 No step follows it in the target, so it is the job's last step kept as it stood; the proxy itself
 stops with the run, when `.github/ci/jobs/steps.sh` ends every process the job left that names its
 RUNNER_TEMP. The rig writes the emptied variables, as it wrote the proxy ones.
+
+## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
+
+BEFORE YOU PUT A BOUND ON A STEP OF THIS PROOF: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
+Each install carries the jobs' `timeout-minutes: 11` as its step's `--timeout 660` (steps.sh hands it to timeout(1)), and a step its bound ends leaves the same outcome behind as a step that failed on its own.
+So on a step with no `--continue-on-error` a bound is loud: it fails the run.
+On one of the twenty-six installs whose control passes a step whose outcome is `failure`, a bound is silent: a hang would satisfy that control and leave the run green, where the target's own timeout would have failed it.
+That is why each of those installs is timed as well as read - the eight with nowhere to go by .github/scripts/tool-fallback-nowhere-controls.sh, the eighteen corrupted cases by `report` itself - and why a new bound on a step some later assertion accepts the failure of needs the same treatment or none at all (dispatch://INFRA-2605).

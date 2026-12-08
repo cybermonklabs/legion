@@ -69,7 +69,7 @@ export DISPATCH_E2E_KEEP_LOGS=1
 mkdir -p "$out/rows" "$RUNNER_TEMP/dispatch-e2e-record"
 # The file store every stack PUTs its bucket in and writes the uploaded files to, the image's own
 # weed, started here and stopped by the trap below; why its flags are these is
-# .github/ci-notes/dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs.
+# .github/ci-notes/ci-job-dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs.
 # Its address and bucket are the configuration's DISPATCH_E2E_FILE_STORE_ENDPOINT and
 # DISPATCH_E2E_FILE_STORE_BUCKET, the port and the bucket the wait script reads.
 mkdir -p "$RUNNER_TEMP/weed"
@@ -80,7 +80,7 @@ weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
 weed=$!
 trap 'kill "$weed" 2>/dev/null || true' EXIT
 # Three minutes hold the port wait's 120 s and the 24 s the wait takes once the store answers
-# (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
+# (.github/ci-notes/ci-job-dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
 (cd "$root" && timeout 180 .github/scripts/dispatch-browser-wait-for-store.sh)
 # The sampler, started as a background process of this shell and killed by the trap below, as the
 # alone leg starts and kills it. It writes memory-samples.txt and cpu-samples.txt into the
@@ -240,6 +240,6 @@ title="shard $shard"
 "$root/.github/scripts/dispatch-browser-shard-record.sh"
 cp -R "$RUNNER_TEMP/dispatch-e2e-record" "$out/record"
 # After the run: a write the stacks made that grew the store's collection fails the leg
-# (.github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step).
+# (.github/ci-notes/ci-job-dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step).
 (cd "$root" && timeout 120 packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log")
 exit "$status"

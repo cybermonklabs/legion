@@ -192,15 +192,13 @@ func TestTagsIncludesFullConfigurationsAcrossJobs(t *testing.T) {
 				Flags:        []string{"--config=race", "--config=e2e", "--define=required=yes", "--test_timeout=900"},
 				PatternSets: []configurations.PatternSet{
 					{From: "ordinary", Patterns: []string{"//packages/envoy/...", "-" + runnerlogTarget}},
-					{From: "envoy-go/slow-suite", Patterns: []string{runnerlogTarget}},
+					{From: "envoy-go/slow-suite", HeldBack: "envoy_go", Patterns: []string{runnerlogTarget}},
 				},
 			}
 			if job == "browser" {
 				c.BrowserJob = "alone"
 			}
-			writeConfigurations(t, root, configurations.File{
-				HeldBackSuites: map[string]string{"envoy-go": "envoy_go"}, Configurations: []configurations.Configuration{c},
-			})
+			writeConfigurations(t, root, configurations.File{Configurations: []configurations.Configuration{c}})
 			src := sources{
 				modules: func() ([]string, error) { return []string{"packages/envoy"}, nil },
 				hostGo:  []hostGoEntry{},

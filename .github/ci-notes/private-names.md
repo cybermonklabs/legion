@@ -18,10 +18,9 @@ pull request's own workflow files, and a push or a dispatched run of any branch 
 branch's, so no job a pull request can change holds a secret, and every other job reads one only
 from a GitHub Environment that admits main alone. The checks a pull request's own workflow
 files run that check private names run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the
-rules the script spells, on every event, with no list. They are the lint configuration's
-`//.github/scripts:check_private_names_public` and `//packages/claude-envoy:check_private_names_public`,
-`//packages/claude-envoy:pack` over the packed plugin's tarball, `//docs/site:build` over the
-built site, ci.yaml's private-names job, docs-site.yaml's build job, and both pr-title jobs.
+rules the script spells, on every event, with no list. They are every check whose own run sets
+`PRIVATE_NAME_PUBLIC_ONLY=yes`, in its `env`, its step's `env:`, its command or the script its
+command runs.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
 runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.
@@ -72,7 +71,7 @@ holds back a hostile one.
 ci.yaml's job of that name runs on a merge group's first attempt, and on the daily run as
 `private-names (schedule)`, and on every other run GitHub skips it and its check run carries its
 name expression's text
-(.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
+(.github/ci-notes/ci-job-private-names.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
 workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs

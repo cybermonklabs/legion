@@ -1139,7 +1139,7 @@ filegroup(
 # packages/pi-envoy/scripts/smoke-role-takeover.sh start them by, in one directory: the
 # envoy_stack tool of bazel/tools/defs.bzl, whose LEGION_ENVOY_STACK_BIN names it, so each suite
 # that holds it starts the two and builds neither beside rows that read real clocks
-# (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+# (.github/ci-notes/ci-job-envoy-session-stall.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 # keep
 genrule(
     name = "envoy_stack_binaries",

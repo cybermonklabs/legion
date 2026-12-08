@@ -8,9 +8,9 @@
 # `>> "$GITHUB_OUTPUT"`.
 #
 # The ci-ok job runs it before its verdict, and ci-ok-report.sh before the verdict it posts; both
-# hand ci-ok.sh the jobs it holds to success, and the ci-ok job the jobs it holds to a skip. No
-# list of the jobs is written in ci.yaml but ci-ok's needs: and CI_OK_EXEMPT: a job's `if:` is the
-# one place that says when it runs.
+# hand ci-ok.sh the jobs it holds to success, and the ci-ok job the jobs it holds to a skip.
+# ci-ok's only job lists in ci.yaml are its needs: and CI_OK_EXEMPT: a job's `if:` is the one place
+# that says when it runs.
 #
 # Exits non-zero, printing nothing on standard output, when the file cannot be read as YAML or
 # CI_OK_EXEMPT is not a JSON array.

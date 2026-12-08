@@ -79,8 +79,8 @@
 //
 // # The configuration file
 //
-// One JSON object, {"about": "<text>", "held_back_suites": {"<source job>": "<lane suffix>"},
-// "configurations": [<configuration>, ...]}, each configuration:
+// One JSON object, {"about": "<text>", "configurations": [<configuration>, ...]},
+// each configuration:
 //
 //	{
 //	  "name": "arm64-race-1800",   lower-case letters, digits and dashes, unique
@@ -95,7 +95,8 @@
 //	  "git_reads": ["order"],      optional: what its tests read of git that a depth-1 checkout lacks
 //	  "restores": ["airlock-fuzz"], optional, on a shard: the Actions caches its shard entry restores
 //	  "database_skips": "broker",  optional: the database skip report of its Go tests (report-skips)
-//	  "pattern_sets": [{"from": "<job>/<unit>", "patterns": ["//a/...", "-//a/b:all"]}, ...]
+//	  "pattern_sets": [{"from": "<job>/<unit>", "held_back": "<lane suffix>",
+//	                    "patterns": ["//a/...", "-//a/b:all"]}, ...]
 //	}
 //
 // Each pattern set holds the target patterns of one of the units of the workflows the
@@ -110,6 +111,12 @@
 // `timeout-minutes` in the supplied workflow, converted to seconds, so Bazel ends a hung test before
 // the runner ends the job. A shard configuration that states none, has a value at or above that
 // bound, or has a value that is no whole number is refused.
+//
+// A held-back source job's pattern sets each name their lane label suffix in the optional
+// held_back field. Every pattern set of that source job (the part before / in from) must name
+// the same lane; a different lane or a missing held_back is refused. A source-job name holds
+// lower-case letters, digits and dashes; a lane starts with a lower-case letter and holds
+// lower-case letters, digits and underscores.
 //
 // A configuration states what its tests need besides their targets and flags in fields it
 // declares, so no shared step or script names a configuration or a unit:

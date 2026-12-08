@@ -409,16 +409,8 @@ name no configuration, and the key, its prefix and the path are the deep legs'. 
 hashes the `path` input's text into an entry's version, so the step names the same text,
 `${XDG_CACHE_HOME:-$HOME/.cache}/go-build/fuzz`, which setup-bazel's GOCACHE
 (`/tmp/legion-bazel/gocache`) leaves as it is.
-`//tests/models:airlock_ci_test` holds the restored corpus through @airlock_fuzz_corpus
-(bazel/go/fuzz_corpus.bzl), which copies each input of
-`.../fuzz/github.com/sjawhar/envoy/internal/cipher/proxyrules/FuzzAirlock` in, so the corpus is an
-input of the target and a cached result is keyed on the corpus it ran with. A restore that finds no
-entry leaves no directory, and the repository then holds an empty corpus, zero inputs, whose count
-is in the key as a restored corpus's inputs are: the leg fuzzes from the seeds alone, as the job's
-leg did on a restore miss, and says `Go fuzz corpus: … (0 entries, 0 bytes)`. The rule watches the
-directory, so the first run that restores a corpus fetches the repository again, gets another key,
-and runs the leg again. The rule returns no repository metadata that marks it reproducible, so the
-repository contents cache keeps no copy of it, and each job fetches it from its own restore.
+How `//tests/models:airlock_ci_test` reads that corpus, and how its key follows it, is in the airlock unit's section
+(.github/ci-notes/ci-job-formal-models.md#the-two-fuzz-corpus-families).
 
 ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
 depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
@@ -498,7 +490,7 @@ The go-modules job fills it from nothing with what each target that runs the hos
 It also fills the standalone module graph of the boundary check's golangci-lint at `tools/quality/internal/tools/golangci.go#GolangciVersion`: `GOWORK=off go mod download` of that module version, then `go list -deps ./cmd/golangci-lint` in the downloaded module with `-mod=readonly`.
 That loads exactly the modules the target's build of `./cmd/golangci-lint` in that module reads, outside the workspace, and compiles no binary in the fill.
 The key holds that pin file in both the fill and setup-bazel's restore.
-After the restore, `//.github/scripts:dispatch_envoy_boundary` finds the module's tree with `go list -m` and builds the tool there with Bazel's Go SDK and `GOFLAGS=-mod=readonly`, so a run with `GOPROXY=off GOSUMDB=off` resolves from the cache alone; it is not an outage exception.
+
 One entry serves both architectures: a module's files are the same on each.
 
 ### Main's go-notices entry, where a configuration restores it and in place of a go-modules entry
@@ -508,11 +500,6 @@ Its `go-notices` input says when an eligible job restores it.
 Its `restore-go-caches` input, true by default, gates both this restore and go-modules.
 Only ci.yaml's changes job passes false: its planner and cache helpers build through Bazel and read neither host-Go cache.
 The input leaves repository and Bun restoration, Go SDK setup, helper construction and remote-cache behavior unchanged.
-
-ci.yaml's lint job passes `go-notices: always` and restores the entry on every run, whatever the go-modules lookup found, with no end condition.
-`go_release_notices` compiles every release command from that build cache.
-In run 47819957340 it restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its then-`long` limit of 900 s, where main's own notices step, with that cache at its own paths, took 90 to 113 s.
-The script builds with `-trimpath`, so compiles from an entry saved since match the target's, wherever it reads its modules and source.
 
 Every other job takes the default, `fallback`.
 Except for changes, which disables both Go restores, each restores the entry only where the go-modules lookup took nothing, in place of the go-modules entry main does not hold yet.
@@ -543,8 +530,6 @@ Each target must be absent or an empty directory: anything in it was written by 
 The only host go the steps before it run is the Go SDK step's `go env GOROOT` and `go env GOVERSION`, which create neither directory (go 1.27.3, tried in a pod).
 
 `~/.cache/legion` stays where the restore puts it: it holds the go-licenses that `scripts/go-third-party-notices.sh` built at `${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-<version>-<go>-<os>-<arch>` in main's `notices` job before this tree; that job now builds go-licenses under an `XDG_CACHE_HOME` of its own and carries the directory from entry to entry as its restore gives it, and nothing under this tree reads it there in a job that finds an entry.
-The `go_release_notices` target runs in lint, which passes no `--test_env=HOME`, so its HOME is its test's `$TEST_TMPDIR`, which .bazelrc gives each test through an empty `--test_env=HOME=`.
-It uses the declared `GO_LICENSES_BIN`, not a checker from that HOME or from the restore.
 Each other script of this tree that reads `${XDG_CACHE_HOME:-$HOME/.cache}/legion` reads a directory of its own under it, none of which the entry holds: bazel/affected.sh its copy of bazel-diff, the Bun tests Oh My Pi's native modules, and cancel-started-act.sh its reports.
 Other configurations may pass the runner's HOME to their tests, but their Go commands read modules through `GOMODCACHE`, which .bazelrc's ci configuration passes.
 They do not read the entry's `~/go/pkg/mod` where the go-modules lookup already restored a module cache.

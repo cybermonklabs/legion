@@ -8,7 +8,7 @@
 # file alone, so once main holds no error, the changed files are the whole set that can hold a new
 # one. When the class lists no tracked file it fails UNKNOWN: an edit of .gitattributes that leaves
 # the class empty would leave this nothing to read and a pass.
-# (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate)
+# (.github/ci-notes/ci-job-lint.md#the-census-of-file-classes-and-the-shellcheck-error-gate-1)
 #
 # The base is the commit the run is measured against, CI_BASE_SHA
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), which
