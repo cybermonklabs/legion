@@ -261,17 +261,17 @@ func inlineSignature(nodes []*Node) []string {
 	lastMarks := ""
 	for _, node := range nodes {
 		if node.Type != "text" {
-			value, _ := node.Attrs["value"].(string)
-			src, _ := node.Attrs["src"].(string)
-			label, _ := node.Attrs["label"].(string)
+			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
+			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
+			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
 			lastMarks = "\x00"
 			continue
 		}
 		var marks []string
 		for _, mark := range visibleMarks(node.Marks) {
-			href, _ := mark.Attrs["href"].(string)
-			title, _ := mark.Attrs["title"].(string)
+			link := attrsOf[LinkAttrs](mark.Attrs.Core)
+			href, title := link.Href.Value(), link.Title.Value()
 			marks = append(marks, mark.Type+"|"+href+"|"+title)
 		}
 		key := strings.Join(marks, ",")
@@ -719,7 +719,7 @@ func linkLabel(nodes []*Node, index int, link Mark) string {
 			break
 		}
 		marks := visibleMarks(node.Marks)
-		if len(marks) == 0 || marks[0].Type != "link" || !attrsEqual(marks[0].Attrs, link.Attrs) {
+		if len(marks) == 0 || !sameMark(marks[0], link) {
 			break
 		}
 		if HasMark(node, "inlineCode") {
@@ -895,7 +895,7 @@ func isAlt(nodes []*Node, alt string) bool {
 	if len(nodes) != 1 || nodes[0].Type != "image" {
 		return false
 	}
-	got, _ := nodes[0].Attrs["alt"].(string)
+	got := attrsOf[ImageAttrs](nodes[0].Attrs.Core).Alt.Value()
 	return got == alt
 }
 

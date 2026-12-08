@@ -26,8 +26,10 @@ package legionfacts
 //
 // Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
 // change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
-// main rewrote after 6fe28d84, and the server registry's read (processes.Live), which reads the
-// columns keyword_spec_vectors and excerpts_owed_by_document beside 6fe28d84's.
+// main rewrote after 6fe28d84, and the server registry's read (processes.Live), which reads its
+// keyword registration from server_process_keyword_spec_vectors (missing reads as 0) and whether
+// it registered a row in server_process_excerpts_owed_by_document. Both registrations are tables
+// of their own so their migrations take no lock on server_processes.
 
 import (
 	"bytes"
@@ -75,7 +77,7 @@ var mainStatementFiles = []string{"read_session_issues.sql", "read_role_events.s
 // headStatements is this change's four statements in the place of main's four, normalized
 // (normalizedSQL): the narrow read of the sessions that wrote on the issues and the read of each
 // session's first event on them, both of issue_sessions, and the reads of the ask turns and of the
-// status marks, each of events through its partial index (the plan's "The four statements").
+// status marks, each of events through its partial index.
 var headStatements = []string{
 	`select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`,
 	`select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`,
