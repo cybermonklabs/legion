@@ -144,10 +144,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DrawnTurns | ConversationTurn | key | <HeldUntilNear key={item.id}>", {
     reason: REASONS[2],
   }),
-  ...answers("ConversationTab | CommentTurn | early return | if (loading) return …", {
+  ...answers("ConversationTab | CommentTurn | conditional | !(loading) ? …", {
     reason: REASONS[3],
   }),
-  ...answers("ConversationTab | DrawnTurns | early return | if (loading) return …", {
+  ...answers("ConversationTab | DrawnTurns | conditional | !(loading) ? …", {
     reason: REASONS[3],
   }),
   ...answers(

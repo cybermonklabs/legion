@@ -1,6 +1,6 @@
 /*
  * The issue `conversation-large.e2e.ts` reads: one issue whose Conversation is as large as the
- * largest issue in production. On 2026-12-07 that issue held 2,830 comments - 909 comment threads
+ * largest issue in production. When measured, that issue held 2,830 comments - 909 comment threads
  * (a root with no `reply_to` and no `ask_id`), 1,631 replies and 290 comments on asks (`ask_id`
  * set) - and 85 asks, 12 message threads and 58 handoffs; its comment bodies run to a median of
  * 817 characters and a 90th percentile of 2,153, markdown with lists, inline code, links and

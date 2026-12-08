@@ -18,6 +18,7 @@ import {
   type Conversation,
   focusConversation,
   handoffFields,
+  isUnread,
   listedReplies,
   matchesFilter,
   sameConversation,
@@ -140,14 +141,12 @@ const build = (input: {
   comments?: Comment[];
   messages?: MessageRead[];
   handoffs?: HandoffSummary[];
-  unreadFrom?: string;
 }) =>
   buildConversations({
     asks: input.asks ?? [],
     comments: input.comments ?? [],
     messages: input.messages ?? [],
     handoffs: input.handoffs ?? [],
-    ...(input.unreadFrom === undefined ? {} : { unreadFrom: input.unreadFrom }),
   });
 
 test("an ask answered after a later comment thread sorts above it", () => {
@@ -327,23 +326,11 @@ test("a targeted message and its replies are one card, answered by the first ses
 });
 
 test("a conversation is unread from the boundary on, and read below it", () => {
-  const conversations = build({
-    comments: [
-      comment({ created_at: "2026-09-10T09:00:00Z", id: "read" }),
-      comment({ created_at: "2026-09-10T09:05:00Z", id: "boundary" }),
-      comment({ created_at: "2026-09-10T09:06:00Z", id: "unread" }),
-    ],
-    unreadFrom: "2026-09-10T09:05:00Z",
-  });
-
-  expect(conversations.filter((item) => item.unread).map((item) => item.id)).toEqual([
-    "comment:unread",
-    "comment:boundary",
-  ]);
-  // Without a boundary the reader has read the issue through its head: nothing is unread.
-  expect(
-    build({ comments: [comment({ created_at: "2026-09-10T09:06:00Z", id: "c" })] })[0]?.unread
-  ).toBe(false);
+  const boundary = "2026-09-10T09:05:00Z";
+  expect(isUnread("2026-09-10T09:00:00Z", boundary)).toBe(false);
+  expect(isUnread(boundary, boundary)).toBe(true);
+  expect(isUnread("2026-09-10T09:06:00Z", boundary)).toBe(true);
+  expect(isUnread("2026-09-10T09:06:00Z", undefined)).toBe(false);
 });
 
 // The Conversation's comments read is the paged route's, which answers no comment on an ask: an
@@ -384,10 +371,8 @@ test("an item id resolves to the conversation that holds it", () => {
   expect(focusConversation("nothing", lists)).toBeUndefined();
 });
 
-// The Conversation draws a card again only where `sameConversation` says it changed, and
-// `buildConversations` builds every conversation anew whenever any read or the unread boundary
-// moves: the cards over the records the reads kept are the same, one over a record a read
-// replaced is not, and the unread boundary alone changes none.
+// A read can rebuild every conversation while keeping its records. Only cards over changed
+// records need to draw again.
 test("a conversation rebuilt over the same records is the same card, and one over a new reply or root is not", () => {
   const root = comment({ created_at: "2026-09-10T09:00:00Z", id: "comment-1" });
   const reply = comment({
@@ -398,14 +383,10 @@ test("a conversation rebuilt over the same records is the same card, and one ove
   const messageRoot = message({ created_at: "2026-09-10T09:02:00Z", id: "message-1" });
   const ask = askRow({ created_at: "2026-09-10T09:03:00Z" });
   const lists = { asks: [ask], comments: [root, reply], messages: [thread(messageRoot)] };
-  const before = build({ ...lists, unreadFrom: "2026-09-10T09:00:00Z" });
-  const same = build({ ...lists, unreadFrom: "2026-09-10T10:00:00Z" });
+  const before = build(lists);
+  const same = build(lists);
   const pairs = before.map((card, index) => [card, same[index]] as const);
-  expect(pairs.map(([left, right]) => left !== right && left.unread !== right?.unread)).toEqual([
-    true,
-    true,
-    true,
-  ]);
+  expect(pairs.map(([left, right]) => left !== right)).toEqual([true, true, true]);
   expect(
     pairs.map(([left, right]) => right !== undefined && sameConversation(left, right))
   ).toEqual([true, true, true]);
@@ -477,18 +458,17 @@ test("each handoff version is a card of its own, closed, ordered by when it was 
   ).toEqual(["comment:comment-1"]);
 });
 
-test("a handoff is unread from the boundary on, as every other card is", () => {
+test("a handoff's activity is its creation time under the unread boundary", () => {
   const conversations = build({
     handoffs: [
       handoff({ created_at: "2026-09-10T09:00:00Z", id: "read" }),
       handoff({ created_at: "2026-09-10T09:05:00Z", id: "unread", version: 2 }),
     ],
-    unreadFrom: "2026-09-10T09:05:00Z",
   });
 
-  expect(conversations.filter((item) => item.unread).map((item) => item.id)).toEqual([
-    "handoff:unread",
-  ]);
+  expect(
+    conversations.filter((item) => isUnread(item.at, "2026-09-10T09:05:00Z")).map((item) => item.id)
+  ).toEqual(["handoff:unread"]);
 });
 
 test("a handoff body expands to one row per top-level field and one per proof entry", () => {

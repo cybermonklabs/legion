@@ -116,10 +116,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DrawnTurns | ConversationTurn | early return | if (kept !== undefined) return …", {
     reason: REASONS[12],
   }),
-  ...answers("ConversationTab | CommentTurn | early return | if (loading) return …", {
+  ...answers("ConversationTab | CommentTurn | conditional | !(loading) ? …", {
     reason: REASONS[5],
   }),
-  ...answers("ConversationTab | DrawnTurns | early return | if (loading) return …", {
+  ...answers("ConversationTab | DrawnTurns | conditional | !(loading) ? …", {
     reason: REASONS[5],
   }),
   ...answers(

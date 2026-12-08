@@ -56,7 +56,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[1] }
   ),
   ...answers(
-    "ConversationTab | ConversationTab <MentionComposer mutationKey={sendKey}> | early return | if (loading) return …",
+    "ConversationTab | ConversationTab <MentionComposer mutationKey={sendKey}> | conditional | !(loading) ? …",
     { reason: REASONS[7] }
   ),
   ...answers(

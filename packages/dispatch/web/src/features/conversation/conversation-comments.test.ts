@@ -5,8 +5,10 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { ApiError, api } from "../../api/client";
+import { markCorrectedPost } from "../../api/corrected-post";
 import type { Comment } from "../../api/types";
 import { comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -14,7 +16,6 @@ import {
   activityFrontier,
   type ConversationCommentPages,
   conversationCommentsQuery,
-  pagedComments,
   useCommentRows,
 } from "./conversation-comments";
 
@@ -23,12 +24,8 @@ function written(id: string, createdAt: string, replyTo: string | null = null): 
   return { ...comment, anchor: null, created_at: createdAt, id, reply_to: replyTo };
 }
 
-// The Conversation draws a card again only where its records are new objects
-// (`sameConversation`). The pages are the newest activity first, so a thread written above the
-// others moves each of them down a place, and TanStack's sharing, which matches the answers place
-// by place, would hand every comment a new object and draw every card again. The read keeps each
-// comment the new answer holds unchanged as the object it held, by id, and hands a comment that
-// changed its new value.
+// Activity ordering changes positions, not identities: unchanged roots and replies must keep
+// their objects so the card comparator can skip drawing them again.
 test("a new thread at the top of the Conversation's comments keeps every unchanged comment's object", async () => {
   const older = [
     written("a", "2026-09-09T00:00:00Z"),
@@ -36,32 +33,42 @@ test("a new thread at the top of the Conversation's comments keeps every unchang
     written("b", "2026-09-09T00:02:00Z"),
   ];
   let answer = older;
-  // Each answer is new objects, as each answer of the route is.
   const read = spyOn(api, "listCommentThreads").mockImplementation(async () =>
     commentThreadPage(structuredClone(answer))
   );
   const client = new QueryClient();
   try {
     const query = conversationCommentsQuery("CORE-1");
-    await client.fetchInfiniteQuery(query);
+    const initial = await client.fetchInfiniteQuery(query);
     const held = new Map(
-      pagedComments(client.getQueryData(query.queryKey)).map((row) => [row.id, row])
+      initial.pages.flatMap((page) =>
+        (page.threads ?? []).flatMap((row) => [
+          [row.comment.id, row.comment] as const,
+          ...(row.replies ?? []).map((reply) => [reply.id, reply] as const),
+        ])
+      )
     );
     answer = [
       ...older.map((row) => (row.id === "a-reply" ? { ...row, body: "edited" } : row)),
       written("c", "2026-09-09T00:03:00Z"),
     ];
     await client.refetchQueries({ queryKey: query.queryKey });
+    const stored = client.getQueryData(query.queryKey);
     expect(
-      pagedComments(client.getQueryData(query.queryKey)).map((row) => ({
-        id: row.id,
-        kept: row === held.get(row.id),
-      }))
+      stored?.pages.flatMap((page) =>
+        (page.threads ?? []).map((row) => ({
+          id: row.comment.id,
+          kept: row.comment === held.get(row.comment.id),
+          replies: (row.replies ?? []).map((reply) => ({
+            id: reply.id,
+            kept: reply === held.get(reply.id),
+          })),
+        }))
+      )
     ).toEqual([
-      { id: "c", kept: false },
-      { id: "b", kept: true },
-      { id: "a", kept: true },
-      { id: "a-reply", kept: false },
+      { id: "c", kept: false, replies: [] },
+      { id: "b", kept: true, replies: [] },
+      { id: "a", kept: true, replies: [{ id: "a-reply", kept: false }] },
     ]);
   } finally {
     read.mockRestore();
@@ -69,17 +76,14 @@ test("a new thread at the top of the Conversation's comments keeps every unchang
   }
 });
 
-// The issue's default tab reads its comments as one flat list (the margin's, `["comments", key]`)
-// before the reader opens the Conversation, whose pages answer the same comments again, each a
-// new object of the same shape. A page's comment deep-equal to the list's comes out as the list's
-// object, so the two reads hold one copy of it; one that differs keeps the page's values.
+// The margin's flat read and the Conversation's pages share equal comments rather than keeping
+// thousands of duplicate bodies and display trees. A newer page value still wins.
 test("a page's comment deep-equal to the issue's flat list's comes out as the flat list's object", async () => {
   const flat = [
     written("a", "2026-09-09T00:00:00Z"),
     written("a-reply", "2026-09-09T00:01:00Z", "a"),
     written("b", "2026-09-09T00:02:00Z"),
   ];
-  // Each answer is new objects, as each answer of the route is; "b" was edited since the list.
   const read = spyOn(api, "listCommentThreads").mockImplementation(async () =>
     commentThreadPage(
       structuredClone(flat.map((row) => (row.id === "b" ? { ...row, body: "edited" } : row)))
@@ -88,18 +92,22 @@ test("a page's comment deep-equal to the issue's flat list's comes out as the fl
   const client = new QueryClient();
   try {
     client.setQueryData(["comments", "CORE-1"], flat);
-    const query = conversationCommentsQuery("CORE-1");
-    await client.fetchInfiniteQuery(query);
+    const stored = await client.fetchInfiniteQuery(conversationCommentsQuery("CORE-1"));
     expect(
-      pagedComments(client.getQueryData(query.queryKey)).map((row) => ({
-        body: row.body,
-        id: row.id,
-        listed: row === flat.find((listed) => listed.id === row.id),
-      }))
+      stored.pages.flatMap((page) =>
+        (page.threads ?? []).map((row) => ({
+          body: row.comment.body,
+          id: row.comment.id,
+          listed: row.comment === flat.find((listed) => listed.id === row.comment.id),
+          replies: (row.replies ?? []).map((reply) => ({
+            id: reply.id,
+            listed: reply === flat.find((listed) => listed.id === reply.id),
+          })),
+        }))
+      )
     ).toEqual([
-      { body: "edited", id: "b", listed: false },
-      { body: comment.body, id: "a", listed: true },
-      { body: comment.body, id: "a-reply", listed: true },
+      { body: "edited", id: "b", listed: false, replies: [] },
+      { body: comment.body, id: "a", listed: true, replies: [{ id: "a-reply", listed: true }] },
     ]);
   } finally {
     read.mockRestore();
@@ -115,153 +123,194 @@ function heldPages(...pages: CommentThreadPage[]): ConversationCommentPages {
   };
 }
 
+/** Applies the production query's sharing before drawing each synthetic cache answer. */
 function renderRows(pages: ConversationCommentPages) {
-  return renderHook(
+  const client = new QueryClient();
+  const query = conversationCommentsQuery("CORE-1");
+  client.setQueryDefaults(query.queryKey, { structuralSharing: query.structuralSharing });
+  client.setQueryData(query.queryKey, pages);
+  const view = renderHook(
     ({ pages, nextPageFailed }: { pages: ConversationCommentPages; nextPageFailed: boolean }) => ({
-      ...useCommentRows(pages),
+      comments: useCommentRows(pages),
       frontier: activityFrontier(pages, nextPageFailed),
+      pages,
     }),
     { initialProps: { nextPageFailed: false, pages } }
   );
+  return {
+    client,
+    result: view.result,
+    rerender(next: { pages: ConversationCommentPages; nextPageFailed: boolean }) {
+      const stored = client.setQueryData(query.queryKey, next.pages);
+      if (stored === undefined) throw new Error("expected stored comment pages");
+      view.rerender({ ...next, pages: stored });
+    },
+    unmount() {
+      view.unmount();
+      client.clear();
+    },
+  };
 }
 
 for (const ending of ["all pages read", "a page passes its position"] as const) {
-  test(`a displaced thread stays through a failed read and rereads, then leaves when ${ending}`, () => {
-    const roots = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((id, index) =>
-      written(id, `2026-09-09T00:${String(26 - index).padStart(2, "0")}:00Z`)
-    );
-    const oldest = roots.at(-1) as Comment;
-    const reply = written("Z-reply", "2026-09-09T00:01:30Z", oldest.id);
-    const initial = heldPages(commentThreadPage([...roots, reply]));
-    const view = renderRows(initial);
-
+  test(`a displaced thread survives failed reads and omission when ${ending}`, () => {
+    const oldest = written("oldest", "2026-09-09T00:00:00Z");
+    const reply = written("reply", "2026-09-09T00:00:30Z", oldest.id);
+    const newer = written("newer", "2026-09-09T00:01:00Z");
+    const newest = written("newest", "2026-09-09T00:02:00Z");
+    const view = renderRows(heldPages(commentThreadPage([oldest, reply, newer])));
+    const first = { ...commentThreadPage([newest, newer]), before: "older", remaining: 1 };
     try {
-      expect(view.result.current.comments.map((row) => row.id)).toEqual([
-        ...roots.map((row) => row.id),
-        reply.id,
-      ]);
-      expect(view.result.current.carried.size).toBe(0);
-
-      const newest = written("new", "2026-09-09T00:27:00Z");
-      const firstPage = {
-        ...commentThreadPage([newest, ...roots.slice(0, -1)]),
-        before: "older",
-        remaining: 1,
-      };
-      const refreshed = heldPages(firstPage);
-      view.rerender({ nextPageFailed: false, pages: refreshed });
-      expect(view.result.current.comments.map((row) => row.id)).toEqual([
-        newest.id,
-        ...roots.map((row) => row.id),
-        reply.id,
-      ]);
+      view.rerender({ nextPageFailed: false, pages: heldPages(first) });
+      expect(view.result.current.comments).toEqual([newest, newer, oldest, reply]);
       expect(view.result.current.comments.at(-2)).toBe(oldest);
       expect(view.result.current.comments.at(-1)).toBe(reply);
-      expect(view.result.current.carried).toEqual(new Set([oldest.id]));
+      expect(view.result.current.frontier).toBe(newer.created_at);
 
-      view.rerender({ nextPageFailed: true, pages: refreshed });
+      view.rerender({ nextPageFailed: true, pages: heldPages(first) });
       expect(view.result.current.frontier).toBeUndefined();
       expect(view.result.current.comments.at(-2)).toBe(oldest);
       expect(view.result.current.comments.at(-1)).toBe(reply);
-      expect(view.result.current.carried).toEqual(new Set([oldest.id]));
 
-      // Another answer before the next page lands must keep the already carried thread.
-      view.rerender({ nextPageFailed: false, pages: heldPages(firstPage) });
-      expect(view.result.current.comments.at(-2)).toBe(oldest);
-      expect(view.result.current.comments.at(-1)).toBe(reply);
-
-      const readAgain = { ...oldest, body: "Read again from the next page" };
-      const readReplyAgain = { ...reply, body: "Reply read again from the next page" };
-      view.rerender({
-        nextPageFailed: false,
-        pages: heldPages(firstPage, {
-          ...commentThreadPage([readAgain, readReplyAgain]),
-          before: "still-older",
-          remaining: 1,
-        }),
-      });
-      expect(view.result.current.comments.filter((row) => row.id === oldest.id)).toEqual([
-        readAgain,
-      ]);
-      expect(view.result.current.comments.at(-2)).toBe(readAgain);
-      expect(view.result.current.comments.at(-1)).toBe(readReplyAgain);
-      expect(view.result.current.carried.size).toBe(0);
-
-      // A later refresh moves it out again, and another failed read still proves no removal.
-      view.rerender({ nextPageFailed: false, pages: refreshed });
-      view.rerender({ nextPageFailed: true, pages: refreshed });
-      expect(view.result.current.frontier).toBeUndefined();
-      expect(view.result.current.comments.at(-2)).toBe(readAgain);
-      expect(view.result.current.comments.at(-1)).toBe(readReplyAgain);
-      expect(view.result.current.carried).toEqual(new Set([oldest.id]));
-
-      const pastOldest = written("past-oldest", "2026-09-09T00:00:59Z");
+      const past = written("past", "2026-09-08T23:59:00Z");
       view.rerender({
         nextPageFailed: false,
         pages: heldPages(
-          firstPage,
+          first,
           ending === "all pages read"
             ? commentThreadPage([])
-            : { ...commentThreadPage([pastOldest]), before: "more", remaining: 1 }
+            : { ...commentThreadPage([past]), before: "more", remaining: 1 }
         ),
       });
-      expect(view.result.current.comments.map((row) => row.id)).toEqual([
-        newest.id,
-        ...roots.slice(0, -1).map((row) => row.id),
-        ...(ending === "all pages read" ? [] : [pastOldest.id]),
+      expect(view.result.current.comments).toEqual([
+        newest,
+        newer,
+        ...(ending === "all pages read" ? [] : [past]),
+        oldest,
+        reply,
       ]);
-      expect(view.result.current.carried.size).toBe(0);
+      expect(view.result.current.comments.at(-2)).toBe(oldest);
+      expect(view.result.current.comments.at(-1)).toBe(reply);
+      expect(view.result.current.frontier).toBe(
+        ending === "all pages read" ? undefined : past.created_at
+      );
 
-      // A later walk cannot revive a thread the successful read dropped.
-      view.rerender({ nextPageFailed: false, pages: refreshed });
-      expect(view.result.current.comments.some((row) => row.id === oldest.id)).toBe(false);
+      const returned = { ...oldest, body: "Read again" };
+      const returnedReply = { ...reply, body: "Reply read again" };
+      view.rerender({
+        nextPageFailed: false,
+        pages: heldPages(commentThreadPage([newest, newer, returned, returnedReply])),
+      });
+      expect(view.result.current.comments.filter((row) => row.id === oldest.id)).toEqual([
+        returned,
+      ]);
+      const readRoot = view.result.current.comments.find((row) => row.id === oldest.id);
+      const readReply = view.result.current.comments.find((row) => row.id === reply.id);
+      expect(readRoot?.body).toBe(returned.body);
+      expect(readReply?.body).toBe(returnedReply.body);
+      expect(readRoot).not.toBe(oldest);
+      expect(readReply).not.toBe(reply);
+      if (ending === "a page passes its position") {
+        expect(view.result.current.comments.find((row) => row.id === past.id)).toBe(past);
+      }
     } finally {
       view.unmount();
     }
   });
 }
 
-test("missing threads at or before the activity frontier are carried, in their former order", () => {
-  const older = written("older", "2026-09-09T00:00:00.12Z");
-  const oldest = written("oldest", "2026-09-09T00:00:00.119999Z");
-  const equal = written("equal", "2026-09-09T00:00:00.123456Z");
-  const newer = written("newer", "2026-09-09T00:00:00Z");
-  const reply = written("newer-reply", "2026-09-09T00:00:00.123457Z", newer.id);
-  const view = renderRows(heldPages(commentThreadPage([oldest, older, equal, newer, reply])));
-
+test("a returned thread replaces an equal carried row across pages and restores the server frontier", () => {
+  const root = written("held", "2026-09-09T00:00:00Z");
+  const reply = written("reply", "2026-09-09T00:00:30Z", root.id);
+  const newer = written("newer", "2026-09-09T00:01:00Z");
+  const view = renderRows(heldPages(commentThreadPage([root, reply])));
+  const first = { ...commentThreadPage([newer]), before: "older", remaining: 2 };
   try {
-    const boundary = written("boundary", equal.created_at);
-    const firstPage = { ...commentThreadPage([boundary]), before: "older", remaining: 4 };
-    view.rerender({ nextPageFailed: false, pages: heldPages(firstPage) });
-    expect(view.result.current.comments).toEqual([boundary, equal, older, oldest]);
-    expect(view.result.current.carried).toEqual(new Set([equal.id, older.id, oldest.id]));
+    view.rerender({ nextPageFailed: false, pages: heldPages(first) });
+    const cachedFirst = view.result.current.pages.pages[0];
+    const carried = cachedFirst?.threads?.find((row) => row.comment.id === root.id);
+    expect(carried?.carried).toBe(true);
+    expect(view.result.current.frontier).toBe(newer.created_at);
 
-    // A tied timestamp is unresolved even when its fractional width differs.
-    const nextBoundary = written("next-boundary", "2026-09-09T00:00:00.120000Z");
+    // fetchNextPage includes the cached first page with its carried copy beside the real return.
+    if (cachedFirst === undefined) throw new Error("expected the first cached page");
     view.rerender({
       nextPageFailed: false,
-      pages: heldPages(firstPage, {
-        ...commentThreadPage([nextBoundary]),
-        before: "oldest",
+      pages: heldPages(cachedFirst, {
+        ...commentThreadPage(structuredClone([root, reply])),
+        before: "still-older",
         remaining: 1,
       }),
     });
-    expect(view.result.current.comments).toEqual([boundary, nextBoundary, older, oldest]);
-    expect(view.result.current.carried).toEqual(new Set([older.id, oldest.id]));
-
-    const pastOldest = written("past-oldest", "2026-09-09T00:00:00.119Z");
-    view.rerender({
-      nextPageFailed: false,
-      pages: heldPages(firstPage, {
-        ...commentThreadPage([nextBoundary, pastOldest]),
-        before: "more",
-        remaining: 1,
-      }),
-    });
-    expect(view.result.current.comments).toEqual([boundary, nextBoundary, pastOldest]);
-    expect(view.result.current.carried.size).toBe(0);
+    expect(view.result.current.comments).toEqual([newer, root, reply]);
+    expect(view.result.current.comments[1]).toBe(root);
+    expect(view.result.current.comments[2]).toBe(reply);
+    expect(view.result.current.pages.pages[0]?.threads).toHaveLength(1);
+    const returned = view.result.current.pages.pages[1]?.threads?.[0];
+    expect(returned).not.toBe(carried);
+    expect(returned?.carried).toBeUndefined();
+    expect(view.result.current.frontier).toBe(reply.created_at);
   } finally {
     view.unmount();
+  }
+});
+
+test("omitted threads newer than a cursor also survive in their former order", () => {
+  const root = written("moved", "2026-09-09T00:00:00.123457Z");
+  const equal = written("equal", "2026-09-09T00:00:00.123456Z");
+  const older = written("older", "2026-09-09T00:00:00.12Z");
+  const view = renderRows(heldPages(commentThreadPage([root, equal, older])));
+  try {
+    const boundary = written("boundary", "2026-09-09T00:00:00.123456Z");
+    view.rerender({
+      nextPageFailed: false,
+      pages: heldPages({ ...commentThreadPage([boundary]), before: "older", remaining: 1 }),
+    });
+    expect(view.result.current.comments).toEqual([boundary, root, equal, older]);
+    expect(view.result.current.frontier).toBe(boundary.created_at);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a returned tombstone replaces a carried root and keeps its unchanged replies", () => {
+  const root = written("deleted-return", "2026-09-09T00:00:00Z");
+  const reply = written("kept-reply", "2026-09-09T00:01:00Z", root.id);
+  const view = renderRows(heldPages(commentThreadPage([root, reply])));
+  try {
+    view.rerender({ nextPageFailed: false, pages: heldPages(commentThreadPage([])) });
+    const deleted = { ...root, ...DELETION, body: "" };
+    view.rerender({
+      nextPageFailed: false,
+      pages: heldPages(commentThreadPage([deleted, reply])),
+    });
+    expect(view.result.current.comments).toEqual([deleted, reply]);
+    expect(view.result.current.comments[1]).toBe(reply);
+    expect(view.result.current.pages.pages[0]?.threads?.[0]?.carried).toBeUndefined();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("retained comments belong to their issue query rather than the next issue", () => {
+  const client = new QueryClient();
+  try {
+    for (const key of ["CORE-1", "CORE-2"]) {
+      const query = conversationCommentsQuery(key);
+      client.setQueryDefaults(query.queryKey, { structuralSharing: query.structuralSharing });
+    }
+    const first = conversationCommentsQuery("CORE-1").queryKey;
+    const second = conversationCommentsQuery("CORE-2").queryKey;
+    client.setQueryData(
+      first,
+      heldPages(commentThreadPage([written("held", "2026-09-09T00:00:00Z")]))
+    );
+    client.setQueryData(first, heldPages(commentThreadPage([])));
+    client.setQueryData(second, heldPages(commentThreadPage([])));
+    expect(client.getQueryData(first)?.pages[0]?.threads).toHaveLength(1);
+    expect(client.getQueryData(second)?.pages[0]?.threads).toEqual([]);
+  } finally {
+    client.clear();
   }
 });
 
@@ -312,7 +361,6 @@ test("an open thread keeps its reply field across a page boundary and a failed n
     });
     await screen.findByText("Could not load 1 older comment thread.");
     expect(field.isConnected).toBe(true);
-    expect(screen.getByRole("textbox", { name: "Reply" })).toBe(field);
     expect(field.value).toBe("Half a boundary reply");
     expect(document.activeElement).toBe(field);
 
@@ -320,13 +368,87 @@ test("an open thread keeps its reply field across a page boundary and a failed n
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
     });
-    await waitFor(() => expect(field.isConnected).toBe(false));
+    await waitFor(() =>
+      expect(
+        activityFrontier(client.getQueryData(conversationCommentsQuery("CORE-1").queryKey), false)
+      ).toBeUndefined()
+    );
+    expect(field.isConnected).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBe(field);
+    expect(field.value).toBe("Half a boundary reply");
+    expect(document.activeElement).toBe(field);
   } finally {
     await act(async () => {
       view.unmount();
       nextPage.resolve(commentThreadPage([]));
     });
     client.clear();
+    read.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a carried-only thread receives corrections and loses deleted words even when later reads fail", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const root = {
+    ...written("carried-correction", "2026-09-09T00:00:00Z"),
+    body: "Words to delete",
+  };
+  const stub = stubLists();
+  const read = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([root]));
+  const client = newQueryClient();
+  const query = conversationCommentsQuery("CORE-1");
+  const view = render(
+    tab({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
+  );
+  try {
+    const body = await screen.findByText(root.body);
+    const card = body.closest<HTMLElement>("[data-turn]");
+    if (card === null) throw new Error("expected the retained thread");
+    await user.click(within(card).getByRole("button", { name: "Expand thread" }));
+    const field = await within(card).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.clear(field);
+    await user.click(field);
+    await user.paste("Kept draft");
+    read.mockResolvedValue(commentThreadPage([]));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: query.queryKey });
+    });
+    expect(client.getQueryData(query.queryKey)?.pages[0]?.threads?.[0]?.carried).toBe(true);
+    expect(field.isConnected).toBe(true);
+
+    act(() => markCorrectedPost(client, correction("comment", root.id, true)));
+    await waitFor(() =>
+      expect(client.getQueryData(query.queryKey)?.pages[0]?.threads?.[0]?.comment.edited_at).toBe(
+        EDITED_AT
+      )
+    );
+    expect(client.getQueryData(query.queryKey)?.pages[0]?.threads?.[0]?.carried).toBe(true);
+    expect(field.value).toBe("Kept draft");
+    expect(document.activeElement).toBe(field);
+    expect(field.isConnected).toBe(true);
+
+    read.mockRejectedValue(new ApiError(400, { error: "The refresh was refused" }));
+    act(() => markCorrectedPost(client, correction("comment", root.id, false)));
+    await waitFor(() => expect(card.textContent).not.toContain(root.body));
+    expect(field.isConnected).toBe(false);
+    const deleted = client.getQueryData(query.queryKey)?.pages[0]?.threads?.[0];
+    expect(deleted?.carried).toBe(true);
+    expect(deleted?.comment.body).toBe("");
+    expect(deleted?.comment.deleted_at).toBe(DELETION.deleted_at);
+    expect(deleted?.comment.body_tree).toBeUndefined();
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: query.queryKey });
+    });
+    await screen.findByText("Could not load the comments.");
+    expect(card.isConnected).toBe(true);
+    expect(card.textContent).not.toContain(root.body);
+    expect(client.getQueryData(query.queryKey)?.pages[0]?.threads?.[0]?.comment.body).toBe("");
+  } finally {
+    await act(async () => view.unmount());
+    client.clear();
+    read.mockRestore();
     stub.restore();
   }
 });

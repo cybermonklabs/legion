@@ -20,6 +20,7 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -47,7 +48,6 @@ import {
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
-import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
@@ -57,13 +57,6 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
-
-/** Whether a reference of a body under a hold (`ReferenceReadsHeld`) still mounts its portal: one
- *  whose words carry a search's marks and are drawn by the portal, which draws the marks again
- *  where plain words would drop them. Every other reference waits for the hold to end. */
-function portalUnderHold(reference: ReferenceAnchor): boolean {
-  return !reference.wordsKept && reference.marked.length > 0;
-}
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -629,14 +622,6 @@ export function useRenderedMarkdown(
   onRenderedRef.current = onRendered;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
-  // A body far from the screen in a long list holds its references' reads (`ReferenceReadsHeld`),
-  // and mounts neither its references' portals nor its pictures' until the hold ends. React gives
-  // each portal's container a listener for every event it delegates, about 150, and each
-  // reference draws a tree with observers of its own: on the largest issue's Conversation, every
-  // reference of a thousand bodies, which the page would keep and its collector trace while the
-  // reader has scrolled to none of them. A held reference's element holds its words instead
-  // (below), so the body reads as its text.
-  const held = useContext(ReferenceReadsHeld);
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
@@ -948,37 +933,13 @@ export function useRenderedMarkdown(
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
-  // While the hold stands, each reference whose words its portal would draw holds them itself:
-  // the link pass emptied its element for the portal (`collectReferenceAnchors`), and with no
-  // portal the body would read with a gap where each reference stands. They are the reference's
-  // words as its author wrote them, which its portal also draws while its target is unread, save
-  // a post written as its address, which the portal names by its key and kind. A reference whose
-  // words its author formatted in part keeps them in its element already (`wordsKept`). A
-  // picture's placeholder, an empty link the serializer draws for its portal, holds its caption,
-  // as a picture the browser has not loaded reads by its alt. They go in the commit the portals
-  // mount in, so no frame draws a reference's words twice.
-  useLayoutEffect(() => {
-    if (!held) return;
-    const words: Text[] = [];
-    const put = (element: HTMLElement, text: string) => {
-      const node = document.createTextNode(text);
-      element.append(node);
-      words.push(node);
-    };
-    for (const reference of referenceAnchors) {
-      if (!reference.wordsKept && !portalUnderHold(reference)) put(reference.host, reference.text);
-    }
-    for (const picture of pictureAnchors) put(picture.anchor, picture.caption);
-    return () => {
-      for (const node of words) node.remove();
-    };
-  }, [held, pictureAnchors, referenceAnchors]);
+  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 
   return {
     isFallback,
     isPending,
     portals: [
-      ...(held ? referenceAnchors.filter(portalUnderHold) : referenceAnchors).map(
+      ...portals.references.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
@@ -994,15 +955,13 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...(held
-        ? []
-        : pictureAnchors.map(({ anchor, caption, key, route }) =>
-            createPortal(
-              <DispatchPicture caption={caption} route={route} variant={pictures} />,
-              anchor,
-              preserving ? `picture-${portalKey(anchor)}` : key
-            )
-          )),
+      ...portals.pictures.map(({ anchor, caption, key, route }) =>
+        createPortal(
+          <DispatchPicture caption={caption} route={route} variant={pictures} />,
+          anchor,
+          preserving ? `picture-${portalKey(anchor)}` : key
+        )
+      ),
       ...(Card === undefined
         ? []
         : askHosts.map((host) => (

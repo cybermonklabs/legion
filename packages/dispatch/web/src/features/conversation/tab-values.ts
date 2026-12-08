@@ -11,9 +11,9 @@ import { useAgents } from "./useAgents";
  * What the Conversation tab holds for all its cards alike that a few parts of a card read and the
  * card itself does not: the reader's unread boundary, which each card's `New` mark reads, and the
  * agent list, which each part that judges a delivery's capabilities reads. A card carries neither,
- * so a change of either draws those parts again and none of the cards (`sameConversation`
- * compares no `unread`). The tab hands them in a store rather than as the value of a context
- * provided around the list: a change of such a value makes React walk every drawn card's fibers
+ * so a change of either draws those parts again and none of the cards. The tab hands them in a
+ * store rather than as the value of a context provided around the list: a change of such a value
+ * makes React walk every drawn card's fibers
  * for the components that read it, which on the largest issue would take tens of milliseconds of
  * the task that draws the agent list and a page of comments as they land. The store is one object
  * for the tab's life, the context that hands it down (`TabValuesContext`) never changes, and a
@@ -93,9 +93,9 @@ export function useTabValuesStore(unreadFrom: TabValues["unreadFrom"]): TabValue
  * The tab's read of the agent list (`useAgents`), which gives it to the tab's store in a layout
  * effect, so a change of the list draws this and the parts that read it (`useTabAgents`) and not
  * the tab, whose every render hands each drawn card props to compare again (`DrawnTurns`). The tab
- * draws it in the same place in each of its returns, so it reads the list from the tab's first
- * render to its last. Delivery capabilities come only from a current list: one that is refilling or
- * unreachable leaves every mode unknown, never "not supported".
+ * keeps this reader mounted from its first render to its last. Delivery capabilities come only
+ * from a current list: one that is refilling or unreachable leaves every mode unknown, never
+ * "not supported".
  */
 export function TabAgents({ store, visible }: { store: TabValuesStore; visible: boolean }): null {
   const { agents, current } = useAgents(visible);
@@ -106,7 +106,6 @@ export function TabAgents({ store, visible }: { store: TabValuesStore; visible: 
   return null;
 }
 
-/** The tab's agent list (`TabValues["agents"]`). */
 export function useTabAgents(): TabValues["agents"] {
   const store = useContext(TabValuesContext);
   return useSyncExternalStore(store.subscribeAgents, store.agents);

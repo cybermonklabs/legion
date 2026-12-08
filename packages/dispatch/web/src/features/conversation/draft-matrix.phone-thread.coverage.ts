@@ -31,7 +31,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[5] }
   ),
   ...answers(
-    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | early return | if (loading) return …",
+    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | conditional | !(loading) ? …",
     { reason: REASONS[7] }
   ),
   ...answers(
@@ -49,12 +49,12 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · Reply on another comment, then back`),
     cells(`${HOST} · Cancel reply`),
     cells(`${HOST} · Escape in the field`),
-    cells(`${HOST} · the comment replied to leaves the list`, ["typed"]),
+    cells(`${HOST} · the comment replied to is omitted by a refetch`, ["typed"]),
     { reason: REASONS[1] }
   ),
   ...answers(
     "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | address prop | intake={phone.threadIntake}",
-    cells(`${HOST} · put away, then its comment leaves the list`)
+    cells(`${HOST} · put away, then its comment is omitted by a refetch`)
   ),
   ...answers(
     "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | conditional | <div hidden={!phoneReplyTargetsThread}>",

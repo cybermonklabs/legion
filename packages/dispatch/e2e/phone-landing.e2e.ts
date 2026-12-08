@@ -227,7 +227,7 @@ test("on a phone, the Conversation opens with its newest message in view whichev
   }
 });
 
-// INFRA-303's second path: a read that fails does not take the list down - the Conversation draws
+// A read that fails does not take the list down - the Conversation draws
 // what the other reads returned and says which read failed ("Could not load the questions." for
 // the asks read here) - and the first placement is spent on the newest card of what it drew,
 // never on that line. When a later refetch brings the failed read without changing which

@@ -9,19 +9,26 @@
 import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { sameObjects } from "./conversation-model";
 
-/** The pages the read holds, each `before` the parameter of the page under it. */
-export type ConversationCommentPages = InfiniteData<CommentThreadPage>;
+interface ConversationCommentThread extends CommentThreadRow {
+  /** A previously read row omitted by the current, non-atomic cursor walk. */
+  readonly carried?: true;
+}
 
-/** Every comment `pages` holds, by id: each thread's root and its replies. */
+interface ConversationCommentPage extends CommentThreadPage {
+  threads: ConversationCommentThread[] | null;
+}
+
+/** The pages the read holds, each `before` the parameter of the page under it. */
+export type ConversationCommentPages = InfiniteData<ConversationCommentPage>;
+
 function commentsById(pages: ConversationCommentPages): Map<string, CommentWithTrees> {
   const byId = new Map<string, CommentWithTrees>();
   for (const page of pages.pages) {
@@ -57,44 +64,75 @@ function keptAs(
 function shareCommentsById(previous: unknown, next: unknown): unknown {
   const before = previous as ConversationCommentPages | undefined;
   const after = next as ConversationCommentPages;
-  if (before === undefined || before === after) return after;
+  if (before === undefined || before === after || after.pages.length === 0) return after;
   const keep = keptAs(commentsById(before));
-  const rows = new Map<string, CommentThreadRow>();
+  const rows = new Map<string, ConversationCommentThread>();
   for (const page of before.pages) {
     for (const row of page.threads ?? []) rows.set(row.comment.id, row);
   }
-  const pages = after.pages.map((page, index): CommentThreadPage => {
-    // A page TanStack hands back as the read held it, as it does each held page beside the next
-    // page's answer, is kept as it is.
-    if (page === before.pages[index]) return page;
+  const returned = new Set<string>();
+  for (const page of after.pages) {
+    for (const row of page.threads ?? []) {
+      if (!row.carried) returned.add(row.comment.id);
+    }
+  }
+  const present = new Set<string>();
+  const pages = after.pages.map((page, index): ConversationCommentPage => {
+    if (
+      page === before.pages[index] &&
+      !(page.threads ?? []).some((row) => row.carried && returned.has(row.comment.id))
+    ) {
+      for (const row of page.threads ?? []) present.add(row.comment.id);
+      return page;
+    }
     const threads =
       page.threads === null
         ? null
-        : page.threads.map((row): CommentThreadRow => {
-            const comment = keep(row.comment);
-            const replies = row.replies === null ? null : row.replies.map(keep);
-            const old = rows.get(row.comment.id);
-            return old !== undefined &&
-              old.comment === comment &&
-              old.last_activity_at === row.last_activity_at &&
-              sameObjects(old.replies, replies)
-              ? old
-              : { ...row, comment, replies };
-          });
+        : page.threads
+            .filter((row) => !row.carried || !returned.has(row.comment.id))
+            .map((row): ConversationCommentThread => {
+              present.add(row.comment.id);
+              const comment = keep(row.comment);
+              const replies = row.replies === null ? null : row.replies.map(keep);
+              const old = rows.get(row.comment.id);
+              return old !== undefined &&
+                old.comment === comment &&
+                old.last_activity_at === row.last_activity_at &&
+                old.carried === row.carried &&
+                sameObjects(old.replies, replies)
+                ? old
+                : { ...row, comment, replies };
+            });
+    return sameObjects(page.threads, threads) ? page : { ...page, threads };
+  });
+  // A reply can move a root above a cursor already read, even on a walk ending in before:null.
+  // Keep omitted rows in the query's pages so the comments-family correction writer still reaches
+  // their bodies, replies and deletion marks. Cursors and remaining counts stay server-owned.
+  const missing: ConversationCommentThread[] = [];
+  for (const row of rows.values()) {
+    if (!present.has(row.comment.id)) missing.push(row.carried ? row : { ...row, carried: true });
+  }
+  const last = pages.at(-1);
+  if (last !== undefined && missing.length > 0) {
+    pages[pages.length - 1] = {
+      ...last,
+      threads: [...(last.threads ?? []), ...missing],
+    };
+  }
+  const shared = pages.map((page, index) => {
     const old = before.pages[index];
     return old !== undefined &&
       old.before === page.before &&
       old.remaining === page.remaining &&
-      sameObjects(old.threads, threads)
+      sameObjects(old.threads, page.threads)
       ? old
-      : { ...page, threads };
+      : page;
   });
-  return sameObjects(before.pages, pages) && sameObjects(before.pageParams, after.pageParams)
+  return sameObjects(before.pages, shared) && sameObjects(before.pageParams, after.pageParams)
     ? before
-    : { pageParams: after.pageParams, pages };
+    : { pageParams: after.pageParams, pages: shared };
 }
 
-/** The issue's flat list of comments by id, for each list the cache has held. */
 const flatListsById = new WeakMap<readonly CommentWithTrees[], Map<string, CommentWithTrees>>();
 
 /**
@@ -137,7 +175,7 @@ export const conversationCommentsQuery = (issueKey: string) =>
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["comments", issueKey, "threads", { view: "conversation" }],
-    queryFn: async ({ client, pageParam }) =>
+    queryFn: async ({ client, pageParam }): Promise<ConversationCommentPage> =>
       shareWithFlatList(
         await api.listCommentThreads(issueKey, {
           before: pageParam ?? undefined,
@@ -150,55 +188,18 @@ export const conversationCommentsQuery = (issueKey: string) =>
     structuralSharing: shareCommentsById,
   });
 
-/** Every comment the pages hold, as the issue's flat list reads them: each thread's root, then its
- *  replies. */
-export function pagedComments(pages: ConversationCommentPages | undefined): CommentWithTrees[] {
-  return (pages?.pages ?? []).flatMap((page) =>
-    (page.threads ?? []).flatMap((row) => [row.comment, ...(row.replies ?? [])])
-  );
-}
-
 /**
- * The pages' flat comments, followed by threads a former committed answer held but a refresh
- * moved beyond the pages read again so far, in their former order. Missing threads at or before
- * the last successful page's activity frontier, including ties, keep their roots and replies so
- * their cards and open reply fields stay mounted. A failed next-page read proves no removal:
- * only a successful page past a thread's activity, or a complete walk, drops it. `carried`
- * names those roots so the tab counts them as reached while still applying its usual filter.
+ * Flatten once per cached answer. Carried rows live in that answer, not detached component state:
+ * a delete must clear their words even while later reads fail or keep omitting them.
  */
-export function useCommentRows(pages: ConversationCommentPages | undefined): {
-  carried: ReadonlySet<string>;
-  comments: CommentWithTrees[];
-} {
-  const held = useRef<readonly CommentThreadRow[]>([]);
-  const rows = useMemo(() => {
-    const threads = (pages?.pages ?? []).flatMap((page) => page.threads ?? []);
-    const carried = new Set<string>();
-    // An error leaves the last successful pages standing; it does not end their frontier.
-    const frontier = activityFrontier(pages, false);
-    if (frontier !== undefined && held.current.length > 0) {
-      const present = new Set(threads.map((thread) => thread.comment.id));
-      for (const thread of held.current) {
-        if (
-          !present.has(thread.comment.id) &&
-          !carried.has(thread.comment.id) &&
-          compareTimestamps(thread.last_activity_at, frontier) <= 0
-        ) {
-          threads.push(thread);
-          carried.add(thread.comment.id);
-        }
-      }
-    }
-    return {
-      carried,
-      comments: threads.flatMap((thread) => [thread.comment, ...(thread.replies ?? [])]),
-      threads,
-    };
-  }, [pages]);
-  useEffect(() => {
-    held.current = rows.threads;
-  }, [rows]);
-  return rows;
+export function useCommentRows(pages: ConversationCommentPages | undefined): CommentWithTrees[] {
+  return useMemo(
+    () =>
+      (pages?.pages ?? []).flatMap((page) =>
+        (page.threads ?? []).flatMap((thread) => [thread.comment, ...(thread.replies ?? [])])
+      ),
+    [pages]
+  );
 }
 
 /**
@@ -216,8 +217,11 @@ export function activityFrontier(
   const last = all.at(-1);
   if (last === undefined || last.before === null || nextPageFailed) return undefined;
   for (let index = all.length - 1; index >= 0; index -= 1) {
-    const thread = all[index]?.threads?.at(-1);
-    if (thread !== undefined) return thread.last_activity_at;
+    const threads = all[index]?.threads ?? [];
+    for (let row = threads.length - 1; row >= 0; row -= 1) {
+      const thread = threads[row];
+      if (thread !== undefined && !thread.carried) return thread.last_activity_at;
+    }
   }
   return undefined;
 }

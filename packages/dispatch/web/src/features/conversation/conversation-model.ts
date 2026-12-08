@@ -42,8 +42,6 @@ interface ConversationBase {
    *  and its resolution. An edit is not activity and never moves a card. */
   readonly at: string;
   readonly closed: boolean;
-  /** The newest activity is at or after the reader's unread boundary. */
-  readonly unread: boolean;
 }
 
 /** One card of the Conversation: an ask with its replies and its answer, a comment thread with
@@ -85,9 +83,6 @@ export interface ConversationInput {
   readonly messages: readonly MessageRead[];
   /** Every phase handoff of the issue, each version its own entry. */
   readonly handoffs: readonly HandoffSummary[];
-  /** `created_at` of the first event the reader has not read. Without one nothing is unread:
-   *  either they have read the issue through its head, or its watermark has not been read. */
-  readonly unreadFrom?: string;
 }
 
 export function commentDeliveries(
@@ -141,7 +136,7 @@ export function rootOf(
   return root;
 }
 
-function askConversation(ask: IssueAskThreadRow, unreadFrom: string | undefined): Conversation {
+function askConversation(ask: IssueAskThreadRow): Conversation {
   let at = ask.created_at;
   for (const reply of ask.thread.replies ?? []) {
     at = newest(at, reply.created_at);
@@ -155,16 +150,12 @@ function askConversation(ask: IssueAskThreadRow, unreadFrom: string | undefined)
     closed: ask.state !== "open",
     id: conversationItemId("ask", ask.id),
     kind: "ask",
-    unread: isUnread(at, unreadFrom),
   };
 }
 
 /** One card per root comment, including a root nobody has replied to. A comment under an ask
  *  belongs to that ask's card, which renders the exchange itself. */
-function commentConversations(
-  comments: readonly CommentWithTrees[],
-  unreadFrom: string | undefined
-): Conversation[] {
+function commentConversations(comments: readonly CommentWithTrees[]): Conversation[] {
   const byId = new Map(comments.map((comment) => [comment.id, comment]));
   const threads = new Map<string, { replies: CommentWithTrees[]; root: CommentWithTrees }>();
   for (const comment of comments) {
@@ -197,14 +188,13 @@ function commentConversations(
       kind: "comment" as const,
       replies,
       root,
-      unread: isUnread(at, unreadFrom),
     };
   });
 }
 
 /** One card per root message, targeted or not: a targeted root keeps its delivery card, with
  *  its replies beneath it, rather than becoming a second turn. */
-function messageConversation(read: MessageRead, unreadFrom: string | undefined): Conversation {
+function messageConversation(read: MessageRead): Conversation {
   const replies = [...(read.replies ?? [])].sort(
     (left, right) =>
       compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
@@ -219,7 +209,6 @@ function messageConversation(read: MessageRead, unreadFrom: string | undefined):
     id: conversationItemId("message", read.message.id),
     replies,
     root: read.message,
-    unread: isUnread(at, unreadFrom),
   };
   if (read.message.target === null) {
     return { ...base, kind: "message" };
@@ -230,17 +219,13 @@ function messageConversation(read: MessageRead, unreadFrom: string | undefined):
 
 /** One card per handoff version. Nobody replies to a handoff and no later write changes it, so
  *  its activity is its own `created_at` and it is closed from the start. */
-function handoffConversation(
-  handoff: HandoffSummary,
-  unreadFrom: string | undefined
-): Conversation {
+function handoffConversation(handoff: HandoffSummary): Conversation {
   return {
     at: handoff.created_at,
     closed: true,
     handoff,
     id: conversationItemId("handoff", handoff.id),
     kind: "handoff",
-    unread: isUnread(handoff.created_at, unreadFrom),
   };
 }
 
@@ -315,13 +300,12 @@ export function buildConversations({
   comments,
   messages,
   handoffs,
-  unreadFrom,
 }: ConversationInput): Conversation[] {
   const conversations = [
-    ...asks.map((ask) => askConversation(ask, unreadFrom)),
-    ...commentConversations(comments, unreadFrom),
-    ...messages.map((read) => messageConversation(read, unreadFrom)),
-    ...handoffs.map((handoff) => handoffConversation(handoff, unreadFrom)),
+    ...asks.map(askConversation),
+    ...commentConversations(comments),
+    ...messages.map(messageConversation),
+    ...handoffs.map(handoffConversation),
   ];
   return conversations.sort(
     (left, right) => compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id)
@@ -340,9 +324,8 @@ export function sameObjects<T>(left: readonly T[] | null, right: readonly T[] | 
  * the same kind, id, activity and bucket, over the same records - each the object its read holds,
  * which the reads keep while a record stays as it was (TanStack's structural sharing, and the
  * Conversation's comment pages' by id, `shareCommentsById`). `buildConversations` builds a new
- * conversation for every card each time any read or the unread boundary moves; this is what lets a
- * card that did not change skip drawing again. Whether the conversation is unread is not
- * compared: a card reads that from the tab's unread boundary itself (`useUnread`), so a
+ * conversation for every card each time any read changes; this lets a card over unchanged records
+ * skip drawing again. A card's unread mark reads the tab's boundary itself (`useUnread`), so a
  * moved read mark draws the marks again and no card.
  */
 export function sameConversation(left: Conversation, right: Conversation): boolean {
@@ -426,7 +409,7 @@ export interface ConversationFocus {
  */
 export function focusConversation(
   itemId: string | undefined,
-  { asks, comments, handoffs, messages }: Omit<ConversationInput, "unreadFrom">
+  { asks, comments, handoffs, messages }: ConversationInput
 ): ConversationFocus | undefined {
   if (itemId === undefined) {
     return undefined;

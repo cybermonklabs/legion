@@ -151,11 +151,6 @@ export interface MarginSheetModel {
  *  `styles.css` docks the editor's selection bar by. */
 const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
 
-/** How many margin sheets stand expanded now: the attribute stays while any does. The app mounts
- *  one sheet at a time (`Margin` draws Details' or the column's), but a test can mount several, and
- *  one sheet unmounting must not take the attribute from another. */
-let expandedSheets = 0;
-
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
    *  its composer. */
@@ -300,11 +295,9 @@ export function MarginSheet({
   // browser search the whole document for it again.
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
-    expandedSheets += 1;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
     return () => {
-      expandedSheets -= 1;
-      if (expandedSheets === 0) document.documentElement.removeAttribute(SHEET_EXPANDED_ATTRIBUTE);
+      document.documentElement.removeAttribute(SHEET_EXPANDED_ATTRIBUTE);
     };
   }, [sheet.expanded]);
 
