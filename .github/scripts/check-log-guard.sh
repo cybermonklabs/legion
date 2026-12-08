@@ -27,6 +27,9 @@
 # server (`git remote` only in the forms that fetch or ask the remote: GIT_REMOTE_LOCAL). A guard
 # reached through a runner that runs a program (`xargs ci_log_guard …`, `env … ci_log_guard …`) is
 # refused too: the guards are shell functions, so such a step cannot run (guard_behind_runner).
+# A stderr-only helper also needs its stdout kept out of the log. Assignments and files retain it.
+# A capture that echo or printf prints, or that a command reads through <(…), is held to that
+# consumer's output after the inner guard has resumed workflow commands.
 #
 # A script a step runs is the command word of a command it does not route (through a runner, an
 # interpreter such as `bash x.sh` or `. x.sh`, or eval) that names a file of this repository ending
@@ -84,7 +87,7 @@ from pathlib import Path
 
 import yaml
 from shell_commands import (EXPRESSION, INTERPRETERS, RUNNERS, SKIP_WORDS, Scanner, command_of, named_program,
-                            quoted_line_starts, shed_prefix, strip_runner, without_heredocs)
+                            printed_text, quoted_line_starts, shed_prefix, strip_runner, without_heredocs)
 from workflow_paths import UniqueKeyLoader
 
 MODE = sys.argv[1]
@@ -110,10 +113,10 @@ KEYWORDS = SKIP_WORDS - set(WRAPPERS) - set(RUNNERS)
 # after it, which runs no command.
 GROUP = re.compile(r"\{[ \t]*([^{}]*);[ \t]*\}[ \t]*2>&1[ \t]*\|[ \t]*ci_log_guard[ \t]+cat"
                    r"(?:[ \t]*\|\|[ \t]*[A-Za-z_][A-Za-z0-9_]*=[^\s;&|<>()$`'\"]*)?")
-# A call of ci_log_guard_stderr or of one of GH_READ. Its stdout is no part of the log when the
-# call stands inside a `$(…)`, a backtick pair or a `<(…)` still open at the call, or when its own
-# command, up to the first unquoted `;`, `&&`, `||`, `|`, `&` or newline, redirects its stdout
-# (stdout_safe).
+# A call of ci_log_guard_stderr or of one of GH_READ. Its stdout stays out of the log when its
+# command redirects it (stdout_safe), or a capture retains it. A capture printed by echo/printf,
+# or read through <(…), is judged by the enclosing command's output after the guard's block, not
+# by the presence of the capture alone (capture_safe).
 STDERR_CALL = re.compile(r"(?<![\w-])(?:ci_log_guard_stderr|gh_wait_reset|gh_read)[ \t]+")
 SHELLS = {None, "bash", "sh"}
 # The two expressions a step names the repository root and a composite action's own directory
@@ -186,8 +189,8 @@ class RawScanner(Scanner):
                 self.commands.append(found if isinstance(found, tuple) else (False, found))
 
 
-def commands(run: str) -> list:
-    """(routed, words) for each simple command of a run: script."""
+def commands(run: str, scanner_type=RawScanner) -> list:
+    """(routed, words) for each simple command of a run: script, using `scanner_type` for its words."""
     out, rest = [], []
     for line in EXPRESSION.sub("EXPR", run).split("\n"):
         group = GROUP.fullmatch(line.strip(" \t"))
@@ -196,7 +199,7 @@ def commands(run: str) -> list:
             rest.append("")
         else:
             rest.append(line)
-    return out + RawScanner().scan("\n".join(rest))
+    return out + scanner_type().scan("\n".join(rest))
 
 
 def _word_start(line: str, i: int) -> bool:
@@ -358,7 +361,7 @@ def _target(line: str, i: int) -> str:
     return word.strip("'\"") or "("
 
 
-def stdout_safe(line: str, start: int, frames: list) -> bool:
+def stdout_safe(line: str, start: int, frames: list, after_guard: bool = False) -> bool:
     """Whether the command that starts at `start`, inside `frames`, keeps its stdout out of the
     log. The last redirection of stdout in the command's last stage decides, as the shell applies
     redirections left to right (`> out.json >&2` sends stdout to stderr). Before any pipe, a
@@ -375,8 +378,11 @@ def stdout_safe(line: str, start: int, frames: list) -> bool:
     redirection of its own inside a `{ …; }` or `( … )` group is then read by the group's
     redirection the same way (a piped one is refused: the group's redirection would apply after the
     block has closed). Each character is read in the state _scan gives it, so a quote, a nested
-    capture or an escape hides it."""
+    capture or an escape hides it. A capture's consumer writes after the guard has resumed commands
+    (`after_guard`), so its dup to stderr is no safer than a piped stage's. Unredirected stdout
+    inside a capture is read by where that capture's consumer sends it (capture_safe)."""
     piped, verdict = False, None
+    captured = any(kind in ("capture", "`") for kind, _ in frames)
     for i in range(start, len(line)):
         stack, quote, escaped = _scan(line, i)
         if len(stack) < len(frames):
@@ -417,20 +423,79 @@ def stdout_safe(line: str, start: int, frames: list) -> bool:
             target = _target(line, i)
             if target == "(":
                 verdict = False
-            elif target.startswith("&"):
-                verdict = not (piped or target == "&1")
-            elif target in LOG_TARGETS:
-                verdict = not (piped or target in ("/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"))
+            elif target == "&1" or target in ("/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"):
+                verdict = None if captured else False
+            elif target.startswith("&") or target in LOG_TARGETS:
+                verdict = not (piped or after_guard)
             else:
                 verdict = True
     if verdict is not None:
         return verdict
+    if frames and frames[-1][0] in ("capture", "`"):
+        return capture_safe(line, frames[-1], frames[:-1])
     if piped:
         return False
     if not frames or frames[-1][0] not in ("brace", "subshell"):
         return False
     end = _close_of(line, frames[-1])
-    return end > 0 and stdout_safe(line, end, frames[:-1])
+    return end > 0 and stdout_safe(line, end, frames[:-1], after_guard)
+
+
+def _command_start(line: str, upto: int, frames: list) -> int:
+    """The start of the simple command containing `upto`, at `frames`' depth (_scan).
+    This includes redirections before a capture, not just those after its close."""
+    start = frames[-1][1] + (2 if frames[-1][0] in ("capture", "parameter") else 1) if frames else 0
+    for i in range(start, upto):
+        stack, quote, escaped = _scan(line, i)
+        if quote or escaped or [(kind, pos) for kind, pos, _ in stack] != frames:
+            continue
+        ch, nxt, before = line[i], line[i + 1:i + 2], line[i - 1:i]
+        if ch in ";\n":
+            start = i + 1
+        elif ch == "|" and before != ">":
+            start = i + 1 + (nxt in ("|", "&"))
+        elif ch == "&" and before not in (">", "&", "|") and nxt != ">":
+            start = i + 1 + (nxt == "&")
+    return start
+
+
+def capture_safe(line: str, frame: tuple, frames: list) -> bool:
+    """Whether a capture's bytes stay out of the log. Read its consumer with the existing command
+    scanner, marking the capture's value rather than reading its commands a second time.
+    Assignments retain that value; echo/printf print their words (printed_text), and a process
+    substitution's consumer reads its bytes. A consumer that emits those bytes is held to its own
+    stdout, after the inner guard has closed. As with the rest of this reader, only the current
+    line is visible: a capture whose close is on a later line keeps the existing captured reading."""
+    end = _close_of(line, frame)
+    if end < 0:
+        return True
+    marker = "__ci_log_guard_capture__"
+    while marker in line:
+        marker += "_"
+    process = line[frame[1]] == "<"
+
+    class CaptureScanner(RawScanner):
+        def end_word(self) -> None:
+            # The bytes of `cat < <(…)` are input too, although an ordinary command scanner drops
+            # redirection targets. Keep this marked target only; all shell parsing stays Scanner's.
+            if process and marker in self.word:
+                self.redirect_target = False
+            super().end_word()
+
+    marked = line[:frame[1]] + marker + line[end:]
+    for routed, words in commands(marked, CaptureScanner):
+        if routed:
+            if process and any(marker in word for word in words):
+                return False
+            continue
+        for command in run_commands(words):
+            if named_program(command[0], {"echo", "printf"}):
+                command = [command[0].rsplit("/", 1)[-1]] + command[1:]
+            if marker in printed_text(command) or (process and any(marker in word for word in command)):
+                start = _command_start(line, frame[1], frames)
+                return stdout_safe(line, start, frames, after_guard=True)
+    return True
+
 
 
 # The assignment word just before an array's `(`: `a=`, `a+=`, `a[1]=`, at a word's start.
@@ -438,7 +503,7 @@ ARRAY_VALUES_OPEN = re.compile(r"(?:^|[\s;&|(])[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\
 
 
 def loose_stderr_guards(run: str) -> list:
-    """Each call of STDERR_CALL whose stdout is neither captured nor kept out of the log, as (the
+    """Each call of STDERR_CALL whose stdout is not retained or kept out of the log, as (the
     helper it calls, its line): that command's stdout reaches the log outside the block. Read by
     the line, a backslash-continued line joined to the next first, each line from the quote it
     starts inside (a string a line before opened), and each call by its own command alone. A call
@@ -461,9 +526,9 @@ def loose_stderr_guards(run: str) -> list:
             if quote or escaped:
                 continue
             frames = [(kind, pos) for kind, pos, _ in stack]
-            if any(kind in ("capture", "`") for kind, _ in frames):
-                continue
-            if any(kind == "subshell" and ARRAY_VALUES_OPEN.search(read[:pos]) for kind, pos in frames):
+            captured = any(kind in ("capture", "`") for kind, _ in frames)
+            if not captured and any(kind == "subshell" and ARRAY_VALUES_OPEN.search(read[:pos])
+                                    for kind, pos in frames):
                 loose.append((call.group(0).strip(" \t"), line.strip(" \t")))
                 continue
             if not stdout_safe(read, call.end(), frames):
@@ -737,8 +802,9 @@ if MODE == "unresolved":
     sys.exit(0)
 
 problems = unloaded + [f"::error file={file}::{subject(file, job, label)} runs `{line}`: {helper} blocks only "
-                       f"stderr, and this command's stdout is neither captured in $(…) nor redirected, so it reaches "
-                       f"the log outside the block; run it as `ci_log_guard …`, or capture or redirect its stdout"
+                       f"stderr. This command's stdout reaches the log outside the block, directly or through "
+                       f"a capture's consumer. Keep its stdout in a variable or file. Use `ci_log_guard …` "
+                       f"around the command that prints it."
                        for file, job, label, helper, line in loose]
 problems += [f"::error file={file}::{subject(file, job, label)} runs `{line}`: {runner} runs a program, and "
              f"ci_log_guard and ci_log_guard_stderr are shell functions ci-log-guard.sh defines, so {runner} "
