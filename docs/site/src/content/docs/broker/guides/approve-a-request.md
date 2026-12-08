@@ -142,6 +142,8 @@ Click **Approve** or **Deny**. The broker records the decision under the email y
 as, so a shared secret's record names whoever decided it, and the agent's waiting command runs, or
 exits 77. Every other request waiting on you is listed below the first, each with its own buttons,
 and **Approve all N shown** approves every request the page printed, and only those.
+The page offers at most 100 individual decisions at once.
+It reads the complete in-process list and says exactly how many more eligible requests remain: 251 requests show 100 buttons and 151 unshown.
 
 The page then shows, under **What happened**, what became of each request it decided:
 
@@ -186,13 +188,43 @@ the request. `agent-secrets-devrelay` stands in for Dispatch only for a machine 
 secret request.
 
 The list Dispatch reads names each request's page as `approve_url`, and each row's `state`,
-`pending` or `expired`, with its deadline as `expires_at`. `curl -H @-` reads the header from
-standard input, so the token is in no command line another process can read:
+`pending` or `expired`, with its deadline as `expires_at`.
+Dispatch and its clients keep a complete-list interface.
+An authorized service reads the broker explicitly in pages of at most 100, keeping the same approver and states on every call.
+Zero means 100, and larger positive limits clamp to 100; a negative or nonnumeric limit is `400 PAGE_INVALID`.
+Send each nonempty `next_after` as `after`; an empty string ends the list, even after 100 rows.
+A response without `next_after` is an older broker's complete answer, replacing any prefix already read.
+Without `limit` the broker still returns the complete legacy answer; `after` without `limit`, or a malformed or differently scoped cursor, is `400 PAGE_INVALID`.
+A visibility-read failure fails an explicit page, rather than claiming that unseen records end the list.
+The following example uses only the local stack's authorized caller.
+`curl -H @-` keeps its token off command lines:
 
 ```sh
-printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
-  curl -s -H @- "$AGENT_SECRETS_URL/v1/pending?approver=$AGENT_SECRETS_APPROVER&state=pending&state=expired" |
-  jq '.pending[] | {record_id, kind, state, expires_at, approve_url}'
+# pending-pages:start
+pending_pages() {
+  local after="" body pending='[]'
+  while :; do
+    if ! body="$(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
+      curl --fail-with-body -sS -H @- --get "$AGENT_SECRETS_URL/v1/pending" \
+        --data-urlencode "approver=$AGENT_SECRETS_APPROVER" \
+        --data-urlencode state=pending --data-urlencode state=expired \
+        --data-urlencode limit=100 --data-urlencode "after=$after")"; then
+      printf '%s\n' "$body"
+      return 1
+    fi
+    if ! jq -e 'has("next_after")' >/dev/null <<<"$body"; then
+      pending="$(jq -c '.pending' <<<"$body")" || return 1
+      break
+    fi
+    jq -e '.next_after | type == "string"' >/dev/null <<<"$body" || return 1
+    pending="$(jq -c --argjson prefix "$pending" '$prefix + .pending' <<<"$body")" || return 1
+    after="$(jq -r '.next_after' <<<"$body")" || return 1
+    [ -n "$after" ] || break
+  done
+  jq '.[] | {record_id, kind, state, expires_at, approve_url}' <<<"$pending"
+}
+pending_pages
+# pending-pages:end
 ```
 
 The [HTTP API reference](/legion/broker/reference/api/) documents the page's routes and that list.

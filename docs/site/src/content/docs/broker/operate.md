@@ -2551,6 +2551,13 @@ own 45 seconds. A caller whose own timeout is shorter than its route's bound sti
 first: its request ends as its leaving, writes no line and is counted `cancelled`, as every
 request whose caller went away is.
 
+The pending-list bound applies to each explicit broker page, not to a new traversal-wide deadline.
+Dispatch follows every nonempty `next_after` with the same scope and the existing five-second per-call timeout.
+It returns one complete answer to Envoy and web clients; a later-page error fails that whole read.
+Deploy the broker's explicit-page support before cursor clients, and retain missing-field compatibility during rollback: an old broker's complete answer replaces any accumulated prefix.
+Unmarked broker reads and the in-process approval page remain complete.
+The [local paging procedure](/legion/broker/guides/approve-a-request/#without-dispatch) explains explicit limits, cursor scope and terminal responses.
+
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
 did not answer, decided as during an outage of Dispatch: by the answer the broker kept, where it

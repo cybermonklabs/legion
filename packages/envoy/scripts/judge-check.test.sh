@@ -52,6 +52,118 @@ check() { # <label> <command>...
   fi
 }
 
+# --case runs one pending-reader case without booting the unrelated process
+# controls below. With no selector the original harness and these cases all run.
+pending_reader_case() (
+  local name="$1" definition server_pid="" port="" fixture="$work/pending-fixture.json"
+  definition="$(sed -n '/^listed() {/,/^}/p' "$script_dir/judge-check.sh")"
+  [[ -n "$definition" ]] || return 1
+  eval "$definition"
+  # 251 synthetic records with their approval pages, served in pages of 100 with
+  # cursors that need URL encoding. Every answer below is compared with this input.
+  jq -n '[range(251) as $i | {record_id: "record-\($i)", kind: "agent_secret",
+    approve_url: "https://broker.example/approve/record-\($i)"}]' >"$fixture" || return 1
+  cat >"$work/pending-stand.py" <<'PY'
+import http.server, json, sys, urllib.parse
+ROWS = json.load(open(sys.argv[1]))
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        q = urllib.parse.parse_qs(u.query, keep_blank_values=True)
+        def send(status, body):
+            raw = json.dumps(body).encode()
+            self.send_response(status); self.send_header("Content-Length", str(len(raw)))
+            self.end_headers(); self.wfile.write(raw)
+        if u.path != "/v1/pending":
+            return send(404, {"code":"NOT_FOUND"})
+        if self.headers.get("Authorization") != "Bearer account":
+            return send(403, {"code":"ACCOUNT_LACKS_POWER"})
+        if q.get("approver") != ["person@example.com"] or q.get("limit") != ["100"]:
+            return send(400, {"code":"PAGE_INVALID"})
+        after = q.get("after", [""])[0]
+        starts = {"":0, "page / two?":100, "page&three":200}
+        if after not in starts: return send(400, {"code":"PAGE_INVALID"})
+        start = starts[after]
+        send(200, {"pending":ROWS[start:start+100],"next_after":{0:"page / two?",100:"page&three",200:""}[start]})
+s = http.server.HTTPServer(("127.0.0.1",0),H)
+print(s.server_port,flush=True)
+s.serve_forever()
+PY
+  # The coprocess's one line is written after its socket is bound and listening,
+  # so a bounded blocking read is the readiness event. The EXIT trap stops and
+  # reaps this exact child on every return of the case's subshell.
+  coproc PENDING_STAND { exec python3 "$work/pending-stand.py" "$fixture"; }
+  server_pid=$PENDING_STAND_PID
+  trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+  IFS= read -r -t 10 -u "${PENDING_STAND[0]}" port || return 1
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  AGENT_SECRETS_URL="http://127.0.0.1:$port"
+  AGENT_SECRETS_APPROVER=person@example.com
+  # shellcheck disable=SC2034 # read by listed, eval'd from judge-check.sh above
+  AIRLOCK_APPROVER="$AGENT_SECRETS_APPROVER"
+  AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/pending-token"
+  printf account >"$AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
+  # shellcheck disable=SC2329 # listed, eval'd above, calls each account_get below
+  account_get() {
+    printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
+      curl --fail-with-body -sS -H @- "$AGENT_SECRETS_URL$1"
+  }
+  # shellcheck disable=SC2329,SC1091 # listed calls each account_get; example.sh is extracted at run time
+  if [[ "$name" == "listed finds a request on page three" ]]; then
+    [[ "$(listed record-250)" == yes && "$(listed not-present)" == no ]] || return 1
+    # An old broker's complete answer is authoritative when it comes first.
+    account_get() { printf '{"pending":[{"record_id":"record-250"}]}'; }
+    [[ "$(listed record-250)" == yes ]] || return 1
+    # After a new broker's prefix, an old broker's complete answer replaces the
+    # prefix: record-0 is found on that prefix and must not survive replacement.
+    account_get() {
+      if [[ "$1" == *after=later* ]]; then
+        printf '{"pending":[{"record_id":"record-250"}]}'
+      else
+        printf '{"pending":[{"record_id":"record-0"}],"next_after":"later"}'
+      fi
+    }
+    [[ "$(listed record-250)" == yes && "$(listed record-0)" == no ]] || return 1
+    # A failed later page is a failed read, never a successful absence.
+    account_get() { [[ "$1" != *after=* ]] && printf '{"pending":[],"next_after":"later"}'; }
+    if listed not-present >"$work/failed-list"; then return 1; fi
+    [[ ! -s "$work/failed-list" ]] || return 1
+  else
+    local guide output want got root="$script_dir/../../.."
+    want="$(jq -c '[.[] | {record_id, approve_url}]' "$fixture")" || return 1
+    for guide in approve-a-request run-locally; do
+      sed -n '/^# pending-pages:start$/,/^# pending-pages:end$/p' \
+        "$root/docs/site/src/content/docs/broker/guides/$guide.md" >"$work/example.sh"
+      [[ -s "$work/example.sh" ]] || return 1
+      output="$(. "$work/example.sh")" || return 1
+      got="$(jq -sc '[.[] | {record_id, approve_url}]' <<<"$output")" || return 1
+      [[ "$got" == "$want" ]] || { printf '%s: the procedure read %s\n' "$guide" "$got" >&2; return 1; }
+      printf listener >"$AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
+      if (. "$work/example.sh") >"$work/listener-answer" 2>"$work/listener-error"; then return 1; fi
+      jq -e '.code == "ACCOUNT_LACKS_POWER"' "$work/listener-answer" >/dev/null || return 1
+      printf account >"$AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
+    done
+  fi
+)
+case "${1:-}" in
+  --case)
+    [[ "$#" == 2 ]] || { echo 'usage: judge-check.test.sh --case <title>' >&2; exit 2; }
+    case "$2" in
+      "listed finds a request on page three"|"the documented pending examples traverse every page and preserve listener refusal")
+        check "$2" pending_reader_case "$2"
+        [[ "$failed" == 0 ]]
+        exit "$?"
+        ;;
+      *) echo "unknown case: $2" >&2; exit 2 ;;
+    esac
+    ;;
+  "") ;;
+  *) echo 'usage: judge-check.test.sh [--case <title>]' >&2; exit 2 ;;
+esac
+check "listed finds a request on page three" pending_reader_case "listed finds a request on page three"
+check "the documented pending examples traverse every page and preserve listener refusal" pending_reader_case "the documented pending examples traverse every page and preserve listener refusal"
+
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$script_dir/lib/exec-env.sh"
 CHECK_NAME=judge-check

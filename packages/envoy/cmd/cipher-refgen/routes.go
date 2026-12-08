@@ -476,14 +476,16 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 		stack = append(stack, n)
 		// r.URL.Query()["name"] reads a query parameter a route takes more than once, which no Get
 		// call names, so the route's page lists it from the index instead.
-		if ix, ok := n.(*ast.IndexExpr); ok && isQueryCall(ix.X) {
-			if name, ok := strLit(ix.Index); ok {
-				info.sites = append(info.sites, site{
-					kind: siteCall, call: ix.X.(*ast.CallExpr), query: name, at: g.src.at(ix),
-					sentinels: g.caseSentinels(file, stack), guards: siteGuards(stack),
-				})
+		if ix, ok := n.(*ast.IndexExpr); ok {
+			if source := queryCall(ix.X, info.assigned); source != nil {
+				if name, ok := strLit(ix.Index); ok {
+					info.sites = append(info.sites, site{
+						kind: siteCall, call: source, query: name, at: g.src.at(ix),
+						sentinels: g.caseSentinels(file, stack), guards: siteGuards(stack),
+					})
+				}
+				return true
 			}
-			return true
 		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -517,7 +519,7 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 			switch {
 			case fun.Sel.Name == "WriteHeader":
 				s.kind = siteSuccess
-			case fun.Sel.Name == "Get" && isQueryCall(fun.X) && len(call.Args) == 1:
+			case fun.Sel.Name == "Get" && queryCall(fun.X, info.assigned) != nil && len(call.Args) == 1:
 				name, ok := strLit(call.Args[0])
 				if !ok {
 					return true
@@ -588,14 +590,36 @@ func (g *graph) typeName(e ast.Expr, assigned map[string][]ast.Expr, locals map[
 	return ""
 }
 
-// isQueryCall reports whether e is r.URL.Query().
-func isQueryCall(e ast.Expr) bool {
-	call, ok := e.(*ast.CallExpr)
-	if !ok {
-		return false
+// queryCall resolves r.URL.Query(), directly or through singly assigned locals.
+// A chain cannot traverse more distinct locals than assigned contains. That
+// bound rejects cycles without allocating a visited map for each source node.
+func queryCall(e ast.Expr, assigned map[string][]ast.Expr) *ast.CallExpr {
+	for range len(assigned) + 1 {
+		for {
+			paren, ok := e.(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			e = paren.X
+		}
+		if id, ok := e.(*ast.Ident); ok {
+			values := assigned[id.Name]
+			if len(values) != 1 {
+				return nil
+			}
+			e = values[0]
+			continue
+		}
+		call, ok := e.(*ast.CallExpr)
+		if !ok {
+			return nil
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Query" {
+			return call
+		}
+		return nil
 	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "Query"
+	return nil
 }
 
 // caseSentinels is the message of each errors.Is(err, X) target guarding the innermost case

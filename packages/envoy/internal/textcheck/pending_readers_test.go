@@ -178,6 +178,37 @@ var pendingReaderContracts = []callerRow{
 		files: []string{"packages/envoy/internal/textcheck/pending_readers_test.go"},
 		why:   "inventory-only artifact: records reader spellings, future behavior names and disposable scanner controls; it neither calls the broker nor proves the listed runtime behaviors",
 	},
+	{
+		files: []string{"packages/envoy/internal/cipher/requests/pending_page.go"},
+		tests: []namedTest{goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters")},
+		why:   "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader and refuses failed visibility reads",
+	},
+	{
+		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go store/storetest/pending.go`),
+		why:   "test-only readers/fixtures: real signed corpus, page traversal, complete direct approval page and frozen-answer oracle; shared fixture preserves request and secret visibility facts",
+	},
+	{
+		files: []string{"packages/envoy/scripts/judge-check.test.sh"},
+		why:   "test-only reader: executes the actual listed function and both authorized guide procedures against a disposable HTTP paging stand-in, including refusal and later-page failure controls",
+	},
+	{
+		files: pendingFiles("packages/envoy/internal/cipher/requests/", `plan_test.go baseline_queries_test.go`),
+		tests: []namedTest{
+			goTest("packages/envoy/internal/cipher/requests", "TestReuseReadsFewerThanFiftyBlocks"),
+			goTest("packages/envoy/internal/cipher/requests", "TestThePendingListReadsFewerThanFiftyBlocks"),
+			goTest("packages/envoy/internal/cipher/requests", "TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"),
+		},
+		why: "test-only SQL readers: actual-source baseline selection and executed query/EXPLAIN comparisons, with whole-statement block bounds independent of protocol proof",
+	},
+	{
+		files: []string{"packages/envoy-client/README.md"},
+		why:   "client documentation: describes the complete Dispatch relay and skew/failure behavior, with no direct broker-reading procedure",
+	},
+	{
+		files: []string{"packages/envoy/cmd/cipher-refgen/routes_test.go"},
+		tests: []namedTest{goTest("packages/envoy/cmd/cipher-refgen", "TestThePendingReferenceNamesEveryPageParameter")},
+		why:   "test-only source reader: parses the real pending route for generated query-parameter documentation; the alias/cycle fixture calls no serving broker",
+	},
 }
 
 func pendingFiles(prefix, names string) []string {
@@ -239,6 +270,10 @@ var pendingWriterContracts = []callerRow{
 	{
 		files: []string{"packages/envoy/internal/cipher/enroll/enrolltest/enrolltest.go::InsertLiveGrant::insert requests"},
 		why:   "test fixture only: inserts an already-granted synthetic request to seed a live grant, never transitions a request observed by a held route",
+	},
+	{
+		files: []string{"packages/envoy/internal/cipher/store/storetest/pending.go::ClonePendingRecords::insert requests"},
+		why:   "test fixture only: inserts fresh synthetic request IDs for the real signed-corpus API, approval-page and query tests, copying visibility facts; updates, adopts, reuses and ends no existing held request",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/store/migrations/0012_one_session_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update requests"},

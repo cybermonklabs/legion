@@ -124,6 +124,11 @@ type PendingResponse struct {
 	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
 	// expired ones nobody has dismissed after them, each newest first.
 	Pending []PendingEntry `json:"pending"`
+	// Explicit pages always send this string: nonempty resumes with the same
+	// approver and states; empty ends traversal, even on a full final page.
+	// Absent means the complete legacy answer. Dispatch assembles pages before
+	// relaying its complete-list response and omits this broker-only cursor.
+	NextAfter *string `json:"next_after,omitempty"`
 }
 
 // DismissResponse is what POST /v1/credential-requests/{record}/dismiss answers: the record's one

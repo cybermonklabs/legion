@@ -2092,11 +2092,13 @@ const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subj
 // nothing about how Postgres joins in req and enr (a hash join over requests and enrollments,
 // measured locally at 5,000 enrollments — free to change with the planner's own cost estimates,
 // and not this test's concern).
-const pendingForApproverQuery = pendingListFrom + `(
+const pendingStoredFilter = pendingListFrom + `(
 		cr.kind='agent_secret' and cr.id in (select r.record_id from requests r where r.state='pending' and (r.judge_until is null or r.judge_until <= now()))
 		or cr.kind='launcher_credential' and not exists (
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
-	) order by cr.created_at desc`
+	)`
+
+const pendingForApproverQuery = pendingStoredFilter + ` order by cr.created_at desc, cr.id desc`
 
 // pendingOrExpiredForApproverQuery is PendingForApprover's statement for a caller that asks for
 // states, $4 for the pending records and $5 for the expired ones: the records of the approver
@@ -2107,11 +2109,13 @@ const pendingForApproverQuery = pendingListFrom + `(
 // nobody can.
 // TestPendingForApproverAvoidsSequentialScans holds the dismissal's NOT EXISTS to the table's
 // primary key, as it holds the rest of this statement to pendingForApproverQuery's indexes.
-const pendingOrExpiredForApproverQuery = pendingListFrom + `(
+const pendingStatesFilter = pendingListFrom + `(
 		s.state = 'pending' and $4::boolean
 		or s.state = 'expired' and $5::boolean and not exists (
 			select 1 from credential_request_dismissals d where d.record_id = cr.id)
-	) order by s.state = 'expired', cr.created_at desc`
+	)`
+
+const pendingOrExpiredForApproverQuery = pendingStatesFilter + ` order by s.state = 'expired', cr.created_at desc, cr.id desc`
 
 // PendingForApprover lists the credential-request records — of either kind — that approver is
 // asked to decide, and the states they are in: GET /v1/pending's exact contract, which Dispatch
@@ -2167,6 +2171,15 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	if byState {
 		query, args = pendingOrExpiredForApproverQuery, append(args, states.Pending, states.Expired)
 	}
+	return m.pendingRows(ctx, login, states, query, args, nil)
+}
+
+// pendingRows shares record decoding and visibility with bounded pages. A scan
+// tracks every SQL candidate, even one whose signed body cannot be verified.
+// Explicit pages fail a visibility read rather than turn it into a false end.
+func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
+	approver := login
+	byState := states != (PendingStates{})
 	rows, err := m.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -2197,6 +2210,10 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 			&current.Kind, &current.Operator, &current.Subject, &current.Projects); err != nil {
 			return nil, err
 		}
+		if scan != nil {
+			scan.count++
+			scan.last = pendingKey{CreatedAt: createdAt, ID: id, Expired: state == "expired"}
+		}
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
 		if err != nil {
 			if !byState || state != "expired" {
@@ -2225,7 +2242,14 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	// nothing.
 	approves := true
 	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
-		approves = m.listApprovesSecrets(ctx, login, "pending")
+		if scan == nil {
+			approves = m.listApprovesSecrets(ctx, login, "pending")
+		} else {
+			approves, err = m.approvesSecrets(ctx, login)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Each agent-secret row is listed for the person responsible for it, and for everyone where it
 	// names none (responsiblePerson), and in either case only for a reader who may see it: a
@@ -2284,6 +2308,9 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		}
 	}
 	_ = judging.Wait()
+	if scan != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	visible := out[:0]
 	cut := 0
 	for i, p := range out {
@@ -2297,6 +2324,9 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		notify := insteadOf(i)
 		instead := notify != ""
 		listed, err := verdicts[i].listed, verdicts[i].err
+		if scan != nil && err != nil {
+			return nil, err
+		}
 		switch {
 		case err != nil && errors.Is(ctx.Err(), context.Canceled):
 			// The caller went away: neither clock ran out nor Dispatch failed to answer, so the

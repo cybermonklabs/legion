@@ -1,8 +1,9 @@
 /** @stack real decisions made on the real broker, with sign-in and cross-origin refusals */
 import { createServer, type Server } from "node:http";
 
-import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import { relayPendingFromRealBroker, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { usesFakeBroker } from "./harness-broker";
+import { expectInboxCount } from "./inbox-threads";
 import {
   aliceBrokerLogin,
   aliceSecret,
@@ -412,6 +413,60 @@ test("signed in as another person, the record's page offers only the switch, whi
     expect(await states(state)).toEqual(["pending"]);
   } finally {
     await alice?.close();
+    await withdrawSeededRequests(state);
+  }
+});
+
+// SLOW(>=2s): creates 251 real pod requests and drives both broker transports and the signed-in approval page.
+test("complete pending traversal preserves 251 requests", async ({ browser }, testInfo) => {
+  requireRealBroker();
+  const state = testInfo.outputPath("pending-251.json");
+  const requests = await seedPendingRequests(state, aliceSecret, 251);
+  const first = requests[0];
+  expect(requests).toHaveLength(251);
+  if (first === undefined) throw new Error("the broker seeded no requests");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const expected = requests.map((row) => row.record_id).sort();
+    for (const transport of ["fake", "real"] as const) {
+      if (transport === "fake") await listForAlice(requests);
+      else await relayPendingFromRealBroker();
+      await page.goto("/");
+      const response = await page.request.get("/api/v1/credential-requests?approver=me");
+      expect(response.status()).toBe(200);
+      const answer = await response.json();
+      expect(answer.pending.map((row: { record_id: string }) => row.record_id).sort()).toEqual(
+        expected
+      );
+      const links = page
+        .getByRole("region", { name: "Credential requests" })
+        .locator("a[href*='/approve/']");
+      await expect(links).toHaveCount(251);
+      expect(
+        (await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")))).sort()
+      ).toEqual(requests.map((row) => row.approve_url).sort());
+      await expectInboxCount(page, 251);
+      await page.screenshot({
+        path: testInfo.outputPath(`pending-${transport}.png`),
+        fullPage: true,
+      });
+      await testInfo.attach(`pending-${transport}`, {
+        body: JSON.stringify(answer),
+        contentType: "application/json",
+      });
+    }
+    await signInToBroker(page, first);
+    await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(100);
+    await expect(
+      page.getByText(
+        "151 more pending requests are not shown here; they appear once these are decided."
+      )
+    ).toBeVisible();
+    await expect(page.locator(`#record-${first.record_id}`)).toHaveCount(1);
+    await page.screenshot({ path: testInfo.outputPath("approval-100-151.png"), fullPage: true });
+  } finally {
+    await alice.close();
     await withdrawSeededRequests(state);
   }
 });

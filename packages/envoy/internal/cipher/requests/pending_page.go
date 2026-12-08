@@ -1,0 +1,131 @@
+package requests
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
+)
+
+// MaxPendingPage is the largest explicit visible page. The extra candidate is
+// lookahead, not another response row: a full final page still has no cursor.
+const MaxPendingPage = 100
+
+// ErrPendingCursor means after is malformed or belongs to another list scope.
+var ErrPendingCursor = errors.New("pending cursor does not match this approver and these states")
+
+type pendingKey struct {
+	CreatedAt time.Time `json:"at"`
+	ID        string    `json:"id"`
+	Expired   bool      `json:"expired"`
+}
+
+type pendingCursor struct {
+	Version  int        `json:"v"`
+	Approver string     `json:"approver"`
+	Pending  bool       `json:"pending"`
+	Expired  bool       `json:"expired"`
+	Key      pendingKey `json:"key"`
+}
+
+type pendingScan struct {
+	last  pendingKey
+	count int
+}
+
+// Separate first/after statements keep the range predicate reachable even in a
+// prepared generic plan. The state lateral's OFFSET 0 barrier remains intact.
+const pendingPageFirstQuery = pendingStoredFilter + ` order by cr.created_at desc, cr.id desc limit $4`
+const pendingPageAfterQuery = pendingStoredFilter + ` and (cr.created_at,cr.id) < ($4::timestamptz,$5::text) order by cr.created_at desc,cr.id desc limit $6`
+const pendingStatesPageFirstQuery = pendingStatesFilter + ` order by s.state = 'expired',cr.created_at desc,cr.id desc limit $6`
+const pendingStatesPageAfterQuery = pendingStatesFilter + ` and (
+	(s.state = 'expired') > $6::boolean or (s.state = 'expired') = $6::boolean and (cr.created_at,cr.id) < ($7::timestamptz,$8::text)
+	) order by s.state = 'expired',cr.created_at desc,cr.id desc limit $9`
+
+func decodePendingCursor(after, login string, states PendingStates) (pendingKey, error) {
+	if after == "" {
+		return pendingKey{}, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(after)
+	if err != nil {
+		return pendingKey{}, ErrPendingCursor
+	}
+	var cursor pendingCursor
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cursor); err != nil {
+		return pendingKey{}, ErrPendingCursor
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return pendingKey{}, ErrPendingCursor
+	}
+	if cursor.Version != 1 || cursor.Approver != login || cursor.Pending != states.Pending || cursor.Expired != states.Expired ||
+		!record.ValidID(cursor.Key.ID) || cursor.Key.CreatedAt.IsZero() {
+		return pendingKey{}, ErrPendingCursor
+	}
+	return cursor.Key, nil
+}
+
+func encodePendingCursor(key pendingKey, login string, states PendingStates) string {
+	encoded, _ := json.Marshal(pendingCursor{Version: 1, Approver: login, Pending: states.Pending, Expired: states.Expired, Key: key})
+	return base64.RawURLEncoding.EncodeToString(encoded)
+}
+
+func pendingPageStatement(login string, groups []string, states PendingStates, key pendingKey, limit int) (string, []any) {
+	args := []any{login, record.AnyoneApprover, groups}
+	if states == (PendingStates{}) {
+		if key.ID == "" {
+			return pendingPageFirstQuery, append(args, limit)
+		}
+		return pendingPageAfterQuery, append(args, key.CreatedAt, key.ID, limit)
+	}
+	args = append(args, states.Pending, states.Expired)
+	if key.ID == "" {
+		return pendingStatesPageFirstQuery, append(args, limit)
+	}
+	return pendingStatesPageAfterQuery, append(args, key.Expired, key.CreatedAt, key.ID, limit)
+}
+
+// PendingPageForApprover reads a bounded page without materializing the complete
+// list. It fills past hidden and unverifiable candidates, closing each batch's
+// rows before any visibility call. A failed visibility read fails the page.
+// PendingForApprover remains the complete in-process operation.
+func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after string) ([]PendingSummary, string, error) {
+	login := record.CanonicalLogin(approver)
+	key, err := decodePendingCursor(after, login, states)
+	if err != nil {
+		return nil, "", err
+	}
+	if limit < 1 || limit > MaxPendingPage {
+		limit = MaxPendingPage
+	}
+	groups := m.groupApprovers(login, true)
+	visible := make([]PendingSummary, 0, limit+1)
+	ctx = withAccessMemo(ctx)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		batchSize := limit + 1 - len(visible)
+		query, args := pendingPageStatement(login, groups, states, key, batchSize)
+		scan := &pendingScan{}
+		rows, err := m.pendingRows(ctx, login, states, query, args, scan)
+		if err != nil {
+			return nil, "", err
+		}
+		visible = append(visible, rows...)
+		if len(visible) > limit {
+			last := visible[limit-1]
+			return visible[:limit], encodePendingCursor(pendingKey{CreatedAt: last.RequestedAt, ID: last.RecordID, Expired: last.State == "expired"}, login, states), nil
+		}
+		if scan.count < batchSize {
+			return visible, "", nil
+		}
+		key = scan.last
+	}
+}

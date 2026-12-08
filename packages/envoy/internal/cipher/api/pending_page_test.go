@@ -1,0 +1,280 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+)
+
+func pendingCorpus(t *testing.T, ts *testServer, count int) []string {
+	t.Helper()
+	if count == 0 {
+		return []string{}
+	}
+	_, first, _ := ts.secretRequestOnBox(t, "pending-pages")
+	return storetest.ClonePendingRecords(t, ts.Store, first, count)
+}
+
+func pendingPage(t *testing.T, ts *testServer, query string) wire.PendingResponse {
+	t.Helper()
+	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+url.QueryEscape(testApprover)+query, nil)
+	if status != http.StatusOK {
+		t.Fatalf("pending page = %d %s", status, body)
+	}
+	return decode[wire.PendingResponse](t, body)
+}
+
+func pendingIDs(entries []wire.PendingEntry) []string {
+	out := make([]string, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.RecordID
+	}
+	return out
+}
+
+func TestThePendingListAnswersPagesOfAtMostOneHundred(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{0, 1, 99, 100, 101, 251} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			// This row deliberately traverses the same corpus at five page sizes,
+			// including one record per request. Give only this fixture enough
+			// admission tokens; production rate-limit behavior has its own tests.
+			ts := newTestServerWith(t, func(d *api.Deps) {
+				d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: 5*count + 10}
+			})
+			want := pendingCorpus(t, ts, count)
+			for _, limit := range []string{"0", "1", "99", "100", "1000"} {
+				pageLimit := 100
+				if limit == "1" {
+					pageLimit = 1
+				}
+				if limit == "99" {
+					pageLimit = 99
+				}
+				var got []string
+				after := ""
+				for {
+					page := pendingPage(t, ts, "&limit="+limit+"&after="+url.QueryEscape(after))
+					if page.NextAfter == nil || len(page.Pending) > pageLimit {
+						t.Fatalf("explicit page = %+v, requested limit %d", page, pageLimit)
+					}
+					got = append(got, pendingIDs(page.Pending)...)
+					after = *page.NextAfter
+					if after == "" {
+						break
+					}
+					if len(page.Pending) == 0 || len(got) > count {
+						t.Fatalf("non-progressing traversal: %d of %d", len(got), count)
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("limit %s: got %v want %v", limit, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	want := pendingCorpus(t, ts, 251)
+	for _, states := range []requests.PendingStates{{}, {Pending: true, Expired: true}} {
+		rows, err := ts.machine.PendingForApprover(t.Context(), testApprover, states)
+		if err != nil || len(rows) != 251 {
+			t.Fatalf("complete in-process list = %d, %v", len(rows), err)
+		}
+	}
+	for _, query := range []string{"", "&state=pending&state=expired"} {
+		page := pendingPage(t, ts, query)
+		if page.NextAfter != nil || !slices.Equal(pendingIDs(page.Pending), want) {
+			t.Fatalf("legacy answer = %+v", page)
+		}
+	}
+	for _, query := range []string{"&limit=-1", "&limit=abc", "&after=cursor", "&after=", "&limit=100&after=broken"} {
+		status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+query, nil)
+		if status != http.StatusBadRequest || decode[wireError](t, body).Code != "PAGE_INVALID" {
+			t.Errorf("%s = %d %s", query, status, body)
+		}
+	}
+}
+
+func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	want := pendingCorpus(t, ts, 251)
+	first := pendingPage(t, ts, "&limit=100&state=expired&state=pending&state=pending")
+	if first.NextAfter == nil || *first.NextAfter == "" {
+		t.Fatal("missing continuation")
+	}
+	cursor := url.QueryEscape(*first.NextAfter)
+	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver=SAMI%40EXAMPLE.COM&limit=100&state=pending&state=expired&after="+cursor, nil)
+	if status != http.StatusOK {
+		t.Fatalf("canonical scope = %d %s", status, body)
+	}
+	second := decode[wire.PendingResponse](t, body)
+	if !slices.Equal(pendingIDs(second.Pending), want[100:200]) {
+		t.Fatal("canonical states/login changed page membership")
+	}
+	for _, scope := range []string{"approver=other@example.com&state=pending&state=expired", "approver=" + testApprover + "&state=pending", "approver=" + testApprover} {
+		status, body := ts.ui(t, http.MethodGet, "/v1/pending?"+scope+"&limit=100&after="+cursor, nil)
+		if status != http.StatusBadRequest || decode[wireError](t, body).Code != "PAGE_INVALID" {
+			t.Errorf("scope %s = %d %s", scope, status, body)
+		}
+	}
+	for _, query := range []string{"&state=pending", "&state=expired", "&state=pending&state=expired", ""} {
+		page := pendingPage(t, ts, "&limit=1000"+query)
+		if query == "&state=expired" && (len(page.Pending) != 0 || page.NextAfter == nil || *page.NextAfter != "") {
+			t.Fatalf("expired-only answer = %+v", page)
+		}
+	}
+	// Invalid signatures sort before the visible records. They must not turn the
+	// first candidate batch into a short or falsely terminal visible page.
+	if _, err := ts.Store.Pool.Exec(t.Context(), `insert into credential_requests (id,body,kind,approver,expires_at,created_at)
+		select lpad(i::text,64,'0'),'unverifiable','launcher_credential',$1,now()+interval '1 hour',now()+interval '1 minute'
+		from generate_series(1,151) i`, testApprover); err != nil {
+		t.Fatal(err)
+	}
+	page := pendingPage(t, ts, "&limit=100")
+	if !slices.Equal(pendingIDs(page.Pending), want[:100]) || page.NextAfter == nil || *page.NextAfter == "" {
+		t.Fatalf("unverifiable candidates truncated page: %+v", page)
+	}
+	t.Run("hidden_candidates_fill_and_visibility_failures_refuse", func(t *testing.T) {
+		private, access := hiddenServer(t)
+		_, publicFirst, _ := private.secretRequestOnBox(t, "public-page")
+		publicIDs := storetest.ClonePendingRecords(t, private.Store, publicFirst, 100)
+		hidden := private.askPrivate(t, "hidden-page", "DEEL_API_KEY")
+		hiddenIDs := storetest.ClonePendingRecords(t, private.Store, *hidden.RecordID, 151)
+		// The newer 151 candidates become private to someone else.
+		access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+			"PRIV": {Visibility: "private", Owner: hiddenInsider},
+		}, nil))
+		page := pendingPage(t, private, "&limit=100")
+		if !slices.Equal(pendingIDs(page.Pending), publicIDs) || page.NextAfter == nil || *page.NextAfter != "" {
+			t.Fatalf("hidden candidates gave a false terminal page: %+v", page)
+		}
+		for _, id := range pendingIDs(page.Pending) {
+			if slices.Contains(hiddenIDs, id) {
+				t.Fatalf("hidden record %s leaked", id)
+			}
+		}
+		access.Serve(projectsDownDispatch(t))
+		status, body := private.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+"&limit=100", nil)
+		if status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {
+			t.Fatalf("visibility failure became a terminal page: %d %s", status, body)
+		}
+	})
+	t.Run("group_anyone_and_other_approver_isolation", func(t *testing.T) {
+		directory := groupstest.New()
+		const team = "approvers@example.com"
+		directory.Set(team, testApprover)
+		grouped := newTestServerWith(t, func(d *api.Deps) {
+			local := d.Machine.Secrets.(*memory.Store)
+			local.Put(policytest.Secret("TEAM_KEY", record.GroupPrefix+team, policy.TierHuman, "team-value"))
+			loader := policytest.Loader(local)
+			loader.Groups = directory
+			cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
+			d.Machine.Groups = directory
+		})
+		enrollment, key := grouped.newSessionEnrollment(t, "group-page-session", testApprover)
+		teamRequest := grouped.ask(t, key, enrollment, "TEAM_KEY")
+		sharedRequest := grouped.ask(t, key, enrollment, "SHARED_KEY")
+		page := pendingPage(t, grouped, "&limit=1&state=pending")
+		if len(page.Pending) != 1 || page.NextAfter == nil || *page.NextAfter == "" {
+			t.Fatalf("group/anyone first page = %+v", page)
+		}
+		second := pendingPage(t, grouped, "&limit=1&state=pending&after="+url.QueryEscape(*page.NextAfter))
+		ids := append(pendingIDs(page.Pending), pendingIDs(second.Pending)...)
+		if len(ids) != 2 || !slices.Contains(ids, *teamRequest.RecordID) || !slices.Contains(ids, *sharedRequest.RecordID) || second.NextAfter == nil || *second.NextAfter != "" {
+			t.Fatalf("group/anyone traversal = %v", ids)
+		}
+		status, body := grouped.ui(t, http.MethodGet, "/v1/pending?approver=outsider@example.com&limit=100", nil)
+		if status != http.StatusOK || len(decode[wire.PendingResponse](t, body).Pending) != 0 {
+			t.Fatalf("other approver leaked: %d %s", status, body)
+		}
+	})
+	t.Run("pending_before_expired_across_the_boundary", func(t *testing.T) {
+		states := newTestServer(t)
+		all := pendingCorpus(t, states, 251)
+		if _, err := states.Store.Pool.Exec(t.Context(), `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, all[:151]); err != nil {
+			t.Fatal(err)
+		}
+		first := pendingPage(t, states, "&limit=100&state=pending&state=expired")
+		if !slices.Equal(pendingIDs(first.Pending), all[151:]) || first.NextAfter == nil || *first.NextAfter == "" {
+			t.Fatalf("pending-first membership = %+v", first)
+		}
+		next := pendingPage(t, states, "&limit=100&state=pending&state=expired&after="+url.QueryEscape(*first.NextAfter))
+		if !slices.Equal(pendingIDs(next.Pending), all[:100]) {
+			t.Fatal("expired continuation lost exact membership")
+		}
+	})
+}
+
+func TestDispatchClientPendingFollowsEveryContinuation(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	want := pendingCorpus(t, ts, 251)
+	file := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(file, []byte(ts.uiToken), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, failLater := range []bool{false, true} {
+		calls := 0
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if failLater && r.URL.Query().Get("after") != "" {
+				http.Error(w, "later page failure", http.StatusServiceUnavailable)
+				return
+			}
+			ts.handler.ServeHTTP(w, r)
+		}))
+		body, err := dispatchcipher.New(front.URL, file).Pending(context.Background(), testApprover)
+		front.Close()
+		if failLater {
+			if err == nil || body != nil || calls != 2 {
+				t.Fatalf("later failure = %s %v, calls %d", body, err, calls)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var complete wire.PendingResponse
+		if err := json.Unmarshal(body, &complete); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 3 || !slices.Equal(pendingIDs(complete.Pending), want) {
+			t.Fatalf("real client read %d calls, %d ids; want 3 and 251", calls, len(complete.Pending))
+		}
+		for _, entry := range complete.Pending {
+			if entry.ApproveURL != ts.URL+"/approve/"+entry.RecordID {
+				t.Errorf("approval URL: %+v", entry)
+			}
+		}
+	}
+}

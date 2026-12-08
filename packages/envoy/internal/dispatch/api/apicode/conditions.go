@@ -658,6 +658,7 @@ var (
 	BrokerServiceLogsInWithToken   = Condition{"SERVICE_LOGS_IN_WITH_TOKEN relayed from the secrets broker"}
 	BrokerSigninIDInput            = Condition{"SIGNIN_ID_INPUT relayed from the secrets broker"}
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}
+	BrokerPageInvalid              = Condition{"PAGE_INVALID relayed from the secrets broker"}
 )
 
 // The conditions of a service Dispatch relies on.

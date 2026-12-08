@@ -490,8 +490,30 @@ request_detail() { agent-secrets status "$1" --json 2>/dev/null | jq -r '.detail
 # relays it — lists a record for the stack's approver, and "no" when it does not. A record the
 # judge holds (judge_until ahead, a request for judge keys alone) is held off it.
 listed() { # <record id>
-	account_get "/v1/pending?approver=$AIRLOCK_APPROVER" |
-		jq -r --arg r "$1" 'if ([.pending[]? | select(.record_id == $r)] | length) > 0 then "yes" else "no" end'
+	local approver after="" body found=no page_found cursor path
+	approver="$(jq -rn --arg value "$AIRLOCK_APPROVER" '$value | @uri')" || return 1
+	while :; do
+		path="/v1/pending?approver=$approver&limit=100"
+		if [[ -n "$after" ]]; then
+			path+="&after=$(jq -rn --arg value "$after" '$value | @uri')" || return 1
+		fi
+		body="$(account_get "$path")" || return 1
+		jq -e '.pending | type == "array"' <<<"$body" >/dev/null || return 1
+		page_found="$(jq -r --arg r "$1" 'if any(.pending[]; .record_id == $r) then "yes" else "no" end' <<<"$body")" || return 1
+		if ! jq -e 'has("next_after")' <<<"$body" >/dev/null; then
+			# A legacy response is complete, even after a new replica's prefix.
+			printf '%s\n' "$page_found"
+			return
+		fi
+		jq -e '.next_after | type == "string"' <<<"$body" >/dev/null || return 1
+		[[ "$page_found" == no ]] || found=yes
+		cursor="$(jq -r '.next_after' <<<"$body")" || return 1
+		if [[ -z "$cursor" ]]; then
+			printf '%s\n' "$found"
+			return
+		fi
+		after="$cursor"
+	done
 }
 
 # cancel_pending cancels every request of this session that is still pending, so one case's

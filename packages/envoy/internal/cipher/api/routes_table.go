@@ -470,6 +470,15 @@ func routes() []apiRoute {
 		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
 		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
 		// does not answer is 500 INTERNAL before Dispatch gives up.
+		// With no limit it remains the complete legacy answer. Presence of limit selects
+		// explicit keyset pages: zero means 100, positive values clamp to 100, and negative or
+		// nonnumeric values are 400 PAGE_INVALID. Send a nonempty next_after as after with the
+		// same approver and states. Every explicit response includes string next_after: empty
+		// ends traversal, even on a full final page. Absence means an old complete response,
+		// replacing any accumulated prefix. Without states the unique order is creation time
+		// then record id descending; selected states put pending before expired first.
+		// After without limit or a malformed or differently scoped cursor is 400 PAGE_INVALID.
+		// A failed visibility read fails an explicit page, never a successful truncation.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount

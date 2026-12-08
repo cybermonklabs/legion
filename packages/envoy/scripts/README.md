@@ -93,6 +93,19 @@ Exit codes: 0 means all required observations passed and causal controls were ca
 `audit-check.test.sh` tests the shared parsers against the original real test2json captures
 without a broker, database or build.
 
+## Pending-reader developer cases
+
+The judge helper reads every explicit pending page before reporting absence.
+Its narrow shell cases need Bash, jq, curl and Python, but no build, database or broker stack:
+
+```bash
+bash packages/envoy/scripts/judge-check.test.sh --case 'listed finds a request on page three'
+bash packages/envoy/scripts/judge-check.test.sh --case 'the documented pending examples traverse every page and preserve listener refusal'
+```
+
+The second case executes both broker guides' authorized paging procedures against a disposable HTTP stand-in.
+The real-process proof must separately execute those procedures and `listed` against the actual broker.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

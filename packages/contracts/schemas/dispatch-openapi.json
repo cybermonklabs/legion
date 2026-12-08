@@ -22747,6 +22747,9 @@
       },
       "CredentialPendingResponse": {
         "properties": {
+          "next_after": {
+            "type": "string"
+          },
           "pending": {
             "items": {
               "$ref": "#/components/schemas/CredentialPendingRow"

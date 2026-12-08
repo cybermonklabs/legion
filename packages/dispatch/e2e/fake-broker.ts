@@ -2,7 +2,6 @@ import { awaitsDecision, type DismissResponse } from "@legion/contracts";
 import type {
   ApproverGrantResp,
   ApproverGrantsResponse,
-  CredentialPendingResponse,
   CredentialPendingRow,
   DecisionResponse,
   LauncherCredentialResp,
@@ -12,6 +11,7 @@ import type {
   RecordResponse,
   StateResponse,
 } from "../web/src/api/types";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 import { fakeBrokerAnswer } from "./fake-broker-token";
 import { harnessPorts } from "./harness-ports";
 
@@ -103,6 +103,7 @@ interface FakeBrokerState {
   launcherCredentials: FakeLauncherCredential[];
   machineLogins: FakeMachineLogin[];
   pending: FakePendingRequest[];
+  pendingRelay: { broker: string; token: string } | null;
   signIns: FakeSignIn[];
 }
 
@@ -115,6 +116,7 @@ function emptyState(): FakeBrokerState {
     launcherCredentials: [],
     machineLogins: [],
     pending: [],
+    pendingRelay: null,
     signIns: [],
   };
 }
@@ -296,21 +298,98 @@ const server = Bun.serve({
     // none, and never a dismissed row; the pending rows come before the expired ones, as
     // internal/cipher/requests's PendingForApprover orders them.
     if (request.method === "GET" && url.pathname === "/v1/pending") {
-      const approver = url.searchParams.get("approver");
-      const states = url.searchParams.getAll("state");
-      const listed = state.pending.filter(
-        (row) =>
-          row.approver === approver &&
-          (states.length === 0 || states.includes(rowState(row))) &&
-          !state.dismissals.some((dismissal) => dismissal.record_id === row.record_id)
-      );
-      const body: CredentialPendingResponse = {
-        pending: [
-          ...listed.filter((row) => rowState(row) === "pending"),
-          ...listed.filter((row) => rowState(row) === "expired"),
-        ].map(({ approver: _, ...row }) => row),
-      };
-      return Response.json(body);
+      const approver = (url.searchParams.get("approver") ?? "").trim().toLowerCase();
+      if (state.pendingRelay) {
+        const upstream = new URL(url.pathname + url.search, state.pendingRelay.broker);
+        if (approver === "alice") upstream.searchParams.set("approver", "alice@example.com");
+        return fetch(upstream, {
+          headers: { Authorization: `Bearer ${state.pendingRelay.token}` },
+        });
+      }
+      const states = [...new Set(url.searchParams.getAll("state"))].sort();
+      if (states.some((value) => value !== "pending" && value !== "expired")) {
+        return brokerError(400, "STATE_INPUT", 'state is "pending" or "expired"');
+      }
+      const explicit = url.searchParams.has("limit");
+      if (!explicit && url.searchParams.has("after"))
+        return brokerError(400, "PAGE_INVALID", "after requires limit");
+      const rawLimit = url.searchParams.get("limit") ?? "";
+      if (explicit && rawLimit !== "" && !/^\+?\d+$/.test(rawLimit))
+        return brokerError(400, "PAGE_INVALID", "limit is not a whole number of zero or more");
+      const limit = Math.min(Number(rawLimit) || 100, 100);
+      const listed = state.pending
+        .filter(
+          (row) =>
+            row.approver.trim().toLowerCase() === approver &&
+            (states.length === 0 || states.includes(rowState(row))) &&
+            !state.dismissals.some((dismissal) => dismissal.record_id === row.record_id)
+        )
+        .sort((a, b) => {
+          const stateOrder =
+            states.length === 0
+              ? 0
+              : Number(rowState(a) === "expired") - Number(rowState(b) === "expired");
+          return (
+            stateOrder ||
+            compareTimestamps(b.requested_at, a.requested_at) ||
+            b.record_id.localeCompare(a.record_id)
+          );
+        });
+      let candidates = listed;
+      const after = url.searchParams.get("after");
+      if (explicit && after) {
+        try {
+          const cursor = JSON.parse(Buffer.from(after, "base64url").toString()) as {
+            v: number;
+            approver: string;
+            pending: boolean;
+            expired: boolean;
+            key: { id: string; at: string; expired: boolean };
+          };
+          if (
+            cursor.v !== 1 ||
+            cursor.approver !== approver ||
+            cursor.pending !== states.includes("pending") ||
+            cursor.expired !== states.includes("expired") ||
+            typeof cursor.key?.id !== "string" ||
+            typeof cursor.key.at !== "string"
+          )
+            throw new Error("cursor scope");
+          candidates = listed.filter((row) => {
+            if (states.length > 0 && (rowState(row) === "expired") !== cursor.key.expired)
+              return rowState(row) === "expired";
+            const time = compareTimestamps(row.requested_at, cursor.key.at);
+            return time < 0 || (time === 0 && row.record_id < cursor.key.id);
+          });
+        } catch {
+          return brokerError(
+            400,
+            "PAGE_INVALID",
+            "after is not a pending cursor for this approver and these states"
+          );
+        }
+      }
+      const page = explicit ? candidates.slice(0, limit) : candidates;
+      const pending = page.map(({ approver: _, ...row }) => row);
+      if (!explicit) return Response.json({ pending });
+      const last = page.at(-1);
+      const next_after =
+        last && page.length < candidates.length
+          ? Buffer.from(
+              JSON.stringify({
+                v: 1,
+                approver,
+                pending: states.includes("pending"),
+                expired: states.includes("expired"),
+                key: {
+                  at: last.requested_at,
+                  id: last.record_id,
+                  expired: rowState(last) === "expired",
+                },
+              })
+            ).toString("base64url")
+          : "";
+      return Response.json({ pending, next_after });
     }
     // The grants one person's page lists, as the real broker answers them: the rows seeded for
     // that login, each without the fixture's own `listedFor`, which no broker sends.
@@ -435,7 +514,20 @@ const server = Bun.serve({
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/pending") {
       const pending = (await request.json()) as FakePendingRequest[];
-      state = { ...state, dismissals: [], pending };
+      state = { ...state, dismissals: [], pending, pendingRelay: null };
+      return Response.json({ ok: true });
+    }
+    if (request.method === "PUT" && url.pathname === "/__fixture/pending-relay") {
+      const pendingRelay = (await request.json()) as { broker: string; token: string };
+      const origin = new URL(pendingRelay.broker);
+      if (origin.hostname !== "127.0.0.1" || origin.protocol !== "http:" || !pendingRelay.token) {
+        return brokerError(
+          400,
+          "FIXTURE_INPUT",
+          "pending relay requires the disposable loopback broker"
+        );
+      }
+      state = { ...state, pendingRelay };
       return Response.json({ ok: true });
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/grants") {

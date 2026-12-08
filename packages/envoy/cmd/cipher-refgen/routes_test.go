@@ -1,6 +1,7 @@
 package main
 
 //ci:reads-set refgen_api TestTheApprovalPagesRoutesAreReadInTheirOwnPackage and TestAVerbatimJSONFieldIsNamedAsTheJSONItIs and TestTheSignInClassRefusesPastTheRateLimit and TestTheReleaseDocumentsEachNamesVariables readAPI(repo root) and apiPage of what it read parse it
+//ci:reads-set refgen_api TestThePendingReferenceNamesEveryPageParameter reads the actual pending route through readAPI(repo root)
 
 import (
 	"net/http"
@@ -356,4 +357,89 @@ type Response struct{}
 	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "needs a doc comment") {
 		t.Fatalf("missing aliased response documentation returned %v; want a missing-doc error starting %q", err, want)
 	}
+}
+
+func TestQueryParametersFollowAliasesWithoutFollowingCycles(t *testing.T) {
+	t.Parallel()
+	g, err := newGraph(writeTree(t, map[string]string{
+		apiDir + "/queries.go": `package api
+import "net/http"
+type server struct{}
+func (*server) direct(w http.ResponseWriter,r *http.Request) {
+	_ = r.URL.Query().Get("direct")
+	_ = r.URL.Query()["repeated_direct"]
+}
+func (*server) aliased(w http.ResponseWriter,r *http.Request) {
+	query := r.URL.Query()
+	alias := query
+	_ = alias.Get("limit")
+	_ = alias["state"]
+}
+func (*server) cyclic(w http.ResponseWriter,r *http.Request) {
+	first := second
+	second := first
+	_ = first.Get("not_a_parameter")
+	_ = second["not_repeated"]
+}
+func (*server) reassigned(w http.ResponseWriter,r *http.Request) {
+	query := r.URL.Query()
+	query = r.Header
+	_ = query.Get("not_a_parameter")
+}
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		handler string
+		want    []string
+	}{
+		{"direct", []string{"direct", "repeated_direct"}},
+		{"aliased", []string{"limit", "state"}},
+		{"cyclic", nil},
+		{"reassigned", nil},
+	} {
+		t.Run(c.handler, func(t *testing.T) {
+			outs, err := g.handlerOutcomes(route{Handler: c.handler, Dir: apiDir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, out := range outs {
+				if out.Query != "" {
+					got = append(got, out.Query)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("query parameters = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestThePendingReferenceNamesEveryPageParameter(t *testing.T) {
+	t.Parallel()
+	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range a.routes {
+		if r.Method != http.MethodGet || r.Pattern != "/v1/pending" {
+			continue
+		}
+		var got []string
+		for _, out := range a.outcomes[i] {
+			if out.Query != "" && !slices.Contains(got, out.Query) {
+				got = append(got, out.Query)
+			}
+		}
+		slices.Sort(got)
+		if want := []string{"after", "approver", "limit", "state"}; !slices.Equal(got, want) {
+			t.Fatalf("pending query parameters = %v, want %v", got, want)
+		}
+		return
+	}
+	t.Fatal("the pending route is absent")
 }

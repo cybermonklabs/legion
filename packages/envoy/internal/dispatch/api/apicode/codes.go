@@ -726,6 +726,7 @@ var (
 	ServiceLogsInWithToken   = v2Only("SERVICE_LOGS_IN_WITH_TOKEN", http.StatusBadRequest)
 	SigninIDInput            = v2Only("SIGNIN_ID_INPUT", http.StatusBadRequest)
 	StateInput               = v2Only("STATE_INPUT", http.StatusBadRequest)
+	PageInvalid              = v2Only("PAGE_INVALID", http.StatusBadRequest)
 
 	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
 	// before the route runs (accountAuth in its route table), each under the broker's name: those

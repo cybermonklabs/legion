@@ -635,7 +635,7 @@ func TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin(t *testin
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status = %d: %s", target, response.Code, response.Body.String())
 		}
-		if want := "approver=alice&state=pending&state=expired"; rig.lastQuery != want {
+		if want := "approver=alice&limit=100&state=pending&state=expired"; rig.lastQuery != want {
 			t.Fatalf("GET %s: broker saw query %q, want %s", target, rig.lastQuery, want)
 		}
 	}

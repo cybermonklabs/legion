@@ -173,6 +173,46 @@ An account `BROKER_API_ACCOUNTS` does not list at all is `403 ACCOUNT_NOT_LISTED
 entry naming a caller the broker does not know refuses the boot, naming that name and the names it
 knows, so a typo never becomes a caller that reaches nothing.
 
+The authorized `dispatch` caller can read all pending and expired requests in explicit pages.
+Each page has at most 100 rows; keep the approver and states unchanged while sending a nonempty `next_after` back as `after`.
+An empty string ends traversal, including a full final page.
+An older broker sends no `next_after` and answers the complete list, replacing any accumulated prefix.
+Unmarked requests still return the complete list during this expansion.
+The approval page independently reads the complete list and prints at most 100 decisions with an exact count of the requests left unshown.
+Run this procedure in Bash with the stack's exports:
+
+```sh
+# pending-pages:start
+pending_pages() {
+  local after="" body pending='[]'
+  while :; do
+    if ! body="$(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
+      curl --fail-with-body -sS -H @- --get "$AGENT_SECRETS_URL/v1/pending" \
+        --data-urlencode "approver=$AGENT_SECRETS_APPROVER" \
+        --data-urlencode state=pending --data-urlencode state=expired \
+        --data-urlencode limit=100 --data-urlencode "after=$after")"; then
+      printf '%s\n' "$body"
+      return 1
+    fi
+    if ! jq -e 'has("next_after")' >/dev/null <<<"$body"; then
+      pending="$(jq -c '.pending' <<<"$body")" || return 1
+      break
+    fi
+    jq -e '.next_after | type == "string"' >/dev/null <<<"$body" || return 1
+    pending="$(jq -c --argjson prefix "$pending" '$prefix + .pending' <<<"$body")" || return 1
+    after="$(jq -r '.next_after' <<<"$body")" || return 1
+    [ -n "$after" ] || break
+  done
+  jq '.[] | {record_id, kind, state, expires_at, approve_url}' <<<"$pending"
+}
+pending_pages
+# pending-pages:end
+```
+
+Zero `limit` means 100 and larger positive limits clamp to 100.
+A negative or nonnumeric limit, `after` without `limit`, or an invalid or differently scoped cursor is `400 PAGE_INVALID`.
+The listener token above still cannot list requests, with or without paging.
+
 The memory secrets file holds three secrets of `ada@example.com`'s, under the namespace
 `example/agent-secrets/`: `DEMO_READ_TOKEN`, tagged `tier=agent`, which her
 own sessions ([the kinds of session](/legion/broker/concepts/#sessions-and-enrollment)) get without
