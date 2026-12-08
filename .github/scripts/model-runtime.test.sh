@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import yaml
 
 here = Path(os.environ['MODEL_SCRIPT_DIR'])
 sys.path.insert(0, str(here))
@@ -574,6 +577,135 @@ class NativeRuntime(unittest.TestCase):
             self.assertEqual(json.loads(Path(later.reports).read_text()), [])
             self.assertTrue((Path(later.records_dir)/records.settled_name('merge-window', commit)).exists())
             self.assertEqual(len(manager.deleted), 1)
+
+    # A stand-in for bazel that writes a Build Event Protocol file of the run STANDIN names, and the
+    # target's test.xml and test.log where its testResult event says, outside the workspace, as
+    # .bazelrc's --symlink_prefix=/ leaves them.
+    STANDIN = r'''
+import json, os, sys
+from pathlib import Path
+mode, args = os.environ['STANDIN'], sys.argv[1:]
+bep = next(arg.split('=', 1)[1] for arg in args if arg.startswith('--build_event_json_file='))
+target, out = args[-1], Path(os.environ['STANDIN_OUT'])
+out.mkdir(parents=True, exist_ok=True)
+failed = mode != 'passes'
+word = 'FAIL' if failed else 'PASS'
+(out/'test.xml').write_text('<testsuites><testsuite name="t"><testcase name="TestReplay">'
+                            + ('<failure message="Failed"/>' if failed else '') + '</testcase></testsuite></testsuites>')
+(out/'test.log').write_text('\x16=== RUN   TestReplay\n\x16--- ' + word + ': TestReplay (0.01s)\n\x16' + word + '\n')
+def attempt(label, status):
+    return {'id': {'testResult': {'label': label, 'run': 1, 'shard': 1, 'attempt': 1}},
+            'testResult': {'status': status, 'testActionOutput': [
+                {'name': 'test.log', 'uri': 'file://' + str(out/'test.log')},
+                {'name': 'test.xml', 'uri': 'file://' + str(out/'test.xml')}]}}
+events = [{'id': {'started': {}}, 'started': {}}]
+if mode == 'other-target':
+    events.append(attempt('//pkg:another_test', 'FAILED'))
+elif mode == 'retried':
+    events += [attempt('@@' + target, 'FAILED'), attempt('@@' + target, 'PASSED')]
+elif mode != 'build-failure':
+    events.append(attempt('@@' + target, word + 'ED'))
+if mode != 'truncated':
+    events.append({'id': {'buildFinished': {}}, 'lastMessage': True})
+Path(bep).write_text(''.join(json.dumps(event) + '\n' for event in events))
+sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
+'''
+
+    def go_comparison(self, mode, expected='violation', **settings):
+        bin_dir = self.root/'bin'
+        bin_dir.mkdir(exist_ok=True)
+        standin = bin_dir/'bazel'
+        standin.write_text('#!' + sys.executable + '\n' + self.STANDIN)
+        standin.chmod(0o755)
+        result = self.root/(mode + '.json')
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(('MODEL_', 'GITHUB_', 'LEGION_TEST_MODEL_'))}
+        env.update(PATH=str(bin_dir) + os.pathsep + os.environ['PATH'], STANDIN=mode, STANDIN_OUT=str(self.root/'output'/mode),
+                   RUNNER_TEMP=str(self.root), MODEL_RESULT=str(result), MODEL_RUN='run', MODEL_COMMIT='commit', MODEL_ROW='row', **settings)
+        code = subprocess.run([sys.executable, str(here/'model-results.py'), 'go', expected, '//pkg:replay_test', 'TestReplay', '0'],
+                              cwd=self.root, env=env, capture_output=True, text=True).returncode
+        value = json.loads(result.read_text())
+        return code, value['verdict'], value['result_kind']
+
+    def test_a_go_comparison_counts_only_its_own_invocations_complete_test_of_its_target(self):
+        self.assertEqual(self.go_comparison('caught'), (0, 'pass', 'comparison'))
+        self.assertEqual(self.go_comparison('passes', expected='hold'), (0, 'pass', 'comparison'))
+        self.assertEqual(self.go_comparison('passes'), (1, 'fail', 'comparison'))  # The fault escaped.
+        # A failing report at the workspace path an earlier run guessed is no result of this run.
+        stale = self.root/'bazel-testlogs'/'pkg'/'replay_test'
+        stale.mkdir(parents=True)
+        (stale/'test.xml').write_text('<testsuites><testsuite name="t"><testcase name="TestReplay"><failure message="Failed"/>'
+                                      '</testcase></testsuite></testsuites>')
+        (stale/'test.log').write_text('\x16--- FAIL: TestReplay (0.01s)\n\x16FAIL\n')
+        self.assertEqual(self.go_comparison('build-failure'), (1, 'none', 'build'))
+        self.assertEqual(self.go_comparison('other-target'), (1, 'none', 'wrong_target'))
+        self.assertEqual(self.go_comparison('retried'), (1, 'none', 'incomplete_output'))
+        self.assertEqual(self.go_comparison('truncated'), (1, 'none', 'incomplete_output'))
+        # A relative trace directory would be written inside the test's sandbox and lost.
+        self.assertEqual(self.go_comparison('caught', LEGION_TEST_MODEL_TRACE_CACHE='relative/traces'), (1, 'none', 'infrastructure'))
+
+    def test_placement_refuses_each_missing_registration_of_the_real_model(self):
+        repository = here.parent.parent
+        trees = iter(range(100))
+        def tree():
+            root = self.root/('tree-' + str(next(trees)))
+            for relative in ('.github/ci/model-checks.yaml', '.github/workflows/ci-job-models.yaml'):
+                (root/relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(repository/relative, root/relative)
+            for relative in ('.dispatch/spec', 'tests/models/merge-window'):
+                shutil.copytree(repository/relative, root/relative)
+            (root/'.github'/'scripts').mkdir()
+            for name in ('model-jobs.py', 'model-results.py', 'model-process.py', 'model_job_records.py'):
+                shutil.copyfile(here/name, root/'.github'/'scripts'/name)
+            return root
+        def placement(root):
+            result = root/'placement.json'
+            env = {key: value for key, value in os.environ.items() if not key.startswith(('MODEL_', 'GITHUB_'))}
+            env.update(MODEL_RESULT=str(result), MODEL_RUN='run', MODEL_COMMIT='commit', MODEL_ROW='placement')
+            done = subprocess.run([sys.executable, str(root/'.github/scripts/model-jobs.py'), 'placement', '--model', 'merge-window'],
+                                  env=env, capture_output=True, text=True)
+            return done.returncode, json.loads(result.read_text())['verdict'], done.stderr
+        def edit(root, relative, change):
+            path = root/relative
+            value = yaml.safe_load(path.read_text())
+            change(value)
+            path.write_text(yaml.safe_dump(value, sort_keys=False))
+        fast = lambda native: native['jobs']['model-merge-window']['steps']
+        holds = 'check-merge-window-ci-stale-becomes-current-id6a8ac7d1-stale-becomes-current'
+        self.assertEqual(placement(tree())[:2], (0, 'pass'))
+        # Each refusal is a typed fail whose placement diagnostic names what is missing.
+        refusals = []
+        root = tree()
+        shutil.rmtree(root/'tests/models/merge-window')
+        refusals.append((root, ('directory', 'tests/models/merge-window/')))
+        root = tree()
+        (root/'tests/models/merge-window/README.md').unlink()
+        refusals.append((root, ('README', 'tests/models/merge-window/README.md')))
+        root = tree()
+        def code_targets_removed(workflow):
+            env = workflow['jobs']['model-merge-window']['env']
+            for key in [key for key in env if key.startswith('BAZEL_TARGETS')]:
+                env[key] = ' '.join(label for label in env[key].split() if label.startswith('//.github/'))
+        edit(root, '.github/workflows/ci-job-models.yaml', code_targets_removed)
+        refusals.append((root, ('model-merge-window', 'affected code')))
+        root = tree()
+        def bound_removed(native):
+            step = next(step for step in fast(native) if step['id'] == holds)
+            step['run'] = step['run'].replace(' --timeout 240', '')
+        edit(root, '.github/ci/model-checks.yaml', bound_removed)
+        refusals.append((root, (holds, 'bound', '--timeout')))
+        root = tree()
+        edit(root, '.github/ci/model-checks.yaml', lambda native: fast(native).remove(next(s for s in fast(native) if s['id'] == holds)))
+        refusals.append((root, ('.dispatch/spec', holds.removeprefix('check-'), 'no step')))
+        root = tree()
+        fault = 'check-merge-window-ci-stale-becomes-current-id6a8ac7d1-fault-own-push-only'
+        edit(root, '.github/ci/model-checks.yaml', lambda native: fast(native).remove(next(s for s in fast(native) if s['id'] == fault)))
+        refusals.append((root, ('planted fault', 'tests/models/merge-window/faults/own-push-only.patch')))
+        for root, names in refusals:
+            code, verdict, stderr = placement(root)
+            self.assertEqual((code, verdict), (1, 'fail'), names)
+            reported = [line for line in stderr.splitlines() if line.startswith('model-jobs: placement: ')]
+            self.assertTrue(any(all(name in line for name in names) for line in reported), (names, stderr))
 
 unittest.main(verbosity=2)
 PY

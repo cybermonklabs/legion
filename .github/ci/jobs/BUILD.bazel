@@ -67,10 +67,13 @@ filegroup(
     ],
 )
 
+# The results action names the standalone deep workflow's path, the one workflow whose Job records
+# it accepts.
 filegroup(
     name = "action_dispatch_results",
     srcs = [
         ":action_setup_bun",
+        "//:.github/workflows/formal-models-deep-jobs.yaml",
         "//.github/actions/dispatch-results:all_files",
         "//packages/envoy-client:bin/dispatch.ts",
     ],

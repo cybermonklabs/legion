@@ -49,8 +49,10 @@ The [shared execution guide](../README.md#run-a-model) gives the install procedu
 Run each native step from the repository root with the environment shown in the workflow.
 The [complete command map](native-checks.md) gives every literal command, selector, resource and required baseline.
 The fast surface is the `model-merge-window` caller of `.github/workflows/ci-job-models.yaml`.
-Its 42 matrix legs each have a five-minute deadline, including setup and compilation.
+Its 43 matrix legs each have a five-minute deadline, including setup and compilation, and each leg's check run is `model-merge-window / model-merge-window (<part>)`.
+One leg runs the placement control, which refuses the model when its directory, README, affected-code Bazel target, a bound, a property step or a planted fault step is missing.
 Every planted fast fault, witness and Go comparison remains required.
+A Go comparison reads the target's results from its own Bazel invocation's Build Event Protocol file, and a leg's baseline and faults share that leg's own trace directory.
 No passing fast time is claimed before the parent measures that surface.
 
 Deep GitHub legs retain full-environment sampling.
@@ -609,25 +611,27 @@ The bounds stay as registered; no bound and no observation is cut to fit a Job (
 ## The fast check at `ci`
 
 The `ci` depth is the check that holds a merge (the plan's decision of 2026-12-05, part 1).
-CI runs each leg as `run merge-window --depth ci --leg <leg> --enforce-limit`, a job of its own on GitHub's `ubuntu-24.04-arm` runner (4 vCPU, 16 GB), and each leg must end within the 5-minute `limit`.
-It runs every planted fault of a model property (23, each once: 17 by simulation and 6 on temporal instances) and the eleven code faults, every witness and every Go conformance test, the types and the `quint test` cases.
+CI runs each native part as a leg of the `model-merge-window` job, on GitHub's `ubuntu-24.04-arm` runner (4 vCPU, 16 GB), and each leg must end within the job's 5-minute `timeout-minutes`.
+It runs every planted fault of a model property (23, each once: 17 by simulation and 6 on temporal instances) and the twelve code faults, every witness and every Go conformance test, the types and the `quint test` cases.
 It is no proof: every original row runs at `deep` with its registered bound ("Every original check and where it runs").
+The native steps split these checks into 43 parts: one for each property or Go comparison with its own faults after its unpatched baseline, one for each typechecked file and each test file, and the placement control ([native-checks.md](native-checks.md)).
+The archived runner grouped the same checks into four legs:
 
 | Leg | Stages | Checks |
 | --- | --- | --- |
 | `simulate` | `typecheck`, `simulate` | The 21 `<p>AtCi` aliases (12 holds, 2 violates, 7 witnesses) on the fifteen fixtures by the simulator alone, and the 17 faults of model properties that the simulator catches |
 | `exhaustive` | `typecheck`, `exhaustive` | The 9 temporal properties on their instances by TLC, and the 6 faults of temporal properties |
 | `tests` | `typecheck`, `test` | The `quint test` cases of `merge_window_test.qnt`, of `merge_window_fast_test.qnt`, the guard of the four literal starts ("Literal starts"), and of `merge_window_deep_test.qnt`, the regressions of the inductive invariants, at 2,000 samples, seed 6540 |
-| `go` | `go-tests` | The seven Go replays, four requiring PostgreSQL, then eleven code faults, each its replay run again on a patched tree after a passing baseline |
+| `go` | `go-tests` | The seven Go replays, four requiring PostgreSQL, then eleven code faults, each its replay run again on a patched tree after a passing baseline; the native carry part adds the twelfth |
 
-The other three legs typecheck the same model entries, so the Go-only leg does not repeat that work.
+The archived runner's other three legs typechecked the same model entries, so its Go-only leg did not repeat that work.
 
 **What the earlier proposal measured, and what changed.** A run of the earlier `ci` design on 2026-12-06 (4 CPUs, 16 GiB, amd64) took 667.0 s without `--enforce-limit` and stopped at the limit with it. Its exhaustive stage ran the 12 holds again in one TLC run on a three-scenario `init` of the fast module, whose module was not the simulator's; that run reached its 240 s bound (2,885 states), so each of the 12 non-temporal faults the simulator had caught also got an exhaustive row with no result (`unpatched property did not pass`), and TLC checked the 8 witnesses and 2 violates again. The temporal instances took 121.6 to 191.4 s for 2,018 states (`failedHolderInit`), and `topInit` reached its bound at 1,002 states. Each of their states pays for every head's verdict and for the enabledness of each fair action, among them `enter`, whose next state judges every head again, and the instances took the queue's free choices: a merge group's result, a landing's conflict answers from `CATALOG`, a lost event on each queue move, on four requests and eight heads. This design:
 
 - checks every non-temporal property at `ci` through a `<p>AtCi` alias that names `stage: simulate`, so the simulator alone decides it and its faults, and TLC runs none of them on a stage entry; the original properties keep their `deep` checks, by both stages, as `24137c8d` registered them;
 - runs each temporal property and its faults on a module instantiated with only the requests and heads its scenarios need, with every merger's entry delivered and a queue that lands its first entry with one of the worker's answers (none), under weak fairness of the evaluator, the reconcile, each request's entry and that queue step. The properties' bodies are `merge_window`'s; the fairness conditions are the full model's in kind, written over the module's own entry and queue steps, as `merge_window_deep` writes its own over `queueResult`.
 
-A temporal property cannot be simulated (`manifest.Property.ChecksStage` keeps it out of `simulate`), so each temporal property and its faults run on one of these instances, at both depths:
+A temporal property cannot be simulated, since Quint's simulator checks invariants and no native simulate step names a temporal property, so each temporal property and its faults run on one of these instances, at both depths:
 
 | Instance | Scenarios and environment event | Properties on it | Faults on it |
 | --- | --- | --- | --- |
@@ -703,7 +707,7 @@ A change that leaves a literal stale fails it: on 2026-12-06, a copy whose `fail
 
 **When to write them again.** `generate_fast_starts.py` is the only way the literals change; the file says so at its top and is never edited by hand.
 Run it whenever `merge_window_fast_test.qnt` fails: after a change of `merge_window.qnt`'s `State`, `Facts` or verdict records, of anything `startState` computes (the evaluator that `postAll` reaches among it), or of a fast scenario's facts.
-It runs the pinned Quint that `$QUINT` names, with `QUINT_HOME` exported, as `tools` prints them ([Tools](../README.md#tools)); from the repository root, once they are exported:
+It runs the pinned Quint that `$QUINT` names, with `QUINT_HOME` exported, as `.github/actions/install-model-tools/install.sh` prints them ([Run a model](../README.md#run-a-model)); from the repository root, once they are exported:
 
 ```sh
 python3 tests/models/merge-window/generate_fast_starts.py
@@ -715,8 +719,8 @@ A planted fault never changes a start ("Planted faults"): a fault that needs ano
 ## Every original check and where it runs
 
 The recovered model ran 72 check rows through private shell runners, 19 of them with a planted fault (`runs/checks/*.txt` at source commit `4ed2b8c74e5`, which this directory no longer carries).
-The manifest entry registers the 63 remaining rows at the `deep` depth, the scheduled run off the merge path, with the bound and fairness of each registration ("How the shared runner runs this model").
-A property's `quint` object names the main file, module, init, step, backend and Apalache step bound of its original row ([the manifest's fields](../README.md#manifest)), and its `stage` is `exhaustive`, the one stage that takes these selectors.
+The manifest entry registers the 63 remaining rows at the `deep` depth, the scheduled run off the merge path, with the bound and fairness of each registration; [native-checks.md](native-checks.md) gives each row's native steps, bound and resources.
+A property's `quint` object names the main file, module, init, step, backend and Apalache step bound of its original row ([the archived entry's parts](#archived-runner-inventory-at-the-first-parent)), and its `stage` is `exhaustive`, the one stage that takes these selectors.
 Each selector property names `depths: ["deep"]`. The fast check at `ci` runs none of them; it checks the original properties on its own instances, the non-temporal ones through their `<p>AtCi` aliases ("The fast check at `ci`").
 Property names are unique across the model, so a predicate that runs again under another selector runs as a model-local alias: a definition equal to the one it names, declared in the module its row runs in.
 No alias changes a predicate.
@@ -842,7 +846,7 @@ The fast check reaches these properties through their `<p>AtCi` aliases instead 
 
   With them, each of the twelve non-temporal holds of the three-request instance has three kinds of induction row: `inductiveInvariantAtInit`, the seven parts of `inductiveInvariantStep`, and its own `<p>FromInductiveStart`, which the hold's `induction` and its `<p>Deep` alias's name; `inductiveInvariantStep`, the whole step, keeps a row of its own. The race's row covers both `noRaceInOneTransition` and `noRaceInOneTransitionDeep`, one definition on this instance. The four-request `race_bounds` rows and the fixtures' `noRaceInOneTransitionOnFixtures` and `noRaceInOneTransitionOnStacks` check other instances and stay as registered.
 
-  None of these rows has passed. The full environment's 24 holds take their unpatched `exhaustive` rows from these proofs, and the row `holds:merge_window_deep.qnt:merge_window_deep` runs no TLC hold search: each fault on those holds still runs TLC and reads the hold's induction row as its unpatched baseline (`quintFault`, `tools/models/internal/runner/fault.go`; "Results from induction and from TLC").
+  None of these rows has passed. The full environment's 24 holds take their unpatched `exhaustive` rows from these proofs, and the row `holds:merge_window_deep.qnt:merge_window_deep` runs no TLC hold search: each fault on those holds still runs TLC and reads the hold's induction aggregate of the same row as its unpatched baseline (the fault step's `MODEL_BASELINES` in `.github/ci/model-checks.yaml`, which `.github/scripts/model-results.py patched` requires; "Results from induction and from TLC").
 
 The two start controls of the Apalache rows are registered too:
 
@@ -870,7 +874,7 @@ Two original invocations were not check rows, and the manifest registers neither
 ### Results from induction and from TLC
 
 The plan's proof execution decision replaces the full environment's unpatched TLC hold search with induction proofs at the same instance (dispatch://INFRA-6540/artifact/plan-md, task `model`, "Proof execution decision" and "Narrow baseline exception for replaced hold searches").
-The manifest gives 24 holds an `induction` ([the manifest's fields](../README.md#manifest)): the 12 non-temporal holds that name `depths: ["deep"]` and no stage, `entryRespectsCurrent` to `giveWayOnlyPastReadGap`, and their 12 `<p>Deep` aliases on `merge_window_deep.qnt`.
+The manifest gives 24 holds an `induction` ([the archived entry's parts](#archived-runner-inventory-at-the-first-parent)): the 12 non-temporal holds that name `depths: ["deep"]` and no stage, `entryRespectsCurrent` to `giveWayOnlyPastReadGap`, and their 12 `<p>Deep` aliases on `merge_window_deep.qnt`.
 No other property has one, and no property, fault, selector, bound, heap or check was added, removed or renamed for them.
 
 At `deep`, the unpatched `exhaustive` row of each of the 24 holds comes from its three kinds of proof, each an Apalache row of `merge_window_deep`: `inductiveInvariantAtInit`, that `init` meets `inductiveInvariant`; the seven step parts, that each keeps it in one step from `inductiveInit`; and the hold's own `<p>FromInductiveStart`, that it gives the hold.
@@ -881,10 +885,10 @@ The seven parts are exactly `step`'s union (`merge_window_deep.qnt` lines 46 to 
 The row `holds:merge_window_deep.qnt:merge_window_deep` holds the 24 holds and their faults.
 It runs their 20 proofs, each once, before the holds' faults, and has no combined TLC hold run.
 No proof forms a row of its own: each runs in the row of the first hold that names it, which is this one.
-So this row's Job takes the step proofs' 200 GiB heap, and with its setup the row needs 358,010 s: it continues across Jobs, and each Apalache proof runs whole in one Job ("How the shared runner runs this model").
+So this row's Job takes the step proofs' 200 GiB heap, and with its setup the row needs 358,010 s: it continues across Jobs, and each Apalache proof runs whole in one Job ([Continuation](../README.md#continuation)).
 
 Every planted fault of those holds still runs TLC from `init` and `step` of `merge_window_deep` on its patched tree, at its bound: the depth's 300-second fault bound, or the fault's own `timeout` where it names one.
-Each reads its hold's induction row as its unpatched `exhaustive` baseline, so it runs once that row passed (`quintFault`, `tools/models/internal/runner/fault.go`).
+Each reads its hold's induction aggregate as its unpatched `exhaustive` baseline, so it runs once that aggregate passed in the same row and run (`MODEL_BASELINES`, `.github/scripts/model-results.py patched`).
 The `deep` simulator still samples the 12 holds without a stage, and their faults, on `merge_window_full`; a sample passes no property.
 Every other check keeps its checker: each fault observation keeps its stage, TLC for an `exhaustive` one and the simulator for a `simulate` one, and every temporal property, the race's shortest trace (the violates `noRaceInTwoTransitions`, `noRaceInTwoTransitionsDeep` and `noRaceInDepthTwo`, with `noRace` and `noRaceDeep`) and every small-instance hold group (`<p>OnFixtures`, `<p>OnStacks`, `<p>OnCapGap`, `<p>InDepthThree` and `noRaceInDepthOne`) keep TLC.
 
@@ -924,7 +928,7 @@ In the table below, P7 is `inductiveInvariantStepEnvironment`, `inductiveInvaria
 
 ### Per-row bounds
 
-A non-temporal TLC hold names no bound of its own: the holds of one entry, init, step and backend share one run under the `deep` depth's `hold` bound, 17,200 seconds ([TLC time bounds](../README.md#tlc-time-bounds)).
+A non-temporal TLC hold names no bound of its own: the holds of one entry, init, step and backend share one run under the `deep` depth's `hold` bound, 17,200 seconds, which the shared run's step writes as its explicit `--timeout` ([native-checks.md](native-checks.md)).
 The 24 holds with `induction` have no such run: each of their proofs keeps its own bound below, and each of their faults its own ("Results from induction and from TLC").
 Every other selector row and selector fault names its bound from the archived run of the same check ("Measurements of earlier revisions"), by one rule.
 The bound is twice the archived wall time, scaled by the archived run's parallelism over the 4 workers the rows were registered with where the run had more, rounded up to 10 seconds, and at least 60 seconds. The `deep` depth gives them 8 workers, so each bound is the same or more than the rule asks of the run there.
@@ -1119,6 +1123,10 @@ At version 37 two controls ran again on 2026-12-06 through `quint test` (all cas
 
 ## Results at this revision
 
+The results below ran on the archived runner, before the checker-native steps replaced it.
+Its legs (`tests`, `simulate`, `exhaustive`, `go`), `--enforce-limit` and its `go -C tools run ./models/cmd/models` commands are recorded as they ran, and are no current command.
+The current commands are the native steps of [native-checks.md](native-checks.md), and their results are the `model-merge-window` legs' check runs.
+
 ### Results at this head
 
 The head is `ded1fd31` (2026-12-08). Since `e956dc23` the model files and the rows of the `tests`, `simulate` and `exhaustive` legs are the same. `f0994ab6` added the carry replay, and `ded1fd31` changed Go test helpers, the input name of the harness's dequeue mutation (GitHub's `dequeuePullRequest` takes `id`), README text and BUILD comments.
@@ -1135,7 +1143,7 @@ The two temporal faults added for the holds that had none were caught at 26 and 
 The build Jobs vary between runs by about 10%: the same `exhaustive` leg took 274.0 s and 271.4 s at `e956dc23`, and 302.1 s and 269.5 s here. The first run of the `exhaustive` leg took 302.1 s, over the 5-minute limit, and exited 0; the run with the limit took 269.5 s. The `go` leg is further over the limit than any other.
 
 **The CI runner** (GitHub's `ubuntu-24.04-arm`, 4 vCPU) ran the pull request's legs on the run for head `f0994ab6` (GitHub's merge ref of that head with its base) with `--enforce-limit`: `tests` 140.8 s, `simulate` 97.7 s and `exhaustive` 153.2 s, each with every selected check passing.
-Its `go` leg took 301.4 s and reached the limit. The sequence replay (267.2 s), the captured trace (212.4 s) and the stack-join replay (35.5 s) passed; the verdict replay (build 164.0 s, run 129.3 s), the sampler coverage, the cap-tail replay, the carry replay and all eleven code faults gave NORESULT, `reached the ci limit of 5m`. No row failed. The cause is the compile duplication that "How the shared runner runs this model" names: `run` builds one `-trimpath` test binary for each named Go test, four at once on 4 vCPUs, so each of the first four builds took 164 s. This is NORESULT, never a pass; the fast check's `go` leg does not fit the limit until the checker-native route runs the commands independently.
+Its `go` leg took 301.4 s and reached the limit. The sequence replay (267.2 s), the captured trace (212.4 s) and the stack-join replay (35.5 s) passed; the verdict replay (build 164.0 s, run 129.3 s), the sampler coverage, the cap-tail replay, the carry replay and all eleven code faults gave NORESULT, `reached the ci limit of 5m`. No row failed. The cause was the archived runner's compile duplication: its `run` built one `-trimpath` test binary for each named Go test, four at once on 4 vCPUs, so each of the first four builds took 164 s. This is NORESULT, never a pass; the native route now runs each comparison as its own Bazel test of the one `go_test_part` target, in a leg of its own.
 
 **The Go replays with PostgreSQL, run serially** (`--jobs 1`, so the test binaries compile one after another; a build Job with PostgreSQL 17 and pgvector, `model-mw-i10-gopg1-pdlwf`, at `ded1fd31`, without `--enforce-limit`): exit 0 after 805.2 s of wall time, 2.7 times the 5-minute limit. All seven replays passed: the verdict replay in 236.5 s (build 56.4 s, run 180.0 s), the sequence replay in 67.4 s, the captured trace in 23.9 s, the sampler coverage in 47.1 s, the stack join in 2.6 s, the cap-tail replay in 76.2 s and the carry replay in 83.5 s. Each of the eleven code faults was caught by its replay (`caught: Go tests failed: ...`), and the replay of each passed unpatched first. This is the one complete result of the `go` leg's rows at this head; with the compile duplication gone the rows still need 13 minutes in this class.
 
@@ -1355,7 +1363,7 @@ With `stepWithin(K)`, 90 workers and a 256 GiB heap:
 Each planted fault must violate the one property it names ("Planted faults").
 A fault may also break another property that follows from the same change.
 M3 requires each such co-violation to be listed with the property and the reason; an unlisted violation, deadlock or checker error fails the run.
-The manifest registers this matrix as each fault's `checks` ([the manifest's fields](../README.md#manifest)): an existing hold property, an explicit `simulate` or `exhaustive` stage, and, for a permitted co-violation, its reason, which permits but does not require a second counterexample.
+The manifest registers this matrix as each fault's `checks` ([the archived entry's parts](#archived-runner-inventory-at-the-first-parent)): an existing hold property, an explicit `simulate` or `exhaustive` stage, and, for a permitted co-violation, its reason, which permits but does not require a second counterexample.
 A permitted row that stays clean is reported `not observed`, never a detection.
 
 This is the complete observation universe. Every safety property and `noRaceInOneTransition` was sampled against each fault on the full model (`merge_window_full`), and the temporal properties a fault does not name were checked in TLC on the fixtures or the scenarios named. The seconds are historical, measured at `bce832156ee`; the R25 row is expected from the source inventory, not measured at this revision (a sampled row is no proof). Every row maps to an actual registered property with its own unpatched baseline, never a README-only alias.
@@ -1407,7 +1415,7 @@ NORESULT is never a pass, so none of these narrows a proof.
 | `deep` fault 300 s | the original faults on non-temporal properties, when the simulator misses them and TLC decides on the full environment | archived: `approval-only`, `window-dequeues`, `unread-as-none` and `ignore-conflicts` in 9 to 29 s with 30 workers; the stack faults have no full-environment run |
 | 1,800 s on `own-push-only-on-fixtures` and `shared-head-per-member-on-fixtures`, faults on temporal properties | the fault bound these rows ran with | the fixture temporal holds they patch carry 12,900 s by the same reasoning |
 | `deep` hold group 17,200 s | none now: the full environment's holds, `<p>Deep` (`holds.txt`), run no TLC hold search, and their unpatched rows come from their induction proofs ("Results from induction and from TLC") | the replaced search gave no result at 30 min with 90 workers, and was extrapolated not to finish within 350 min on that machine; a hold takes no bound of its own |
-| one build Job, 86,400 s with its 1,800 s of setup, for a row that runs a simulation | none now: `holds:merge_window_checks.qnt:merge_window_checks`, `staleBecomesCurrentOnFixtures` and `topReachesQueueOnFixtures` continue across Jobs ("How the shared runner runs this model"): each 6,300-second simulation fits one Job, a later Job reuses the record of every check that ended (`checkRecord`, `tools/models/internal/runner/checkpoint.go`), and a TLC check resumes from its checkpoint | 314,590 s, 150,600 s and 106,500 s: their matrix faults' `simulate` observations and baselines each take a 6,300-second simulation |
+| one build Job, 86,400 s with its 1,800 s of setup, for a row that runs a simulation | none now: `holds:merge_window_checks.qnt:merge_window_checks`, `staleBecomesCurrentOnFixtures` and `topReachesQueueOnFixtures` continue across Jobs ([Continuation](../README.md#continuation)): each 6,300-second simulation fits one Job, a later Job reuses the record of every check that ended (`done.json`, `.github/scripts/model-process.py`), and a TLC check resumes from its checkpoint | 314,590 s, 150,600 s and 106,500 s: their matrix faults' `simulate` observations and baselines each take a 6,300-second simulation |
 
 Before this change, with the census rows at `ci`, `validate` counted 17,680 s at `deep`, and `job merge-window --depth ci --stage exhaustive` set a deadline of 1,750,510 seconds.
 Each Apalache row now names its archived heap, of 12 to 200 GiB; the build classes measured on 2026-12-05 admitted 16 CPUs and 240 GiB and committed a 200 GiB heap.

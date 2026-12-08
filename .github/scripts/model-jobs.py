@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import ssl
 import subprocess
 import sys
@@ -120,6 +121,180 @@ def row_status(values, census_code):
     return "noresult"
 
 
+def model_checks():
+    """Each check of .dispatch/spec with the runner models, as (its test.job, its census entry)."""
+    found = []
+    for spec_file in sorted((ROOT / ".dispatch/spec").glob("*.yaml")):
+        for document in yaml.safe_load_all(spec_file.read_text()):
+            if not isinstance(document, dict) or document.get("type") != "check":
+                continue
+            test = document.get("test") or {}
+            if test.get("runner") == "models":
+                found.append((test.get("job"), dict(id=document["id"], runner="models", selector=test["selector"])))
+    return found
+
+
+def declarations(job):
+    """The checks of .dispatch/spec with the runner models whose test.job is job, as the outcomes
+    census reads them from spec-check."""
+    return [check for check_job, check in model_checks() if check_job == job]
+
+
+CALLER = ".github/workflows/ci-job-models.yaml"
+# The explicit bounds each kind of .github/scripts/quint-check.sh needs, as its header defines them.
+QUINT_BOUNDS = {
+    "typecheck": ("--timeout",),
+    "test": ("--samples", "--timeout"),
+    "hold": ("--samples", "--steps", "--timeout"),
+    "violate": ("--samples", "--steps", "--timeout"),
+    "tlc": ("--heap", "--workers", "--timeout", "--transpile-timeout"),
+    "verify": ("--steps", "--heap", "--timeout"),
+}
+
+
+def invocations(run):
+    """Each argument list a native step's run executes, the body of each `bash -c` included."""
+    words = shlex.split(run)
+    found = [words]
+    for index, word in enumerate(words[:-1]):
+        if word == "-c":
+            found += invocations(words[index + 1])
+    return found
+
+
+def checks_property(words):
+    """Whether one call runs a property's checker: a Quint search or a named Go comparison."""
+    for index, word in enumerate(words[:-1]):
+        if word.endswith("quint-check.sh"):
+            return words[index + 1] in ("hold", "violate", "tlc", "verify")
+        if word.endswith("model-results.py"):
+            return words[index + 1] == "go"
+    return False
+
+
+def bound_problems(where, words):
+    """The missing or invalid explicit bounds of one quint-check.sh call."""
+    at = next((index for index, word in enumerate(words) if word.endswith("quint-check.sh")), None)
+    if at is None:
+        return []
+    kind = words[at + 1] if at + 1 < len(words) else ""
+    if kind not in QUINT_BOUNDS:
+        return [where + " calls quint-check.sh with no kind it defines: " + kind]
+    problems = []
+    for flag in QUINT_BOUNDS[kind]:
+        value = words[words.index(flag) + 1] if flag in words[:-1] else ""
+        if flag == "--heap":
+            valid = re.fullmatch(r"[1-9][0-9]*[GgMm]", value)
+        elif flag == "--steps" and kind == "verify":
+            valid = re.fullmatch(r"0|[1-9][0-9]*", value)  # Zero steps is a real bound.
+        else:
+            valid = re.fullmatch(r"[1-9][0-9]*", value)
+        if not valid:
+            problems.append(where + " gives quint-check.sh " + kind + " no bound " + flag)
+    return problems
+
+
+def placement(model):
+    """Each registration the native model lacks, as a line naming it: its directory, its README,
+    its affected-code declaration, each bound, each property step and each planted fault, and the
+    census of its steps against .dispatch/spec. An empty list places the model."""
+    problems = []
+    directory = ROOT / "tests" / "models" / model
+    prefix = "tests/models/" + model + "/"
+    if not directory.is_dir():
+        problems.append("the model directory " + prefix + " is missing")
+    if not (directory / "README.md").is_file():
+        problems.append("the model README " + prefix + "README.md is missing")
+    native = yaml.safe_load((ROOT / WORKFLOW).read_text())["jobs"]
+    caller = yaml.safe_load((ROOT / CALLER).read_text())["jobs"]
+    registered, fast_rows, properties, expected = set(), 0, 0, {}
+    for job, entry in native.items():
+        rows = {row.get("row", row["part"]): row for row in entry["matrix"] if row.get("model") == model}
+        if not rows:
+            continue
+        steps = [step for step in entry["steps"] if step.get("env", {}).get("MODEL_ROW") in rows]
+        fast = entry.get("depth") == "ci"
+        if fast:
+            # A fast row is a leg of the caller's job of the same id, which holds its bound and the
+            # Bazel unit by which a change to the code the model covers selects the job.
+            fast_rows += len(rows)
+            limit = str((caller.get(job) or {}).get("timeout-minutes", ""))
+            if not re.fullmatch(r"[1-5]", limit):
+                problems.append(CALLER + " job " + job + " has no five-minute bound: timeout-minutes " + (limit or "absent"))
+            env = (caller.get(job) or {}).get("env") or {}
+            targets = {label for key, unit in env.items() if re.fullmatch(r"BAZEL_UNIT(_[2-9])?", key)
+                       and str(unit).startswith(job + "/")
+                       for label in str(env.get(key.replace("UNIT", "TARGETS"), "")).split()}
+            if "//.github/ci/jobs:" + job + "_steps" not in targets:
+                problems.append(CALLER + " job " + job + " declares no Bazel unit of //.github/ci/jobs:" + job + "_steps")
+            if not any(label.startswith("//") and not label.startswith(("//.github/", "//tests/models")) for label in targets):
+                problems.append(CALLER + " job " + job + " declares no affected code target outside .github and tests/models")
+        for name, row in rows.items():
+            if fast:
+                valid = True
+            elif row.get("route") == "build":
+                valid = (isinstance(row.get("bound"), int) and row["bound"] > 0 and isinstance(row.get("workers"), int)
+                         and row["workers"] > 0 and re.fullmatch(r"[1-9][0-9]*[GgMm]", str(row.get("heap", ""))))
+            else:
+                valid = isinstance(row.get("minutes"), int) and 0 < row["minutes"] <= 360
+            if not valid:
+                problems.append(job + " row " + row["part"] + " has no bound")
+            if not any(step["env"]["MODEL_ROW"] == name and "MODEL_PATCH" not in step["env"] for step in steps):
+                problems.append(job + " row " + row["part"] + " has no unpatched property, typecheck or test step")
+        # Each step is the step of one check of .dispatch/spec (the census below).
+        for step in steps:
+            route = rows[step["env"]["MODEL_ROW"]].get("route")
+            expected[step["id"].removeprefix("check-")] = "reconcile" if route == "build" else job + " / " + job
+        seen = {}
+        for step in steps:
+            step_id, env = step["id"], step["env"]
+            where = job + " step " + step_id
+            for words in invocations(step["run"]):
+                problems += bound_problems(where, words)
+                for word in words:
+                    if word.startswith(prefix) and not (ROOT / word).exists():
+                        problems.append(where + " names " + word + ", which the model directory does not hold")
+                if "MODEL_PATCH" not in env and checks_property(words):
+                    properties += 1
+            patch = env.get("MODEL_PATCH", "")
+            words = shlex.split(step["run"])
+            applies = words[words.index("patched") + 1] if "patched" in words[:-1] else ""
+            if patch and fast:
+                registered.add(patch)
+            if patch and not (ROOT / patch).is_file():
+                problems.append(where + " plants " + patch + ", which does not exist")
+            if applies and applies != patch:
+                problems.append(where + " applies " + applies + " but declares the fault " + (patch or "none"))
+            baselines = json.loads(env.get("MODEL_BASELINES", "[]"))
+            if patch and not baselines:
+                problems.append(where + " plants a fault with no unpatched baseline of its row")
+            for path in baselines:
+                earlier = seen.get(Path(path).name.removesuffix(".json"))
+                if earlier is None or earlier["env"]["MODEL_ROW"] != env["MODEL_ROW"]:
+                    problems.append(where + " needs " + path + ", which no earlier step of its row writes")
+                elif applies and "MODEL_PATCH" in earlier["env"]:
+                    problems.append(where + " needs the patched result " + path + " as its unpatched baseline")
+            seen[step_id] = step
+    if not fast_rows:
+        problems.append("the model has no fast row in " + WORKFLOW)
+    if not properties:
+        problems.append("the model registers no property step")
+    for fault in sorted((directory / "faults").glob("*.patch")) if directory.is_dir() else []:
+        name = fault.relative_to(ROOT).as_posix()
+        if name not in registered:
+            problems.append("the planted fault " + name + " has no step of the fast check")
+    # The census of model-outcomes.sh over the whole model: one check for each step, with its job.
+    listed = {check["selector"].removeprefix(model + " "): (check["id"], check_job)
+              for check_job, check in model_checks() if check["selector"].startswith(model + " ")}
+    for check, check_job in expected.items():
+        if listed.get(check) != (check, check_job):
+            problems.append("step check-" + check + " has no check of .dispatch/spec with the selector '"
+                            + model + " " + check + "' and the job " + check_job)
+    for check in sorted(set(listed) - set(expected)):
+        problems.append("check " + listed[check][0] + " of .dispatch/spec has no step check-" + check)
+    return problems
+
+
 def worker(options):
     store = Path(options.store)
     store.mkdir(parents=True, exist_ok=True)
@@ -153,6 +328,15 @@ def worker(options):
     if options.command != "worker":
         common.pop("MODEL_CHECKPOINT_DIR", None)
     job = "reconcile" if options.command == "worker" else options.job + " / " + options.job
+    # The declarations of this checkout, before any step: the census below reads them, and so does
+    # the hosted job's outcomes step, which then builds no second spec-check.
+    declaration_file = scratch / "model-declarations.json"
+    process.atomic(declaration_file, declarations(job))
+    # One trace directory for this invocation of this row alone, so the row's Go baseline and its
+    # faults decode one trace set. The cache publishes only complete decoded traces, and no other
+    # row, run or Job reads it. It caches no test result: every comparison still runs.
+    traces = tempfile.TemporaryDirectory(prefix="model-traces-", dir=scratch.resolve())
+    common["LEGION_TEST_MODEL_TRACE_CACHE"] = traces.name
     taken = {}
     patches = NativePatches()
     try:
@@ -189,16 +373,7 @@ def worker(options):
                 process.atomic(store / "results" / target.name, value)
     finally:
         patches.close()
-    declarations = []
-    for spec_file in sorted((ROOT / ".dispatch/spec").glob("*.yaml")):
-        for document in yaml.safe_load_all(spec_file.read_text()):
-            if not isinstance(document, dict) or document.get("type") != "check":
-                continue
-            test = document.get("test", {})
-            if test.get("runner") == "models" and test.get("job") == job:
-                declarations.append(dict(id=document["id"], runner="models", selector=test["selector"]))
-    declaration_file = scratch / "model-declarations.json"
-    process.atomic(declaration_file, declarations)
+        traces.cleanup()
     steps_context = step_context(taken)
     census_env = dict(common, MODEL_CHECKS_JSON=str(declaration_file), STEPS=json.dumps(steps_context),
                       GITHUB_OUTPUT=str(scratch / "model-census-output"))
@@ -542,6 +717,7 @@ def main():
         execute.add_argument("--store", default="")
         execute.add_argument("--deadline", type=float, default=0)
         execute.add_argument("--steps-output", default="")
+    sub.add_parser("placement").add_argument("--model", required=True)
     submit = sub.add_parser("reconcile")
     submit.add_argument("--mode", choices=("enroll", "reconcile"), required=True)
     for name in ("model", "row", "commit", "provider", "gcp-service-account", "gcp-project", "cluster-location", "cluster", "namespace", "compute-class", "job-service-account", "checkpoint-bucket", "ephemeral-storage", "prefix", "summary", "records-dir", "retained-records", "reports", "archive-id"):
@@ -551,6 +727,14 @@ def main():
     options = parser.parse_args()
     if options.command == "workflow":
         return reconcile(workflow_options())
+    if options.command == "placement":
+        problems = placement(options.model)
+        for problem in problems:
+            print("model-jobs: placement: " + problem, file=sys.stderr)
+        loaded = importlib.util.spec_from_file_location("model_results", HERE / "model-results.py")
+        results = importlib.util.module_from_spec(loaded)
+        loaded.loader.exec_module(results)
+        return results.emit(results.result("fail" if problems else "pass", "placement"))
     if options.command == "worker":
         if not options.row or not options.store:
             raise ValueError("worker requires --row and --store")

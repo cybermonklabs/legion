@@ -81,11 +81,12 @@ inputs:
   job-results:
     description: >-
       A JSON file of retained manager-API Job records and their durable row outcomes, for the
-      standalone formal-models-deep-jobs workflow on the default branch only. Each record has
-      Job and Outcome. The checked commit comes only from Job.metadata.annotations["formal-model/commit"].
-      Outcome.Commit and Outcome.CheckedHead must agree with it. No arbitrary commit override is accepted.
-      Each JSON line of this path also carries commit, its batch's checked commit, so the caller
-      can tell which Job record's check Dispatch stored.
+      standalone formal-models-deep-jobs workflow on the default branch only. The file is one JSON
+      array, and each record in it has Job and Outcome. The checked commit comes only from
+      Job.metadata.annotations["formal-model/commit"]. Outcome.Commit and Outcome.CheckedHead must
+      agree with it. No arbitrary commit override is accepted. Each result line the action writes
+      to $RUNNER_TEMP/dispatch-results.jsonl for these records carries commit, its batch's checked
+      commit, so the caller can tell which Job record's check Dispatch stored.
     default: ''
 
 runs:

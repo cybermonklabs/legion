@@ -595,7 +595,8 @@ test:
 claim: With the planted fault unread as none at ci applied, the sampled check finds a violation of entry respects current at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -614,7 +615,8 @@ test:
 claim: With the planted fault top layer only at ci applied, the sampled check finds a violation of entry respects current at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -651,7 +653,8 @@ test:
 claim: With the planted fault approval only applied, the sampled check finds a violation of holders ready at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -670,7 +673,8 @@ test:
 claim: With the planted fault base conflict ready applied, the sampled check finds a violation of holders ready at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -689,7 +693,8 @@ test:
 claim: With the planted fault carry across resolution applied, the sampled check finds a violation of holders ready at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -726,7 +731,8 @@ test:
 claim: With the planted fault per layer rank at ci applied, the sampled check finds a violation of holders higher at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -763,7 +769,8 @@ test:
 claim: With the planted fault ignore conflicts at ci applied, the sampled check finds a violation of holders conflict at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -800,7 +807,8 @@ test:
 claim: With the planted fault lower rank holds at ci applied, the sampled check finds a violation of highest never held at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -837,7 +845,8 @@ test:
 claim: With the planted fault window dequeues applied, the sampled check finds a violation of window never dequeues at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -856,7 +865,8 @@ test:
 claim: With the planted fault reconcile dequeues applied, the sampled check finds a violation of window never dequeues at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -893,7 +903,8 @@ test:
 claim: With the planted fault no stacks at ci applied, the sampled check finds a violation of stack never holds itself at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -912,7 +923,8 @@ test:
 claim: With the planted fault same stack alias at ci applied, the sampled check finds a violation of stack never holds itself at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -949,7 +961,8 @@ test:
 claim: With the planted fault no queue hold at ci applied, the sampled check finds a violation of queued conflict never free at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -986,7 +999,8 @@ test:
 claim: With the planted fault entry collapses race at ci applied, the sampled check finds a violation of no race in one transition at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1023,7 +1037,8 @@ test:
 claim: With the planted fault no cap at ci applied, the sampled check finds a violation of cap respected at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1060,7 +1075,8 @@ test:
 claim: With the planted fault cap lowest first at ci applied, the sampled check finds a violation of cap by rank at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1097,7 +1113,8 @@ test:
 claim: With the planted fault early give way at ci applied, the sampled check finds a violation of give way only past read gap at ci
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1116,7 +1133,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks no race at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1134,7 +1152,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks no race in two transitions at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1152,7 +1171,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some entered at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1170,7 +1190,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some held at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1188,7 +1209,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some freed at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1206,7 +1228,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some landed at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1224,7 +1247,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some stack landed at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1242,7 +1266,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some stack held at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1260,7 +1285,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some gave way at ci, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 2000 samples of 15 steps on one thread within 600 seconds, at the fixed seed 6540, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 2000 samples of at most 15 steps on one thread and within 600 seconds, at the fixed seed 6540.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1713,6 +1739,28 @@ failing_example:
   - A model change that breaks an expected run of one of the model's own tests.
 ---
 type: check
+id: merge-window-ci-placement-id50352d01-placement
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-ci-placement-id50352d01-placement
+  job: model-merge-window / model-merge-window
+claim: The merge-window model has each native registration that its checks need
+procedure_text:
+  - The program runs the placement control of the shared native executor on the merge-window model, over the native step file, the caller workflow and the spec files of the checked commit.
+  - It must find the model's own directory among the repository's models, with each model file a step names, and the README in that directory.
+  - It must find a Bazel unit of the model-merge-window job that names the job's steps target and a code target outside the CI and model directories.
+  - It must find the five-minute job bound, the bound of each deep row, and each explicit bound of each checker command.
+  - It must find a property step, and a step of the fast check for each planted fault, after an unpatched baseline of the same row.
+  - It must find one spec check for each native step and one native step for each spec check of the model.
+  - A missing registration fails the check and names what is missing, and a source that cannot be read gives no result.
+  - The whole matrix leg, with its install and run, has a five-minute deadline.
+failing_example:
+  - A change that removes the model directory, its README, the job's affected-code target, a checker bound, a property step or the step of a planted fault.
+---
+type: check
 id: merge-window-deep-entry-respects-current-id4eae146a-entry-respects-current
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
@@ -1760,7 +1808,8 @@ test:
 claim: With the planted fault unread as none applied, the sampled check finds a violation of entry respects current
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -1797,7 +1846,8 @@ test:
 claim: With the planted fault top layer only applied, the sampled check finds a violation of entry respects current
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -1870,7 +1920,8 @@ test:
 claim: With the planted fault per layer rank applied, the sampled check finds a violation of holders higher
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -1925,7 +1976,8 @@ test:
 claim: With the planted fault ignore conflicts applied, the sampled check finds a violation of holders conflict
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2016,7 +2068,8 @@ test:
 claim: With the planted fault no stacks applied, the sampled check finds a violation of stack never holds itself
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2053,7 +2106,8 @@ test:
 claim: With the planted fault same stack alias applied, the sampled check finds a violation of stack never holds itself
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2108,7 +2162,8 @@ test:
 claim: With the planted fault no queue hold applied, the sampled check finds a violation of queued conflict never free
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2181,7 +2236,8 @@ test:
 claim: With the planted fault no cap applied, the sampled check finds a violation of cap respected
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2236,7 +2292,8 @@ test:
 claim: With the planted fault cap lowest first applied, the sampled check finds a violation of cap by rank
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2291,7 +2348,8 @@ test:
 claim: With the planted fault early give way applied, the sampled check finds a violation of give way only past read gap
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2310,7 +2368,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks no race, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2328,7 +2387,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks no race in two transitions, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2346,7 +2406,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some entered, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2364,7 +2425,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some held, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2382,7 +2444,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some freed, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2400,7 +2463,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some landed, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2418,7 +2482,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some stack landed, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2436,7 +2501,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some stack held, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2454,7 +2520,8 @@ test:
 claim: Sampling at this row's bounds finds a behavior that breaks some gave way, as the model requires
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It must complete 50000 samples of 30 steps on one thread within 6300 seconds, at a new seed that the log prints, and a clean run is sample evidence, not a proof.
+  - It must find the required counterexample within at most 50000 samples of at most 30 steps on one thread and within 6300 seconds, at a new seed that the log prints.
+  - It stops at the first valid trace, so it need not complete every sample, and a completed sample with no trace proves nothing about existence and gives no pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:

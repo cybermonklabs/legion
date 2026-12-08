@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
@@ -146,6 +147,43 @@ def verify(args):
         return 0 if value["verdict"] == "pass" else 1
 
 
+def bep_outputs(path, target):
+    """The BEP status, test.xml and test.log of the one test attempt of target in a complete BEP file.
+
+    The paths come from this invocation's own testResult event, never from bazel-testlogs, which
+    .bazelrc's --symlink_prefix=/ leaves out of the workspace. None where no test of target ran.
+    """
+    events = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    if not events or not all(isinstance(event, dict) for event in events) or events[-1].get("lastMessage") is not True:
+        raise ValueError("the Build Event Protocol file is not complete to its last message")
+    attempts = []
+    for event in events:
+        test = (event.get("id") or {}).get("testResult")
+        if test is None:
+            continue
+        label = test.get("label", "")
+        if label[label.find("//"):] != target:
+            raise LookupError("the invocation reported a test of another target: " + label)
+        # An announced attempt that never ran (an `aborted` event, after a build failure) ran no test.
+        if "testResult" in event:
+            attempts.append(event["testResult"])
+    if not attempts:
+        return None
+    if len(attempts) != 1:
+        raise ValueError("expected one test attempt of " + target + ", the invocation reported " + str(len(attempts)))
+    attempt = attempts[0]
+    if attempt.get("cachedLocally") or attempt.get("executionInfo", {}).get("cachedRemotely"):
+        raise ValueError("the invocation reused a cached test result of " + target)
+    outputs = {output.get("name"): output.get("uri", "") for output in attempt.get("testActionOutput", [])}
+    paths = []
+    for name in ("test.xml", "test.log"):
+        uri = urllib.parse.urlsplit(outputs.get(name, ""))
+        if uri.scheme != "file" or not uri.path:
+            raise ValueError("the test attempt of " + target + " names no local " + name)
+        paths.append(Path(urllib.parse.unquote(uri.path)))
+    return attempt.get("status", ""), paths[0], paths[1]
+
+
 def go_check(args):
     """Bazel's compiled-action cache is real. A selected comparison must actually finish."""
     expected, target, test, parallel = args
@@ -155,27 +193,47 @@ def go_check(args):
     except (ValueError, OSError) as error:
         print(str(error), file=sys.stderr)
         return emit(result("none", "baseline"))
-    logdir = Path("bazel-testlogs") / target.removeprefix("//").replace(":", "/")
-    xml = logdir / "test.xml"
-    log = logdir / "test.log"
-    for path in (xml, log):
-        path.unlink(missing_ok=True)
     command = ["bazel", "test", "--config=ci", "--test_env=QUINT_HOME", "--test_output=all",
                "--test_arg=-test.run=^" + test + "$", "--test_arg=-test.v=test2json", "--test_arg=-test.count=1"]
     if parallel != "0":
         command += ["--test_arg=-test.parallel=" + parallel]
-    command.append(target)
+    # The leg's executor owns one trace directory, so its baseline and faults decode one trace set.
+    traces = os.environ.get("LEGION_TEST_MODEL_TRACE_CACHE", "")
+    if traces:
+        if not os.path.isabs(traces):
+            print("model-results: LEGION_TEST_MODEL_TRACE_CACHE is not an absolute path: " + traces, file=sys.stderr)
+            return emit(result("none", "infrastructure"))
+        Path(traces).mkdir(parents=True, exist_ok=True)
+        command += ["--test_env=LEGION_TEST_MODEL_TRACE_CACHE=" + traces, "--sandbox_writable_path=" + traces]
     with tempfile.TemporaryDirectory(prefix="model-go-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         receipt = Path(temporary) / "process.json"
+        bep = Path(temporary) / "bep.json"
+        command += ["--build_event_json_file=" + str(bep), target]
         code = subprocess.call([sys.executable, str(HERE / "model-process.py"), "--timeout", "600", "--result", str(receipt), "--", *command])
         status = process.load(receipt, {})
         if status.get("reason") != "completed":
             return emit(result("none", status.get("reason", "infrastructure")))
-    try:
-        document = ET.parse(xml)
-        text = log.read_text(errors="replace")
-    except (OSError, ET.ParseError):
-        return emit(result("none", "build"))
+        try:
+            outputs = bep_outputs(bep, target)
+        except LookupError as error:
+            print("model-results: " + str(error), file=sys.stderr)
+            return emit(result("none", "wrong_target"))
+        except (OSError, ValueError) as error:
+            print("model-results: " + str(error), file=sys.stderr)
+            return emit(result("none", "incomplete_output"))
+        if outputs is None:
+            print("model-results: bazel exited " + str(code) + " and ran no test of " + target, file=sys.stderr)
+            return emit(result("none", "build"))
+        state, xml, log = outputs
+        if state not in ("PASSED", "FAILED"):
+            print("model-results: the test attempt of " + target + " ended " + (state or "with no status"), file=sys.stderr)
+            return emit(result("none", "timeout" if state == "TIMEOUT" else "incomplete_output"))
+        try:
+            document = ET.parse(xml)
+            text = log.read_text(errors="replace")
+        except (OSError, ET.ParseError) as error:
+            print("model-results: " + str(error), file=sys.stderr)
+            return emit(result("none", "incomplete_output"))
     cases = [case for case in document.iter("testcase") if case.get("name") == test]
     if (len(cases) != 1 or cases[0].find("skipped") is not None
             or re.search(r"model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case |fatal error:|panic:|could not compare:|read Dispatch's records:|the replay cannot start|SQLSTATE|dial tcp|connection (?:refused|reset|closed)|database.*unavailable", text)):
@@ -183,7 +241,8 @@ def go_check(args):
     failed = cases[0].find("failure") is not None or cases[0].find("error") is not None
     frame = re.search(r"(?m)^\x16--- (FAIL|PASS): " + re.escape(test) + r" \(", text)
     package_end = re.search(r"(?m)^\x16(PASS|FAIL)\s*$", text)
-    if not frame or not package_end or (frame[1] == "FAIL") != failed or (package_end[1] == "FAIL") != failed:
+    if (not frame or not package_end or (frame[1] == "FAIL") != failed or (package_end[1] == "FAIL") != failed
+            or (state == "FAILED") != failed):
         return emit(result("none", "incomplete_output"))
     if code not in (0, 3) or (code == 0) == failed:
         return emit(result("none", "build"))

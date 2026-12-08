@@ -213,6 +213,11 @@ jobs:
       java: false
       postgres: false
       model: merge-window
+    - part: merge-window-ci-placement-id50352d01
+      go: false
+      java: false
+      postgres: false
+      model: merge-window
     steps:
     - id: check-merge-window-ci-stale-becomes-current-id6a8ac7d1-stale-becomes-current
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-stale-becomes-current-id6a8ac7d1' }}
@@ -1033,6 +1038,14 @@ jobs:
         MODEL_ROW: merge-window-ci-test-merge-window-deep-test-qnt-id0c06a66e
       run: bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_deep_test.qnt --main merge_window_deep_test --seed 6540 --samples 2000
         --timeout 600
+    - id: check-merge-window-ci-placement-id50352d01-placement
+      if: ${{ !cancelled() && matrix.part == 'merge-window-ci-placement-id50352d01' }}
+      name: placement
+      env:
+        MODEL_STEP_ID: check-merge-window-ci-placement-id50352d01-placement
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-placement-id50352d01-placement.json
+        MODEL_ROW: merge-window-ci-placement-id50352d01
+      run: python3 .github/scripts/model-jobs.py placement --model merge-window
   formal-models-deep:
     depth: deep
     matrix:

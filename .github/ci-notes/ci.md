@@ -3371,10 +3371,12 @@ Assumption, assertion, deadlock and tool errors decide nothing.
 The shared checker owns each translation or verification server and stops its process group before returning.
 Each fixture TLC run keeps its one worker and 2 GB heap.
 The fixture job also runs finite native selector, zero-bound, nonvacuity and verdict controls against the pinned checkers.
+Their harness, `//.github/scripts:quint_check_test` (.github/scripts/quint-check.test.sh), needs the pinned Quint, JRE and Apalache that only this job installs.
+So this job's Bazel unit holds the target, ci.yaml's test job leaves it out of its unit (`-//.github/scripts:quint_check_test`), and this job's step `check-fixture-native-selector-and-verdict-controls` runs it.
 
 The job runs in no legs. Its checks other than TLC took 7.3 s in a pod, where TLC does not run,
-since no pod holds a JDK; its timeout-minutes is 10, room for the install, the server's start, the
-TLC runs and the Go test's build.
+since no pod holds a JDK; its timeout-minutes is 10, room for the install, the Apalache server
+each translation starts and stops for itself, the TLC runs and the Go test's build.
 
 A new model adds its job to ci-job-models.yaml under a ci.yaml job of its own, with Bazel units and
 its own steps target, in the same form, and its deep parts as legs of formal-models-deep
@@ -3412,18 +3414,44 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 
 ## What model-merge-window runs
 
-The one `model-merge-window` caller of ci-job-models.yaml runs 42 independent matrix legs.
+The one `model-merge-window` caller of ci-job-models.yaml runs 43 independent matrix legs, one for
+each fast part of .github/ci/model-checks.yaml.
+The job's `name:` is `model-merge-window (${{ matrix.part }})`, so each leg's check run is
+`model-merge-window / model-merge-window (<part>)`, its part alone, and its checks' test.job is
+`model-merge-window / model-merge-window`.
 Each leg has a five-minute job deadline, including setup, cache restore and compilation.
 The legs retain the fixed seed 6540, 2,000 samples, 15 simulator steps, all witnesses,
 all 23 fast model-fault registrations, seven Go comparisons and twelve registered Go faults.
 No fast passing measurement is claimed.
 
+Each leg runs its part's steps through .github/scripts/model-jobs.py, the native step executor.
+Before the first step, the executor writes this checkout's model declarations of .dispatch/spec to
+`$RUNNER_TEMP/model-declarations.json`, and its census reads them.
+The leg's outcomes step reads that file too (`MODEL_CHECKS_JSON`), so a leg builds no second
+spec-check; without the file, model-outcomes.sh builds spec-check and reads the declarations
+itself.
+
 Each Go leg restores Bazel's compiled-action cache and executes `bazel test`.
 The existing bazel-test action builds the same target inside that five-minute leg, so the normal main cache fill saves genuine compiled actions.
 The command appends the exact `-test.run` selector because the pinned rules_go target already
 sets that flag and overrides a selector supplied only through `--test_filter`.
+It reads `test.xml` and `test.log` from the `testResult` event of its own invocation's Build
+Event Protocol file (`--build_event_json_file`), as .github/actions/bazel-test does, since
+.bazelrc's `--symlink_prefix=/` leaves no `bazel-testlogs` link in the workspace.
+A test of another target, a retried or cached attempt, or an event file without its last
+message gives no result.
+The executor gives the leg's Go steps one absolute trace directory of that leg alone
+(`LEGION_TEST_MODEL_TRACE_CACHE`, passed with `--test_env` and made writable with
+`--sandbox_writable_path`), so the baseline and the faults decode one set of Quint traces.
+The directory holds traces only: `--nocache_test_results` stays, and every comparison runs.
 Every fault requires its unpatched baseline from the same leg.
 Build failure, panic, unavailable model or database, skipped tests and incomplete output detect no fault.
+
+The leg `merge-window-ci-placement-id50352d01` runs `model-jobs.py placement --model merge-window`.
+It fails, and names the gap, where the model lacks its directory or a model file a step names, its
+README, a Bazel unit of this job with a code target outside .github and tests/models, a bound, a
+property step, a fast step for a planted fault after an unpatched baseline of its row, or a spec
+check for a step or a step for a spec check.
 
 The shared native step file declares each executable step, and the spec declares its matching check.
 Hosted legs and build Jobs consume the same definitions without duplicating commands in the workflow.
@@ -3431,6 +3459,11 @@ Hosted legs and build Jobs consume the same definitions without duplicating comm
 An absent step fails the census and emits `could_not_run`.
 The full selectors, resources, fault observations and original-row mappings are in
 tests/models/merge-window/native-checks.md.
+
+The model's Go rank controls outside the seven comparisons (TestReplayRankFailuresStaySeparate,
+TestSequenceEntryRankFailuresStaySeparate and TestKnownRankFailuresCloseOnTheOneRank) run in
+`mergewindow_test`, which envoy-go's `legs` unit holds and every leg of which installs the pinned
+Quint.
 
 The scheduled deep workflow submits the native exhaustive rows through the existing build-Job route.
 It retains main-only identity, required private runtime inputs, durable start and outcome records,
@@ -3462,16 +3495,27 @@ committed seeds of testdata/fuzz/FuzzAirlock and the corpus that part keeps, and
 
 formal-models-deep runs every model's deep parts, each a leg of the matrix of the job of the same
 id in .github/workflows/ci-job-models.yaml. The legs are the fixture's `fixture-simulate` and
-`fixture-tlc` (tests/models/fixture/README.md) and the airlock's `airlock-fuzz`
-(packages/envoy/internal/cipher/proxyrules/lean/README.md). Each model's README names its parts
-and gives each check step's commands line for line, at the deep bounds. The job carries no
-`name:`, so each leg's check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml runs
-it on the daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip),
-and on a deep dispatch of a branch, where `formal-models-models` names the models whose parts run
+`fixture-tlc` (tests/models/fixture/README.md), the airlock's `airlock-fuzz`
+(packages/envoy/internal/cipher/proxyrules/lean/README.md), and the merge-window model's 46 hosted
+deep parts, the `route: github` rows of .github/ci/model-checks.yaml
+(tests/models/merge-window/native-checks.md). Each model's README names its parts and gives each
+check step's commands line for line, at the deep bounds. The job carries no `name:`, so a fixture
+or airlock leg's check run is `formal-models-deep / formal-models-deep (<part>)`, and a merge-window
+leg's names its part and the matrix values that the row adds beside it. ci.yaml runs it on the
+daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on
+a deep dispatch of a branch, where `formal-models-models` names the models whose parts run
 (#a-dispatch-can-run-the-formal-models-at-deep-depth): the called file's `models` input excludes
-the legs of every model it does not name, and an ID that is no model's runs no part. No pull
-request or merge group runs it, and no verdict, gate or merge waits for it
+the fixture and airlock legs of a model it does not name, and adds the merge-window rows to the
+matrix's `include` only where it is empty or names merge-window, because GitHub applies `include`
+after `exclude` and an exclude would not remove them. An ID that is no model's runs no part. No
+pull request or merge group runs it, and no verdict, gate or merge waits for it
 (#the-jobs-outside-ci-oks-accounting).
+
+A merge-window leg runs its part's steps through .github/scripts/model-jobs.py, as a
+model-merge-window leg does (#what-model-merge-window-runs); a fixture or airlock leg skips that
+step. Its limit is the row's own `minutes`: 350 for a property, fault or Go part, and 15 for a
+typecheck or model-test part. The 85 exhaustive rows that no hosted runner holds carry
+`route: build` and run in build Jobs from .github/workflows/formal-models-deep-jobs.yaml instead.
 
 - `fixture-simulate`: the hold properties in Quint's simulator, 200000 samples of 30 steps on one
   thread, through the `hold` kind of .github/scripts/quint-check.sh with no `--seed`: the script
@@ -3483,9 +3527,10 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   writes the seed and that path to the step's outputs, which the upload reads.
 - `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap, the
   script's `tlc` kind. It transpiles the model with `quint compile --target=tlaplus --main fixture
-  --invariant true`, against the pinned Apalache server a step before it starts, writes a wrapper
-  module and its config (`INIT q_init`, `NEXT q_step`, `INVARIANT mutex`), and runs `tlc2.TLC`
-  from Apalache's jar with the JVM stack and `-deadlock` that Quint's TLC path passes, and
+  --invariant true`, against an Apalache server that the script starts for the translation and
+  stops after it, writes a wrapper module and its config (`INIT q_init`, `NEXT q_step`,
+  `INVARIANT mutex`), and runs `tlc2.TLC` from Apalache's jar with the JVM stack and `-deadlock`
+  that Quint's TLC path passes, and
   `-dumpTrace json`, which writes TLC's trace of a violation to
   `$RUNNER_TEMP/traces/fixture-hold-tlc.json`: Quint's TLC path keeps no trace and deletes its
   output. It passes only on TLC's exit 0, and names any other exit status.
@@ -3506,20 +3551,22 @@ branch on a topic of its own
 (`packages/envoy/internal/contracts/normalize.go#githubDefaultBranchWorkflowCopy`), so a failed
 scheduled run reaches Envoy as an event. The run has no Slack step, and its one secret is
 DISPATCH_RESULTS, the config of its results step.
-Each part's one check step is `check-<part>`. Its check in .dispatch/spec/models.yaml has the
-part's name as its id and, as its test.job, the job's check run with no leg,
-`formal-models-deep / formal-models-deep`. Each leg ends with the outcomes step, which takes that
-leg's check step alone (`--leg <part>`), and the results step
-(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks); every leg installs the Go
-that packages/envoy/go.mod names, since both steps build commands of it.
+A fixture or airlock part's one check step is `check-<part>`, and its check in
+.dispatch/spec/models.yaml has the part's name as its id. A merge-window part's check steps are
+`check-<part>-<name>`, one for each native step of its row, each with a check of that id. Each
+check's test.job is the job's check run with no leg, `formal-models-deep / formal-models-deep`.
+Each leg ends with the outcomes step, which takes that leg's check steps alone (`--leg <part>`),
+and the results step (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks);
+every leg installs the Go that packages/envoy/go.mod names, since both steps build commands of it.
 
-Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
-part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples
-took 40 s on one thread in a pod; 30 for `fixture-tlc`, whose search of the fixture takes seconds
-after the installs of the JRE and Apalache and the server's start, which model-fixture's 10
-minutes hold; and 60 for `airlock-fuzz`, its 30 minutes of fuzzing after the restores and the
-builds of the model and of the comparison, which model-airlock's 10 minutes hold. A leg that
-reaches its limit is cancelled and gives no pass. Each is within the 360 minutes a part may take.
+A fixture or airlock leg's timeout-minutes is its own, read off the part by name, since a matrix
+value beside the part would join the part in the check run's name: 15 for `fixture-simulate`, whose
+200000 samples took 40 s on one thread in a pod; 30 for `fixture-tlc`, whose search of the fixture
+takes seconds after the installs of the JRE and Apalache and the translation's own server, which
+model-fixture's 10 minutes hold; and 60 for `airlock-fuzz`, its 30 minutes of fuzzing after the
+restores and the builds of the model and of the comparison, which model-airlock's 10 minutes hold.
+A merge-window leg's is its row's `minutes`. A leg that reaches its limit is cancelled and gives no
+pass. Each is within the 360 minutes a part may take.
 
 ## Why the container smoke test is a job of its own
 

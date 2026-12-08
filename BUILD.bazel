@@ -410,6 +410,7 @@ exports_files(
         ".github/workflows/ci-job-test.yaml",
         ".github/workflows/ci-job-text-checks.yaml",
         ".github/workflows/ci.yaml",
+        ".github/workflows/formal-models-deep-jobs.yaml",
         ".github/workflows/large-pr-label.yaml",
         ".github/workflows/large-pr-lanes.yaml",
         ".github/workflows/main-bypass-check.yaml",

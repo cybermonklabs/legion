@@ -10,7 +10,7 @@ No model keeps a private checker script or a second runner.
 | --- | --- | --- | --- | --- |
 | fixture | Quint | `tests/models/fixture` | `model-fixture` | `fixture-simulate`, `fixture-tlc` |
 | airlock | Lean | `packages/envoy/internal/cipher/proxyrules/lean` | `model-airlock` | `airlock-fuzz` |
-| merge-window | Quint | `tests/models/merge-window` | `model-merge-window`, independent five-minute matrix legs | GitHub legs and scheduled per-row build Jobs |
+| merge-window | Quint | `tests/models/merge-window` | `model-merge-window`, 43 independent five-minute matrix legs | GitHub legs and scheduled per-row build Jobs |
 
 ## Run a model
 
@@ -85,6 +85,20 @@ Its matching `.dispatch/spec/models.yaml` node has runner `models` and selector 
 Each native job ends with `.github/scripts/model-outcomes.sh` and `.github/actions/dispatch-results`.
 The outcomes census fails an executed undeclared step or a declared check without a step.
 A missing step is also reported as `could_not_run`.
+A hosted native leg's outcomes step reads the declarations that the step executor wrote from the same checkout before its first step.
+A fixture or airlock job has no such file, and its outcomes step builds `spec-check` to read them.
+
+`python3 .github/scripts/model-jobs.py placement --model <model>` is a model's placement control, and merge-window runs it as a fast leg of its own.
+It reads the native step file, the caller workflow and `.dispatch/spec`, and writes a typed pass or fail.
+It fails, and names each missing registration, where the model lacks any of these:
+
+- its directory under `tests/models`, or a model file that a step names;
+- its README;
+- a Bazel unit of its fast job that names the job's steps target and a code target outside `.github` and `tests/models`;
+- the five-minute fast-job bound, a deep row's bound, or an explicit bound of a checker command;
+- a property step;
+- a fast step for each patch under `faults/`, after an unpatched baseline of the same row;
+- one check of `.dispatch/spec` for each step, and one step for each check.
 
 Native checkers write `verdict=pass`, `fail` or `none`, with a typed `result_kind`.
 An undecided check writes `none` and exits nonzero.
@@ -105,13 +119,21 @@ The existing cache filler therefore saves compiled actions, not only repository 
 A fault's changed source can require new compilation.
 No test result is reused and no compilation happens outside the five-minute fast leg.
 The native command appends the exact `-test.run` selector, rather than relying on `--test_filter` alone.
+It reads `test.xml` and `test.log` from the `testResult` event of its own invocation's Build Event Protocol file.
+`.bazelrc` sets `--symlink_prefix=/`, so no `bazel-testlogs` link exists in the workspace to guess.
 A fault detection needs the named test's complete failure frame and package end, not a build failure, panic or unavailable comparison.
+Another target's result, a retried or cached attempt and an event file without its last message give no result.
+The step executor gives each row's Go steps one absolute trace directory of that run of that row, through `LEGION_TEST_MODEL_TRACE_CACHE`.
+The test inherits it and may write it inside Bazel's sandbox, so the row's baseline and faults reuse one fully decoded trace set.
+It holds traces, never a comparison result.
 
 ## Deep parts
 
 The GitHub deep parts run in `formal-models-deep` on the daily schedule and on an explicit deep dispatch.
 They never hold a merge.
 A GitHub-compatible part has a timeout of at most 360 minutes.
+A dispatch's `formal-models-models` names the models whose parts run, and an empty value runs every model's parts.
+The merge-window parts enter the matrix only when the model is selected.
 
 ```bash
 gh workflow run ci.yaml --ref '<branch>' -f formal-models-deep=true -f formal-models-models='merge-window'

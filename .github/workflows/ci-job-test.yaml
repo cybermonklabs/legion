@@ -81,8 +81,9 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # Every target of .github/scripts and of bazel/ (the selector's and the coverage list's own
       # harnesses) but those another job runs: lint's citation check,
-      # private-names-port's harness, tooling-checks' fragment fold, ci-images' package check and
-      # ci-filters' three checks.
+      # private-names-port's harness, tooling-checks' fragment fold, ci-images' package check,
+      # ci-filters' three checks and model-fixture's selector harness, which needs the pinned Quint,
+      # JRE and Apalache that only that job installs.
       BAZEL_UNIT: test/test
       BAZEL_TARGETS: >-
         //.github/scripts:all
@@ -94,6 +95,7 @@ jobs:
         -//.github/scripts:check_workflow_files
         -//.github/scripts:actionlint
         -//.github/scripts:testcontainers_links
+        -//.github/scripts:quint_check_test
         //.github/actions/architecture-check:check_test
         //.github/actions/install-elan:install_test
         //scripts:daemon_contract_order_test

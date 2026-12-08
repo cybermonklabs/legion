@@ -1,11 +1,16 @@
 name: CI job models
 
 # The checks of the formal models, one job per caller, each called by a ci.yaml job of its own and
-# keyed by that job's id, with no `name:`, so its check run is `<id> / <id>`:
-# `.github/workflows/ci.yaml#model-fixture` runs the fast check of the fixture Quint model
-# (tests/models/fixture), `.github/workflows/ci.yaml#model-airlock` the fast check of the Lean model
-# of the airlock (packages/envoy/internal/cipher/proxyrules/lean), and
+# keyed by that job's id: `.github/workflows/ci.yaml#model-fixture` runs the fast check of the
+# fixture Quint model (tests/models/fixture), `.github/workflows/ci.yaml#model-airlock` the fast
+# check of the Lean model of the airlock (packages/envoy/internal/cipher/proxyrules/lean),
+# `.github/workflows/ci.yaml#model-merge-window` the fast check of the merge-window Quint model
+# (tests/models/merge-window), one leg for each native part, and
 # `.github/workflows/ci.yaml#formal-models-deep` every model's deep parts, each a leg of its matrix.
+# model-fixture, model-airlock and formal-models-deep carry no `name:`, so a check run is
+# `<id> / <id>`, and a leg of formal-models-deep's `<id> / <id> (<the leg's matrix values>)`.
+# model-merge-window's `name:` is `model-merge-window (${{ matrix.part }})`, so each leg's check run
+# is `model-merge-window / model-merge-window (<part>)`.
 # Each caller passes its own id as `job`, and keeps `needs: changes` and the whole `if:` that
 # decides whether its steps run, so the `if:` each job here carries only picks the job named for the
 # caller. The jobs share a file because ci.yaml may call no more reusable workflows
@@ -15,7 +20,9 @@ name: CI job models
 #
 # Each check step is one check, and the model's README gives the same line: the checker's own
 # command, or for a Quint model one call of .github/scripts/quint-check.sh, which runs Quint or TLC
-# and reads its verdict, since Quint exits 1 for a violation and for an error alike.
+# and reads its verdict, since Quint exits 1 for a violation and for an error alike. The
+# merge-window legs keep their check steps in .github/ci/model-checks.yaml, and each leg runs its
+# part's steps there through .github/scripts/model-jobs.py, the native step executor.
 #
 # Each check step's id is `check-<check id>`, and no other step's id begins `check-`: the check id
 # is a check of .dispatch/spec/models.yaml whose selector is `<model id> <check id>` and whose
@@ -82,13 +89,17 @@ jobs:
     if: inputs.job == 'model-fixture'
     runs-on: ubuntu-24.04-arm
     # The checks end in under a minute in a pod; the rest is the install of the pinned tools, the
-    # Apalache server's start and the Go test's build.
+    # Apalache server that each translation or bounded verification starts and stops for itself,
+    # and the Go test's build.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The selector harness needs the pinned Quint, JRE and Apalache that this job installs, so this
+      # unit holds it and ci.yaml's test job leaves it out; its step below runs it.
       BAZEL_UNIT: model-fixture/model-fixture
       BAZEL_TARGETS: >-
         //packages/envoy/modelreplay/fixturelock:fixturelock_test
+        //.github/scripts:quint_check_test
         //.github/ci/jobs:model-fixture_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -326,6 +337,8 @@ jobs:
 
   # why: .github/ci-notes/ci.md#what-model-merge-window-runs
   model-merge-window:
+    # Each leg's check run is `model-merge-window / model-merge-window (<part>)`, its part alone.
+    name: model-merge-window (${{ matrix.part }})
     if: inputs.job == 'model-merge-window'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
@@ -543,6 +556,11 @@ jobs:
           java: false
           postgres: false
           model: merge-window
+        - part: merge-window-ci-placement-id50352d01
+          go: false
+          java: false
+          postgres: false
+          model: merge-window
     env:
       JOB_TIMEOUT_MINUTES: 5
       BAZEL_UNIT: model-merge-window/model-merge-window
@@ -651,12 +669,17 @@ jobs:
       env:
         PART: ${{ matrix.part }}
       run: python3 .github/scripts/model-jobs.py run --job model-merge-window --part "$PART" --steps-output "$RUNNER_TEMP/model-steps.json"
+    # The leg's executor wrote this checkout's declarations before its first step. Without that
+    # file, model-outcomes.sh builds spec-check and reads them itself.
     - id: outcomes
       if: ${{ !cancelled() }}
       env:
         STEPS: ${{ toJSON(steps) }}
         STEPS_FILE: ${{ runner.temp }}/model-steps.json
-      run: .github/scripts/model-outcomes.sh merge-window 'model-merge-window / model-merge-window' --leg '${{ matrix.part }}'
+        DECLARATIONS: ${{ runner.temp }}/model-declarations.json
+      run: |
+        if [ -f "$DECLARATIONS" ]; then export MODEL_CHECKS_JSON=$DECLARATIONS; fi
+        .github/scripts/model-outcomes.sh merge-window 'model-merge-window / model-merge-window' --leg '${{ matrix.part }}'
     - name: Report the results of this job's spec checks
       if: ${{ !cancelled() }}
       continue-on-error: true
@@ -681,331 +704,60 @@ jobs:
         - fixture-simulate
         - fixture-tlc
         - airlock-fuzz
-        include:
-        - part: merge-window-deep-entry-respects-current-id4eae146a
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-entry-respects-current-fault-top-layer-only-idd4a21f5c
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-holders-ready-idb2cc6100
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-holders-higher-id69b1deca
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-holders-higher-fault-per-layer-rank-id7c304df8
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-holders-conflict-id4c389d1f
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-holders-conflict-fault-ignore-conflicts-id1aa46c42
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-highest-never-held-id3b437967
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-window-never-dequeues-idafc8542c
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-stack-never-holds-itself-ide4b4871e
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-stack-never-holds-itself-fault-no-stacks-id4e1d6c87
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-stack-never-holds-itself-fault-same-stack-alias-id2a148b7b
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-queued-conflict-never-free-id2b84709c
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-queued-conflict-never-free-fault-no-queue-hold-id856ef7ab
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-no-race-in-one-transition-id8923e440
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-cap-respected-idb35c85ad
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-cap-respected-fault-no-cap-id48e263ac
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-cap-by-rank-ide3a61923
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-give-way-only-past-read-gap-idaea72cb2
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-give-way-only-past-read-gap-fault-early-give-way-id42ac4f41
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-no-race-id2e4eeba5
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-no-race-in-two-transitions-idba8c1e1a
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-some-entered-idcac878c8
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-some-held-idb204e12d
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-some-freed-idf35e4f0a
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-some-landed-id989aa76e
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-some-stack-landed-idc937629d
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-some-stack-held-idf3af23be
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-some-gave-way-id28c5f9c6
-          model: merge-window
-          route: github
-          minutes: 350
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26
-          model: merge-window
-          route: github
-          minutes: 350
-          go: true
-          java: false
-          postgres: false
-        - part: merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32
-          model: merge-window
-          route: github
-          minutes: 350
-          go: true
-          java: false
-          postgres: true
-        - part: merge-window-deep-captured-trace-is-accepted-by-the-model-idf70bf417
-          model: merge-window
-          route: github
-          minutes: 350
-          go: true
-          java: false
-          postgres: true
-        - part: merge-window-deep-conflict-only-sample-takes-every-non-order-event-id839744d3
-          model: merge-window
-          route: github
-          minutes: 350
-          go: true
-          java: false
-          postgres: false
-        - part: merge-window-deep-stack-join-agrees-with-the-model-id2995d467
-          model: merge-window
-          route: github
-          minutes: 350
-          go: true
-          java: false
-          postgres: false
-        - part: merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399
-          model: merge-window
-          route: github
-          minutes: 350
-          go: true
-          java: false
-          postgres: true
-        - part: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367
-          model: merge-window
-          route: github
-          minutes: 350
-          go: true
-          java: false
-          postgres: true
-        - part: merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-typecheck-merge-window-deep-qnt-idbfd037e0
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-typecheck-merge-window-fast-qnt-iddd66c295
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-typecheck-race-bounds-qnt-id12c7c82f
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-typecheck-temporal-scenarios-qnt-idd0506e80
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-test-merge-window-test-qnt-id397e5db6
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
-        - part: merge-window-deep-test-merge-window-deep-test-qnt-id69cb7406
-          model: merge-window
-          route: github
-          minutes: 15
-          go: false
-          java: false
-          postgres: false
+        # The merge-window legs are the hosted deep rows of .github/ci/model-checks.yaml, each with
+        # its own resources and limit. GitHub adds `include` entries after `exclude` removes legs, so
+        # an exclude could not drop them: the entries are present only where `models` selects the
+        # model.
+        include: >-
+          ${{ fromJSON((inputs.models == '' || contains(format(' {0} ', inputs.models), ' merge-window ')) && '[
+          {"part":"merge-window-deep-entry-respects-current-id4eae146a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-entry-respects-current-fault-top-layer-only-idd4a21f5c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-holders-ready-idb2cc6100","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-holders-higher-id69b1deca","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-holders-higher-fault-per-layer-rank-id7c304df8","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-holders-conflict-id4c389d1f","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-holders-conflict-fault-ignore-conflicts-id1aa46c42","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-highest-never-held-id3b437967","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-window-never-dequeues-idafc8542c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-stack-never-holds-itself-ide4b4871e","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-stack-never-holds-itself-fault-no-stacks-id4e1d6c87","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-stack-never-holds-itself-fault-same-stack-alias-id2a148b7b","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-queued-conflict-never-free-id2b84709c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-queued-conflict-never-free-fault-no-queue-hold-id856ef7ab","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-no-race-in-one-transition-id8923e440","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-cap-respected-idb35c85ad","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-cap-respected-fault-no-cap-id48e263ac","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-cap-by-rank-ide3a61923","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-give-way-only-past-read-gap-idaea72cb2","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-give-way-only-past-read-gap-fault-early-give-way-id42ac4f41","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-no-race-id2e4eeba5","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-no-race-in-two-transitions-idba8c1e1a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-some-entered-idcac878c8","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-some-held-idb204e12d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-some-freed-idf35e4f0a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-some-landed-id989aa76e","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-some-stack-landed-idc937629d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-some-stack-held-idf3af23be","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-some-gave-way-id28c5f9c6","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":false},
+          {"part":"merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
+          {"part":"merge-window-deep-captured-trace-is-accepted-by-the-model-idf70bf417","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
+          {"part":"merge-window-deep-conflict-only-sample-takes-every-non-order-event-id839744d3","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":false},
+          {"part":"merge-window-deep-stack-join-agrees-with-the-model-id2995d467","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":false},
+          {"part":"merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
+          {"part":"merge-window-deep-window-carry-agrees-with-the-model-id3ca09367","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
+          {"part":"merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-typecheck-merge-window-deep-qnt-idbfd037e0","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-typecheck-merge-window-fast-qnt-iddd66c295","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-typecheck-race-bounds-qnt-id12c7c82f","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-typecheck-temporal-scenarios-qnt-idd0506e80","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-test-merge-window-test-qnt-id397e5db6","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
+          {"part":"merge-window-deep-test-merge-window-deep-test-qnt-id69cb7406","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false}
+          ]' || '[]') }}
         exclude:
-        - model: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' merge-window ') && 'merge-window' || '' }}
         - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-simulate' || '' }}
         - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-tlc' || '' }}
         - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' airlock ') && 'airlock-fuzz' || '' }}
@@ -1204,17 +956,23 @@ jobs:
         name: airlock-FuzzAirlock-${{ steps.failing-input.outputs.input }}
         path: packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock/${{ steps.failing-input.outputs.input }}
     - id: native-row
+      if: startsWith(matrix.part, 'merge-window-')
       name: Run the literal native steps of this matrix leg
       env:
         PART: ${{ matrix.part }}
       run: python3 .github/scripts/model-jobs.py run --job formal-models-deep --part "$PART" --steps-output "$RUNNER_TEMP/model-steps.json"
+    # A merge-window leg's executor wrote this checkout's declarations before its first step. A
+    # fixture or airlock leg has no such file, and model-outcomes.sh builds spec-check to read them.
     - id: outcomes
       name: List the outcome of each check step for its check
       if: ${{ !cancelled() }}
       env:
         STEPS: ${{ toJSON(steps) }}
         STEPS_FILE: ${{ runner.temp }}/model-steps.json
-      run: .github/scripts/model-outcomes.sh '${{ startsWith(matrix.part, 'merge-window-') && 'merge-window' || fromJSON('{"fixture-simulate":"fixture","fixture-tlc":"fixture","airlock-fuzz":"airlock"}')[matrix.part] }}' 'formal-models-deep / formal-models-deep' --leg '${{ matrix.part }}'
+        DECLARATIONS: ${{ runner.temp }}/model-declarations.json
+      run: |
+        if [ -f "$DECLARATIONS" ]; then export MODEL_CHECKS_JSON=$DECLARATIONS; fi
+        .github/scripts/model-outcomes.sh '${{ startsWith(matrix.part, 'merge-window-') && 'merge-window' || fromJSON('{"fixture-simulate":"fixture","fixture-tlc":"fixture","airlock-fuzz":"airlock"}')[matrix.part] }}' 'formal-models-deep / formal-models-deep' --leg '${{ matrix.part }}'
     - name: Report the results of this job's spec checks
       if: ${{ !cancelled() }}
       continue-on-error: true
