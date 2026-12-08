@@ -73,9 +73,10 @@ func TestMigrationPlanEarlierGivers(t *testing.T) {
 // docs/kubernetes.md rolls back the plan tables in one psql session for each project whose daemon
 // rolls back on a shared database, a session that stops at its first error (ON_ERROR_STOP), and
 // runs the way back of the givers of a plan version in that session with the plan tables' block.
-// Here both projects of one database roll back, LEGION and then OTHER, each running the givers'
-// block and then the plan tables' block, and each stopping at its first error, as its session
-// would. LEGION's run drops the column and the tables; OTHER's finds no table, and must still run
+// Here both projects of one database roll back, LEGION and then OTHER. Each runs the givers'
+// block and the plan tables' block in the order of docs/rollbacks/README.md#rollback-order, which
+// the loop keeps, and each stops at its first error, as its session would. LEGION's run drops the
+// column and the tables; OTHER's finds no table, and must still run
 // every statement, or its own rows of the plan tables' block stand, which the release before fails
 // at every attempt. After both, no plan table, no column and neither migration's version row
 // stands.

@@ -68,9 +68,9 @@ const (
 	// which fails loudly.
 	wayBackMark = "delete from schema_version where version = 20261111225552;"
 	// architectEntryWayBackMark is the line that deletes the version row of
-	// 20261114061900_phase_entry_verbatim, the newest of contract 146's four migrations and the
-	// first that block reverses, which no other rollback's block carries. It is written out for
-	// wayBackMark's reason.
+	// 20261114061900_phase_entry_verbatim, the newest of contract 146's four migrations, which no
+	// other rollback's block carries. It is written out for wayBackMark's reason. The group of the
+	// four in docs/rollbacks/README.md#rollback-order gives the order in which the block runs them.
 	architectEntryWayBackMark = "delete from schema_version where version = 20261114061900;"
 	// phaseEntryWayBackSection is the heading of the section the phase entry's block and contract
 	// 146's both stand in.

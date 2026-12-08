@@ -57,9 +57,10 @@ const waitedStartsKept = `select task || ' from ' || quote_literal(step_wait_fro
 // it stood with its wait, and the same write of a task lands after it. Migrate then adds the
 // columns again, with nothing kept on any task. The way back runs again with no error, as each
 // project's session of a rollback runs it: where the columns are gone, and where plan_tasks is
-// gone, which the way back of 20261117034837 drops. A rollback of the release runs this way back
-// and then that of 20261204000200_step_wait, which drops the wait this test leaves standing
-// (TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk, internal/daemon, runs the two).
+// gone, which the way back of 20261117034837 drops. A rollback of the release also runs the way
+// back of 20261204000200_step_wait, which drops the wait this test leaves standing, in the order of
+// docs/rollbacks/README.md#rollback-order (TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk,
+// internal/daemon, runs the two).
 //
 // The fault it catches is a column added with no default, which refuses the release before's write
 // of a task on a database the two releases share (its control: start_report not null with no

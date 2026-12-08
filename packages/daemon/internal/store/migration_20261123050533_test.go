@@ -14,17 +14,17 @@ const keepsNoWorkspaceVersion = 20261123050533
 // failure to read that block names it.
 const keepsNoWorkspaceRelease = "the release that keeps no saved workspace"
 
-// toldPodVersion is the version of the migration that adds idle_release_declines.told_pod, whose
-// way back a rollback past keepsNoWorkspaceVersion runs first.
+// toldPodVersion is the version of the migration that adds idle_release_declines.told_pod. A
+// rollback past keepsNoWorkspaceVersion runs its way back too (docs/rollbacks/README.md#rollback-order).
 const toldPodVersion = 20261125023041
 
-// podReplacementsVersion is the version of the migration that adds pod_replacements, whose way
-// back a rollback past keepsNoWorkspaceVersion runs before toldPodVersion's.
+// podReplacementsVersion is the version of the migration that adds pod_replacements. A rollback
+// past keepsNoWorkspaceVersion runs its way back too (docs/rollbacks/README.md#rollback-order).
 const podReplacementsVersion = 20261125023100
 
-// podReplacementHoldVersion is the version of the migration that adds pod_replacements.pause_hold_id,
-// whose way back a rollback past keepsNoWorkspaceVersion runs first of all, before
-// podReplacementsVersion's.
+// podReplacementHoldVersion is the version of the migration that adds pod_replacements.pause_hold_id.
+// A rollback past keepsNoWorkspaceVersion runs its way back too
+// (docs/rollbacks/README.md#rollback-order).
 const podReplacementHoldVersion = 20261129151407
 
 // The release before's two writes of workspace_bundles, as its store made them: the save's insert
@@ -127,10 +127,10 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		values ('legion', 'LEGION-1', 1, 18, 20, 22, 3, 'implementer', now(), now() - interval '1 hour')`)
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
-	// A rollback past this release runs the way back of each migration above it first, newest first:
-	// the hold a record of a pod replacement names, the records of pod replacements, then the told
-	// pod of a decline, so their version rows go and the roll forward makes the table and adds the
-	// columns again.
+	// A rollback past this release also runs the header way back of each other member of the
+	// saved-workspace group, in the order of docs/rollbacks/README.md#rollback-order, which the
+	// calls below keep. Each drops what its migration adds and deletes its version row, so the roll
+	// forward makes the table and adds the columns again.
 	exec(wayBackOf(t, podReplacementHoldVersion, "the pause hold of a pod replacement's record"))
 	if holdColumn() {
 		t.Fatal("after its way back pod_replacements.pause_hold_id exists, want it dropped")

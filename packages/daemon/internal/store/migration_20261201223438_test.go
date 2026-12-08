@@ -36,26 +36,16 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Twenty-two migrations stand above it. The
-// store is migrated through the outbox kinds' 20261203030347, so it holds five of them, and their
-// ways back run before this one, newest first: the outbox kinds', which writes outbox_kind_check
-// again from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the
-// branch refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
-// copies', which writes the check again last, over the seeded merge read, which both lists keep.
-// The following list is a version-order schema inventory, not a way-back execution sequence.
-// The store holds no migration above 20261203030347, so none of the seventeen above it,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
-// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
-// 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
-// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending and
-// 20261207001429_production_check_of_each_merge.
-// The index of pod releases has no way back and stays; the others' ways back would run before
-// theirs, newest release first.
-// It is then exactly the store the release before migrated, every migration below this one, which
-// is the store that release boots on.
+// the merge-unread notices, and keeps every other notice. Each rollback case migrates its store
+// through the outbox kinds' 20261203030347 and no migration above it, and runs the ways back of
+// the migrations above this one that the store holds, in the order of
+// docs/rollbacks/README.md#rollback-order, which the calls keep. The outbox kinds' way back writes
+// outbox_kind_check again from its table. The ways back of the stacked merge record's
+// 20261203030000_merged_into_issue_base, the branch refusals' and
+// 20261202072700_pull_requests_by_task's write no check. The task copies' writes the check again,
+// over the seeded merge read, which both lists keep. After this release's way back the store is
+// exactly the store the release before migrated, every migration below this one, which is the
+// store that release boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -164,25 +154,20 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 }
 
-// Run out of the guide's order — after the two blocks of the done-by-checks way back, not before
-// them — this release's way back still ends the store at the release before done-by-checks and
-// leaves neither version row, rather than failing on the defects table block B dropped and
-// stranding its own version. Block B has taken the done-by-checks version row, so the statements
-// that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261204000400_tree_run, so it holds fifteen of the twenty-two migrations
-// above this one, and their ways back run first, newest release first, as a rollback past them
-// runs them: the three whose releases reached main last first of all,
-// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
-// 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then those from
-// the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies).
-// The store holds none of the seven above 20261204000400: 20261204000500_stacked_merge_snapshots,
-// 20261204085751_cap_prompt, 20261205154717_claim_starting_since,
-// 20261205174728_release_cyber_policy_holds, 20261205212853_claim_launch_failure_times,
-// 20261205224500_pod_releases_issue_suspending and 20261207001429_production_check_of_each_merge.
-// The index of pod releases has no way back and stays; the others' ways back would run after the
-// three and before the tree run's. So the release before done-by-checks is the database of every
-// migration below 20261201223437.
+// This test runs this release's way back out of the order of docs/rollbacks/README.md#rollback-order
+// on purpose: after the two blocks of the done-by-checks way back, where the list puts it before
+// them. It holds the guard that the migration's header gives for that case: the guarded
+// statements tolerate a missing defects table and schema_version row of
+// 20261201223437_done_by_checks. So this release's way back still ends the store at the release
+// before done-by-checks and leaves neither version row, rather than failing on the defects table
+// block B dropped and stranding its own version. Block B has taken the done-by-checks version row,
+// so the statements that read the defects table and restore the two kind checks are guarded off,
+// and the unconditional deletes, the column drop and the version-row delete still run. The store
+// is migrated through 20261204000400_tree_run and no migration above it. The test runs the ways
+// back of the other migrations above this one that the store holds through
+// runTheClaimTokenWaysBack and runTheWaysBackFromTheTreeRunThroughTheTaskCopies, in the list's
+// order. So the release before done-by-checks is the database of every migration below
+// 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

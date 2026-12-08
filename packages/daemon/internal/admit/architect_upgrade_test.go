@@ -63,9 +63,9 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // phaseStepKeyVersion is the migration that keys a phases row by its step
-// (internal/store/migrations/20261203085337_phase_step_key.up.sql), whose version stands above
-// the architect upgrade's (architectUpgradeVersion), so a rollback past that one runs its way back
-// first.
+// (internal/store/migrations/20261203085337_phase_step_key.up.sql). Its version stands above the
+// architect upgrade's (architectUpgradeVersion), and a rollback past that one runs its way back
+// too (docs/rollbacks/README.md#rollback-order).
 const phaseStepKeyVersion = 20261203085337
 
 // phaseStepKeyWayBack is the way back the header of phaseStepKeyVersion carries
@@ -574,15 +574,16 @@ func versionsNotIn(a, b []int) []int {
 }
 
 // A rollback and the roll-forward after it leave every root architect settled, as the first
-// upgrade did. The ways back run in the order docs/kubernetes.md gives an operator, newest first,
-// each as the one transaction its header carries: the key by step's (phaseStepKeyWayBack), which
-// writes the key (issue, role) again that this migration's fill upserts by; this migration's
-// (headerWayBack), which the headers of 20261113181500, 20261114020537 and 20261114061900 carry
-// as well; and the phase entry's after it. This migration's block drops the phases row's mark and
-// deletes 20261114061900's version row, drops the claim's four handshake columns and deletes
-// 20261114020537's version row, deletes its own and 20261113181500's, and drops the marks' table
-// and the architect wakes still unsent, so the roll-forward makes the table and the columns again
-// and runs this fill again after the phase entry's, and the key by step after both. Then the first
+// upgrade did. Each way back runs as the one transaction its header carries. The key by step's
+// (phaseStepKeyWayBack) writes the key (issue, role) again that this migration's fill upserts by.
+// The headers of 20261113181500, 20261114020537 and 20261114061900 carry this migration's block
+// (headerWayBack) as well. The test runs them and the phase entry's in the order of
+// docs/rollbacks/README.md#rollback-order, which the calls keep. This migration's block drops the
+// phases row's mark and deletes 20261114061900's version row, drops the claim's four handshake
+// columns and deletes 20261114020537's version row, deletes its own and 20261113181500's, and
+// drops the marks' table and the architect wakes still unsent, so the roll-forward makes the
+// table and the columns again and runs this fill again after the phase entry's, and the key by
+// step after both. Then the first
 // pass prompts no architect and wakes the controller for no arm, each root is marked again at the
 // run it stands at, each architect claim holds no handshake, and each architect row reads as one
 // the derivation wrote.
@@ -620,7 +621,8 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 	}
 	for _, tc := range []struct {
 		name string
-		// rearmed is whether this migration's own way back runs before the phase entry's.
+		// rearmed is whether the case runs this migration's own way back beside the key by step's
+		// and the phase entry's.
 		rearmed bool
 	}{
 		{name: "both ways back run", rearmed: true},
@@ -641,8 +643,9 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 					t.Fatalf("queue the unsent architect wake of %s: %v", settled, err)
 				}
 			})
-			// A rollback undoes the newest migration first: the key by step's way back writes the key
-			// (issue, role) again, which this migration's fill upserts by at the roll forward.
+			// The key by step's way back writes the key (issue, role) again, which this migration's
+			// fill upserts by at the roll forward. docs/rollbacks/README.md#rollback-order gives the
+			// order of the ways back below.
 			if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back of migration %d as its one transaction: %v", phaseStepKeyVersion, err)
 			}

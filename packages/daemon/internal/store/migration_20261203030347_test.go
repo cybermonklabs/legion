@@ -26,15 +26,14 @@ func refusedForItsKind(err error) bool {
 	return refusedBy(err, "23503", outboxKindKey)
 }
 
-// runTheOutboxKindsWayBack runs the way back of the outbox kinds' release on conn, as a rollback to
-// a release below a migration that writes outbox_kind_check runs it first: migrations.OutboxKinds
-// stands above each of them, and the ways back of a rollback run newest first, so the way back of
-// the task copies (runTheTaskCopiesWayBack) runs after this one, over the check this one writes
-// again from the table's rows.
+// runTheOutboxKindsWayBack runs the way back of the outbox kinds' release on conn. Its place among
+// the other ways back is in docs/rollbacks/README.md#rollback-order. migrations.OutboxKinds stands
+// above each migration that writes outbox_kind_check. This way back writes the check again from
+// the table's rows, and the way back of the task copies (runTheTaskCopiesWayBack) writes it again.
 func runTheOutboxKindsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before the way back of every migration below it: %v", outboxKindsRelease, err)
+		t.Fatalf("run the way back of %s: %v", outboxKindsRelease, err)
 	}
 }
 
@@ -189,8 +188,10 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 
 	// The roll forward inserts this file's forty-one kinds alone, and a pending row of any other kind
 	// would fail it. The delete stands in for the way back of the later migration that inserted the
-	// kind, which deletes the queued rows of that kind first and in a real rollback runs before this
-	// one.
+	// kind, which deletes the queued rows of that kind before it deletes the kind. The test runs it
+	// after this way back, out of the order of docs/rollbacks/README.md#rollback-order, on purpose:
+	// the pending row of the later kind is what shows above that the check this way back writes
+	// admits each kind the table holds, as this migration's header says.
 	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
 	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {

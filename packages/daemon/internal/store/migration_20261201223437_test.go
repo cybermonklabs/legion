@@ -355,32 +355,37 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty-three migrations stand
-// above this one by stamp. The test migrates the store through
-// 20261207001429_production_check_of_each_merge, so it holds all of them, and a rollback to a
-// release before this one runs their ways back first, as the guide orders them: the three whose
-// releases reached main last first of all, 20261203182606_release_suspends_claims, then
-// 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
-// (runTheClaimTokenWaysBack), then the production check of each merge's,
-// 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
-// starts and notices and drops its columns of claims, issues and plan_tasks,
-// 20261205174728_release_cyber_policy_holds', which deletes only its version row,
-// 20261205154717_claim_starting_since's, which drops claims.starting_since,
-// 20261204085751_cap_prompt's, which deletes that kind's row of outbox_kinds before the outbox
-// kinds' way back drops the table, 20261204000500_stacked_merge_snapshots', which deletes
-// only its version row, 20261204000400_tree_run's, which gives each pod row of the outbox
-// its root's generation, 3, those of the four below it, 20261204000300_delivery_branch's,
-// 20261204000201_waited_starts', 20261204000200_step_wait's and 20261204000100_task_held's,
-// which take their keys off the queued supervise starts and drop their columns of plan_tasks
-// and pending_task_deliveries, 20261203110224_claim_session_agent's, which takes the key
-// agent off queued supervise rows and drops claims.session_agent and claim_agent_from_steps,
-// 20261203085337_phase_step_key's, which writes the key (issue, role) of phases again, the outbox
-// kinds' 20261203030347, which replaced outbox_kind_check with a foreign key and writes the check
-// again from its table, 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals'
-// and 20261202072700_pull_requests_by_task's, which write no check, the task copies',
-// which wrote the check last (runTheWaysBackFromTheTreeRunThroughTheTaskCopies),
-// and 20261201223438_merged_new_work's, which changes this migration's table of
-// defects. 20261205224500_pod_releases_issue_suspending carries no way back: a rollback leaves
+// the rows the release before cannot decode and keeps every other. The test migrates the store
+// through 20261207001429_production_check_of_each_merge, and a rollback to a release before this
+// one runs the way back of each migration above this one that the store records and that has one.
+// The test runs them in the order of docs/rollbacks/README.md#rollback-order, which its calls and
+// the helpers runTheClaimTokenWaysBack and runTheWaysBackFromTheTreeRunThroughTheTaskCopies keep.
+// What the ways back other than runTheClaimTokenWaysBack's do, in version order:
+//   - 20261201223438_merged_new_work's changes this migration's table of defects.
+//   - 20261202072600_task_copies' writes outbox_kind_check again. Its migration is the last one
+//     that writes the check.
+//   - Those of 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals and
+//     20261203030000_merged_into_issue_base write no check.
+//   - 20261203030347_outbox_kinds replaced outbox_kind_check with a foreign key, and its way back
+//     writes the check again from its table.
+//   - 20261203085337_phase_step_key's writes the key (issue, role) of phases again.
+//   - 20261203110224_claim_session_agent's takes the key agent off queued supervise rows and drops
+//     claims.session_agent and claim_agent_from_steps.
+//   - Those of 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts
+//     and 20261204000300_delivery_branch take their keys off the queued supervise starts and drop
+//     their columns of plan_tasks and pending_task_deliveries.
+//   - 20261204000400_tree_run's gives each pod row of the outbox its root's generation, 3.
+//   - Those of 20261204000500_stacked_merge_snapshots and 20261205174728_release_cyber_policy_holds
+//     delete only their version rows.
+//   - 20261204085751_cap_prompt's deletes that kind's row of outbox_kinds, the table that the outbox
+//     kinds' way back drops.
+//   - 20261205154717_claim_starting_since's drops claims.starting_since.
+//   - 20261205212853_claim_launch_failure_times' takes its keys off the queued supervise starts and
+//     notices and drops its columns of claims, issues and plan_tasks.
+//   - 20261207001429_production_check_of_each_merge's touches production_checks and queued
+//     check_bound rows.
+//
+// 20261205224500_pod_releases_issue_suspending carries no way back: a rollback leaves
 // its index and its version row standing, and the release before reads and writes pod_releases
 // the same with the index in place. Block B then leaves the store exactly as the store of
 // every migration below this one with that index beside it, which is the store the release
@@ -485,23 +490,22 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, seventeen of them above the outbox kinds, and seeded
-	// runs the ways back of fourteen of those first, newest release first, as the guide orders
-	// them: the three whose releases reached main last first of all,
-	// 20261203182606_release_suspends_claims', 20261203182604_pod_resume_claim's and
-	// 20261203131223_step_suspension_and_delivery_agent's (runTheClaimTokenWaysBack), then
-	// 20261205212853_claim_launch_failure_times', which takes its keys off
-	// the queued supervise starts and notices and drops its columns of claims, issues and
-	// plan_tasks, 20261205174728_release_cyber_policy_holds', which deletes only its version
-	// row, 20261205154717_claim_starting_since's, which drops claims.starting_since,
-	// 20261204000500_stacked_merge_snapshots', which deletes only its version row,
-	// 20261204000400_tree_run's, which gives each pod row of the outbox its root's generation,
-	// those of the four below it, 20261204000300_delivery_branch's, 20261204000201_waited_starts',
-	// 20261204000200_step_wait's and 20261204000100_task_held's, which take their keys off the
-	// queued supervise starts and drop their columns of plan_tasks and pending_task_deliveries,
-	// 20261203110224_claim_session_agent's, which drops claims.session_agent and its function, and
-	// 20261203085337_phase_step_key's, which writes the key (issue, role) of phases again. Seeded
-	// runs neither the production check of each merge's, which touches only its own version
+	// The store holds every migration, and seeded runs the ways back of the migrations above this
+	// one that its calls name, in the order of docs/rollbacks/README.md#rollback-order, which those
+	// calls keep. What those above the outbox kinds do, beside runTheClaimTokenWaysBack's, in
+	// version order:
+	//   - 20261203085337_phase_step_key's writes the key (issue, role) of phases again.
+	//   - 20261203110224_claim_session_agent's drops claims.session_agent and its function.
+	//   - Those of 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts
+	//     and 20261204000300_delivery_branch take their keys off the queued supervise starts and
+	//     drop their columns of plan_tasks and pending_task_deliveries.
+	//   - 20261204000400_tree_run's gives each pod row of the outbox its root's generation.
+	//   - Those of 20261204000500_stacked_merge_snapshots and
+	//     20261205174728_release_cyber_policy_holds delete only their version rows.
+	//   - 20261205154717_claim_starting_since's drops claims.starting_since.
+	//   - 20261205212853_claim_launch_failure_times' takes its keys off the queued supervise starts
+	//     and notices and drops its columns of claims, issues and plan_tasks.
+	// Seeded runs neither the production check of each merge's, which touches only its own version
 	// row, production_checks and queued check_bound rows, nor 20261204085751_cap_prompt's, and
 	// 20261205224500_pod_releases_issue_suspending carries none. This test compares the store only
 	// with itself before block B.
@@ -593,20 +597,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the twenty-three above it,
-// merged_new_work, task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base,
-// the outbox kinds', 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
-// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
-// 20261203182606_release_suspends_claims, the held task's 20261204000100_task_held, the step
-// wait's 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery
-// branch's 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, the cap prompt's 20261204085751_cap_prompt, the starting
-// time's 20261205154717_claim_starting_since, the release holds'
-// 20261205174728_release_cyber_policy_holds, the claim launch failure times'
-// 20261205212853_claim_launch_failure_times, the stranded report's index
-// 20261205224500_pod_releases_issue_suspending and the production check of each merge's
-// 20261207001429_production_check_of_each_merge, with any later one, and the upgrade applies them
-// in version order, as a fresh database does. A database of every migration below
+// version recorded. It lacks this migration and every migration above it, and the upgrade applies
+// them in version order, as a fresh database does. A database of every migration below
 // 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
 // 20261202072700_pull_requests_by_task and migrates it, a database that lacks the outbox kinds

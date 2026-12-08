@@ -27,8 +27,8 @@ import (
 // docs/kubernetes.md, which is where an operator reads it at a rollback. The header is the
 // source — upgradeRecoveryReadsAnswer runs the block that file carries, as the one transaction
 // an operator runs — and the guide's copy is held to it in two halves. The way back of contract
-// 146, which an operator runs before it, stands in the headers of its four migrations and in a
-// fenced block of the guide of its own, and
+// 146, whose place among the ways back docs/rollbacks/README.md#rollback-order gives, stands in
+// the headers of its four migrations and in a fenced block of the guide of its own, and
 // TestTheArchitectEntryUpgradesWayBackBlockIsOneTextInItsHeadersAndTheGuide holds those copies to
 // one text in the same two halves.
 //
@@ -243,8 +243,9 @@ func TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 
 // The way back of contract 146 is one text standing in five files: the headers of its four
 // migrations, 20261113181500_architect_stalled_notices, 20261113182000_architect_entry_upgrade,
-// 20261114020537_claim_entry_handshake and 20261114061900_phase_entry_verbatim, and the fenced
-// block of docs/kubernetes.md that an operator runs before the phase entry's. A copy that drifted
+// 20261114020537_claim_entry_handshake and 20261114061900_phase_entry_verbatim, and its fenced
+// block of docs/kubernetes.md, whose place among the ways back
+// docs/rollbacks/README.md#rollback-order gives. A copy that drifted
 // is the same wrong procedure at a rollback as the phase entry's would be. internal/admit's
 // TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward runs the header's block as the
 // one transaction an operator runs; what this adds is that each header and the guide carry the
@@ -362,10 +363,10 @@ func wayBackBlockDifference(header, extract string) string {
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := context.Background()
-	// A rollback past the phase entry runs, before the phase entry's own block, the way back of
-	// the reviewed commit's migration (docs/kubernetes.md, the migrations recorded above this
-	// one): it deletes the key this release writes on a reviewer's start row (`roundNamed`),
-	// which the release before decodes strictly and would refuse.
+	// A rollback past the phase entry also runs the way back of the reviewed commit's migration,
+	// in the order of docs/rollbacks/README.md#rollback-order: it deletes the key this release
+	// writes on a reviewer's start row (`roundNamed`), which the release before decodes strictly
+	// and would refuse.
 	newer := strings.Split(strings.TrimSuffix(wayBackBlockOfTheHeader(t, reviewedHeadMigrationFile), "\n"), "\n")
 	if _, err := pool.Exec(ctx, strings.Join(newer[1:len(newer)-1], "\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back's block of %s as the one transaction an operator runs: %v", reviewedHeadMigrationFile, err)
@@ -508,7 +509,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// The two deletes are the phase entry block's and the reviewed commit's way back, run before it.
+	// The two deletes are the phase entry block's and the reviewed commit's way back's.
 	if recorded != len(all)-2 {
 		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the two ways back each delete one version, and store.apply decides each migration on its own row",
 			recorded, len(all)-2)

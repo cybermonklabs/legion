@@ -100,9 +100,12 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 // The witness the way back of the release that records each step keeps (step_run_witness,
 // 20261117004117) reads one phases row of each role: the implementer's pass in a scalar subquery,
 // and each role's entry as one key of an object. The implementer's step and its retro have a row
-// each under the key by step, so that block fails on such an issue while the key stands, and a
-// rollback past both releases runs this migration's way back first, which keeps the row of each
-// role with the highest entry (docs/kubernetes.md); the witness then reads that row.
+// each under the key by step, so that block fails on such an issue while the key stands. The test
+// runs that block first on purpose, out of the order of docs/rollbacks/README.md#rollback-order,
+// and holds its refusal: this migration's header says that the step_run_witness of
+// 20261117004117_step_starts needs one phases row of each role. It then runs both ways back in the
+// list's order (rollBackStore.wayBack). This migration's way back keeps the row of each role with
+// the highest entry, and the witness then reads that row.
 func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *testing.T) {
 	t.Parallel()
 	s := newRollBackStore(t)

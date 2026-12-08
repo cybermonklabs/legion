@@ -39,8 +39,9 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // the last paragraph of the migration's header, folds each issue's records into one row at the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
 // shape the release before reads; the roll-forward keys the rows again. Because st.Migrate applies
-// every migration above this one, the way back of 20261204000400_tree_run runs first, newest first,
-// so the three-argument design_news_current that this way back's functions call stands again.
+// every migration above this one, the test also runs the way back of 20261204000400_tree_run, in
+// the order of docs/rollbacks/README.md#rollback-order: it writes back the three-argument
+// design_news_current that this way back's functions call.
 //
 // The controls: a migration that names the pending item with the phase holder's agent folds the
 // tester's credit into the reviewer's record, one that names no agent leaves the item without the
