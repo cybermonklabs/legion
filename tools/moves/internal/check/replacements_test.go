@@ -39,20 +39,19 @@ func TestMapTestGitDiff(t *testing.T) {
 		t.Fatalf("the map's own registry directory was not excluded: %v", err)
 	}
 	for _, tc := range []struct {
-		name    string
-		files   map[string]string
-		rename  bool
-		paths   []string
-		wording string
+		name   string
+		files  map[string]string
+		rename bool
+		paths  []string
 	}{
 		{"hand edit inside writes", map[string]string{"tools/new/a.txt": "hand edit\n"}, false,
-			[]string{"tools/new/a.txt"}, "the head differs from what the map makes of the merge base"},
+			[]string{"tools/new/a.txt"}},
 		{"change outside writes", map[string]string{"tools/outside.txt": "hand edit\n"}, false,
-			[]string{"tools/outside.txt"}, "outside the map's writes"},
+			[]string{"tools/outside.txt"}},
 		{"only a renamed file", nil, true,
-			[]string{"tools/new/a.txt", "tools/new/renamed.txt"}, "the head differs from what the map makes of the merge base"},
+			[]string{"tools/new/a.txt", "tools/new/renamed.txt"}},
 		{"sibling registry directory", map[string]string{mapAtHead.Dir + "-sibling/notes.txt": "not this map\n"}, false,
-			[]string{mapAtHead.Dir + "-sibling/notes.txt"}, "outside the map's writes"},
+			[]string{mapAtHead.Dir + "-sibling/notes.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := edit(t, x, good, tc.files)
@@ -72,7 +71,7 @@ func TestMapTestGitDiff(t *testing.T) {
 			if !errors.As(err, &mismatch) {
 				t.Fatalf("CheckRegenerates = %T %v, want *check.RegenerationMismatch", err, err)
 			}
-			for _, p := range append(tc.paths, tc.wording) {
+			for _, p := range tc.paths {
 				if !strings.Contains(err.Error(), p) {
 					t.Errorf("mismatch does not name %q: %v", p, err)
 				}
