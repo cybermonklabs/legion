@@ -217,8 +217,11 @@ tip.
 A cut that `--wal-trial <name>` names is a WAL trial, whose record is each side's log: for each
 run of each side, the cut job's own service log over its tests (as above), and each binary of the
 cut's package in that job with each of its servers' log during its window and the number of other
-binaries of the job on that server. The two tables of WAL trials list them; neither sums a window,
-or a run's windows with its job's figure. Every other cut, and every cut over runs from before the
+binaries of the job on that server. When the workflow and job resolve and give it no Postgres
+service, the server cell names that workflow source and `not applicable`, leaving its service
+WAL value blank. An unresolved workflow or job does not establish inapplicability. Every binary
+window is still required. The two tables of WAL trials list them; neither sums a window, or a
+run's windows with its job's figure. Every other cut, and every cut over runs from before the
 readings, is measured as above, with no log asked of it.
 --carried takes lines `<cost>\\t<carrier pull request>\\t<issue>\\t<state>`.
 
@@ -236,12 +239,12 @@ again from those runs, each cut's package, job, main tip, times and verdict; a c
 holds with no --cut of its name fails as a cut with no evidence, and so does each side of a cut
 that is not finished evidence: two distinct attempts of CI (each its run id and attempt number)
 whose measured job names one head_sha, the plan's two runs of one commit (report measures a side
-of one run too, as a preview), and each run of each side of a WAL trial that lacks its log: a job
-figure, or a window of a binary of the cut's package, that is `not read`. The dispositions and the
-carried costs, which come from elsewhere, are not compared: the S6 outcomes are reckoned again
-from the dispositions the document itself holds and from the kept cuts measured again. It also names, with
---second, each job over the bar that holds database work and that the second attempt holds no run
-of, whose line it cannot read; and each lack of evidence: a binary with no
+of one run too, as a preview), and each run of each side of a WAL trial that lacks its log: an
+applicable job figure, or a window of a binary of the cut's package, that is `not read`. The
+dispositions and the carried costs, which come from elsewhere, are not compared: the S6 outcomes
+are reckoned again from the dispositions the document itself holds and from the kept cuts
+measured again. It also names, with --second, each job over the bar that holds database work and
+that the second attempt holds no run of, whose line it cannot read; and each lack of evidence: a binary with no
 end; a line of an event file that is no event (a truncated file); a row no execution encloses (a
 binary with no events); in a job that runs the wrapper, an execution that ran a test binary with
 no row; each file or package execution a job's own steps that ran name and its artifact lacks
@@ -2813,6 +2816,8 @@ class Document:
                 for record in cut["wal"][side]:
                     head = [cut["name"], side, record["run"]]
                     totals.extend(head + [server, shown(value, SERVICE_WAL_COLUMN)] for server, value in record["totals"])
+                    if record["service_not_applicable"]:
+                        totals.append(head + [record["service_not_applicable"], ""])
                     windows.extend(head + window["cells"] for window in record["windows"])
         self.add(Table("Cuts", ["cut", "package", "job", "main tip", "before run 1 s", "before run 2 s", "after run 1 s",
                                 "after run 2 s", "before s", "after s", "job before s", "job after s", "verdict"],
@@ -3071,10 +3076,11 @@ def main_tip(what: str, runs: list[Path]) -> str:
 
 def wal_trial_run(run: Run, job: Job, package: str) -> dict:
     """What a WAL trial reads of one run of a side (the header's paragraph of cuts): the run, the cut
-    job's own service log over its tests (service_wal), and each window of each binary of the
-    package in that job: its table cells (the binary, each of its servers, that server's log during
-    the window and the job's other binaries on that server) and the gap that keeps it out of the
-    trial's record, None where it has none."""
+    job's own service log over its tests (service_wal), omitted only when its resolved workflow
+    and job give it no Postgres service, the source reason it is then not applicable, and each
+    window of each binary of the package in that job: its table cells (the binary, each of its
+    servers, that server's log during the window and the job's other binaries on that server)
+    and the gap that keeps it out of the trial's record, None where it has none."""
     for execution in run.executions:
         server_figures(execution, execution.job.plan.has_server())
     overlaps(run)
@@ -3092,7 +3098,13 @@ def wal_trial_run(run: Run, job: Job, package: str) -> dict:
                 gap = f"binary {binary} on {label}: {wal}" if isinstance(wal, str) else None
             others = shown(server.get("others", ex.figures.get("other binaries on the server")), "other binaries on the server")
             windows.append({"cells": [binary, label, wal_cell(server), others], "gap": gap})
-    return {"run": f"run {run.run_id} attempt {run.attempt}", "job": job.name, "totals": service_wal(job),
+    no_own_service = (job.plan.workflow is not None and job.plan.job_id is not None
+                      and not job.plan.postgres_service())
+    return {"run": f"run {run.run_id} attempt {run.attempt}", "job": job.name,
+            "totals": [] if no_own_service else service_wal(job),
+            "service_not_applicable": (
+                f"not applicable: {job.plan.workflow} job {job.plan.job_id} has no Postgres service"
+                if no_own_service else None),
             "windows": windows}
 
 
@@ -3140,8 +3152,8 @@ def unfinished_cut(cut: dict) -> list[str]:
     """What keeps a measured cut from being finished evidence, which check holds each cut to: each
     side is two distinct attempts of CI (two pairs of run id and attempt number) whose measured job
     names one head_sha, the plan's two runs of one commit; and, for a WAL trial, each run of each
-    side holds its job's own service log and every window's server log (wal_trial_run). report
-    reads a side of one run too, as a preview."""
+    side holds its job's own service log unless its resolved workflow and job give it no Postgres
+    service, and every window's server log (wal_trial_run). report reads a side of one run too, as a preview."""
     problems = []
     for side in ("before", "after"):
         where = f"cut {cut['name']}: its {side} side"

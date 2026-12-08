@@ -95,7 +95,11 @@ Each line holds the server's WAL insertion position, `wal_insert_lsn`, the logic
 The difference of the two positions of one run of the server is the bytes of log the whole server wrote over the job's tests: the job's own service log, which `database_cost.py` lists for each job with a Postgres service.
 It overlaps every binary window of the job, so the reader adds it to none of them, and adds no two windows together.
 A reading with no position (a run from before the readers took it), a null position (a server in recovery), two readings of different runs of the server and a position that went back are each `not read`, never 0.
-A cut that `database_cost.py report --wal-trial <cut>` names is a WAL trial: the document lists, for each run of each side, the cut job's own service log and each binary window of the cut's package, and `check` fails a side whose run lacks either.
+A cut that `database_cost.py report --wal-trial <cut>` names is a WAL trial: the document lists, for each run of each side, the cut job's own service log where its workflow gives it a Postgres service, and each binary window of the cut's package.
+For a job whose resolved workflow and job definition give it no Postgres service, the job totals table instead names `not applicable` and the workflow file and job that give that result in its server cell, leaving its service WAL value blank.
+This uses the same service-key-or-image rule as the table of each job's own service; it does not make the job database-free.
+An unresolved workflow or job does not establish inapplicability, so its missing service readings still fail `check`.
+Every binary window still needs its server's WAL readings, including windows on the per-batch Postgres servers in `pi-legion`, and `check` fails a run that lacks an applicable service log or a binary window's server log.
 
 The two steps only measure: each runs with `continue-on-error: true` and `timeout-minutes: 1`, `pg-counters` has its own bound of 10 s, and the script exits 0 whatever it read.
 Each job's `timeout-minutes` and `JOB_TIMEOUT_MINUTES` include their two minutes.

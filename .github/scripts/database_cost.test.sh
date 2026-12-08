@@ -2147,6 +2147,75 @@ fails_naming "the same cut as a WAL trial fails check, naming the old side's job
 reader report --into "$work/wal/w0/run-1" --users "$work/users-store.txt" --run 9000000012 --repo "$repo" "${old_cut[@]}" --wal-trial X
 refuses_naming "a --wal-trial that names no --cut is a usage error" "^database_cost.py report: --wal-trial names no --cut: X\$"
 
+echo "M5ap: a job with no workflow-owned Postgres service needs no service log, but all fourteen database windows per attempt still need their WAL readings"
+# Keep the two-attempt sides' real binary readings, but give pi-legion fourteen non-overlapping
+# workflow-package windows per attempt and no fictitious pg-service readings.
+for side in w0 w1; do
+  for run_n in 1 2; do
+    jq '.jobs[0] |= (.name = "pi-legion / pi-legion" | .seconds = 1400 | del(.service) |
+        .binaries = [range(14) as $window | .binaries[0] |
+          .package = "packages/daemon/internal/workflow" | .at = (5 + 70 * $window) |
+          .tests = [{name: "TestRigWorld", elapsed: 1}]])' \
+      "$work/wal-$side-$run_n.json" >"$work/wal-no-service-$side-$run_n.json"
+    tools synth "$work/wal/no-service-$side/run-$run_n" "$work/wal-no-service-$side-$run_n.json" "$repo"
+    tools changes "$work/wal/no-service-$side/run-$run_n" 70 "$tip_a"
+  done
+done
+no_service_cut=(--cut N packages/daemon/internal/workflow "pi-legion / pi-legion"
+                --before "$work/wal/no-service-w0" --after "$work/wal/no-service-w1" --wal-trial N)
+REPORT_RUN=9000000012 report_of "$work/wal/w0/run-1" "$work/users-store.txt" "$work/m5ap-no-service.md" "${no_service_cut[@]}"
+check_of "$work/m5ap-no-service.md" "$work/users-store.txt" "$work/wal/w0/run-1" "${no_service_cut[@]}"
+check "check accepts a WAL trial with database windows but no workflow-owned Postgres service or service log" "$(is "$code" 0)"
+check "each run names the workflow's own-service inapplicability outside its blank service WAL value" \
+  "$(is "$(tools col "$work/m5ap-no-service.md" "WAL trial job totals" server | sort -u)/$(tools col "$work/m5ap-no-service.md" "WAL trial job totals" "WAL bytes" | tr '\n' '|')" \
+    "not applicable: .github/workflows/ci-job-pi-legion.yaml job pi-legion has no Postgres service/||||")"
+check "the cut keeps its database-using package and all its binary elapsed seconds on both sides" \
+  "$(is "$(tools cell "$work/m5ap-no-service.md" Cuts package N)/$(tools cell "$work/m5ap-no-service.md" Cuts "before s" N)/$(tools cell "$work/m5ap-no-service.md" Cuts "after s" N)" \
+    "packages/daemon/internal/workflow/840.45/840.45")"
+for side in before after; do
+  wal_bytes=8388608
+  if [ "$side" = after ]; then wal_bytes=1048576; fi
+  values=$(tools col "$work/m5ap-no-service.md" "WAL trial binary windows" "server WAL bytes" side "$side")
+  check "the $side side still lists fourteen measured database WAL windows per attempt" \
+    "$(is "$(wc -l <<<"$values")/$(grep -cv "^$wal_bytes\$" <<<"$values" || true)" "28/0")"
+done
+cp -R "$work/wal/no-service-w1" "$work/wal/no-service-w1-gap"
+jq 'del(.jobs[0].binaries[13].readings[1][4].wal_insert_lsn)' \
+  "$work/wal-no-service-w1-2.json" >"$work/wal-no-service-w1-gap-2.json"
+tools synth "$work/wal/no-service-w1-gap/run-2" "$work/wal-no-service-w1-gap-2.json" "$repo"
+tools changes "$work/wal/no-service-w1-gap/run-2" 70 "$tip_a"
+no_service_gap_cut=(--cut N packages/daemon/internal/workflow "pi-legion / pi-legion"
+                    --before "$work/wal/no-service-w0" --after "$work/wal/no-service-w1-gap" --wal-trial N)
+REPORT_RUN=9000000012 report_of "$work/wal/w0/run-1" "$work/users-store.txt" "$work/m5ap-no-service-gap.md" "${no_service_gap_cut[@]}"
+check_of "$work/m5ap-no-service-gap.md" "$work/users-store.txt" "$work/wal/w0/run-1" "${no_service_gap_cut[@]}"
+fails_naming "without the last binary's WAL reading, check rejects that window alone despite the own-service N/A" \
+  "^check: cut N: its after side's run 9000000012 attempt 2 lacks the server log of binary [0-9]+-[0-9]+ on service DISPATCH_TEST_DATABASE_URL cccccccccccc: not read: no WAL position in its readings\$" \
+  "^check: 1 failures\$"
+
+echo "M5ap: an unresolved workflow or job does not establish own-service inapplicability"
+for unresolved in workflow job; do
+  if [ "$unresolved" = workflow ]; then
+    unresolved_job="unresolved-caller / pi-legion"
+  else
+    unresolved_job="pi-legion / unresolved-job"
+  fi
+  for side in w0 w1; do
+    for run_n in 1 2; do
+      jq --arg job "$unresolved_job" '.jobs[0] |= (.name = $job | .binaries = .binaries[:1])' \
+        "$work/wal-no-service-$side-$run_n.json" >"$work/wal-unresolved-$unresolved-$side-$run_n.json"
+      tools synth "$work/wal/unresolved-$unresolved-$side/run-$run_n" "$work/wal-unresolved-$unresolved-$side-$run_n.json" "$repo"
+      tools changes "$work/wal/unresolved-$unresolved-$side/run-$run_n" 70 "$tip_a"
+    done
+  done
+  unresolved_cut=(--cut U packages/daemon/internal/workflow "$unresolved_job"
+                  --before "$work/wal/unresolved-$unresolved-w0" --after "$work/wal/unresolved-$unresolved-w1" --wal-trial U)
+  REPORT_RUN=9000000012 report_of "$work/wal/w0/run-1" "$work/users-store.txt" "$work/m5ap-unresolved-$unresolved.md" "${unresolved_cut[@]}"
+  check_of "$work/m5ap-unresolved-$unresolved.md" "$work/users-store.txt" "$work/wal/w0/run-1" "${unresolved_cut[@]}"
+  fails_naming "with an unresolved $unresolved, check still rejects each missing own-service log" \
+    "^check: cut U: its before side's run 9000000012 attempt 1 lacks the own service log of $unresolved_job: not read: the artifact holds no pg-service/before.json\$" \
+    "^check: 4 failures\$"
+done
+
 echo "M5l: kept holds a package's tests and their results at two runs, and names the main tip both merged"
 # kept_run <name>: a copy of the coherent run as a pull-request run on main tip 600918f7: its
 # changes job and that job's log, in place of the pod's stdout as the skip counter's log, which
