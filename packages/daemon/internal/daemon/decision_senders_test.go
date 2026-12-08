@@ -63,9 +63,6 @@ var storedTaskReaders = map[string]string{
 	senderModule + "workflow.stepCommitStays": "it reads only whether the step's row holds an entry's task, to decide whether a " +
 		"review step's completion of the entry that stands moves the commit it read (record.PhaseRow.ReviewedHead), and sends " +
 		"no text",
-	senderModule + "workflow.implementationReached": "it reads only whether the implementation step's row holds " +
-		"an entry's task, the mark that the task's run reached that step, to decide whether a merge forward stands where the task " +
-		"stands (workflow.mergeForwardStands), and sends no text",
 	"(*" + senderModule + "workflow.Engine).mergedEntry": "it reads only whether the merger's row holds an entry's task, the " +
 		"mark that the merger was started on its step, to decide whether the merger's completion of the generation that merged " +
 		"is still owed (record.Issue.MergerCompletionOwed), and sends no text",

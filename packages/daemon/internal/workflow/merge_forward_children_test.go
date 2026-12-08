@@ -59,6 +59,7 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 	backIntoPlanning := func(t *testing.T) *pgxpool.Pool {
 		t.Helper()
 		pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
+		startsConflictImplementer(t, pool)
 		confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
 			To: phase.Planning, Reason: "the plan misses a case"})

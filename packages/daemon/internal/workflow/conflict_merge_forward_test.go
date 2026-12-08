@@ -62,6 +62,19 @@ func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.Pu
 	return pool
 }
 
+// startsConflictImplementer gives LEGION-208's implementer its work through the promotion's real
+// start before the conflict reads. The tree runs, the start raises the entry and stores its task,
+// and the queued start carries that same entry and task (entryOfStart).
+func startsConflictImplementer(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedTreeLifecycle(t, pool, "LEGION-208")
+	engine := readsAfter(-time.Minute)
+	onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		return engine.startPromotedOn(ctx, tx, issue, claim.RoleImplementer)
+	})
+	entryOfStart(t, pool, claim.RoleImplementer, engine.now())
+}
+
 // settledGreen is a pull request whose CI settled at conflictHead with a run of each name given,
 // every one of them succeeded, as the record keeps a settlement (classify.ApplySettlement).
 func settledGreen(names ...string) record.PullRequest {
@@ -2202,15 +2215,12 @@ func asksWhereItStands(t *testing.T, pool *pgxpool.Pool, why record.ConflictWhy)
 // a conflict confirmed at the checker's step asks the coder and holds the checker; the role
 // implementer, which no step names and no agent works, is asked nothing. A task back at such a step
 // asks that step's own agent, which no hold then tells again: `coder implementer checker` back at
-// the coder's step asks the coder alone. A task back at a step before every step of that type,
-// once its run has reached the implementer (the implementer's phases row of this run holds an
-// entry), asks the last of them, whose agent made the head: `checker implementer linter` back at
-// the checker's step asks the implementer and holds the checker, since a merge forward stands at
-// any step once the run has reached its implementation step (classify.MergeForwardStands). The
-// same task at the checker's step before its run reached the implementer queues no merge-forward
-// message. The control is Legion's implementer in `implementer checker`, asked while the checker is
-// held, as before. No conflict interrupts a tester's round (classify.ConflictDefersForRound), so
-// each case stands at a step of a role of the deployment, where a confirmed conflict is acted on.
+// the coder's step asks the coder alone. A task back at a step before every step of that type
+// queues no merge-forward message, even after a real implementation start:
+// `checker implementer linter` back at the checker's step asks nobody. The control is Legion's
+// implementer in `implementer checker`, asked while the checker is held, as before. No conflict
+// interrupts a tester's round (classify.ConflictDefersForRound), so each case stands at a step of
+// a role of the deployment, where a confirmed conflict is acted on.
 func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	t.Parallel()
 	told := func(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
@@ -2221,37 +2231,44 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		defined map[string]plan.Type
-		// steps are the plan's steps, and place where its task stands, the step of worker; reached
-		// says the implementer's step of this run raised an entry.
-		steps   []string
-		place   int
-		worker  claim.Role
-		reached bool
-		want    []record.MergeForwardMessage
+		// steps are the plan's steps, and place where its task stands, the step of worker.
+		// startImplementation starts the implementer before the move back to that place.
+		steps               []string
+		place               int
+		worker              claim.Role
+		startImplementation bool
+		want                []record.MergeForwardMessage
 	}{
 		{name: "coder checker, at the checker's step", defined: coderDefined, steps: []string{"coder", "checker"}, place: 2, worker: "checker",
 			want: []record.MergeForwardMessage{told("coder", record.MergeForwardAsk), told("checker", record.MergeForwardHold)}},
 		{name: "coder implementer checker, back at the coder's step", defined: coderDefined, steps: []string{"coder", "implementer", "checker"},
 			place: 1, worker: "coder", want: []record.MergeForwardMessage{told("coder", record.MergeForwardAsk)}},
 		{name: "checker implementer linter, back at the checker's step", steps: []string{"checker", "implementer", "linter"}, place: 1,
-			worker: "checker", reached: true,
-			want: []record.MergeForwardMessage{told(claim.RoleImplementer, record.MergeForwardAsk), told("checker", record.MergeForwardHold)}},
-		{name: "checker implementer linter, at the checker's step before the run reached the implementer",
-			steps: []string{"checker", "implementer", "linter"}, place: 1, worker: "checker", want: []record.MergeForwardMessage{}},
+			worker: "checker", startImplementation: true, want: []record.MergeForwardMessage{}},
 		{name: "control: Legion's implementer in implementer checker", steps: []string{"implementer", "checker"}, place: 2, worker: "checker",
 			want: []record.MergeForwardMessage{told(claim.RoleImplementer, record.MergeForwardAsk), told("checker", record.MergeForwardHold)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("lint"))
+			at, place := phase.Step, tc.place
+			if tc.startImplementation {
+				at, place = phase.Implementing, 2
+			}
+			pool := seedConflictIssue(t, at, "in_progress", settledGreen("lint"))
 			seedStepsPlanDefining(t, pool, "LEGION-208", 1, tc.defined, tc.steps...)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", stepPlace(tc.place), record.TaskRunning)
+				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", stepPlace(place), record.TaskRunning)
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"), StepTask: "a",
-				StepPlace: tc.place, Entry: 1})
-			if tc.reached {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Entry: 1, StepTask: "a",
-					StepPlace: 2})
+			if tc.startImplementation {
+				startsConflictImplementer(t, pool)
+				if row := entryRow(t, pool, claim.RoleImplementer); row.StepTask != "a" || row.StepPlace != 2 {
+					t.Fatalf("the implementation start's row is %+v, want task a at step 2", row)
+				}
+				applyRefusingNothing(t, pool, readsAfter(-30*time.Second), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
+					To: phase.Step, Reason: "the checker needs another pass"})
+				assertWalksAt(t, pool, readsAfter(0), "LEGION-208", phase.Step, stepPlace(tc.place))
+			} else {
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"), StepTask: "a",
+					StepPlace: tc.place, Entry: 1})
 			}
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.want) {

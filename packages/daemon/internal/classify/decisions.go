@@ -1488,14 +1488,12 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // stands whose first step of the type implementation is at implementation (the workflow's
 // Walk.implementationStart: the implementer's step on the default steps and for an issue with no
 // plan rows, or a step of that type under another role's name; no place for a task with none):
-// that place, where the work already is, or any place after it on the task's line
-// (dispatch://INFRA-4374 R1), and, once the task's run has reached that step (reached: the
-// workflow's implementationReached), any place of its line at all, so a move back to a step before
-// it keeps the merge forward standing there. On the default steps that is implementing, testing,
-// reviewing, accepting, retro and merging. The retro's place and the merge's come after every step,
-// whether or not the task's line holds the retro (record.TaskPlace.Rank). Where the task places a
-// planner step after the implementer, its planning is one too, since it works on a branch whose
-// pull request is open. The issue keeps that phase while the role asked merges.
+// that place, where the work already is, or any place after it on the task's line. On the default
+// steps that is implementing, testing, reviewing, accepting, retro and merging. The retro's place
+// and the merge's come after every step, whether or not the task's line holds the retro
+// (record.TaskPlace.Rank). Where the task places a planner step after the implementer, its planning
+// is one too, since it works on a branch whose pull request is open. The issue keeps that phase
+// while the role asked merges.
 //
 // It reads the place and never the phase, because every step of a role the deployment or the
 // issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
@@ -1503,15 +1501,14 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // linter's after it. The caller hands it the place the task stands at while its issue stands where
 // it does (the workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the
 // place it is held from), which is no place for an issue that stands anywhere else - admitted,
-// awaiting_person, or out of the workflow - and such an issue, and one at a step before the
-// implementer whose run has not reached the implementer yet, has no pull request work to merge
-// forward and is asked for none; the first move into the implementation step is what reaches it
-// (the workflow's mergeForwardOnEntry). Where the merge comes next before merging - retro, or
-// accepting where no step of the task follows the acceptance (MergeComesNext) - nothing is asked
-// (ConflictNeedsMerge): the merger merges the base forward once the issue reaches merging
-// (cybermonklabs/legion#4979), and an ask made before stands there until it lands.
-func MergeForwardStands(implementation, place record.TaskPlace, reached bool) bool {
-	return implementation.Started() && place.Started() && (reached || place.Rank() >= implementation.Rank())
+// awaiting_person, or out of the workflow. Neither such an issue nor one at a step before the
+// implementation step is asked to merge forward, even if the task started that step before a move
+// back. Where the merge comes next before merging - retro, or accepting where no step of the task
+// follows the acceptance (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges
+// the base forward once the issue reaches merging, and an ask made before stands there until it
+// lands.
+func MergeForwardStands(implementation, place record.TaskPlace) bool {
+	return implementation.Started() && place.Started() && place.Rank() >= implementation.Rank()
 }
 
 // ConflictDefersForRound reports whether the issue stands in testing or reviewing, the tester's

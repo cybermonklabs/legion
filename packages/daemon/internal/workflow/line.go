@@ -423,42 +423,12 @@ func (w Walk) implements(role claim.Role) bool {
 	})
 }
 
-// mergeForwardStands says whether a merge forward stands for issue's task on w at place, the place
-// it stands at (classify.MergeForwardStands): at its implementation step (implementationStart) or
-// a place after it, and, once the task's run has reached that step (implementationReached), at any
-// place, so a move back to a step before it keeps the merge forward. It reads the issue's phases
-// rows through store only for a place before that step, where the place alone does not decide. It
-// reads through store, not an engine, since the daemon's executor judges a queued withdrawal by it
-// with no engine (MergeForwardAt, withdrawalLeft).
-func mergeForwardStands(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, w Walk, place record.TaskPlace) (bool, error) {
-	start := w.implementationStart()
-	var reached bool
-	if place.Started() && start.Started() && place.Rank() < start.Rank() {
-		var err error
-		if reached, err = implementationReached(ctx, store, tx, issue, w, start); err != nil {
-			return false, err
-		}
-	}
-	return classify.MergeForwardStands(start, place, reached), nil
-}
-
-// implementationReached says whether issue's run of w's task has reached the task's first step of
-// the type implementation, at start: that step's phases row of this run holds an entry, which the
-// step's start raises (enter). A row of this run of a stored task names the step (its StepTask
-// and StepPlace), since a new generation clears both; a run with no plan rows has one row for each
-// role, whose entry's task a new generation clears (record.Store.ClearGeneration).
-func implementationReached(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, w Walk, start record.TaskPlace) (bool, error) {
-	rows, err := store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	role := claim.Role(w.Steps[start.Position-1].Role)
-	if !w.Stored {
-		row := record.PhaseRowOf(rows, role)
-		return row.Entry > 0 && row.EntryTask != "", nil
-	}
-	row, found := record.StepRowOf(rows, role, w.Task, start.Position)
-	return found == record.RowOfTheStep && row.Entry > 0, nil
+// mergeForwardStands says whether a merge forward stands for w's task at place
+// (classify.MergeForwardStands): at its first implementation step (implementationStart) or a place
+// after it. A move back before that step leaves no merge forward standing, even if the task
+// started the step before the move.
+func mergeForwardStands(w Walk, place record.TaskPlace) bool {
+	return classify.MergeForwardStands(w.implementationStart(), place)
 }
 
 // moveTask is the one writer of where a task stands: it moves s's task to place in state

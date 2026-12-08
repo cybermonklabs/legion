@@ -64,12 +64,12 @@ import (
 // The roles are addressed as every role message of the daemon is (addressRoles), each once, and
 // a pull request that is not open, an issue where no merge forward stands at the place its task
 // stands at on w's line (mergeForwardStands, classify.MergeForwardStands of the place
-// record.PlacedAt names there, Walk.placeIn: the task's implementation step or a place after it,
-// and any place once the task's run has reached that step, read by the place, since every step of a
-// role the deployment or the plan defines runs as step), and a tree that lingers
-// (record.TreeLingers, where every role is suspended) are asked nothing. The worker held is judged
-// by the deployment as the issue's walk reads it (Walk.deployment), so the worker of a step of a
-// role the plan in force defines is held.
+// record.PlacedAt names there, Walk.placeIn: the task's first implementation step or a place after
+// it, never a place before it even after a real start), and a tree that lingers (record.TreeLingers,
+// where every role is suspended) are asked nothing. Eligibility reads the place, since every step
+// of a role the deployment or the plan defines runs as step. The worker held is judged by the
+// deployment as the issue's walk reads it (Walk.deployment), so the worker of a step of a role the
+// plan in force defines is held.
 //
 // checks names the required checks with no pass for ConflictCheckNotGreen after a rules read.
 // mergeForwardOnEntry passes nil because it makes no such read. The record and ask/hold keep
@@ -80,8 +80,8 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if pr.State != record.PullRequestOpen {
 		return nil
 	}
-	if stands, err := mergeForwardStands(ctx, e.store, tx, issue, w, place); err != nil || !stands {
-		return err
+	if !mergeForwardStands(w, place) {
+		return nil
 	}
 	if _, owed := record.OwedMergeForward(*pr, issue, at); owed {
 		return nil
@@ -1117,7 +1117,7 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 			return nil, nil, "", err
 		}
 		deployment = deploymentOfPlan(stored, deployment)
-		if withdrawn, err = withdrawnAtOf(ctx, store, tx, *issue, stored, *pr); err != nil {
+		if withdrawn, err = withdrawnAtOf(*issue, stored, *pr); err != nil {
 			return nil, nil, "", err
 		}
 	case lostRole(role, deployment):
@@ -1329,16 +1329,15 @@ type withdrawnAt struct {
 // (pullRequestScopeIn), as every fact of the pull request is. The place is the one
 // record.PlacedAt names, as mergeForward reads it, so a parent held for its children stands where
 // its task does on the line of the retro beside the merge.
-func withdrawnAtOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
+func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
 	s, err := pullRequestScopeIn(issue, stored, pr)
 	if err != nil {
 		return withdrawnAt{}, err
 	}
 	at := record.StandsAt(s.issue)
 	place, _ := s.walk.placeIn(record.PlacedAt(s.issue))
-	stands, err := mergeForwardStands(ctx, store, tx, s.issue, s.walk, place)
-	if err != nil || !stands {
-		return withdrawnAt{}, err
+	if !mergeForwardStands(s.walk, place) {
+		return withdrawnAt{}, nil
 	}
 	standing := withdrawnAt{stands: true}
 	if s.walk.atImplementation(at) {

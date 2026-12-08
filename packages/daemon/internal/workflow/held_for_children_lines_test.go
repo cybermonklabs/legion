@@ -569,12 +569,7 @@ func heldParentReaders() []heldParentReader {
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
 			w := readOnlyWalk(t, h.r.pool, h.r.engine, key)
 			place, _ := w.placeIn(record.PlacedAt(issue))
-			var stands bool
-			seedRecord(t, h.r.pool, func(tx pgx.Tx) error {
-				var err error
-				stands, err = mergeForwardStands(t.Context(), h.r.engine.store, tx, issue, w, place)
-				return err
-			})
+			stands := mergeForwardStands(w, place)
 			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue, h.line, &pr, nil, rules, nil),
 				classify.MergeComesNext(issue, h.line), stands, classify.ConflictDefersForRound(issue))
 		}},

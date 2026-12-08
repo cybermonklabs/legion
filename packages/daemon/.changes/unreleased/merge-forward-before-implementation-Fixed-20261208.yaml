@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    An implementation-step merge-forward ask is withdrawn when the task moves back before its first implementation step.
+    This applies even if implementation already started.
+    A planning step after implementation still allows a merge-forward ask.
+time: 2026-12-08T14:32:53Z
+custom:
+    Issue: pr7281
