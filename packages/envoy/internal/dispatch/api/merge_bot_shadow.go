@@ -310,14 +310,14 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		entryKnown := false
 		if run.MembersReadAt != nil {
 			for _, member := range run.Members {
-				at, absence, found, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
+				at, previousEnd, found, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
 				if err != nil {
 					return mergeBotShadowV2{}, fmt.Errorf("read queue entry for #%d in run %d: %w", member.Number, fetched.RunID, err)
 				}
 				if found && (!entryKnown || at.Before(entryAt)) {
-					entryAt, entryAfter, entryKnown = at, absence, true
-				} else if found && at.Equal(entryAt) && absence != nil && (entryAfter == nil || absence.After(*entryAfter)) {
-					entryAfter = absence
+					entryAt, entryAfter, entryKnown = at, previousEnd, true
+				} else if found && at.Equal(entryAt) && previousEnd != nil && (entryAfter == nil || previousEnd.After(*entryAfter)) {
+					entryAfter = previousEnd
 				}
 			}
 		}

@@ -16,11 +16,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each run's members come from the first queue read that holds its merge group, on that day or a neighbouring day. " +
 			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +
 			"The compared proposal is the newest eligible judgement at or before the earliest current queue entry of the run's members. " +
-			"An entry begins at the first holding read after the latest read that lacks that member's number at its head. " +
+			"An entry begins at the first holding read after the latest complete queue read that lacks that member's number at its head. " +
 			"The database time of the membership read bounds the entry lookup. " +
+			"A read containing an unnamed entry proves no absence, so it neither ends a previous entry nor breaks the current one. " +
 			"A head that leaves and re-enters uses its later entry. Without entry evidence, no bot group is compared. " +
-			"The proposal must follow the latest absent read of the member whose entry starts earliest. Ties use the later absence. " +
-			"Without an absent read, retained groups have no lower time bound. Groups leaving any run member out as fact_not_read/queue are skipped. " +
+			"The proposal must follow the end of that member's previous entry, the first absent read after its last prior holding read. " +
+			"Ties use the later previous-entry end. Without a previous entry, retained groups have no lower time bound. " +
+			"Ordinary absent reads before an entry are not removals. Groups leaving any run member out as fact_not_read/queue are skipped. " +
 			"Without an eligible proposal inside that entry, no bot group is compared and the verdict remains not_tested. " +
 			"A failed run's cause comes from its run-cause record for that run, attempt and merge-group commit, not from member outcomes. " +
 			"A missing record or unknown verdict leaves the cause unknown. " +
