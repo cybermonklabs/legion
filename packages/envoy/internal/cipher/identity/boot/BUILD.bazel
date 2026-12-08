@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "boot",
+    srcs = [
+        "boot.go",
+        "github.go",
+        "google.go",
+        "kubernetes.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/boot",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/github",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/settingsfields",
+        "//packages/envoy/internal/oidc",
+    ],
+)
+
+go_test(
+    name = "boot_test",
+    srcs = [
+        "boundary_test.go",
+        "config_kinds_test.go",
+        "config_variables_test.go",
+        "contract_run_test.go",
+        "nats_audiences_test.go",
+        "omit_test.go",
+        "open_refusals_test.go",
+        "open_test.go",
+        "refusal_text_test.go",
+        "stored_principals_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":boot"],
+    # Its boundary test runs the host go's go list, with the
+    # runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/enroll/enrolltest",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/github",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
