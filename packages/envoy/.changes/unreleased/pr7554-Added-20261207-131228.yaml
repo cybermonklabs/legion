@@ -9,6 +9,11 @@ body: |-
     batch index claims holds exactly the rows between its ends. A restart, a second exporter, a
     transaction id that gains a digit, or a database move followed by
     `envoy-broker audit-generation rotate`, neither skips nor repeats a row.
+    Per-row projection fills reuse one lazily grown payload arena within the existing 16-span,
+    4-MiB bound. They clear its full capacity before native cleanup and clear discarded arrays
+    when growth moves the arena. The run-replay fixture keeps its unfinished PEM candidate and
+    uses a judged-calls prepass to require a real native backward MOVE on that same row.
+    These changes claim no measured RSS or timing pass.
     `cipher_audit_export_enabled` and `cipher_audit_export_lag_seconds` report it on the metrics
     port. `envoy-broker audit-export verify` checks one batch index by its content with no
     database. Unset, the broker exports nothing and makes no storage request.

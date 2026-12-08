@@ -303,6 +303,14 @@ The measured 8,388,641-byte scalar rewinds more than 8,192 bytes inside one fill
 Its `judged` group writes the oversized judged row as `export-large` does, with a source request and writer transaction of its own, before its export brokers start; two 1-GiB brokers then each read the whole row into an archive of its own, and each read and its contained verifier must equal the row's independent reference.
 A missing row precondition makes that group's `judged-large-reference` UNKNOWN.
 Each row is selected at most once per source operation (`one-selection-per-row`): each caller fill selects its row and portal once across every pure Window, and each run declares its NO SCROLL portal once, sends FETCH FORWARD alone and answers each row's header and spans once, through the replays of a run-served unfinished PEM header candidate while its run's cursor still reads the rows after it.
+Each per-row projection reuses one lazily grown payload arena across caller fills, within the existing 16-span, 4-MiB payload bound.
+Growth preserves earlier spans and clears the discarded backing array through its full capacity.
+Before native cleanup starts, every fill clears the retained arena through its full capacity, including bytes beyond a smaller final FETCH.
+No payload history, connection or native reader survives a fill.
+The first run-replay row keeps its original 24,588-byte unfinished PEM candidate and adds three judged-call objects.
+Their descriptor prepass crosses the 16-span native window, so the unchanged per-row oracle must observe a real backward MOVE on that same row.
+These ownership rules do not establish an RSS or timing pass.
+The contained proof must still meet the unchanged 64-MiB RSS delta, ten-second source and 512-KiB native-row limits.
 A native source deeper than 10,000 verifies, and the malformed deep variants are refused as corrupt row JSON.
 An injected error after a confirmed part leaves no manifest, progress or open source transaction, and the retry completes from the database.
 A cancel during the first span FETCH reaches the server; the fill reports the cancellation with no output, and its backend is reused after a confirmed ROLLBACK or discarded, before the Store closes.

@@ -76,8 +76,9 @@ type SpanPosition struct {
 
 // ProjectionSpanSource reads an already selected immutable row. ReadSpans fills
 // a caller-owned descriptor buffer, with at most MaxProjectionPayloadBytes per
-// payload. Data remains valid until the next ReadSpans call. A batch boundary is
-// not EOF: return (0,io.EOF) only beyond SpanEndSegment, and never (0,nil).
+// payload. Data remains valid until the next ReadSpans call or the end of its
+// source operation, whichever comes first. A batch boundary is not EOF:
+// return (0,io.EOF) only beyond SpanEndSegment, and never (0,nil).
 // On any error, all records of that call are discarded. The store has two
 // native sources, and neither selects the audit row again for a replay. A
 // caller fill's (the store's AuditProjection) resources live for one caller

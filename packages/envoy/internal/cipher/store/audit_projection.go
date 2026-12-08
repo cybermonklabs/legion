@@ -46,6 +46,8 @@ const (
 	// auditProjectionFetchRows is the most span rows one FETCH asks for: one audit.Projection
 	// batch. A FETCH also asks for no row past the end of the segment it reads.
 	auditProjectionFetchRows = 16
+	// maxAuditProjectionWindowBytes bounds the payload arena of the existing 16-span window.
+	maxAuditProjectionWindowBytes = auditProjectionFetchRows * audit.MaxProjectionPayloadBytes
 	// maxAuditProjectionRowBytes bounds each complete encoded DataRow a fill receives: its type
 	// byte, length word, column count and every column's length word and value. A payload piece
 	// of audit.MaxProjectionPayloadBytes fits it in binary with room to spare; in text, as hex, it
@@ -99,6 +101,9 @@ var ErrAuditProjectionRowMissing = errors.New("store: no audit row has the proje
 // calls, and only the projection's private continuation carries the row forward; the next call
 // selects the row again. The transaction is never given a transaction ID.
 //
+// One lazily grown payload arena is reused across fills within the existing 16-span bound.
+// The active fill owns it and clears its full capacity before native cleanup, even on failure.
+//
 // A caller whose context ends during a fill has the statement in flight cancelled natively (a
 // cancel request); the fill then rolls back within pgmigrate.LockTimeout of that moment, the
 // bound the store already gives a reset or a close, and returns the connection to the pool only
@@ -113,6 +118,7 @@ type AuditProjection struct {
 	store      *Store
 	projection *audit.Projection
 	source     projectionSource
+	data       []byte
 	done       bool
 	err        error
 	// fetchRows and pureWindow are 0 in production, auditProjectionFetchRows and the rest of
@@ -215,6 +221,7 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, bool, erro
 	}
 	p.fills++
 	f := watchFill(ctx, conn, p.source.identity, p.fetchRows)
+	f.data, p.data = p.data, nil
 	n, done, err := p.read(ctx, f, dst)
 	if err != nil {
 		if f.err != nil && !errors.Is(err, f.err) {
@@ -229,6 +236,7 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, bool, erro
 	if endErr != nil {
 		err = errors.Join(err, endErr)
 	}
+	p.data, f.data = f.data, nil
 	if err != nil {
 		return 0, false, err
 	}
@@ -271,7 +279,7 @@ type projectionSource struct {
 	fill     *projectionFill
 }
 
-// ReadSpans reads from the open fill's cursor. Data stays valid until the next call.
+// ReadSpans reads from the open fill's cursor. Data expires at the next call or the fill's end.
 func (s *projectionSource) ReadSpans(ctx context.Context, at audit.SpanPosition, dst []audit.ProjectionSpan) (int, error) {
 	f := s.fill
 	if f == nil {
@@ -319,7 +327,8 @@ type projectionFill struct {
 	window      [auditProjectionFetchRows]audit.ProjectionSpan
 	windowAt    audit.SpanPosition
 	windowSpans int
-	// data holds the payloads of the window's spans.
+	// data holds the window's payloads in span order, borrowed from its AuditProjection for
+	// this fill. end clears its full capacity before native cleanup and returns it empty.
 	data []byte
 	// sent counts the statements the operation sent on its connection, BEGIN through COMMIT or
 	// ROLLBACK: a caller fill logs it, and a run, which counts its own FETCHes, reads it nowhere.
@@ -466,6 +475,7 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 	}
 	f.windowSpans = 0
 	f.data = f.data[:0]
+	clear(f.window[:])
 	got, err := f.fetch("fetch forward "+strconv.FormatInt(want, 10)+" from "+auditProjectionCursor, func(i int, r *projectionRow) error {
 		if int64(i) >= want {
 			return errors.New("store: a projection FETCH answered more rows than it asked for")
@@ -486,6 +496,15 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 		return 0, fmt.Errorf("store: a projection FETCH answered %d of the %d rows its header counts", got, want)
 	}
 	f.position = row - 1 + want
+	// Growth can move data while earlier entries still point into the cleared old arena.
+	// Only this successful FETCH's entries borrow the final arena, with no spare slice capacity.
+	offset := 0
+	for i := range f.window[:got] {
+		if size := len(f.window[i].Data); size > 0 {
+			f.window[i].Data = f.data[offset : offset+size : offset+size]
+			offset += size
+		}
+	}
 	if err := checkSpanContinuity(f.window[:got], at.Ordinal, count); err != nil {
 		return 0, err
 	}
@@ -501,8 +520,19 @@ func (f *projectionFill) span(r *projectionRow, segment audit.ProjectionSegment,
 		return span, err
 	}
 	start := len(f.data)
-	f.data = append(f.data, span.Data...)
-	span.Data = f.data[start:len(f.data):len(f.data)]
+	end := start + len(span.Data)
+	if end > maxAuditProjectionWindowBytes {
+		return audit.ProjectionSpan{}, errors.New("store: a projection window exceeds its payload bound")
+	}
+	if end > cap(f.data) {
+		grown := make([]byte, start, min(max(2*cap(f.data), end, 4<<10), maxAuditProjectionWindowBytes))
+		copy(grown, f.data)
+		clear(f.data[:cap(f.data)])
+		f.data = grown
+	}
+	f.data = f.data[:end]
+	copy(f.data[start:], span.Data)
+	span.Data = f.data[start:end:end]
 	return span, nil
 }
 
@@ -788,7 +818,8 @@ func wantWidth(oid uint32) int {
 // completed fill's close or commit. The watch it stops is the one armed last (watch).
 func (f *projectionFill) end(ctx context.Context, completed bool) error {
 	defer f.cut()
-	f.data, f.windowSpans = nil, 0
+	clear(f.data[:cap(f.data)])
+	f.data, f.windowSpans = f.data[:0], 0
 	clear(f.window[:])
 	pg := f.conn.Conn().PgConn()
 	var err error
