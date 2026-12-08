@@ -33,6 +33,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/doctext"
 )
 
 // Number is the one group every pattern gives: digits, or the count written as a word. The word
@@ -55,16 +57,27 @@ type Stated struct {
 	Says string
 }
 
-// Check reads each sentence under root and fails for every number that disagrees with its
-// constant, naming the file, what was read and what was wanted.
+// Check reads each visible sentence under root and fails for every number that disagrees with its
+// constant, naming the file, what was read and what was wanted. A Markdown file, one named ".md",
+// is read as its page shows it, so an HTML comment there states no sentence; any other file, a
+// script whose own comments state a count among them, is read as written. Each file is read once
+// per call, for every entry that names it.
 func Check(t *testing.T, root string, stated []Stated) {
 	t.Helper()
+	texts := map[string]string{}
 	for _, want := range stated {
-		body, err := os.ReadFile(filepath.Join(root, want.File))
-		if err != nil {
-			t.Fatalf("read %s: %v", want.File, err)
+		text, cached := texts[want.File]
+		if !cached {
+			body, err := os.ReadFile(filepath.Join(root, want.File))
+			if err != nil {
+				t.Fatalf("read %s: %v", want.File, err)
+			}
+			text = string(body)
+			if filepath.Ext(want.File) == ".md" {
+				text = doctext.VisibleMarkdown(text)
+			}
+			texts[want.File] = text
 		}
-		text := string(body)
 		found := regexp.MustCompile(want.Pattern).FindAllStringSubmatchIndex(text, -1)
 		digits, word := strconv.Itoa(want.Number), asAWord(t, want.Number)
 		read := 0

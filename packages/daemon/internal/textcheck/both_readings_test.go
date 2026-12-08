@@ -11,7 +11,7 @@ var errCommented = errors.New("the text as written and as the rendered page show
 	"it, so an HTML comment decides it: take the comment out of what the check reads")
 
 // bothReadings is the verdict of a check that read a Markdown text twice: as written, which an
-// agent or an editor reads, and as the rendered page shows it (visibleMarkdown), which a person
+// agent or an editor reads, and as the rendered page shows it (doctext.VisibleMarkdown), which a person
 // reads; written and shown are its errors in each. Each check that reads a guide holds both, so
 // that a passage only an HTML comment holds, which the page does not show, fails rather than
 // passing, while the text as written is held too. A check that passes in one reading and fails in

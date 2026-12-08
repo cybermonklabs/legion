@@ -1,6 +1,6 @@
 # The fixtures a test takes rather than copies
 
-Each of these is one body per Go module, and a test that needs what it does calls it rather than writing the body again.
+Each of these is one body per Go module unless it names one public package for both, and a test that needs what it does calls it rather than writing the body again.
 Each bullet says what the helper does not do, so a site that must keep its own body is not folded into it.
 
 - A test that captures a log takes its buffer from the module's own: `packages/daemon/internal/testlog`'s `Buffer`, and `packages/envoy/internal/logtest`'s, which lives beside that package's default-logger swap and carries `Lines`, the logged lines holding a substring.
@@ -37,6 +37,13 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
   A test in `packages/daemon/internal/textcheck` holds each region of the extract to the guide's lines between the same two markers, so the product test reads no guide and an edit of the guide alone still fails a test CI runs.
   It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own, such as the reclaim paragraph's two lists under their headings, which `packages/daemon/internal/textcheck/reclaim_doc_test.go` reads itself.
+
+- A test that reads what a Markdown guide states outside its HTML comments takes `packages/envoy/doctext`'s `VisibleMarkdown`, one reader for both Go modules.
+  It parses the guide with goldmark where GitHub's renderer decides which bytes are raw HTML, takes out each HTML comment and DOCTYPE declaration that GitHub's page does not show, and keeps every other byte, raw HTML tags and their attributes among them, and every newline, so a line number read from it is the file's.
+  Its tests hold it to GitHub's own pages, kept in `packages/envoy/doctext/testdata`: a word that a comment hides on the page is not in the result, a word the page shows is, and a word that a tag hides on the page, such as text after a quoted attribute value that nothing ends, stays in the result with the tag (`github_render_tags.json`).
+  A test that also holds the text as written keeps that comparison, such as `packages/daemon/internal/textcheck`'s `bothReadings` and Envoy's claims-list check.
+  It gives source and not the page's rendered text, because its callers read fence markers and formatting.
+  It does not select sentences, parse commands or decide which facts a guide must state: those checks stay with their callers.
 
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.

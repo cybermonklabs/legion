@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/doctext"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -35,7 +36,7 @@ import (
 // rule of their names, so importing it puts in this job's filter the files whose change these
 // tests must see, and nothing else of the daemon.
 //
-// The list is what a reader sees of it (visibleMarkdown): a name inside an HTML comment counts
+// The list is what a reader sees of it (doctext.VisibleMarkdown): a name inside an HTML comment counts
 // for nothing, since the rendered guide does not show it, and a list whose opening sentence or
 // ending line a comment hides is no list a reader finds. A migration the list describes is one an
 // entry says what the block does to: one the entry opens on, alone or joined by "and" to the
@@ -497,7 +498,7 @@ func (l migrationList) reverseCheck(above, all []string) []string {
 var errHidden = errors.New("only an HTML comment holds it, and the rendered guide shows none of it")
 
 // readPhaseEntryList reads the list in text, the guide called name, where a reader sees it
-// (visibleMarkdown): the lines after its opening sentence, up to the line phaseEntryListEnd opens.
+// (doctext.VisibleMarkdown): the lines after its opening sentence, up to the line phaseEntryListEnd opens.
 // It answers the migrations the list describes, every migration name it carries, and its visible
 // lines, one entry to a line. A text with no such sentence or with two, with no such line after
 // it, or whose list names no migration is refused: each would otherwise read as a list that names
@@ -506,7 +507,7 @@ var errHidden = errors.New("only an HTML comment holds it, and the rendered guid
 // an HTML comment holds is refused as hidden (errHidden), a comment opened before the sentence
 // among them: that comment hides the sentence and whatever of the list it runs over.
 func readPhaseEntryList(name, text string) (phaseEntryListing, error) {
-	written, lines := strings.Split(text, "\n"), strings.Split(visibleMarkdown(text), "\n")
+	written, lines := strings.Split(text, "\n"), strings.Split(doctext.VisibleMarkdown(text), "\n")
 	start := -1
 	for i, line := range lines {
 		if line != phaseEntryListOpening {
@@ -586,7 +587,7 @@ func readMigrationList(pages map[string]string) (migrationList, error) {
 }
 
 // readRollbackFile reads text, the rollback file called name, where a reader sees it
-// (visibleMarkdown). It opens with the entry of the migration it is named for (rollbackFileName),
+// (doctext.VisibleMarkdown). It opens with the entry of the migration it is named for (rollbackFileName),
 // from its first line to its first blank line, and its first line opens on that migration's name,
 // as an entry of the guide's list does. It answers the migrations that first line describes
 // (entrySubjects), every migration name the entry carries, described or not, and the entry's
@@ -600,7 +601,7 @@ func readRollbackFile(name, text string) (phaseEntryListing, error) {
 		return phaseEntryListing{}, fmt.Errorf("%s is no rollback file: a page beside the guide is %s/<migration>.md, "+
 			"named for the migration recorded above %s whose entry it opens with", name, rollbackDir, phaseEntryMigration)
 	}
-	visible := visibleMarkdown(text)
+	visible := doctext.VisibleMarkdown(text)
 	lines := strings.Split(visible, "\n")
 	described := entrySubjects(strings.TrimLeft(lines[0], " \t"))
 	if len(described) == 0 || described[0] != file[1] {

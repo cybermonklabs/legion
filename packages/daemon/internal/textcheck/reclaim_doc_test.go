@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/doctext"
 	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
@@ -38,7 +39,7 @@ import (
 // 4000-line document would otherwise satisfy the check while the remedy itself stays silent about
 // it, which is the same miss wearing a pass.
 //
-// Both tests hold the paragraph as it is written and as it renders (visibleMarkdown,
+// Both tests hold the paragraph as it is written and as it renders (doctext.VisibleMarkdown,
 // bothReadings): an operator who follows the rendered guide never sees a marker or a bullet inside
 // an HTML comment, and one who reads the file sees every bullet a comment holds, so a comment in
 // the paragraph's lists fails both tests rather than deciding them.
@@ -161,10 +162,10 @@ func reclaimParagraphText(deleted, exempt string) string {
 var errNotTheReclaimExtract = errors.New("its lists are not the extract's")
 
 // reclaimParagraphIsTheExtract holds the two lists of guide's reclaim paragraph to the extract's in
-// both readings of the guide (bothReadings): as written, and as it renders (visibleMarkdown).
+// both readings of the guide (bothReadings): as written, and as it renders (doctext.VisibleMarkdown).
 func reclaimParagraphIsTheExtract(guide string, extractDeleted, extractExempt map[string]bool) error {
 	return bothReadings(reclaimListsAreTheExtracts(guide, extractDeleted, extractExempt),
-		reclaimListsAreTheExtracts(visibleMarkdown(guide), extractDeleted, extractExempt))
+		reclaimListsAreTheExtracts(doctext.VisibleMarkdown(guide), extractDeleted, extractExempt))
 }
 
 // reclaimListsAreTheExtracts holds the two lists of the reclaim paragraph of text, one reading of
@@ -200,9 +201,9 @@ var errReclaimDeletesAnExemption = errors.New("a delete-list bullet is a segment
 
 // reclaimParagraphKeepsWhatItExempts holds the delete list of guide's reclaim paragraph off its
 // exemptions in both readings of the guide (bothReadings): as written, and as it renders
-// (visibleMarkdown).
+// (doctext.VisibleMarkdown).
 func reclaimParagraphKeepsWhatItExempts(guide string) error {
-	return bothReadings(reclaimListsKeepTheExemptions(guide), reclaimListsKeepTheExemptions(visibleMarkdown(guide)))
+	return bothReadings(reclaimListsKeepTheExemptions(guide), reclaimListsKeepTheExemptions(doctext.VisibleMarkdown(guide)))
 }
 
 // reclaimListsKeepTheExemptions holds the delete list of the reclaim paragraph of text, one reading

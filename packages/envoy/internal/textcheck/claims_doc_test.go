@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/doctext"
 )
 
 // The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes.md is what
@@ -30,7 +32,7 @@ import (
 // pass.
 //
 // The list is read in both readings of the guide (claimListOfThePage): as written, which an agent
-// or an editor reads, and as the rendered page shows it (visibleMarkdown), which a person reads, so
+// or an editor reads, and as the rendered page shows it (doctext.VisibleMarkdown), which a person reads, so
 // that a claim, the list or its heading that only an HTML comment holds fails rather than passing
 // as the list.
 const (
@@ -105,13 +107,13 @@ var errCommented = errors.New("the text as written and as the rendered page show
 	"list differently, so an HTML comment decides it: take the comment out of the list and its heading")
 
 // claimListOfThePage is the claim list of doc, a Markdown page, read in both its readings
-// (claimListNames of the text as written and of visibleMarkdown's): a list the two read
+// (claimListNames of the text as written and of doctext.VisibleMarkdown's): a list the two read
 // differently, or that one of them cannot read, is refused for the comment (errCommented), naming
 // what each reading gives. Where both fail alike, the written one answers, so a page whose
 // comments stand outside the list fails with the written reading's error alone.
 func claimListOfThePage(doc string) ([]string, error) {
 	written, writtenErr := claimListNames(doc)
-	shown, shownErr := claimListNames(visibleMarkdown(doc))
+	shown, shownErr := claimListNames(doctext.VisibleMarkdown(doc))
 	switch {
 	case writtenErr != nil && shownErr != nil && writtenErr.Error() == shownErr.Error():
 		return nil, writtenErr
@@ -219,12 +221,14 @@ func TestClaimListNamesReadsTightAndBlankSeparatedLists(t *testing.T) {
 
 // A claim list a reader of the rendered page cannot see is none: the page shows nothing of a claim,
 // the list or its heading inside an HTML comment, or of what follows a comment opened on a line of
-// its own and never closed, and a comment that splits a claim's name shows it whole on the page
-// alone. So the list is read in both readings of the guide, and each of those is refused for the
-// comment. A comment inside a claim's prose, a "<!--" inside a fenced block above the list, a
-// "<!--" inside a line that its paragraph never closes, which the page shows as text, and a comment
-// after the list, where both readings have ended it, change nothing it reads; a guide with no list
-// fails in both readings alike, with the written reading's refusal.
+// its own and never closed, and a comment between a claim's name and its em dash leaves the bullet
+// in the list's shape on the page alone. So the list is read in both readings of the guide, and
+// each of those is refused for the comment. A "<!--" inside a code span is text the page shows, so
+// a claim name that holds one reads alike in both, with it. A comment inside a claim's prose, a
+// "<!--" inside a fenced block above the list, a "<!--" inside a line that its paragraph never
+// closes, which the page shows as text, and a comment after the list, where both readings have
+// ended it, change nothing it reads; a guide with no list fails in both readings alike, with the
+// written reading's refusal.
 func TestTheClaimListIsReadWhereAReaderSeesIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -250,8 +254,14 @@ func TestTheClaimListIsReadWhereAReaderSeesIt(t *testing.T) {
 			claimsDocHeading + "\n\nAn issued token carries these claims:\n<!-- a note\n\n" + list + after, nil, "comment"},
 		{"a \"<!--\" never closed inside a line before the list",
 			claimsDocHeading + "\n\nAn issued token carries these claims <!-- a note\n\n" + list + after, both, ""},
+		// Inside the code span, `<!-- whole -->` is text: GitHub's page shows the name with it.
 		{"a comment splitting a claim's name",
-			intro + "- `ses<!-- whole -->sion` — the session.\n\n- `person` — the person.\n" + after, nil, "comment"},
+			intro + "- `ses<!-- whole -->sion` — the session.\n\n- `person` — the person.\n" + after,
+			[]string{"ses<!-- whole -->sion", "person"}, ""},
+		// The page hides the comment after the name's closing backtick, so the em dash follows the
+		// name in the page's reading alone.
+		{"a comment between a claim's name and its em dash",
+			intro + "- `session`<!-- witness --> — the session.\n\n- `person` — the person.\n" + after, nil, "comment"},
 		{"a comment inside a claim's prose",
 			intro + "- `session` — the <!-- whole --> session.\n\n- `person` — the person.\n" + after, both, ""},
 		{"a comment opened inside a fenced block above the list",

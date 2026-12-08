@@ -469,6 +469,7 @@ packages/envoy:
       - internal/buildversion
       - internal/bus/bustest
       - internal/docnumbers
+      - doctext
       - internal/dpopproof
       - internal/fixtureenv
       - internal/githubappjwt

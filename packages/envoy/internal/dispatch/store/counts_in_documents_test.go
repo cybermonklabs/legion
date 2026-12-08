@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/doctext"
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
@@ -182,7 +183,7 @@ func sumTerms(t *testing.T, root, readme, number string) []docnumbers.Stated {
 	if err != nil {
 		t.Fatalf("read %s: %v", readme, err)
 	}
-	written := regexp.MustCompile(`opens at most ((?:\d+ \+ )+\d+) =`).FindStringSubmatch(string(body))
+	written := regexp.MustCompile(`opens at most ((?:\d+ \+ )+\d+) =`).FindStringSubmatch(doctext.VisibleMarkdown(string(body)))
 	if written == nil {
 		t.Fatalf("%s states no connection sum this row can read, so its terms are unchecked", readme)
 	}

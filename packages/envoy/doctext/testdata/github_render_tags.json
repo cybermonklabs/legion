@@ -1,0 +1,27 @@
+{
+  "read": "2026-12-08T11:33:41Z",
+  "how": "gh api markdown --method POST -f mode=gfm -f context=cybermonklabs/legion -F text=@<a file holding doc> (POST /markdown), GitHub's renderer and sanitizer, each answer unchanged; want is no answer of GitHub's: it is doc with only the comments the page does not show taken out",
+  "rows": [
+    {
+      "name": "a run-on comment ends inside a later tag attribute",
+      "doc": "p <!-- a ---> <b title=\"zx132 --> zy132\"> zs132\n",
+      "markers": ["zx132", "zy132", "zs132"],
+      "html": "<p dir=\"auto\">p  </p>",
+      "want": "p  <b title=\"zx132 --> zy132\"> zs132\n"
+    },
+    {
+      "name": "a run-on comment ends at a later tag attribute's start",
+      "doc": "p <!-- a ---> b <a title=\"-->\">zs133\n",
+      "markers": ["zs133"],
+      "html": "<p dir=\"auto\">p  b </p>",
+      "want": "p  b <a title=\"-->\">zs133\n"
+    },
+    {
+      "name": "an HTML block leaves an attribute value open across a blank line",
+      "doc": "<div title=\"zx134\n\nzy134\n\nend\"> zs134\n",
+      "markers": ["zx134", "zy134", "zs134"],
+      "html": "",
+      "want": "<div title=\"zx134\n\nzy134\n\nend\"> zs134\n"
+    }
+  ]
+}

@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/doctext"
 )
 
 // The waiting line ships in four kinds of text outside packages/daemon: the contract a caller
@@ -55,7 +57,7 @@ import (
 // renamed constant fails there and not here; and anything of a text these lists do not name.
 //
 // Each Markdown text is held twice: as written, which an agent or an editor reads, and as the
-// rendered page shows it (visibleMarkdown), which a person reads. A quotation, a sample line or a
+// rendered page shows it (doctext.VisibleMarkdown), which a person reads. A quotation, a sample line or a
 // window only an HTML comment holds is then one no reader of the page sees, and fails rather than
 // passing; a banned phrase fails in either reading, whether a comment holds it or splits it. A
 // text outside Markdown has the one reading, since an HTML comment hides nothing there.
@@ -207,7 +209,7 @@ func waitingLineContractWindows(t *testing.T) []quotedText {
 
 // contractWindowsShownAsWritten holds the windows text, the file called name, yields
 // (waitingLineContractWindowsIn, named being waitingLineNamed compiled) as the rendered page shows
-// it (visibleMarkdown) to the ones it yields as written, which are the copy's. A mention only an
+// it (doctext.VisibleMarkdown) to the ones it yields as written, which are the copy's. A mention only an
 // HTML comment holds yields a window as written and none on the page, and a comment within a
 // window's bytes makes it one the page shows otherwise: either is refused for the comment
 // (errCommented), naming the first window that differs. A text outside Markdown has the one
@@ -216,7 +218,7 @@ func contractWindowsShownAsWritten(named *regexp.Regexp, name, text string) erro
 	if path.Ext(name) != ".md" {
 		return nil
 	}
-	written, shown := waitingLineContractWindowsIn(named, name, text), waitingLineContractWindowsIn(named, name, visibleMarkdown(text))
+	written, shown := waitingLineContractWindowsIn(named, name, text), waitingLineContractWindowsIn(named, name, doctext.VisibleMarkdown(text))
 	for i := range max(len(written), len(shown)) {
 		if i < len(written) && i < len(shown) && written[i] == shown[i] {
 			continue
@@ -395,7 +397,7 @@ var errClaimsAPosition = errors.New("a wording that claims a position in the wai
 // positionClaimsIn refuses text, the file called name, for each of positionClaims it says on one
 // line (onOneLine), in both its readings for a Markdown file (bothReadings): as written, where an
 // agent or an editor reads a phrase an HTML comment holds, and as the rendered page shows it
-// (visibleMarkdown), where a person reads a phrase a comment splits as whole.
+// (doctext.VisibleMarkdown), where a person reads a phrase a comment splits as whole.
 func positionClaimsIn(name, text string) error {
 	says := func(reading string) error {
 		lower := strings.ToLower(onOneLine(reading, false))
@@ -411,7 +413,7 @@ func positionClaimsIn(name, text string) error {
 	if path.Ext(name) != ".md" {
 		return written
 	}
-	return bothReadings(written, says(visibleMarkdown(text)))
+	return bothReadings(written, says(doctext.VisibleMarkdown(text)))
 }
 
 // errPassageMissing is why passageHeld refuses a text: the passage does not stand in it.
@@ -419,7 +421,7 @@ var errPassageMissing = errors.New("the passage does not stand in it")
 
 // passageHeld holds text, the file called name, to carry passage in form: its prose on one line
 // (onOneLine), or the text as it is (verbatim). A Markdown file is held in both its readings
-// (bothReadings), as written and as the rendered page shows it (visibleMarkdown), so that a
+// (bothReadings), as written and as the rendered page shows it (doctext.VisibleMarkdown), so that a
 // passage only an HTML comment holds, fenced or not, fails for the comment; any other file is held
 // as written, since an HTML comment hides nothing there.
 func passageHeld(name, text, passage string, form func(string) string) error {
@@ -433,7 +435,7 @@ func passageHeld(name, text, passage string, form func(string) string) error {
 	if path.Ext(name) != ".md" {
 		return written
 	}
-	return bothReadings(written, carries(visibleMarkdown(text)))
+	return bothReadings(written, carries(doctext.VisibleMarkdown(text)))
 }
 
 // verbatim is a text as it is: the form passageHeld holds a passage quoted byte for byte in.

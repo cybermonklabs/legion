@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/doctext"
 )
 
 // The refusal table of the troubleshooting page - the table under its `## The daemon will not
@@ -114,9 +116,9 @@ func TestTheRefusalTableIsHeldWhereAReaderSeesIt(t *testing.T) {
 var errNotTheRefusalTable = errors.New("the copy's heading and table do not stand in it")
 
 // refusalTableOfThePage holds rows, the copy's table, to page, a Markdown page, in both its
-// readings (bothReadings): as written, and as it renders (visibleMarkdown).
+// readings (bothReadings): as written, and as it renders (doctext.VisibleMarkdown).
 func refusalTableOfThePage(page, heading string, rows []string) error {
-	return bothReadings(refusalTableIn(page, heading, rows), refusalTableIn(visibleMarkdown(page), heading, rows))
+	return bothReadings(refusalTableIn(page, heading, rows), refusalTableIn(doctext.VisibleMarkdown(page), heading, rows))
 }
 
 // refusalTableIn holds rows, the copy's table, to text, one reading of a page: it has heading as a

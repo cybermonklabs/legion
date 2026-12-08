@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/doctext"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -246,7 +247,7 @@ func rollbackFile(migration string) string { return path.Join(rollbackDir, migra
 var errNoWayBack = errors.New("no fenced block holds it")
 
 // wayBackBlockIn is the way back that text, the page called name, carries where a reader sees it
-// (visibleMarkdown): the content of the fenced block holding mark, without its fence lines. That
+// (doctext.VisibleMarkdown): the content of the fenced block holding mark, without its fence lines. That
 // block must be the only one a reader sees that holds mark, and stand in the section heading
 // opens: from that heading's line to the next heading of its level or above, where a line inside
 // a fenced block opens no section. Each other text is refused, naming why: one with no such
@@ -255,7 +256,7 @@ var errNoWayBack = errors.New("no fenced block holds it")
 // second block holds it, which an operator could take for the way back; and one whose block
 // stands outside the section, which is not the block the section tells them to run.
 func wayBackBlockIn(name, text, heading, mark string) (string, error) {
-	lines := strings.Split(visibleMarkdown(text), "\n")
+	lines := strings.Split(doctext.VisibleMarkdown(text), "\n")
 	// section is the line of the heading and end the line of the next heading at its level or above,
 	// one past the text where there is none; holding is the opening line of each block holding mark.
 	section, level, end := 0, 0, len(lines)+1

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/sjawhar/envoy/doctext"
 )
 
 // The guide's list of the migrations recorded above the phase entry sends an operator from a
@@ -222,7 +224,7 @@ func entryLinkIn(pages map[string]string, migration, heading string) error {
 
 // entryLinkTo holds the entry of migration among pages, a map of page name to text, to its link to
 // the section heading opens on the page section, in both readings of the entry's page
-// (bothReadings): as written, and as it renders (visibleMarkdown). The entry stands in the
+// (bothReadings): as written, and as it renders (doctext.VisibleMarkdown). The entry stands in the
 // migration's own rollback file (rollbackFile) where pages hold one, and in the guide's list where
 // they do not. The link names the section as a reader follows it from the entry's page (pageLink):
 // by its anchor alone on that same page, and by the path from the entry's directory to the
@@ -237,7 +239,7 @@ func entryLinkTo(pages map[string]string, section, migration, heading string) er
 	}
 	link := pageLink(page, section) + "#" + sectionAnchor(heading)
 	return bothReadings(linkOfTheEntry(pages[page], migration, heading, link),
-		linkOfTheEntry(visibleMarkdown(pages[page]), migration, heading, link))
+		linkOfTheEntry(doctext.VisibleMarkdown(pages[page]), migration, heading, link))
 }
 
 // linkOfTheEntry holds one reading of a page: the one line opening on migration's name, its entry in
@@ -295,7 +297,7 @@ func sectionPage(pages map[string]string, heading string) (string, error) {
 // its anchor (sectionAnchor) sends a reader to, in both readings of the page (bothReadings): a link
 // sends a reader nowhere where the page has no such heading, or shows it only inside an HTML comment.
 func sectionHeadingIn(text, heading string) error {
-	return bothReadings(headingOf(text, heading), headingOf(visibleMarkdown(text), heading))
+	return bothReadings(headingOf(text, heading), headingOf(doctext.VisibleMarkdown(text), heading))
 }
 
 // headingOf holds one reading of a page: it has one heading line of heading's words (headingLines).
