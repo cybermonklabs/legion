@@ -39,7 +39,7 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 		return IssueEvent{}, false, ErrNoAppKey
 	}
 	scope, authorization := c.TokenScope(token), "Bearer "+token
-	first := c.base + repoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events?per_page=" + strconv.Itoa(numberedPerPage)
+	first := c.base + RepoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events?per_page=" + strconv.Itoa(numberedPerPage)
 	pages := 0
 	// readPage is the events of page n, decoded into events, whose elements it reuses, and the
 	// page's Link.
