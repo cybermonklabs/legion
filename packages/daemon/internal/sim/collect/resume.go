@@ -174,6 +174,7 @@ func (m marker) differences(held marker, refresh bool) []string {
 type earlier struct {
 	present map[string]bool
 	takes   map[string]bool
+	parts   []string
 }
 
 // openOut makes the output directory ready to be written into: a collection that takes what a
@@ -281,7 +282,7 @@ func (c *collection) readEarlier() error {
 	}
 	// A collection that finished wrote every file of the directory whole, whatever its collector
 	// marked it with.
-	left, err := scanEarlier(c.in(), marked || finished, c.out != "")
+	left, err := scanEarlier(c.in(), marked || finished)
 	if err != nil {
 		return err
 	}
@@ -290,12 +291,35 @@ func (c *collection) readEarlier() error {
 			"%s, and the directory holds no whole %s. Resume it without --refresh-logs, from the files it was collected "+
 			"from, or collect the window into a new directory from the files given", c.in(), raw.RawLogFile)
 	}
+	c.earlier = left
+	whole, records, err := c.readIssueReads()
+	if err != nil {
+		return err
+	}
+	if err := c.checkDispatchReuse(); err != nil {
+		return err
+	}
+	// Refusal above is read-only. Only an accepted resume cleans cut files and records.
+	if c.out != "" {
+		for _, name := range left.parts {
+			if err := keepPartBlocks(c.in(), name); err != nil {
+				return err
+			}
+			if err := os.Remove(filepath.Join(c.in(), filepath.FromSlash(name))); err != nil {
+				return err
+			}
+		}
+		if records {
+			if err := os.Truncate(filepath.Join(c.in(), collectIssuesFile), whole); err != nil {
+				return fmt.Errorf("collect: cut %s back to its whole records: %w", collectIssuesFile, err)
+			}
+		}
+	}
 	walked, err := readWalk(c.in(), c.out != "")
 	if err != nil {
 		return err
 	}
 	c.walked = walked
-	c.earlier = left
 	// A command that writes no directory reads this one for what it holds and carries nothing
 	// on (GitWants).
 	doing := "resuming"
@@ -351,7 +375,20 @@ func (c *collection) readFinished() ([]string, bool, error) {
 	if err := json.Unmarshal(content, &manifest); err != nil {
 		return nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", raw.RawManifestFile, err)
 	}
+	if manifest.Format != raw.RawFormat || manifest.Project == "" || !manifest.From.Before(manifest.To) ||
+		manifest.Files[raw.RawLogFile] == "" {
+		return nil, false, fmt.Errorf("collect: %s is not a valid completion manifest of this window", raw.RawManifestFile)
+	}
+	for name, digest := range manifest.Files {
+		sum, err := hex.DecodeString(digest)
+		_, known := kindOf(name)
+		if !known || !filepath.IsLocal(name) || filepath.ToSlash(filepath.Clean(name)) != name ||
+			strings.Contains(name, "\\") || err != nil || len(sum) != sha256.Size {
+			return nil, false, fmt.Errorf("collect: %s names an invalid input or sha256 for %q", raw.RawManifestFile, name)
+		}
+	}
 	c.unreadBefore = manifest.Unread
+	c.finished = &manifest
 	return collectorsOf(manifest.Collectors, manifest.Collector), true, nil
 }
 
@@ -372,19 +409,14 @@ func readMarker(dir string) (marker, bool, error) {
 }
 
 // scanEarlier is every input file the directory holds and those of them a resume takes as whole.
-// A collection of this collector wrote each file under a name of its own and renamed it once it
-// was whole (putLines), so under a marker every file present is whole, and a part name a stop
-// left is removed, its whole blocks kept first where it is a part of a repository's git file or
-// of its pair verdicts (keepPartBlocks). A directory of an older collector, which has no marker,
+// The scan is read-only: it lists part files for readEarlier to remove, after keeping their
+// whole git blocks, only once it has accepted the resume. GitWants leaves them where they stand.
+// A directory of an older collector, which has no marker,
 // has each file read: one is whole where every line of it parses as the JSON its kind holds and
 // it was written more than resumeCutWindow before the directory's newest file. A file the layout
 // names nowhere is refused: the collection would leave a directory holding a file its manifest
 // does not name.
-//
-// writes says this collection writes the directory. A command that only reads it (GitWants)
-// leaves each part where it stands: a part is no input of the directory and no read it takes,
-// and a collection running beside that command may be writing that very file.
-func scanEarlier(dir string, marked, writes bool) (*earlier, error) {
+func scanEarlier(dir string, marked bool) (*earlier, error) {
 	left := &earlier{present: map[string]bool{}, takes: map[string]bool{}}
 	times := map[string]time.Time{}
 	var newest time.Time
@@ -399,7 +431,7 @@ func scanEarlier(dir string, marked, writes bool) (*earlier, error) {
 			return err
 		}
 		name := filepath.ToSlash(rel)
-		if name == collectMarkerFile || name == collectWalkFile ||
+		if name == collectMarkerFile || name == collectWalkFile || name == collectIssuesFile ||
 			slices.ContainsFunc(collectRecordDirs, func(dir string) bool { return strings.HasPrefix(name, dir+"/") }) {
 			// The collector's own records of the collection, which are no inputs of the window.
 			return nil
@@ -410,16 +442,9 @@ func scanEarlier(dir string, marked, writes bool) (*earlier, error) {
 			return nil
 		}
 		if strings.HasSuffix(name, partSuffix) {
-			// A file a stop cut before it was whole: it is no input of the directory, and what
-			// of it a resume carries on from is kept before it goes. A command that only reads
-			// the directory leaves it where it stands.
-			if !writes {
-				return nil
-			}
-			if err := keepPartBlocks(dir, name); err != nil {
-				return err
-			}
-			return os.Remove(path)
+			// A cut write is no input; an accepted writer cleans it after reuse preflight.
+			left.parts = append(left.parts, name)
+			return nil
 		}
 		if _, known := kindOf(name); !known {
 			return fmt.Errorf("collect: the output directory holds %s, which no input of a raw directory is; "+

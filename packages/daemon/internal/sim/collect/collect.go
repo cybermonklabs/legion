@@ -362,6 +362,14 @@ type collection struct {
 	verdicts   map[commitPair]mergeVerdict
 	shared     verdictShare
 	collectors []string
+
+	// keptIssues holds first-read detail links, including those changed after the events'
+	// cutoff. finished names the complete input set a finished directory already holds.
+	keptIssues     map[string]issueRead
+	discovered     *issueDiscovery
+	closedDispatch *dispatchClosure
+	finished       *raw.RawManifest
+
 	// listing, where set, is the merges the git phase would make, which GitWants names: with it
 	// the phase makes no merge at all and reads each as clean, so it runs on as it will once
 	// the blobs those merges read are fetched (mergePairs).

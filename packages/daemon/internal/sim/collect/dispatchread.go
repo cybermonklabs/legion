@@ -149,20 +149,13 @@ type issueFacts struct {
 // project, up to raw.AncestorLevels above it. It writes each issue's events as an input of the
 // raw directory and keeps each issue Dispatch does not have.
 func (c *collection) readDispatch(ctx context.Context) error {
-	settings, logged, err := c.readProjectLog(ctx)
-	if err != nil {
+	if c.finished != nil || c.cfg.RefreshLogs {
+		return c.restoreDispatch(ctx)
+	}
+	if err := c.discoverIssues(ctx); err != nil {
 		return err
 	}
-	if len(settings) > 0 {
-		if err := c.putLines(raw.RawSettingsFile, settings, true); err != nil {
-			return err
-		}
-	}
-	listed, err := c.listIssues(ctx)
-	if err != nil {
-		return err
-	}
-	if err := c.readIssues(ctx, sortedKeys(c.lines.issues)); err != nil {
+	if err := c.readIssues(ctx, c.discovered.Lines); err != nil {
 		return err
 	}
 	related := map[string]bool{}
@@ -182,7 +175,7 @@ func (c *collection) readDispatch(ctx context.Context) error {
 	// miss an issue whose status or rank changed between two pages.
 	rest := map[string]bool{}
 	gone = c.goneKeys()
-	for _, key := range slices.Concat(listed, logged) {
+	for _, key := range slices.Concat(c.discovered.Listed, c.discovered.Logged) {
 		if _, held := c.issues[key]; !held && !gone[key] {
 			rest[key] = true
 		}
@@ -190,7 +183,10 @@ func (c *collection) readDispatch(ctx context.Context) error {
 	if err := c.readIssues(ctx, sortedKeys(rest)); err != nil {
 		return err
 	}
-	return c.readAncestors(ctx)
+	if err := c.readAncestors(ctx); err != nil {
+		return err
+	}
+	return c.finishIssueReads()
 }
 
 // readProjectLog pages Dispatch's whole event log from its first event until a page holds an
@@ -290,9 +286,20 @@ func (c *collection) readIssues(ctx context.Context, keys []string) error {
 // readIssue reads one issue's detail and events: its events before the inputs' end are an input
 // of the raw directory, and what they name is the collection's to read on from (issueFacts).
 func (c *collection) readIssue(ctx context.Context, key string) error {
+	name := rawPath(raw.RawEventsDir, key+".jsonl")
+	if c.takes(name) {
+		read, held := c.keptIssue(key)
+		if !held {
+			return fmt.Errorf("collect: %s holds no first-read links for the reused issue %s", collectIssuesFile, key)
+		}
+		return c.reuseIssue(key, read)
+	}
 	var body json.RawMessage
 	err := c.dispatch.get(ctx, "/api/v1/issues/"+url.PathEscape(key), &body)
 	if errors.Is(err, errNotFound) {
+		if err := c.keepIssueRead(issueRead{Key: key, Missing: true}); err != nil {
+			return err
+		}
 		c.gone(key)
 		return nil
 	}
@@ -309,25 +316,15 @@ func (c *collection) readIssue(ctx context.Context, key string) error {
 	}
 	facts.related = append(facts.related, issue.BlockedBy...)
 
-	// A resume whose directory holds the issue's events takes them for the answers they are: the
-	// file holds each event the collection kept, in the order Dispatch served them, so what they
-	// name is the collection's to read on from as it would be from Dispatch itself.
-	events, reused, err := c.reuseLines(rawPath(raw.RawEventsDir, key+".jsonl"))
-	if err != nil {
-		return err
-	}
-	for _, element := range events {
-		event, err := raw.ParseDispatchEvent(element)
-		if err != nil {
-			return fmt.Errorf("collect: an event of %s: %w", key, err)
-		}
-		facts.keep(event, element)
-	}
-	for after := int64(0); !reused; {
+	var events []json.RawMessage
+	for after := int64(0); ; {
 		query := url.Values{"limit": {strconv.Itoa(eventsPage)}, "after": {strconv.FormatInt(after, 10)}}
 		var page []json.RawMessage
 		err := c.dispatch.get(ctx, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), &page)
 		if errors.Is(err, errNotFound) {
+			if err := c.keepIssueRead(issueRead{Key: key, Missing: true}); err != nil {
+				return err
+			}
 			c.gone(key)
 			return nil
 		}
@@ -353,8 +350,13 @@ func (c *collection) readIssue(ctx context.Context, key string) error {
 			break
 		}
 	}
-	if len(events) > 0 && !reused {
-		if err := c.putLines(rawPath(raw.RawEventsDir, key+".jsonl"), events, true); err != nil {
+	if err := c.keepIssueRead(issueRead{
+		Key: key, Parent: issue.Parent, BlockedBy: issue.BlockedBy, Events: len(events),
+	}); err != nil {
+		return err
+	}
+	if len(events) > 0 {
+		if err := c.putLines(name, events, true); err != nil {
 			return err
 		}
 	}

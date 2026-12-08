@@ -350,12 +350,20 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
 
 The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, and each repository's git readings and pair verdicts.
 It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed, and it walks no branch at all of a repository whose `merges/<owner>__<repo>.jsonl` it holds whole.
-It reads the rest as it would have: the issues' own detail, the project's event log and the merge queue's settings, so the window it writes is the one an uninterrupted collection writes, given the same answers.
+It takes the first issue listing and project-log discovery keys from `collect-issues.jsonl`, with each issue's first-read `parent` and `blocked_by` links, including links changed after the events' cutoff.
+The collector writes that metadata before the dependent events file becomes reusable, and keeps it after the collection finishes; it is no input of the simulated window.
+A resume sends neither a detail request nor an events request for an issue whose events file it reuses.
+An issue with no reusable events file still gets a full detail and events read, and a 404 still records a missing issue.
+The merge queue's settings are read again.
 A resume that takes `log.jsonl` and finds no `carried/gates.jsonl` beside it, as a run that stopped between the two leaves, reads the gathered lines again, held to their manifests, for the gate facts before the reach alone.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
 A directory an older collector left has no `collect.json`, and a resume of it takes a file as whole when every line of it parses as the JSON its kind holds and it was written more than a minute before the directory's newest file; the files of that last minute are read again, since a stop can cut a file at a line boundary, where every line parses and the file is short all the same.
+An unfinished older directory with reusable issue events but neither saved discovery metadata nor a valid completion manifest is refused before any Dispatch request or change to its existing files.
+Its cutoff events cannot recover the first detail read's later parent and blocker links.
+Keep the saved directory; a cold collection in a separate new directory can record that missing state without overwriting it.
+This limit does not prevent reading issues whose events still need collecting, or restoring a finished older directory.
 
 A repository's git phase is the longest stretch of a collection of a busy one: one `git merge-tree` for each head a run reads the merge state at against each base commit it meets, and one for each pair of pull requests whose stretches and paths meet, hours of them for a repository of a few hundred pull requests.
 A head is one a run reads where a read of a merge state in the window's log names it, and, for a window whose log holds no such read at all, where the head stood at the end of a stretch of an issue's recorded work in which its pull request could conflict with its base, which the reader of the raw directory builds that window's reads at; those heads are merged with every base commit of their chains that touches them, up to the tip of the base branch.
@@ -408,6 +416,9 @@ Such a resume says on its standard error which commits wrote the directory, and 
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
 A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
+For Dispatch, a finished directory's `raw.json.Files` inventory already proves the completed events-file set: the resume restores that set offline, verifies those inputs against their recorded digests, and preserves `missingAncestors` rather than discovering the links again.
+That also works for finished directories from older collectors that saved no detail-link metadata.
+Those collectors did not record other missing issues or successful issues with zero kept events, so the collection warns that its issue and missing counts include only the evidence the saved files retain; it does not invent historical counts or lost edges.
 Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
 An input it reads again, as it reads the merge queue's settings each time, is listed as that read leaves it: no more where the read is answered, and with this read's own reason where it fails again.
 
@@ -466,7 +477,9 @@ The reader uses them only to seed gates, without changing boots or down spans.
 The launcher's lines are written again from the files given.
 The provider's record, every answer of Dispatch and GitHub and every verdict of git stay as the directory holds them: the refresh sends no request for an answer the directory holds and makes no merge whose verdict it holds, and its `--provider`, its window and every other flag must be the run's own.
 No pod line moves the end of a stretch of an issue's recorded work, so a window whose log holds no read of a merge state keeps the reads the reader builds at those ends, and the heads its git phase merged.
-A refresh needs the directory's `collect.json` and a whole `log.jsonl`, and it writes `collect.json` with the paths given now only once the files given hold, so a resume after it names those paths.
+A refresh needs the directory's `collect.json`, a whole `log.jsonl`, and a completed Dispatch input set, recorded either in `raw.json` or in the completion record of `collect-issues.jsonl` if the collection stopped later in GitHub or git.
+Every recorded Dispatch input must still be whole: a refresh sends no issue, listing or event request, even for an issue whose first read was missing or kept no events.
+It writes `collect.json` with the paths given now only once the files given hold, so a resume after it names those paths.
 
 ### 7. Build the window file
 
