@@ -262,14 +262,15 @@ const PARSER_DOCS_GLUE_FORMS = [
 export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);
 export type ParserDocsGlue = z.infer<typeof parserDocsGlue>;
 /** What the served checkout's api and model packages declare (dispatch-blocks-glue.ts parserDeclarations):
- * the role-name refusal, spec-writer check, role-file conversion, file-precondition refusal and
- * file-version tokens. */
+ * the role-name refusal, spec-writer check, role-file conversion, file-precondition refusal,
+ * file-version tokens and upload-precondition input. */
 export const ParserDeclarations = z.strictObject({
   fileUnderRoleNameRefusal: z.boolean(),
   specWriter: z.boolean(),
   roleFileConversion: z.boolean(),
   filePreconditionRefusal: z.boolean(),
   fileVersionTokens: z.boolean(),
+  uploadPrecondition: z.boolean(),
 });
 export type ParserDeclarations = z.infer<typeof ParserDeclarations>;
 /** What a run's record names of its case's Dispatch parser: the commit it was built from
