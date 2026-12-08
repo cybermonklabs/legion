@@ -153,6 +153,7 @@
   - TestARegistrationsOwnRepairDoesNotOfferTheAckedFramesAgain  # 2.8 s
   - TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut  # 0.7 s
   - TestARelaunchedRoleHolderReclaimsItsRoleAndItsOwnStopFreesIt  # 0.4 s
+  - TestARelayBacksOffAQuickSecondInjectedLoss
   - TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands  # 0.5 s
   - TestARelayReplyTokenCannotBeGuessed  # 0.8 s
   - TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead  # 0.7 s
