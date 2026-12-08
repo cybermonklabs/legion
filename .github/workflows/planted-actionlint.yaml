@@ -1,0 +1,9 @@
+name: Planted actionlint control
+on:
+  workflow_dispatch:
+jobs:
+  planted:
+    needs: planted-missing-job
+    runs-on: ubuntu-24.04
+    steps:
+      - run: planted_unused=1
