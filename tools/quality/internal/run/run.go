@@ -124,6 +124,8 @@ var abandonAfter = 10 * time.Second
 // Each failure is a FAILED row with its reason, and Execute stops at the first. env.Deadline of 0
 // is DefaultDeadline; a side the deadline ends is FAILED "did not end within <deadline>", and one
 // that ctx ends is FAILED with ctx's cause (context.WithTimeoutCause names the report's deadline).
+// Either reason goes on with the error that the Plan or the Run returned, where that error says
+// more than the context's own (within).
 func Execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	start := time.Now()
 	row := execute(ctx, t, env, changes)
@@ -223,8 +225,11 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 }
 
 // within runs call under a deadline of its own. A call the deadline ends is the error "did not end
-// within <deadline>"; one the caller's context ends is that context's cause; and one that does not
-// return on its context is left behind abandonAfter after the context ended.
+// within <deadline>", and one the caller's context ends is that context's cause. Where such a call
+// returns, within abandonAfter, an error whose text is not the context's own error or cause (a
+// tool's command names itself, its directory and its standard error), the error goes on with that
+// text: "did not end within <deadline>: <the call's error>". A call that does not return on its
+// context is left behind abandonAfter after the context ended.
 func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -237,22 +242,33 @@ func within[T any](ctx context.Context, deadline time.Duration, call func(contex
 		value, err := call(callCtx)
 		done <- answer{value, err}
 	}()
+	var a answer
 	select {
-	case a := <-done:
+	case a = <-done:
 		if a.err == nil || callCtx.Err() == nil {
 			return a.value, a.err
 		}
 	case <-callCtx.Done():
 		select {
-		case <-done:
+		case a = <-done:
 		case <-time.After(abandonAfter):
 		}
 	}
 	var zero T
+	var failure error
 	if ctx.Err() != nil {
-		return zero, context.Cause(ctx)
+		failure = context.Cause(ctx)
+	} else {
+		failure = fmt.Errorf("did not end within %v", deadline)
 	}
-	return zero, fmt.Errorf("did not end within %v", deadline)
+	if a.err == nil {
+		return zero, failure
+	}
+	said := reason(a.err)
+	if said == callCtx.Err().Error() || said == context.Cause(callCtx).Error() {
+		return zero, failure
+	}
+	return zero, fmt.Errorf("%w: %s", failure, said)
 }
 
 // reason is a failure's text for the row: an Unreadable's own reason, else the error's text.

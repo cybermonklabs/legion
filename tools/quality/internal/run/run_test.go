@@ -374,6 +374,69 @@ func TestReportContextEndingNamesItsCause(t *testing.T) {
 	requireReason(t, row, "the report's 14m0s deadline passed")
 }
 
+// TestContextEndingKeepsWhatTheCallSaid: a call that its context ends, and that returns an error
+// saying more than the context's own (a tool's command names itself, its directory and the last
+// lines of its standard error), is the reason that the context ended followed by that error. A
+// call that returns the context's bare error is the reason alone: "did not end within <deadline>"
+// for the call's deadline, the cause for the caller's context.
+func TestContextEndingKeepsWhatTheCallSaid(t *testing.T) {
+	const said = "tool --check in /repo: %w; the last lines of its standard error: loading"
+	cause := errors.New("the report's 14m0s deadline passed")
+	for _, c := range []struct {
+		name     string
+		deadline time.Duration
+		cause    error // the cause with which the call ends the caller's context, or nil
+		wrap     bool
+		want     string
+	}{
+		{"deadline, bare", 50 * time.Millisecond, nil, false, "did not end within 50ms"},
+		{"deadline, with the call's error", 50 * time.Millisecond, nil, true,
+			"did not end within 50ms: tool --check in /repo: context deadline exceeded; the last lines of its standard error: loading"},
+		{"caller, bare", time.Minute, cause, false, "the report's 14m0s deadline passed"},
+		{"caller, with the call's error", time.Minute, cause, true,
+			"the report's 14m0s deadline passed: tool --check in /repo: context canceled; the last lines of its standard error: loading"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			_, err := within(ctx, c.deadline, func(callCtx context.Context) (Result, error) {
+				if c.cause != nil {
+					cancel(c.cause)
+				}
+				<-callCtx.Done()
+				if c.wrap {
+					return Result{}, fmt.Errorf(said, callCtx.Err())
+				}
+				return Result{}, callCtx.Err()
+			})
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// TestFailedRowKeepsWhatTheRunSaidPastItsContext: the FAILED row of a side whose context ended
+// while its Run ran names the side, the context's cause and the error that the Run returned, such
+// as the command that a tool ran, its directory and the last lines of its standard error.
+func TestFailedRowKeepsWhatTheRunSaidPastItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	tool := shellTool()
+	tool.run = func(runCtx context.Context, _ Env, side Side, _ Plan) (Result, error) {
+		cancel(errors.New("the report's 14m0s deadline passed"))
+		<-runCtx.Done()
+		return Result{}, fmt.Errorf("shellcheck a.sh in %s: %w; the last lines of its standard error: reading a.sh", side.Root, runCtx.Err())
+	}
+	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+	row := Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	requireStatus(t, row, StatusFailed)
+	want := "base: the report's 14m0s deadline passed: shellcheck a.sh in " + env.BaseRoot + ": context canceled; the last lines of its standard error: reading a.sh"
+	if row.Reason != want {
+		t.Fatalf("Reason = %q, want %q", row.Reason, want)
+	}
+}
+
 func TestUnreadableIsFailedWithItsReason(t *testing.T) {
 	tool := shellTool()
 	tool.run = func(_ context.Context, _ Env, side Side, _ Plan) (Result, error) {
