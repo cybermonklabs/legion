@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // TestALazyVerifierAnswersPastAnIssuerThatNeverAnswers is the case a 404 issuer does not cover: a
@@ -15,7 +17,7 @@ import (
 // deadline answers ErrIssuerUnavailable, naming the issuer, once that deadline ends; the discovery
 // attempt itself runs on under its own bound (discoveryAttemptTimeout).
 func TestALazyVerifierAnswersPastAnIssuerThatNeverAnswers(t *testing.T) {
-	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	silent, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
