@@ -17,11 +17,10 @@ import (
 // a second claim of the role (startNamesClaim). Two claims of one issue can hold one role (each
 // the claim of the runs it works, record.Run.Claim): a numbered agent `…-implementer-2` beside the
 // implementer's own claim. A start of the implementer at its run that names no claim is queued for
-// the own claim and not the
-// numbered agent's. The reads are each other's control: the own claim's finds it, the numbered
-// agent's does not, and the architect's — whose own token is its own role's — does not either, since
-// the match is by the start's own role, not the queried one; a match that read `token = own` alone
-// would see the implementer's no-claim start as the architect's.
+// the own claim and not the numbered agent's. The reads are each other's control: the own claim's
+// finds it, the numbered agent's does not, and the architect's — whose own token is its own
+// role's — does not either, since the match is by the start's own role, not the queried one; a
+// match that read `token = own` alone would see the implementer's no-claim start as the architect's.
 func TestAStartThatNamesNoClaimIsReadByTheRolesOwnClaimAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -214,8 +213,8 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 // for one claim of a role leaves a second claim's resume open (keyed by claim, not role). Two claims
 // of one issue can hold one role (each the claim of the runs it works, record.Run.Claim): the
 // implementer's own claim and a numbered agent `…-implementer-2`, each released and each with a
-// resume of its own. A pod-gone close of the
-// own claim's resume closes it and leaves the numbered agent's; a close by role would close both.
+// resume of its own. A pod-gone close of the own claim's resume closes it and leaves the numbered
+// agent's; a close by role would close both.
 func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

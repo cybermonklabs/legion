@@ -1160,7 +1160,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 // the run (pods.RunRoleSQL, the role record.Run.Role reads), the first in task, kind and place
 // order where a role works two, and nil where the issue has none open. The idle view carries them
 // (pods.IdleView.Runs), and the worker of a role's step is the claim of the open run the role works,
-// as every reader of a role's worker reads it (workflow's roleWorker).
+// as every reader of a role's worker reads it (workflow.RoleWorker, the first such run of
+// record.Store.OpenRuns, which reads the open runs in the same order).
 func runWorkers(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]claim.Token, error) {
 	rows, err := tx.Query(ctx, `select `+pods.RunRoleSQL("s")+`, s.claim from step_starts s where s.issue = $1 and s.run = 'open'
 		order by s.task, s.kind, s.place, s.starts`, issue)

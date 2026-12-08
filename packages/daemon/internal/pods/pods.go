@@ -476,12 +476,12 @@ type IdleView struct {
 	Root        IdleRoot
 	Claims      []IdleClaim
 	// Runs is the claim of each open run of the issue (record.Run.Claim), keyed by the role that
-	// works it (RunRoleSQL), the first in task order where a role works two; nil where the issue
-	// has none open. The worker of a role's step is read from it as every reader of a role's worker
-	// reads it, the claim of the open run the role works, where it is a claim of Project, else the
-	// role's own token: two claims of one issue can hold one role (the agent of a key on a step of
-	// another role, beside that role's own claim of an earlier version of the plan), and only one
-	// of them runs the role's step.
+	// works it (RunRoleSQL), the first in task, kind and place order where a role works two, the
+	// order record.Store.OpenRuns reads them in; nil where the issue has none open. The worker of a
+	// role's step is read from it as every reader of a role's worker reads it, the claim of the open
+	// run the role works, where it is a claim of Project, else the role's own token: two claims of
+	// one issue can hold one role (the agent of a key on a step of another role, beside that role's
+	// own claim of an earlier version of the plan), and only one of them runs the role's step.
 	Runs map[claim.Role]claim.Token
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and

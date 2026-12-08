@@ -19,16 +19,13 @@ import (
 // through everything before it whatever lands beside it.
 const membersOwedVersion = 20261123224717
 
-// putIssueVersions are the migrations above this one that add a column the seed's other writes
-// write, or one they read to write it, each applied before the seed: the waiting line's issue
-// priority (issues.priority), the P0 start's resolved priority (issues.resolved_known,
-// resolved_priority and priority_from), the observed step role (issues.observed_step_role,
-// migration_20261130141611_test.go), the close wait's columns (the done-by-checks migration,
-// migration_20261201223437_test.go), the step wait (plan_tasks.step_wait, which the observed
-// step role reads to leave out a step that waits for its agent, pods.StepRoleSQL) and the
-// re-admission (issues.readmitted_generation, issues.readmitted_seq and
-// issues.children_wait_readmission, migration_20261205212853_test.go).
-var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion, stepWaitVersion,
+// beforeSeedVersions are the migrations above this one that the test applies before its seed, out
+// of version order: the issue priority (20261124060500), the P0 bound (20261125181828), the
+// observed step role, the done-by-checks columns, the step wait and the claim's launch failure
+// times. The seed names none of their columns: it writes each issue's columns as the release
+// before wrote them, the tree lifecycles, the slots and the gates as that release writes them. So
+// their back-fills run over the store before the seed and meet none of its rows.
+var beforeSeedVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion, stepWaitVersion,
 	claimLaunchFailureTimesVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
@@ -52,15 +49,15 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, membersOwedVersion-1)
-	// The seed's writes write a column each of putIssueVersions adds above this migration, or read
-	// one to write it. Those are applied with the seed's schema, and Migrate, which decides each
-	// migration on its own row, then applies this one; none reads or writes another's column.
+	// Each of beforeSeedVersions is applied here, before the seed, and Migrate, which decides each
+	// migration on its own row, then applies this one and every later one not yet applied, and
+	// passes over those; none of them reads or writes this one's column, nor this one theirs.
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if !slices.Contains(putIssueVersions, migration.Version) {
+		if !slices.Contains(beforeSeedVersions, migration.Version) {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {

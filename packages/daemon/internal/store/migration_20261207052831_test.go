@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // stepRunsVersion is the version of the migration this file tests, so the test can migrate
@@ -22,7 +25,7 @@ const stepRunsKey = `select string_agg(a.attname, ',' order by k.n) from pg_inde
 	where i.indrelid = 'step_starts'::regclass and i.indisprimary`
 
 // stepRunsRows is every run of step_starts with each column the migration fills, the role its step
-// runs as among them, in the key's order.
+// runs as among them, by issue, task, kind, place and count of starts.
 const stepRunsRows = `select concat_ws(' ', issue, task, kind, place, starts, generation, claim, quote_literal(role), run, entry,
 	quote_literal(entry_task), quote_literal(given_task), quote_literal(entry_from), entry_moved_back, quote_literal(plan_artifact),
 	plan_version, branch, coalesce(pr_repo, '-'), coalesce(pr_number::text, '-'))
@@ -110,17 +113,35 @@ var stepRunsBefore = []string{
 }
 
 // stepRunsMigrated is a store of the release before 20261207052831 holding the running issues of
-// stepRunsBefore, every migration before this one applied by hand (migrateThrough), and then this
-// one, as the deploy of the release runs it.
-func stepRunsMigrated(t *testing.T) *Store {
+// stepRunsBefore, and then the rows seeds writes, every migration before this one applied by hand
+// (migrateThrough), and then this one, as the deploy of the release runs it (migrateStepRuns).
+func stepRunsMigrated(t *testing.T, seeds ...string) *Store {
 	t.Helper()
 	store := emptyStore(t)
 	migrateThrough(t, store, stepRunsVersion-1)
 	execAll(t, store, stepRunsBefore...)
-	if applied, err := store.Migrate(context.Background()); err != nil || applied != 1 {
+	execAll(t, store, seeds...)
+	if applied, err := migrateStepRuns(t, store); err != nil || applied != 1 {
 		t.Fatalf("migrate through the step runs = %d migrations, %v; want this one", applied, err)
 	}
 	return store
+}
+
+// migrateStepRuns is Migrate over the embedded migrations through this one alone (Store.migrate),
+// the set the release that ships it deploys, and answers how many it applied. A migration a later
+// release adds is never applied here, so each count this file checks is of this migration alone,
+// whatever lands above it.
+func migrateStepRuns(t *testing.T, store *Store) (int, error) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	through := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version > stepRunsVersion })
+	if through < 0 {
+		through = len(all)
+	}
+	return store.migrate(context.Background(), all[:through])
 }
 
 // 20261207052831 makes step_starts one row for each run of a step, on a store of running issues as
@@ -143,8 +164,11 @@ func stepRunsMigrated(t *testing.T) *Store {
 // issue whose generation handed no work gets none. The held issue's task stays held at its step.
 // Each issue holds its own state (issues.issue_state): admitted, verifying and done for the issues
 // standing there, and none for each issue at a working phase and for the held one.
-// claim_agent_from_steps reads the claim and the generation of a run. Driving each of these issues
-// on through the workflow is internal/workflow's half of this test
+// claim_agent_from_steps reads the claim and the generation of a run: of two steps of LEGION-201's
+// task a whose agent has the implementer's name, it answers step 2, the place of that claim's
+// latest run, over step 6, which the test adds after the migration and which the function's
+// fallback, the latest plan row of the name, would answer. Driving each of these issues on through
+// the workflow is internal/workflow's half of this test
 // (TestTheStepRunMigrationDrivesEachRunningStepOn), since this package cannot import the workflow.
 //
 // The faults it catches, each with its control in the migration: the backfill skips an issue with
@@ -154,9 +178,13 @@ func stepRunsMigrated(t *testing.T) *Store {
 // ending `where step.role in ('implementer', 'reviewer')`, under which their steps are two); it
 // leaves the issue's own state empty for an issue at verifying (`update issues set issue_state =
 // phase where phase in ('admitted', 'verifying', 'done');` read as `update issues set issue_state =
-// phase where phase in ('admitted', 'done');`, under which LEGION-210 holds none); and it writes
+// phase where phase in ('admitted', 'done');`, under which LEGION-210 holds none); it writes
 // another role's claim for a running step (the owner's acceptance read as the implementer's,
-// under which LEGION-203's run names legion-legion-legion-203-implementer).
+// under which LEGION-203's run names legion-legion-legion-203-implementer); and its
+// claim_agent_from_steps answers the latest plan row of a claim's name over the row at the place
+// of the claim's latest run (the function's `order by s.place is not null desc, p.generation desc,
+// p.task desc, p.position desc` read without its first term, under which LEGION-201's implementer
+// reads step:6:a).
 func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	t.Parallel()
 	store := stepRunsMigrated(t)
@@ -230,6 +258,11 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	if got := rowsAsText(t, store, phases); !reflect.DeepEqual(got, stamped) {
 		t.Fatalf("the phases rows after the migration = %q, want each worker's row of no step on its step of the task default: %q", got, stamped)
 	}
+	// A later step of LEGION-201's task a whose agent has the implementer's name too: the latest
+	// plan row of that name, which the function answers only where the claim's latest run names no
+	// place of a row of the name.
+	execAll(t, store, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+		values ('LEGION-201', 1, 'a', 6, 'implementer', 'implementation', '', 'implementer')`)
 	if got := rowsAsText(t, store, `select coalesce(claim_agent_from_steps('LEGION-201', 'legion-legion-legion-201-implementer'), '-')`); !reflect.DeepEqual(got,
 		[]string{"step:2:a"}) {
 		t.Fatalf("claim_agent_from_steps of LEGION-201's implementer = %q, want the agent of the place its latest run named", got)
@@ -246,9 +279,12 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 // rollback before any roll forward runs it, it leaves the store as the first run left it. The roll
 // forward then runs the migration again, which fills each run's role again from the plan rows.
 //
-// The fault it catches is a way back that leaves the release before a statement it cannot run (its
-// control: the way back's `add column if not exists part_of text not null default ”,` dropped,
-// under which the release before's write of a plan task fails on part_of).
+// The fault it catches is a way back that leaves the release before a statement it cannot run. Its
+// control drops from the way back its add of part_of,
+//
+//	add column if not exists part_of text not null default '',
+//
+// under which the release before's write of a plan task fails on part_of.
 func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -283,8 +319,8 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 		order by issue, task, kind, place`); !reflect.DeepEqual(got, folded) {
 		t.Fatalf("step_starts after the way back =\n%s\nwant the latest run of each place:\n%s", strings.Join(got, "\n"), strings.Join(folded, "\n"))
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261207052831`); !reflect.DeepEqual(got, []string{"0"}) {
-		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
+	if got := timesRecorded(t, store, stepRunsVersion); got != 0 {
+		t.Fatalf("the version rows of the migration after the way back = %d, want none", got)
 	}
 	if got := rowsAsText(t, store, `select count(*)::text from pg_proc where proname = 'step_run_role'`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the functions step_run_role after the way back = %v, want none: the release before names no such function", got)
@@ -351,7 +387,7 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 		t.Fatalf("the release before's move of LEGION-207's task = %q, want it running at step 1", got)
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+	if applied, err := migrateStepRuns(t, store); err != nil || applied != 1 {
 		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
 	}
 	if got, want := rowsAsText(t, store, stepRunsKey), []string{"issue,generation,task,kind,place,starts"}; !reflect.DeepEqual(got, want) {
@@ -451,23 +487,26 @@ func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *test
 // LEGION-201's planner holds the row of its step 1 on entry 2 and a row of no step on entry 1.
 //
 // The faults it catches, each with its control in the migration's fill: a fill that reads only the
-// row of the step (`and (p.step_task = w.task and p.step_place = w.place or p.step_task = ” and
-// p.step_place = 0)` read as `and p.step_task = w.task and p.step_place = w.place`, under which
-// LEGION-208's run holds entry 0); and one that prefers the row of no step (`order by p.step_task =
-// ” limit 1` read as `order by p.step_task = ” desc limit 1`, under which LEGION-201's run holds
-// entry 1, 'an earlier start').
+// row of the step, its condition
+//
+//	and (p.step_task = w.task and p.step_place = w.place or p.step_task = '' and p.step_place = 0)
+//
+// read as `and p.step_task = w.task and p.step_place = w.place`, under which LEGION-208's run holds
+// entry 0; and one that prefers the row of no step, its order
+//
+//	order by p.step_task = '' limit 1
+//
+// read as
+//
+//	order by p.step_task = '' desc limit 1
+//
+// under which LEGION-201's run holds entry 1, 'an earlier start'.
 func TestTheStepRunMigrationTakesARunsEntryFromItsRolesRowOfNoStep(t *testing.T) {
 	t.Parallel()
-	store := emptyStore(t)
-	migrateThrough(t, store, stepRunsVersion-1)
-	execAll(t, store, stepRunsBefore...)
-	execAll(t, store, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, conflict_rounds, backward_moves, cap_told,
+	store := stepRunsMigrated(t, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, conflict_rounds, backward_moves, cap_told,
 		entry, entry_task, entry_given_task, entry_given_entry, entry_given_generation, entry_from, entry_moved_back, step_task, step_place) values
 		('LEGION-208', 'planner', '', '', 0, '', 0, 0, '{}', 0, 1, 'plan it', 'the plan''s task', 1, 1, 'admitted', false, '', 0),
 		('LEGION-201', 'planner', '', '', 0, '', 0, 0, '{}', 0, 1, 'an earlier start', '', 0, 0, null, false, '', 0)`)
-	if applied, err := store.Migrate(context.Background()); err != nil || applied != 1 {
-		t.Fatalf("migrate through the step runs = %d migrations, %v; want this one", applied, err)
-	}
 	const runs = `select concat_ws(' ', issue, task, kind, place, starts, role, entry, quote_literal(entry_task), quote_literal(given_task),
 		quote_literal(entry_from)) from step_starts where issue in ('LEGION-201', 'LEGION-208') and kind = 'step' and place = 1 order by issue`
 	want := []string{"LEGION-201 a step 1 2 planner 2 'plan it' '' ''", "LEGION-208 a step 1 1 planner 1 'plan it' 'the plan''s task' 'admitted'"}
@@ -475,7 +514,7 @@ func TestTheStepRunMigrationTakesARunsEntryFromItsRolesRowOfNoStep(t *testing.T)
 		t.Fatalf("the planners' runs after the migration = %q, want each run's entry from the row of its step, else its role's row of no step: %q", got, want)
 	}
 	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
-	if applied, err := store.Migrate(context.Background()); err != nil || applied != 1 {
+	if applied, err := migrateStepRuns(t, store); err != nil || applied != 1 {
 		t.Fatalf("the roll forward after the way back = %d migrations, %v; want this one again", applied, err)
 	}
 	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, want) {
@@ -487,9 +526,12 @@ func TestTheStepRunMigrationTakesARunsEntryFromItsRolesRowOfNoStep(t *testing.T)
 // that runs it, so a writer that left the claim empty, by any route, is refused at its insert. The
 // same row with a full claim is taken.
 //
-// The fault it catches is a table that takes a run of no claim (its control: the migration's
-// `  add constraint step_starts_claim_check check (claim <> ”),` dropped, under which the insert
-// of no claim is taken).
+// The fault it catches is a table that takes a run of no claim. Its control drops from the
+// migration
+//
+//	add constraint step_starts_claim_check check (claim <> ''),
+//
+// under which the insert of no claim is taken.
 func TestTheStepRunTableRefusesAnEmptyClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -573,7 +615,7 @@ func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) 
 		('LEGION-222', 'LEGION-222', 'LEGION', 'held from admitted', 'held', 'admitted', 1, 'in_progress', 'B', 1)`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry_moved_back)
 			values ('LEGION-221', 'implementer', '', '', 0, '', false)`)
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+	if applied, err := migrateStepRuns(t, store); err != nil || applied != 1 {
 		t.Fatalf("migrate through the step runs = %d migrations, %v; want this one", applied, err)
 	}
 	if got, want := rowsAsText(t, store, stepRunsHolds), []string{"LEGION-221 held '' 0 '' true held - -",
@@ -623,7 +665,7 @@ func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) 
 		t.Fatalf("the copies after the release before's write of LEGION-221 = %q, want %q: 0020's body clears the reason of a hold with no held_from", got, want)
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+	if applied, err := migrateStepRuns(t, store); err != nil || applied != 1 {
 		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
 	}
 	if got, want := rowsAsText(t, store, stepRunsHolds), []string{"LEGION-221 held '' 0 '' true held - -",

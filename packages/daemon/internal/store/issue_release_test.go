@@ -19,7 +19,8 @@ import (
 // seedRunningRoot is the state an idle release binds to, and the opposite of a close's: the
 // root's issue row in the workflow at generation, not lingering, standing in implementing as its
 // walk leaves it there (seedRunningRootAt): the task default at the implementer's step, the
-// planner's run ended and the implementer's run open.
+// planner's run ended and the implementer's run open, each on its role's own claim
+// (`legion-legion-legion-208-implementer` for the implementer's), as the seed starts every run.
 func seedRunningRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
 	seedRunningRootAt(t, store, generation, phase.Implementing)

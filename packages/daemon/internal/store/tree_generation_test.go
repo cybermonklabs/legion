@@ -135,11 +135,11 @@ func runOpening(issue string, audience record.DesignAudience, generation, treeGe
 }
 
 // A root's next change raises the root's own generation and not its tree's, as the next change's
-// write records it (record.Postgres.PutIssue, which leaves tree_generation). Each fence of a
-// member's work queued before the change still holds in the tree's run: the member's idle release
-// still tears its pod down, the suspension of a member that left the tree done still acts, and a
-// design-news credit of the member still counts. Each is read before the change too, where each
-// holds, so the reads are seen to read the fences.
+// write records it (record.Postgres.PutStanding, whose update of an issue that stays in its tree
+// leaves tree_generation). Each fence of a member's work queued before the change still holds in
+// the tree's run: the member's idle release still tears its pod down, the suspension of a member
+// that left the tree done still acts, and a design-news credit of the member still counts. Each is
+// read before the change too, where each holds, so the reads are seen to read the fences.
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

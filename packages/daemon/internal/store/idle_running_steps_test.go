@@ -73,8 +73,13 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for i, position := range positions {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, string(rune('a'+i))), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+			task, _ := stored.TaskOf(string(rune('a' + i)))
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
@@ -127,8 +132,8 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 // read under, so the worker of a role is read from it as every reader reads it, the claim of the
 // open run the role works: here key k's agent on step 2 of task a, which works the tester's step
 // after its own run of a's first step ended, and another agent on b's first step, the
-// implementer's. A role that works no open run, the reviewer, is in none of them, and its worker
-// is its own token.
+// implementer's. A role that works no open run, the reviewer, is absent from view.Runs; a reader of
+// its worker then takes the role's own token (claim.NewToken), which this test does not read.
 func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -136,11 +141,11 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 	records := record.NewStore()
 	const keyed, other = claim.Token("legion-legion-legion-208-k"), claim.Token("legion-legion-legion-208-implementer-b")
 	at := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
-	start := func(tx pgx.Tx, task string, position int, token claim.Token) (record.Run, error) {
+	start := func(tx pgx.Tx, task record.TaskID, position int, token claim.Token) (record.Run, error) {
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
-		return records.StartRun(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, task), place, record.RunStart{Claim: token, StartedAt: at,
+		return records.StartRun(ctx, tx, task, place, record.RunStart{Claim: token, StartedAt: at,
 			Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
+				return record.StepRecord{Task: task.String(), Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
 			}})
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -164,22 +169,28 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		for task, position := range map[string]int{"a": 2, "b": 1} {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+		stored, err := records.Plan(ctx, tx, "LEGION-208", 1)
+		if err != nil {
+			return err
+		}
+		a, _ := stored.TaskOf("a")
+		b, _ := stored.TaskOf("b")
+		for task, position := range map[record.TaskID]int{a.ID: 2, b.ID: 1} {
+			if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
-		first, err := start(tx, "a", 1, keyed)
+		first, err := start(tx, a.ID, 1, keyed)
 		if err != nil {
 			return err
 		}
 		if _, _, err := records.EndRun(ctx, tx, first.Ref); err != nil {
 			return err
 		}
-		if _, err := start(tx, "a", 2, keyed); err != nil {
+		if _, err := start(tx, a.ID, 2, keyed); err != nil {
 			return err
 		}
-		if _, err = start(tx, "b", 1, other); err != nil {
+		if _, err = start(tx, b.ID, 1, other); err != nil {
 			return err
 		}
 		// The issue is seeded over its plan of two tasks and their runs, which the seed leaves as
