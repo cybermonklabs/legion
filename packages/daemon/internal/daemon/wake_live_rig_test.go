@@ -201,12 +201,20 @@ func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 	return c
 }
 
-// idle is the implementer of issue idle on a tmux pane of its own (liveClaim), on contract: the
+// idle is the implementer of issue idle on a tmux pane of its own (idleRole), on contract: the
 // daemon's own, or an older one, which the boot's stale-plugin pass refreshes through the pacing.
 func (r *pacingLive) idle(n int, issue string, contract int) supervise.Claim {
 	r.t.Helper()
-	c := liveClaim(n, r.token(issue, claim.RoleImplementer), contract)
-	c.Token, c.Project, c.Tree, c.Issue, c.Role = r.token(issue, claim.RoleImplementer), r.project, issue, issue, claim.RoleImplementer
+	return r.idleRole(n, issue, issue, claim.RoleImplementer, contract)
+}
+
+// idleRole is role's claim of issue in tree, idle on a tmux pane of its own (liveClaim) on
+// contract at serving generation 1, whose token is the one its session and locator name.
+func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contract int) supervise.Claim {
+	r.t.Helper()
+	token := r.token(issue, role)
+	c := liveClaim(n, token, contract)
+	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, r.project, tree, issue, role
 	c.State, c.ServingGeneration = supervise.StateIdle, 1
 	return c
 }
@@ -764,14 +772,8 @@ func (r *pacingLive) message(w *pacingWake) {
 func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPriority) string {
 	r.t.Helper()
 	parent, child := r.key(parentN), r.key(childN)
-	idleRole := func(n int, issue, tree string, role claim.Role) supervise.Claim {
-		c := liveClaim(n, r.token(issue, role), api.DaemonAPIVersion())
-		c.Project, c.Tree, c.Issue, c.Role = r.project, tree, issue, role
-		c.State, c.ServingGeneration = supervise.StateIdle, 1
-		return c
-	}
-	r.root(parentN, priority, idleRole(parentN, parent, parent, claim.RoleArchitect),
-		idleRole(parentN+2, parent, parent, claim.RoleImplementer))
+	r.root(parentN, priority, r.idleRole(parentN, parent, parent, claim.RoleArchitect, api.DaemonAPIVersion()),
+		r.idleRole(parentN+2, parent, parent, claim.RoleImplementer, api.DaemonAPIVersion()))
 	approved := 1
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent, ArtifactID: "spec-" + parent,
@@ -788,7 +790,7 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 	r.board.place(child, "in_progress", parent, false)
 	r.board.prioritize(child, priority)
 	for i, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
-		c := idleRole(childN+2*i, child, parent, role)
+		c := r.idleRole(childN+2*i, child, parent, role, api.DaemonAPIVersion())
 		if _, err := r.st.AdmitClaim(context.Background(), c); err != nil {
 			r.t.Fatalf("seed the running child's %s: %v", role, err)
 		}
