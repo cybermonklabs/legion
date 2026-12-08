@@ -360,13 +360,6 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 	}
 }
 
-func or(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
-}
-
 // runDispatch builds the four policies the deployment keeps on the secrets it passes, and the
 // component named dispatch after them, with an aws, a command and a random provider.
 func runDispatch(t *testing.T, m *pulumitest.Mocks, args *envoyaws.DispatchArgs, kept bool) error {
