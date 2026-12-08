@@ -91,7 +91,7 @@ module workflow {
     "version-add-wait-cycle",// R14, R16: delivery of an additional slot
     "version-task-editable", // R16
     "version-task-owner",    // R16
-    "version-references"     // R14: references to removed tasks
+    "version-references"     // R14, R16: references to removed tasks
   )
   // A guard of rule `name` of RULES: `condition`, or true in a run that drops the rule.
   pure def rule(w: WorkflowState, name: str, condition: bool): bool = condition or name == w.info.drop

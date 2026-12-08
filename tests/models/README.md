@@ -13,8 +13,9 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 
 Every production check runs only the approved text, which states root spec version 40.
 The fast job's four legs are `checks`, `approved`, `witnesses` and `gen`.
-They typecheck the main modules, run the model tests, check all 21 properties in one approved-text simulator run, reach all 23 witnesses, and test and typecheck the generators.
-The fast simulator and witness calls use seed 0x6542, 2,000 samples and 30 steps, with no Java install or TLC fallback.
+They typecheck the main modules, run the model tests, check all 24 properties in one approved-text simulator run, reach all 24 witnesses, and test and typecheck the generators.
+The fast simulator and witness calls use seed 0x6542, 2,000 samples and 30 steps.
+Only the `witnesses` leg installs Java: where a witness's simulator run gives `ok`, TLC checks the same invariant.
 The four leg limits are provisionally 6, 5, 10 and 5 minutes, pending a measurement at the final head.
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production executions; their measured results, plans, traces and commits remain historical evidence in the model's README.
@@ -27,9 +28,10 @@ The router reads the called job's Bazel metadata, with no model-specific path fi
 
 The deep run keeps 21 approved-only parts: the setups (`deep.qnt` and `family_1232_approved.qnt`), each of the 16 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, and the simulator (`sim_deep.qnt`).
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.
-The exhaustive property lists and timeouts are provisional until the changed approved model is measured: each hold run keeps all 21 properties, the simulator limit is 60 minutes and each TLC part's limit is 360 minutes.
+The exhaustive property lists and timeouts are provisional until the changed approved model is measured: each hold run keeps all 24 properties, the simulator limit is 60 minutes and each TLC part's limit is 360 minutes.
 Old variant measurements do not prove these lists or limits.
-No approved family-plan break is known, so the setups part has no expected family-plan violation run.
+The family run at `81e94ca5` broke `onlyAllowedStarts` on fifteen shards, a model defect that commit `133718cd` fixes (the model's README, "Provisional v40 evidence before the final head").
+The setups part has no expected family-plan violation run.
 The retained parts keep their result ids and TLC trace uploads.
 The shared outcomes/results steps read the declarations in [`.dispatch/spec/plan-workflow.yaml`](../../.dispatch/spec/plan-workflow.yaml), with job names that omit the matrix leg.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds the model and the Bun setup that writes its shards.

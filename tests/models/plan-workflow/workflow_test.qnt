@@ -70,7 +70,7 @@ module workflow_test {
   pure val VERSION_CYCLE: Setup = fixtureNamed("version-cycle").with("reduce", false)
   pure val VERSION_RUNNING: Setup = VERSION_CYCLE.with("name", "version-running").with("proposals",
     [proposal(0, versionBase.with("tasks", versionBase.tasks.setBy(0, t => t.with("merges", false))))])
-  pure val VERSION_OWNER: Setup = VERSION_CYCLE.with("name", "version-owner")
+  pure val VERSION_OWNER: Setup = VERSION_CYCLE.with("name", "version-other-owner")
     .with("proposals", [proposal(77, versionValid)])
   pure val VERSION_STOPPED: Setup = VERSION_CYCLE.with("name", "version-stopped")
     .with("bounds", VERSION_CYCLE.bounds.with("stops", 1)).with("proposals", [proposal(0, versionValid)])

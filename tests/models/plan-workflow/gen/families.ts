@@ -2859,9 +2859,9 @@ export const SHARD_HOLDS = [
 export const VERSION_HOLDS = ["versionEditable", "versionOwned", "versionReferences"];
 
 /**
- * The `violate` properties of README.md's table of properties, each by its name, which the main module of one plan
- * of a family (`plan`) and every per-text module (gen/texts.ts) declare beside SHARD_HOLDS, so that a check of a
- * break over the family can name any of them. `families.test.ts` checks the list against the README's table.
+ * The `violate` properties of README.md's table, declared beside SHARD_HOLDS and VERSION_HOLDS by each family-plan
+ * module and per-text module (gen/texts.ts). A family check can name any of them.
+ * families.test.ts checks this list against the README's R2 table.
  */
 export const VIOLATES = [
   "attestedMerge",
@@ -2872,11 +2872,11 @@ export const VIOLATES = [
 ];
 
 /**
- * The `violate` properties that each shard's main module declares beside SHARD_HOLDS, each by its name.
+ * The formerly `violate` properties that each shard declares beside SHARD_HOLDS and VERSION_HOLDS.
  * The approved text provisionally keeps all five until its exhaustive shard runs measure the changed model.
  * Earlier variant runs do not measure the approved text after its rules changed (README.md, "The deep run's parts").
- * The deeper run checks every declared property in one TLC run per shard. This is the one place that names
- * the kept list. A change here changes the shard modules' text, which families.test.ts pins by its hash.
+ * The deeper run checks every declared property in one TLC run per shard.
+ * This is the kept list; families.test.ts checks the generated module's declared property list.
  */
 export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
   approved: VIOLATES,
