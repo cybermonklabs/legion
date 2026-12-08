@@ -183,7 +183,7 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 // route's role delivery window (publishDeliveryWindow) among them. A bound a route times on the
 // wall clock (GET /v1/sessions' read bound) runs as it does in production. A row
 // that asserts one of the bounds on the fake gives the listener a fake of its own and moves it
-// (rigClock.cold); trailingListeners leaves the routes on the real clock.
+// (rigClock.cold); trailingListeners otherwise holds each route's failure bounds.
 //
 // The bus client both listeners share (trailingListenersOn) waits for the stream's
 // acknowledgement of each stored publish on a clocktest.Fake of its own that nothing moves

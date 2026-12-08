@@ -18,9 +18,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -41,7 +44,21 @@ type roleClaimHandBackRig struct {
 
 func newRoleClaimHandBackRig(t *testing.T, sessionID, role string) *roleClaimHandBackRig {
 	t.Helper()
-	registry, sessions := setupSessionsTest(t, nil, nil)
+	// Claim stamps and the live-renewal verdict read the same fixed store clock.
+	fixed := clocktest.New(time.Now())
+	stores := setupPublishTestClient(t)
+	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(fixed.Now))
+	if err != nil {
+		t.Fatalf("open the listener's registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), stores.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(fixed.Now))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	waitForSessions(t, sessions)
 	client := setupPublishTestClient(t)
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
 	routes := http.NewServeMux()

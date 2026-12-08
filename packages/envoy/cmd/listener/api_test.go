@@ -849,6 +849,8 @@ func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, obse
 // both listeners open their stores over and publish on (setupPublishTestClient), for a rig that
 // opens that client its own way: stillRouteListeners puts its acknowledgement wait on a fake
 // nothing moves.
+// Both listeners' successful routes hold their failure bounds (holdRouteBounds); a row that
+// expires a route bound installs and advances its own fake before serving that request.
 //
 // Both listeners' delivery configurations run on one clocktest.Fake made here
 // (listenerDeliveryHandlerConfig.clock), which nothing moves, and so does the durable handler a
@@ -866,12 +868,12 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
 		waitForRegistry(t, registry)
-		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
+		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(sessionClock.Now))
 		if err != nil {
 			t.Fatalf("open the %s's session registry: %v", name, err)
 		}
@@ -879,13 +881,13 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 		// Every listener serves the Legion agent registry's routes, empty until a daemon writes
 		// (main.go's openLegionAgentRegistry); a Dispatch in front of this one asks them for a
 		// session it delivers to, and a registry left nil would panic on that read.
-		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+		agents, err := legionagents.Open(t.Context(), client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, handoffRegistryOptions(t)...)...)
 		if err != nil {
 			t.Fatalf("open the %s's legion agent registry: %v", name, err)
 		}
 		d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: newLegionAgentRegistry(agents)})
 		d.delivery.clock = deliveryClock
-		return d
+		return holdRouteBounds(d)
 	}
 	claimant, observer = open("claimant"), open("observer")
 	observer.sessions.StopWatch()
@@ -2210,11 +2212,6 @@ func TestASoftClaimFallsBackToTheClaimantsInstanceTheRefreshReadNotATrailingCach
 		bucketInstance = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
 	)
 	claimant, observer := trailingListeners(t)
-	// Both listeners' routes run on a fake nothing moves (onStillClock), set before the first
-	// request: POST /v1/roles/set's budget and its read bounds end neither claim because the machine
-	// is slow.
-	onStillClock(claimant, clocktest.New(time.Now()))
-	onStillClock(observer, clocktest.New(time.Now()))
 	claimRole(t, claimant, "ses_pred", "trailing-claimant")
 	registerInstance(t, claimant.sessions, "ses_pred", bucketInstance)
 	registerInstance(t, observer.sessions, "ses_claimant", cachedInstance)

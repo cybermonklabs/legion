@@ -30,13 +30,14 @@ func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
+			holdHarnessDeliveryBounds(t, &harness)
 			cfg := harness.config
 			calls := 0
 			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
 				calls++
 				return bus.StoredAck{}, row.err
 			}
-			deps := harness.publishDeps(t)
+			deps := holdRouteBounds(harness.publishDeps(t))
 			deps.delivery = &cfg
 			role := "keep-unconfirmed"
 			recorder, _ := publishThrough(deps, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_keep_unconfirmed_sender","message":"for whoever holds the role next"}`)

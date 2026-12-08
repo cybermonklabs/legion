@@ -123,7 +123,7 @@ func newHourRig(t *testing.T) *hourRig {
 		holdHarnessDeliveryBounds(t, &harness)
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
-		l.route = harness.publishDeps(t)
+		l.route = holdRouteBounds(harness.publishDeps(t))
 		l.route.delivery = &l.cfg
 		l.rewire(t)
 		rig.listeners[i] = l

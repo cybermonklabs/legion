@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -1414,6 +1415,10 @@ func TestSenderLimitCost(t *testing.T) {
 		// the thaw is answered when the stream answers it.
 		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		frozen.deps.clock = heldToTheGiveUp(t)
+		// The forward's own wait is frozenForwardWait, which nats.go ends on the real clock: made on
+		// the rig's held delivery clock it would wait to the give-up, so this row makes it on the
+		// real one, as main.go does, before the interception below wraps it.
+		frozen.deps.delivery.forwardRole = startRoleForward(frozen.deps.delivery.client, clock.Real())
 		frozen.limit(4, 1)
 		const sender, holder, role = "ses_cost_timed_out", "ses_cost_timed_out_holder", "cost-timed-out"
 		claimRoleFor(t, frozen.deps.registry, frozen.deps.sessions, holder, role, nil)

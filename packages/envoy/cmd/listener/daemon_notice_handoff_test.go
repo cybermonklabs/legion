@@ -20,7 +20,8 @@ func TestADaemonNoticeToAStoppedAgentIsRefusedInsteadOfHandedOff(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	entry := legionAgentEntry("ses_stopped_daemon_notice", "INFRA-208", "tester")
-	withLegionAgent(t, d, entry)
+	withLegionAgent(t, d, entry, handoffRegistryOptions(t)...)
+	d.handoff.clock = heldToTheGiveUp(t)
 	keep, handoff := false, false
 	payload := `{"head":"sha-1","kind":"conflict"}`
 	body := listenerwire.PublishRequest{

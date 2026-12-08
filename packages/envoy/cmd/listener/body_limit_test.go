@@ -53,9 +53,9 @@ type bodyLimitRig struct {
 func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
-	registry, sessions := openRouteTestRegistries(t, client)
+	registry, sessions := setupSessionsTest(t, nil, nil)
 	ctx := testwait.Context(t)
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(ctx, client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, handoffRegistryOptions(t)...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -77,11 +77,14 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		consumers:    consumers,
 		clock:        fake,
 	}), "test-machine", logging.NewWithWriter("test", logs))
+	// These rows judge body acceptance, not Slack's answer budget. A request gets the
+	// binary-bound context in serve before this later-starting budget, while signature age
+	// stays on fake.
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil, webhook.WithSlackClock(fake))
+	}, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerBudget(untilGiveUp(t)))
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, ciStore)
 	var webhookPaths []string
