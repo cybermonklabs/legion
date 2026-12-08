@@ -173,6 +173,14 @@
       "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     },
     {
+      "relation": "server_process_excerpts_owed_by_document",
+      "source": "the web shell's common GET /ws/live?web_build=<the page build> checks page-build retirement through processes.Live/selectLive (internal/dispatch/processes/processes.go). This query checks whether each live process registered a row here. packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed this read in the normal socket phase (status 101, no fallback reasons)"
+    },
+    {
+      "relation": "server_process_keyword_spec_vectors",
+      "source": "the web shell's common GET /ws/live?web_build=<the page build> checks page-build retirement through processes.Live/selectLive (internal/dispatch/processes/processes.go). This query reads each live process's keyword registration, treating a missing row as 0. packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed this read in the normal socket phase (status 101, no fallback reasons)"
+    },
+    {
       "relation": "server_processes",
       "source": "one of the three tables the rollout's lock check (c-roll-locks) names: #7254's registration migration waited on locks that serving pods held on it (repair #7532)"
     },
@@ -182,7 +190,7 @@
     },
     {
       "relation": "text_trees",
-      "source": "GET /api/v1/inbox with captured Dispatch-Trees: 1 reads stored display trees for registered text absent from process memory (displayTreeReader.resolve/storedTrees, internal/dispatch/api/text_trees.go); packages/dispatch/e2e/every-page-tables.e2e.ts asserts this SELECT in its cold replay of a unique seeded reply body and its absence in the identical immediate warm replay, without restarting the process"
+      "source": "GET /api/v1/inbox with captured Dispatch-Trees: 1 reads stored display trees for registered text absent from process memory (displayTreeReader.resolve/storedTrees, internal/dispatch/api/text_trees.go); packages/dispatch/e2e/every-page-tables.e2e.ts asserts this SELECT in its cold replay of a unique seeded reply body and its absence in the identical immediate warm replay, without restarting the process. On a cold miss, the replay also waits for and records the detached INSERT through displayTreeReader.storeOf and texttrees.Table.StoreModeTrees"
     },
     {
       "relation": "user_agent_pin",

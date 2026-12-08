@@ -3367,6 +3367,9 @@ Sessions hold each existing table that the migration touches and that the releas
 The typed reader of `internal/pgmigrate` and the locks of a first run with no holder give the tables the migration touches, with their views, column defaults, inheritance, triggers and foreign keys.
 The release's non-test Go and SQL function bodies under `cmd/dispatch` and `internal/dispatch`, read at its commit, give the tables it uses through the same catalog reader.
 Each operation follows its own inheritance and partition rules; an UPDATE that moves a row includes its DELETE and INSERT trigger effects, and MERGE follows its UPDATE and DELETE foreign-key actions separately.
+The reader follows PostgreSQL 18's rewrite of direct, undecorated, unqualified multi-array `unnest(...)` items in `FROM` into single-array `pg_catalog.unnest(...)` calls.
+It still follows dependencies inside every argument and resolves other call forms normally.
+An unresolved function still keeps every existing table and reports the fallback reason.
 A relation name that the release builds at run time keeps every existing table.
 A table that the migration creates gets no session.
 The log lists the selector's inputs and the tables it kept.
@@ -3382,6 +3385,8 @@ The job judges each added migration by four rules and reports five verdicts, sin
   The list holds `messages`, `server_processes` and `projects`, which serving processes hold locks on;
   the tables that the Inbox count and the unread replies read (`asks`, `issues`, `artifacts`, `user_ask_snooze`, `user_agent_read`, `user_agent_state` and `user_agent_reply_read`), which the web shell asks for on every page;
   and `people` and `user_sessions`, which the identity path reads on every signed-in browser request.
+  The common live socket checks whether the page build is retired through `processes.Live`/`selectLive`.
+  That read also requires `server_process_excerpts_owed_by_document` and `server_process_keyword_spec_vectors`.
   The browser suite's `packages/dispatch/e2e/every-page-tables.e2e.ts` replays each request that two pages sharing only the shell both make through `POST /api/v1/statements/_test/read` (Routes, below), and fails, naming the request and the table, where a table that the request reads is not on the list.
 
 - `read-probe`: no reader probe waits, in one attempt, longer than the lock bound of the migration's request plus 500 ms.
