@@ -1,0 +1,7 @@
+{"service":"postgres","part":"initdb","seconds":1.415002,"pid":7665}
+{"service":"postgres","part":"start","seconds":0.744120,"pid":7665}
+{"service":"postgres","part":"healthy","seconds":0.931876,"pid":7665}
+{"service":"nats","part":"nats-start","seconds":0.004102233,"pid":7702}
+{"service":"nats","part":"nats-jetstream","seconds":0.030551,"pid":7702}
+{"service":"nats","part":"nats-ready","seconds":0.011873004,"pid":7702}
+{"service":"postgres","part":"template","seconds":2.48812011,"pid":7702}

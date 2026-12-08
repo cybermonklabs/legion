@@ -41,6 +41,7 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],
     embed = [":dispatch"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",

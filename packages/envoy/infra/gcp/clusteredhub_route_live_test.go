@@ -100,7 +100,7 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 		}
 	})
 
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := liveTools(t, natsServerTool)[0]
 	t.Run("nats-server -t", func(t *testing.T) {
 		password := "routePassword" + strings.Repeat("Ab", 16)
 		vars := func(password string) []string {
@@ -279,12 +279,13 @@ func routeServerArgs(t *testing.T, r *clusteredHubRender, dir, host string, clie
 // drawn at host, with vars in its environment beside SERVER_NAME.
 func startRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host string, drawn []int, vars []string) *routeServer {
 	t.Helper()
+	began := time.Now()
 	dir := t.TempDir()
 	writeRouteServerConf(t, r, dir, host, drawn[2], nil)
 	s := &routeServer{name: name, host: host, client: drawn[0], monitor: drawn[1], route: drawn[2]}
 	cmd := exec.Command(natsServer, routeServerArgs(t, r, dir, host, drawn[0], drawn[1])...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append([]string{"SERVER_NAME=" + name}, vars...)...)
-	s.proc = startReady(t, name, cmd, listeningForRoutesOn(host, drawn[2]))
+	s.proc = startReadyPrepared(t, name, cmd, time.Since(began), listeningForRoutesOn(host, drawn[2]))
 	return s
 }
 

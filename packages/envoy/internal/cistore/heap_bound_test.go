@@ -8,7 +8,6 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -29,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -384,37 +382,20 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	if os.Getenv(heapServerEnv) == "" {
 		t.Skip(heapServerEnv + " is not set: this test is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles")
 	}
-	if err := serveHeapBucket(os.Stdin, os.Stdout, t.TempDir()); err != nil {
+	_, url := testnats.Start(t)
+	if err := serveHeapBucket(url, os.Stdin, os.Stdout); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// serveHeapBucket runs a NATS server with its store in storeDir, creates the CI bucket on it as the
-// listener's store does, writes the server's address and this process's id to out, and then fills
-// the bucket at each `fill <records>` line in, answering each with what the bucket holds. It
-// returns when in ends, with the server shut down.
-func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
-	srv, err := natsserver.NewServer(&natsserver.Options{
-		Host:      testport.LoopbackIP().String(),
-		Port:      -1,
-		JetStream: true,
-		StoreDir:  storeDir,
-		NoSigs:    true,
-		NoLog:     true,
-	})
-	if err != nil {
-		return fmt.Errorf("make the NATS server: %w", err)
-	}
-	go srv.Start()
-	defer func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	}()
-	if !srv.ReadyForConnections(time.Minute) {
-		return errors.New("the NATS server did not accept connections within a minute")
-	}
+// serveHeapBucket creates the CI bucket on the NATS server at url, which this process runs
+// (testnats.Start, in TestTheCIStoreHeapServer), as the listener's store does, writes the server's
+// address and this process's id to out, and then fills the bucket at each `fill <records>` line
+// in, answering each with what the bucket holds. It returns when in ends; the server is shut down
+// when the test that started it ends.
+func serveHeapBucket(url string, in io.Reader, out io.Writer) error {
 	var failed atomic.Int64
-	conn, err := natsgo.Connect(srv.ClientURL())
+	conn, err := natsgo.Connect(url)
 	if err != nil {
 		return fmt.Errorf("connect to the NATS server: %w", err)
 	}
@@ -433,7 +414,7 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
 	}
-	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, srv.ClientURL(), os.Getpid())
+	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, url, os.Getpid())
 
 	filled := 0
 	commands := bufio.NewScanner(in)

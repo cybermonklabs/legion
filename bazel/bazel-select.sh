@@ -105,8 +105,9 @@
 #
 #   leg <file> <legs> <leg> <command>
 #       The targets one leg of a unit runs, one a line: the file's labels as the first job wrote
-#       them, or, for a `whole` file, the leg's share of `tests(<patterns>)` (command test) or the
-#       patterns themselves on leg 1 (command build). .github/actions/bazel-test runs it.
+#       them, or, for a `whole` file, the leg's share of `tests(<patterns>)` less the tests tagged
+#       manual (command test), or the patterns themselves on leg 1 (command build).
+#       .github/actions/bazel-test runs it.
 #
 #   units
 #       Prints, as one JSON object, the units as the answer reads them, each with where it runs:
@@ -202,7 +203,7 @@ from pathlib import Path
 import yaml
 
 import bazel_patterns
-from bazel_patterns import Graph, expression
+from bazel_patterns import Graph, expression, without_manual
 
 SELECT_DIR = Path(os.environ["BAZEL_SELECT_DIR"])
 REACHED_DIR = Path(os.environ["BAZEL_REACHED_DIR"])
@@ -663,7 +664,9 @@ def leg(path, legs, number, command):
         if number == 1:
             print("\n".join(patterns))
         return
-    labels = query(f"tests({expression(patterns)})")
+    # A test tagged manual is left out (bazel_patterns.without_manual): the leg hands bazel test
+    # each label by name, which would run it alone.
+    labels = query(without_manual(f"tests({expression(patterns)})"))
     picked = share(labels, legs, number)
     if picked:
         print("\n".join(picked))

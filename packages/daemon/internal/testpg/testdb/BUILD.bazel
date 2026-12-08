@@ -10,6 +10,7 @@ go_library(
         "scan_cancel.go",
         "template.go",
         "testdb.go",
+        "timing.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testpg/testdb",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -33,6 +34,7 @@ go_test(
         "testdb_test.go",
     ],
     embed = [":testdb"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testpool",

@@ -1,0 +1,6 @@
+{"service":"postgres","part":"initdb","seconds":3.253132,"pid":38286}
+{"service":"postgres","part":"start","seconds":0.437327,"pid":38286}
+{"service":"postgres","part":"healthy","seconds":0.556315,"pid":38286}
+{"service":"seaweedfs","part":"process-start","seconds":0.014233871,"pid":38287}
+{"service":"seaweedfs","part":"process-ready","seconds":9.751080916,"pid":38287}
+{"service":"postgres","part":"template","seconds":13.445319519,"pid":39017}

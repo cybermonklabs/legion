@@ -3,7 +3,6 @@
 package core_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,8 +18,10 @@ import (
 )
 
 // The tests in this file run the callout's ping lines (calloutPingLines: ping_interval 20 s,
-// ping_max 2) on the hub's image (testnats.HubImage) against a connection behind a testnats.Proxy
-// the test freezes: the server sees a connection that answers nothing, not one that closed.
+// ping_max 2) on the hubs' servers (the nats-server this binary links, v2.15.1, and the clustered
+// hub's v2.15.3 in //packages/envoy/scripts:forced_order_core_v2_15_3_test) against a connection
+// behind a testnats.Proxy the test freezes: the server sees a connection that answers nothing, not
+// one that closed.
 //
 // Two of them hang a replica of a test auth service. Two replicas answer in one queue group, as the
 // auth service runs its replicas (dispatch://INFRA-840), and replica A is behind the proxy.
@@ -59,15 +60,14 @@ const (
 // where http.Get would block the row until the package's -timeout.
 var monitorHTTP = &http.Client{Timeout: 2 * time.Second}
 
-// startHubOn runs the hub's image on config with its monitoring port open, on config itself
-// rather than on a configuration a probe could read and then again on config (calloutRig.startOn
-// says why). It returns the client URL and the monitoring endpoint.
-func startHubOn(t *testing.T, config string) (uri, monitor string) {
+// startHubOn runs the hub's server on config with its monitoring port open, waiting for rig's
+// static user, whom auth_users lists in every configuration a test of this file starts, so no
+// callout holds it, rather than for a probe with no credential, which would wait out the callout's
+// timeout (calloutRig.startOn). It returns the client URL and the monitoring endpoint.
+func startHubOn(t *testing.T, rig *calloutRig, config string) (uri, monitor string) {
 	t.Helper()
-	ctr, uri := testnats.StartImageReady(t, testnats.HubImage, config, []string{"-js", "-m", "8222"})
-	monitor, err := ctr.PortEndpoint(context.Background(), "8222/tcp", "http")
-	require.NoError(t, err)
-	return uri, monitor
+	server, uri := testnats.StartConfig(t, config, []string{"-js", "-m", "8222"}, false, testnats.AwaitSeed(rig.staticSeed))
+	return uri, server.MonitorURL()
 }
 
 // hangOutcome is what a hung replica left: whether the server still listed A when the test stopped
@@ -77,7 +77,7 @@ type hangOutcome struct {
 	refused        []error
 }
 
-// hangAReplica runs the hub's image on config, rig's authorization rendered, starts replicas A
+// hangAReplica runs the hub's server on config, rig's authorization rendered, starts replicas A
 // (through a testnats.Proxy) and B in the callout's queue group as rig's service user, freezes A
 // for good, waits up to hungReplicaDeadline for the server to close A, and then connects
 // clientsAfterTheHang clients presenting the admitted token, one at a time. Before it returns it
@@ -85,7 +85,7 @@ type hangOutcome struct {
 // B's handler has passed its last report for each of them before the test can end.
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	t.Helper()
-	uri, monitor := startHubOn(t, config)
+	uri, monitor := startHubOn(t, rig, config)
 	replica := func(server, name string) {
 		conn := connectWhenUp(t, server, rig.serviceSeed, natsgo.Name(name))
 		_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", calloutQueue, func(m *natsgo.Msg) { rig.answer(m, t.Errorf) })
@@ -136,11 +136,11 @@ type stallOutcome struct {
 	closed string
 }
 
-// stallAClient runs the hub's image on config and connects rig's static user through a
+// stallAClient runs the hub's server on config and connects rig's static user through a
 // testnats.Proxy, which it freezes for clientStall and then restores.
 func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	t.Helper()
-	uri, monitor := startHubOn(t, config)
+	uri, monitor := startHubOn(t, rig, config)
 	connectWhenUp(t, uri, rig.staticSeed).Close()
 	proxy := testnats.StartProxy(t, uri)
 	conn, err := testnats.ConnectSeed(t, proxy.URL(), rig.staticSeed, natsgo.Name(stalledClient))

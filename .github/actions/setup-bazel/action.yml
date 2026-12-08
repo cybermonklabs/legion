@@ -21,6 +21,17 @@ description: >-
   writes what another run reads. `.bazelrc`'s ci configuration
   runs every reached test again (--nocache_test_results), so a restored disk cache holds builds
   and no test result a run would replay.
+
+  Before all of that, on a bare runner, it lifts Ubuntu 24.04's AppArmor restriction on
+  unprivileged user namespaces, which linux-sandbox needs: `.bazelrc`'s ci configuration runs a
+  test that may be sandboxed under linux-sandbox alone (test:ci
+  --strategy=TestRunner=linux-sandbox,local), so a runner that cannot make one fails the job's
+  first `bazel test --config=ci` and names linux-sandbox, where Bazel would otherwise fall back to
+  processwrapper-sandbox without a word. A sysctl the runner refuses fails this action. It also
+  makes the mount point of that configuration's --sandbox_tmpfs_path. In a `container:` job it
+  does neither and runs the job's tests local (the step "Let linux-sandbox run the job's tests"
+  says why). And where a job's Go tests run the host go, it fills the module cache that go reads
+  (`go-modules`).
 inputs:
   job:
     description: >-
@@ -36,10 +47,22 @@ inputs:
     default: "false"
   export-go-env:
     description: >-
-      'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
-      for Bazel no-sandbox tests that invoke the host go command.
+      'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV,
+      for the Bazel tests that run the host go (.bazelrc's ci configuration passes them; the
+      sandbox keeps GOCACHE writable through .github/actions/bazel-test).
     required: false
     default: "false"
+  go-modules:
+    description: >-
+      The workspace modules (directories that go.work uses, from the checkout's root, separated
+      by spaces) whose packages the job's Go tests build or list with the host go: the step
+      "Fill the module cache the host go of the job's Go tests reads" puts in the module cache
+      every module their packages and tests load, with no build tag and with every tag of
+      //BUILD.bazel's gazelle:build_tags line, that the cache does not hold yet.
+      bazel/go/defs.bzl gives each go_test GOPROXY=off unless it inherits GOPROXY, so such a
+      test can fetch nothing itself. Needs export-go-env 'true'. Empty fills nothing.
+    required: false
+    default: ""
   restore-cache:
     description: >-
       'false' to skip restoring the Actions caches (for jobs that only verify the installed
@@ -55,6 +78,33 @@ inputs:
 runs:
   using: composite
   steps:
+    # Ubuntu 24.04 lets no unconfined process make an unprivileged user namespace while
+    # kernel.apparmor_restrict_unprivileged_userns is 1 (its default), and linux-sandbox is
+    # unconfined: Bazel then registers no linux-sandbox, and .bazelrc's ci configuration, which
+    # names it, fails every `bazel test --config=ci` of the job. The AppArmor wiki's answer is this
+    # sysctl; the runner is a throwaway VM. No `|| true`: a runner that refuses it fails here,
+    # before any Bazel command, rather than at the job's first test.
+    # The same step makes the mount point for the memory filesystem each test gets.
+    # The ci configuration declares it with `test:ci --sandbox_tmpfs_path=/run/legion-test`
+    # for the launcher's test layouts. linux-sandbox mounts over
+    # an existing directory and makes no mount point, so a job without it would fail at its mount.
+    # World-writable and sticky, as /tmp is, so a run where Bazel ignores the flag
+    # (processwrapper-sandbox, local) still finds a directory it may write.
+    # A job in a `container:` (.github/workflows/dispatch-browser.yaml's shard and alone jobs;
+    # Docker writes /.dockerenv into every container it runs) can neither write the host's sysctl
+    # nor make the user namespace (Docker's seccomp profile refuses unshare), and every test those
+    # jobs run is tagged no-sandbox: the next step gives its ~/.bazelrc
+    # `test:ci --strategy=TestRunner=local`, which replaces .bazelrc's line.
+    - name: Let linux-sandbox run the job's tests
+      shell: bash
+      run: |
+        if [ -f /.dockerenv ]; then
+          echo "setup-bazel: this job runs in a container (/.dockerenv), where linux-sandbox cannot run: its tests run local"
+          exit 0
+        fi
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        sudo install -d -m 1777 /run/legion-test
+
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -123,9 +173,12 @@ runs:
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
         if [ "$EXPORT_GO_ENV" = true ]; then
+          gomodcache=$(go env GOMODCACHE)
+          # An explicit writable sandbox mount needs its source even after a cache restore miss.
+          mkdir -p "$gomodcache"
           {
             echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOMODCACHE=$gomodcache"
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
         fi
@@ -143,8 +196,18 @@ runs:
         {
           echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
           echo "common --disk_cache=/tmp/legion-bazel/disk-cache"
+          # A container job's tests run local (the step "Let linux-sandbox run the job's tests"
+          # says why): a ci line of this file comes after .bazelrc's in --config=ci's expansion, so
+          # it replaces .bazelrc's strategy.
+          if [ -f /.dockerenv ]; then
+            echo "test:ci --strategy=TestRunner=local"
+          fi
         } > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
+        # Bazel runs as many tests at once as the runner has CPUs when a job sets no
+        # --local_test_jobs, and neither its log nor the jobs API says how many that is, so the
+        # services pilot (tools/servicespilot) reads this line for each job's test concurrency.
+        echo "servicespilot: runner_cpus=$(nproc)"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the
@@ -168,3 +231,71 @@ runs:
         path: /tmp/legion-bazel/disk-cache
         key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+
+    # The module cache the host go of the job's Go tests reads (inputs.go-modules). A test cannot
+    # fill it: bazel/go/defs.bzl gives each go_test GOPROXY=off unless it inherits GOPROXY, so a
+    # module the cache lacks fails the test at once, naming the module, and the sandbox mounts
+    # the cache read-only. So this step
+    # loads what such a go loads: in each module go-modules names, every package and its tests
+    # with their dependencies (go list -deps -test ./...), once with no build tag and once with
+    # every tag of //BUILD.bazel's gazelle:build_tags line. It loads each first with GOPROXY=off, as
+    # the tests do; where that names a module the cache lacks, it loads again with the job's proxy,
+    # which fetches each go.mod and module tree the load reads and the cache lacks, the trees go
+    # reads to rule out an ambiguous import among them too (the workspace's build list holds
+    # cloud.google.com/go, whose tree go reads for golang.org/x/oauth2's import of
+    # cloud.google.com/go/compute/metadata, and no envoy requirement names it), and then a load
+    # with GOPROXY=off that still names one fails the step. Not `go mod download`, which fetches
+    # the requirements' zips whatever the cache holds, and the Go families a job restores hold trees
+    # and no zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would
+    # download again every module the restore brought.
+    - name: Fill the module cache the host go of the job's Go tests reads
+      if: inputs.go-modules != ''
+      shell: bash
+      env:
+        GO_MODULES: ${{ inputs.go-modules }}
+        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+      run: |
+        set -euo pipefail
+        shopt -s inherit_errexit
+        if [ "$EXPORT_GO_ENV" != true ]; then
+          echo "::error::setup-bazel: go-modules fills the module cache, which the tests read only where export-go-env is 'true'; set it beside go-modules" >&2
+          exit 1
+        fi
+        cd "$GITHUB_WORKSPACE"
+        used=$(go work edit -json | jq -r '.Use[].DiskPath | ltrimstr("./")')
+        tags=$(sed -n 's/^# gazelle:build_tags //p' BUILD.bazel)
+        if [ -z "$tags" ]; then
+          echo "::error file=BUILD.bazel::setup-bazel: BUILD.bazel holds no '# gazelle:build_tags' line, whose tags the module cache is filled for" >&2
+          exit 1
+        fi
+        # offline <module> <tags>: each error of the module's load with GOPROXY=off, as the tests'
+        # go loads it, that names a module the cache lacks.
+        offline() {
+          local errors
+          errors=$(cd "$1" && GOPROXY=off go list -e -deps -test -tags="$2" -f '{{with .Error}}{{.Err}}{{end}}' ./...)
+          grep 'module lookup disabled by GOPROXY=off' <<<"$errors" || true
+        }
+        read -r -a modules <<<"$GO_MODULES"
+        lacking=()
+        fetched=()
+        for module in "${modules[@]}"; do
+          if ! grep -qxF -- "$module" <<<"$used"; then
+            echo "::error::setup-bazel: go-modules names $module, and go.work uses only: $(tr '\n' ' ' <<<"$used")" >&2
+            exit 1
+          fi
+          for tagged in "" "$tags"; do
+            missing=$(offline "$module" "$tagged")
+            [ -n "$missing" ] || continue
+            fetched+=("$module${tagged:+ (tags $tagged)}")
+            (cd "$module" && go list -e -deps -test -tags="$tagged" ./... > /dev/null)
+            missing=$(offline "$module" "$tagged")
+            [ -z "$missing" ] || mapfile -t -O "${#lacking[@]}" lacking <<<"$missing"
+          done
+        done
+        if [ "${#lacking[@]}" -gt 0 ]; then
+          echo "::error::setup-bazel: after the fill the module cache still lacks what these packages of $GO_MODULES import, so their tests would fail on it:" >&2
+          printf '%s\n' "${lacking[@]}" | sort -u >&2
+          exit 1
+        fi
+        echo "setup-bazel: the module cache holds every module that $GO_MODULES and their tests load, with no build tag and with the tags $tags; it fetched for ${#fetched[@]} of those loads"
+        [ "${#fetched[@]}" -eq 0 ] || printf '  %s\n' "${fetched[@]}"

@@ -1,0 +1,38 @@
+Synthetic: written by hand on 2026-12-06, since no pilot run has run yet, for the timing rows of
+tools/servicespilot's tests. Each line has the exact shape its writer prints:
+- initdb and start: bazel/postgres/pg_server.sh, printf '{"service":"postgres","part":"%s","seconds":%d.%06d,"pid":%d}\n'
+  with the server's pid;
+- healthy: bazel/postgres/pg_ready.sh, the same printf, with the server's pid;
+- template: json.Marshal of {Service, Part, Seconds float64, PID int} in packages/daemon/internal/testpg/testdb/timing.go
+  and the two storetest/timing.go of packages/envoy, with the test process's pid;
+- nats-start, nats-jetstream, nats-ready, nats-accounts: the same json.Marshal in
+  packages/envoy/internal/testnats/timing.go and nats.go, with the test process's pid;
+- process-start, process-ready and process-prepare, with the service postgres, nats, pgbouncer or
+  seaweedfs: json.Encoder.Encode of the same {Service, Part, Seconds float64, PID int}, with
+  Seconds a time.Duration's Seconds(), in packages/envoy/testservicetiming/testservicetiming.go,
+  the helper of the servers a test starts itself, with the pid of the server's startup command;
+  Process appends a start's process-start, then its process-ready, in one write, and Preparation
+  one process-prepare.
+The files of services-start/ are:
+- postgres.jsonl: a Postgres target's server and one template;
+- postgres-no-template.jsonl: a Postgres target that makes no template (pgmigrate, roundtrips,
+  Envoy's testdb_test);
+- nats.jsonl: a NATS target's two servers, one with JetStream, and one reload that grows accounts;
+- postgres-nats.jsonl: a target with its own Postgres and NATS in its process;
+- process-nats.jsonl: packages/envoy/infra/gcp's cluster test, three nats-server child processes
+  (pids 9101, 9102, 9103) and the restart of one of them as pid 9140;
+- ompsessions-left.jsonl: ompsessions' left-settings target in its service_test: its Postgres and
+  one template, then the PostgreSQL 16 its test starts (pid 8301, its initdb inside process-start)
+  and a PgBouncer in front of it (pid 8320);
+- storetest.jsonl: the broker storetest in its service_test: its Postgres and one template, the
+  pristine initdb its ownServer pays once for the test binary (process-prepare, pid 7731), then two
+  ownServer starts (pids 7748, 7790);
+- tests3.jsonl: tests3_test, two weed servers its test starts at once (pids 9501, 9502);
+- files-seaweedfs.jsonl: the four lines of captured/pod-files-service-smoke/services-start.jsonl, a
+  real pair with svcinit's pid 38286 of //bazel/postgres:server, and between them the
+  process-start and process-ready that //bazel/seaweedfs:server's launcher would write with the pid
+  svcinit names for it, 38287 (its own $$, which execs weed); the SeaweedFS seconds are made up,
+  and process-ready ends at that capture's "healthy!" line, 9.75 s after the start.
+Task pilot replaces them with the first pilot run's captures:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
+  cp <dir>/testlogs/<package>/<target>/test.outputs/services-start.jsonl <file>

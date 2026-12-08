@@ -57,6 +57,8 @@ type stagedServer struct {
 	startedAt              time.Time
 	proc                   *cmdtest.Process
 	stamps                 *stamper
+	// Own preparation only, consumed by the first process start, not by reloads or restarts.
+	preparation time.Duration
 }
 
 // stamper records the time it first saw each line of a process's output, polling it every few
@@ -146,10 +148,12 @@ func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServ
 	}
 	h.passwordVar, h.routesVar = "NATS_ROUTE_PASSWORD="+password, "NATS_ROUTE_URLS=["+strings.Join(urls, ", ")+"]"
 	for i := range 3 {
+		began := time.Now()
 		s := &stagedServer{name: fmt.Sprintf("%s-%d", r.release, i), dir: t.TempDir(), host: host, client: drawn[2*i], monitor: drawn[2*i+1], route: routePorts[i]}
 		s.args = routeServerArgs(t, r, s.dir, s.host, s.client, s.monitor)
 		s.vars = []string{"SERVER_NAME=" + s.name, h.passwordVar, h.routesVar}
 		h.writeConf(t, s, "env")
+		s.preparation = time.Since(began)
 		h.servers = append(h.servers, s)
 	}
 	for _, s := range h.servers {
@@ -181,7 +185,8 @@ func (h *stagedHub) start(t *testing.T, s *stagedServer) {
 	cmd := exec.Command(h.natsServer, s.args...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append(s.vars, "TZ=UTC")...)
 	s.startedAt = time.Now().UTC().Truncate(time.Second)
-	p := startLogged(t, s.name, cmd)
+	p := startLoggedPrepared(t, s.name, cmd, s.preparation)
+	s.preparation = 0
 	s.stamps = stampOutput(p)
 	if err := awaitReady(p, listeningForRoutes(s.route)); err != nil {
 		t.Fatalf("%s did not start: %v\n%s", s.name, err, p.Output.String())

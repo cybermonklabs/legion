@@ -1,0 +1,80 @@
+load("@rules_itest//:itest.bzl", "itest_service")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+# The S3-compatible server the file store's tests run: SeaweedFS 3.97, from the release archive
+# MODULE.bazel pins for each CPU type.
+
+# weed for the host's CPU type: the binary :server runs and a test that starts its own servers takes
+# into its runfiles (packages/envoy/internal/tests3, TESTS3_WEED).
+alias(
+    name = "weed",
+    actual = select({
+        "@platforms//cpu:aarch64": "@seaweedfs_linux_arm64//:weed",
+        "@platforms//cpu:x86_64": "@seaweedfs_linux_amd64//:weed",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "weed_server",
+    srcs = ["weed_server.sh"],
+    data = [":weed"],
+)
+
+# The one server of a target that names bazel/go/services.bzl's seaweedfs service, which gives
+# the test its S3 endpoint (TESTS3_ENDPOINT), its master's and its filer's addresses and its log.
+# Each port is one svcinit assigns on 127.0.0.1, the gRPC ports among them (weed_server.sh says
+# why). The health check keeps rules_itest's GET /, 50 ms HTTP timeout and 200/204 success
+# statuses, and appends this process's timing before returning success. The service's 120 s
+# bound stays portDeadline in packages/envoy/internal/tests3/seaweedfs.go. The log
+# is in svcinit's socket directory, which the service and the test name alike ($${SOCKET_DIR}).
+# No hygiene test: the targets that name the service start it.
+itest_service(
+    name = "server",
+    args = [
+        "-master.port=$${@@//bazel/seaweedfs:server.master}",
+        "-master.port.grpc=$${@@//bazel/seaweedfs:server.master_grpc}",
+        "-volume.port=$${@@//bazel/seaweedfs:server.volume}",
+        "-volume.port.grpc=$${@@//bazel/seaweedfs:server.volume_grpc}",
+        "-filer.port=$${@@//bazel/seaweedfs:server.filer}",
+        "-filer.port.grpc=$${@@//bazel/seaweedfs:server.filer_grpc}",
+        "-s3.port=$${@@//bazel/seaweedfs:server.s3}",
+        "-s3.port.grpc=$${@@//bazel/seaweedfs:server.s3_grpc}",
+    ],
+    data = [":weed"],
+    env = {
+        "LOG": "$${SOCKET_DIR}/seaweedfs.log",
+        "SOCKETS": "$${SOCKET_DIR}",
+        "WEED": "$(rlocationpath :weed)",
+    },
+    exe = ":weed_server",
+    health_check = "//tools/testservices/seaweedready",
+    health_check_args = ["$${@@//bazel/seaweedfs:server.s3}"],
+    health_check_timeout = "120s",
+    hygienic = False,
+    named_ports = [
+        "master",
+        "master_grpc",
+        "volume",
+        "volume_grpc",
+        "filer",
+        "filer_grpc",
+        "s3",
+        "s3_grpc",
+    ],
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+# The readiness transition tests run the real launcher's handoff and restart preparation.
+exports_files(
+    ["weed_server.sh"],
+    visibility = ["//tools/testservices/seaweedready:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

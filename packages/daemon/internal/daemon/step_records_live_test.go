@@ -87,7 +87,7 @@ func newStepRecordsLive(t *testing.T, script string, issues int, reader string) 
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, script)
 	root := liveCLICheckout(t)
-	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
+	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root, os.Getenv(liveDaemonLogEnv)).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
 	l.mintReader(reader)
 	return l
 }

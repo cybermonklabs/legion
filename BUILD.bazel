@@ -17,7 +17,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,natsv2_10_29,odatrace,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -420,6 +420,13 @@ exports_files(
     ],
 )
 
+# The selector fixture reads the infra workflow's real unit declarations and step gates.
+# keep
+exports_files(
+    [".github/workflows/ci-job-envoy-infra-go.yaml"],
+    visibility = ["//bazel:__pkg__"],
+)
+
 # Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
 # target), the image targets' context files (.dockerignore, which shapes the root context, and
 # .omp-pin, which the worker image copies), and actionlint's configuration
@@ -606,6 +613,9 @@ filegroup(
         "//bazel:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
+        "//bazel/patches:all_files",
+        "//bazel/postgres:all_files",
+        "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
@@ -775,6 +785,7 @@ filegroup(
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
+        "//packages/envoy/infra/gcp/internal/liveprogram:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
@@ -1041,11 +1052,13 @@ filegroup(
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
+        "//packages/envoy/internal/testnetns:all_files",
         "//packages/envoy/internal/testpg:all_files",
         "//packages/envoy/internal/testpg/roundtrips:all_files",
         "//packages/envoy/internal/testpg/testdb:all_files",
         "//packages/envoy/internal/testport:all_files",
         "//packages/envoy/internal/tests3:all_files",
+        "//packages/envoy/internal/tests3/cmd/capturereadiness:all_files",
         "//packages/envoy/internal/testsocks5:all_files",
         "//packages/envoy/internal/testtmp:all_files",
         "//packages/envoy/internal/testwait:all_files",
@@ -1083,10 +1096,10 @@ filegroup(
         "//packages/envoy/testcheckout:all_files",
         "//packages/envoy/testexec:all_files",
         "//packages/envoy/testnatscallout:all_files",
-        "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/pi-envoy:all_files",
@@ -1155,6 +1168,9 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/servicespilot:all_files",
+        "//tools/testservices:all_files",
+        "//tools/testservices/seaweedready:all_files",
     ],
     visibility = ["//visibility:public"],
 )

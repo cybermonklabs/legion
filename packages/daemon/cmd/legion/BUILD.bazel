@@ -259,11 +259,7 @@ go_test(
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":legion_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
@@ -317,7 +313,6 @@ go_test(
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testkernel",
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",

@@ -14,7 +14,10 @@
 # real `go test`, `go test -list`, `go test -json` and `go run`, and that `go vet` and `go list`
 # run nothing through it. W14 holds the form Bazel's --run_under runs (`--bazel`): a rules_go
 # test's row names the package of TEST_TARGET and go test's name for its binary, and any other
-# test runs with no row.
+# test runs with no row. W15 holds a go_test with services (bazel/go/defs.bzl): --run_under runs
+# the wrapper over svcinit, which writes no row, and the macro's own <name>_run
+# (bazel/go/service-test-run.sh) runs the Go binary through it, so the one row is the binary's,
+# without the CPU of the server svcinit started.
 #
 # The binaries of every case but W12 are small bash and Python programs written here, so those
 # cases need no Go. W12 builds a scratch module with the go on PATH, with a build cache, a module
@@ -593,6 +596,84 @@ run_in "$d/runfiles" env -u GO_CPU_PARENT -u TEST_TARGET GO_CPU_DIR="$d/rows-unt
 check "a rules_go executable with no TEST_TARGET to name its package runs, with no row" "$(is "$status:$(ls -A "$d/rows-untargeted" 2> /dev/null || true)" 0:)"
 run env -u GO_CPU_PARENT -u GO_CPU_DIR -u RUNNER_TEMP TEST_TARGET=//pkg/sub:sub_test "$wrapper" --bazel "$d/runfiles/pkg/sub/sub_test_/sub_test" "$d/parent-unrecorded"
 check "with no record directory, --bazel becomes the test, which gets no GO_CPU_PARENT" "$(is "$status:$(cat "$d/parent-unrecorded" 2> /dev/null || true)" 0:unset)"
+
+echo "case W15: under a go_test with services, the row is the Go binary's, which <name>_run runs through the wrapper, and holds none of the server's CPU"
+# The targets bazel/go/defs.bzl's go_test with services writes, in a runfiles tree: the
+# service_test pkg/sub/sub_test, whose executable is svcinit (a stand-in here: it starts a
+# server, waits until the server is up, runs the test with its own arguments, then stops the
+# server); its test pkg/sub/sub_test_run, the macro's own bazel/go/service-test-run.sh; and the
+# rules_go binary pkg/sub/sub_test_inner_/sub_test_inner. Bazel's --run_under runs the wrapper
+# over svcinit, the service_test's executable.
+d="$work/w15"
+tree="$d/runfiles/_main"
+mkdir -p "$tree/pkg/sub/sub_test_inner_" "$tree/.github/scripts"
+cp "$wrapper" "$tree/.github/scripts/go-cpu-exec.py"
+cp "$script_dir/../../bazel/go/service-test-run.sh" "$tree/pkg/sub/sub_test_run"
+program "$tree/pkg/sub/server" << 'EOF'
+#!/usr/bin/env python3
+# A server: burns 1.5 s of CPU while it starts, says it is up in the file its first argument
+# names, then serves until it is stopped.
+import sys, time
+while time.process_time() < 1.5:
+    pass
+open(sys.argv[1], "w").close()
+time.sleep(60)
+EOF
+program "$tree/pkg/sub/sub_test" << 'EOF'
+#!/usr/bin/env bash
+# svcinit: starts the service, waits for it to be up, runs the test with its own arguments, stops
+# the service, and exits as the test did.
+here=$(dirname "$0")
+"$here/server" "$SERVER_UP" &
+server=$!
+while [ ! -e "$SERVER_UP" ]; do sleep 0.05; done
+status=0
+"$here/sub_test_run" "$@" || status=$?
+kill "$server"
+wait "$server" 2> /dev/null || true
+exit "$status"
+EOF
+program "$tree/pkg/sub/sub_test_inner_/sub_test_inner" << 'EOF'
+#!/usr/bin/env python3
+# A rules_go test binary: writes what it was given to $INNER_SEEN, burns half a second of CPU of its
+# own and exits with $INNER_EXIT.
+import json, os, sys, time
+with open(os.environ["INNER_SEEN"], "w") as f:
+    json.dump({"args": sys.argv[1:], "parent": os.environ.get("GO_CPU_PARENT"), "run_from_bazel": os.environ.get("GO_TEST_RUN_FROM_BAZEL")}, f)
+while time.process_time() < 0.5:
+    pass
+sys.exit(int(os.environ.get("INNER_EXIT", "0")))
+EOF
+# under <exit> <seen file> <env word>: the wrapper over svcinit, as --run_under runs it, with the
+# record directory the env word gives (GO_CPU_DIR=<dir>) or none (-u GO_CPU_DIR).
+under() {
+  local code=$1 seen=$2
+  shift 2
+  rm -f "$d/up"
+  run_in "$tree" env -u GO_CPU_PARENT -u RUNNER_TEMP "$@" GITHUB_WORKSPACE="$d/ws" TEST_TARGET=//pkg/sub:sub_test \
+    TEST_SRCDIR="$d/runfiles" SERVICE_TEST_INNER=_main/pkg/sub/sub_test_inner_/sub_test_inner \
+    SERVICE_TEST_GO_CPU_EXEC=_main/.github/scripts/go-cpu-exec.py SERVER_UP="$d/up" INNER_SEEN="$seen" INNER_EXIT="$code" \
+    "$wrapper" --bazel pkg/sub/sub_test -test.run '^TestA$' -test.v=test2json
+}
+under 0 "$d/seen" GO_CPU_DIR="$d/rows"
+check "the wrapper over svcinit exits 0, the test's status" "$(is "$status" 0)"
+check "and there is one row, the Go binary's: svcinit, which is no rules_go test, has none" "$(is "$(row "$d/rows" 'len(rows)')" 1)"
+check "its cwd is the package of TEST_TARGET and its binary go test's name for the package's binary" \
+  "$(is "$(row "$d/rows" '[r["cwd"], r["binary"]]')" '["pkg/sub", "sub.test"]')"
+check "its args are the arguments svcinit gave the test" "$(row "$d/rows" 'r["args"] == a' -test.run '^TestA$' -test.v=test2json)"
+check "its CPU holds the binary's half second" "$(row "$d/rows" 'r["user_s"] + r["sys_s"] >= 0.4')"
+check "and none of the server's second and a half" "$(row "$d/rows" 'r["user_s"] + r["sys_s"] < 1.2')"
+check "the binary got the row's id as GO_CPU_PARENT, and GO_TEST_RUN_FROM_BAZEL=1, which rules_go gives a test Bazel runs" \
+  "$(row "$d/rows" 'json.load(open(a[0])) == {"args": ["-test.run", "^TestA$", "-test.v=test2json"], "parent": r["id"], "run_from_bazel": "1"}' "$d/seen")"
+under 3 "$d/seen-failed" GO_CPU_DIR="$d/rows-failed"
+check "a binary that exits 3 under the wrapper ends the target with 3, and its row says 3" \
+  "$(is "$status:$(row "$d/rows-failed" 'r["exit"]')" 3:3)"
+touch "$d/before-unset"
+under 3 "$d/seen-unset" -u GO_CPU_DIR
+check "with no GO_CPU_DIR, <name>_run execs the binary: its status is the target's, and no file but the run's own (the binary's, the server's and the output) is written anywhere in the scratch tree" \
+  "$(is "$status:$(find "$work" -newer "$d/before-unset" -type f ! -path "$d/seen-unset" ! -path "$d/up" ! -path "$work/stdout" ! -path "$work/stderr")" 3:)"
+check "  and the binary gets no GO_CPU_PARENT, and GO_TEST_RUN_FROM_BAZEL=1" \
+  "$(python3 -c 'import json, sys; print(str(json.load(open(sys.argv[1])) == {"args": ["-test.run", "^TestA$", "-test.v=test2json"], "parent": None, "run_from_bazel": "1"}).lower())' "$d/seen-unset")"
 
 echo "case W12: the real go test, go test -list, go test -json and go run run each binary through the wrapper, and go vet and go list run none"
 d="$work/w12"

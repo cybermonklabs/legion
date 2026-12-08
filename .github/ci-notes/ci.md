@@ -87,6 +87,9 @@ A sub-job whose unit may be absent while its caller runs tests the unit's presen
 `bazel_units`, in its own `if:` or in its Bazel steps' (a workflow's only unit needs no such test:
 its caller's `if:` decides), and most units of more than one leg use `bazel_units[<job>][<unit>]`
 as their legs matrix (dispatch-browser.yaml's shard and alone legs use a fixed one).
+When units share a sub-job, each unit's preparation and run steps test that unit's presence,
+including a tagged-test listing or an image pull that only that unit needs.
+Shared setup may run for either unit.
 Each unit's sub-job sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
 and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `build`, expanding
 `whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
@@ -483,6 +486,12 @@ run uploads `bazel-bep-<job>-<unit>-<leg>`: `gh run download "$run" -p
 'bazel-bep-*'` and `bazel/coverage-list.py --from-bep "$dir"` list the tests its legs ran in the
 head list's form, so `--compare` of an earlier run's list against it says which of those tests that
 scheduled run ran.
+
+For a `service_test`, both graph readers follow its actual `test` executable and, for Go, the manual service runner's inner Go target.
+They use the inner sources and harness arguments but report the logical outer target and unit.
+Manual `_inner` and `_run` implementation rules are not standalone unassigned tests.
+The four-column list format and its tag/race keys are unchanged.
+`//bazel:coverage_list_test` replays real wrapped-Go and wrapped-harness graph/BEP field subsets through `--from-graph`, `--from-bep` and `--compare`; the captures' provenance records their original hashes, commands and statuses, including earlier failed executions.
 
 ## What a dispatched run of a branch selects, and when to ask for every job
 
@@ -1008,7 +1017,9 @@ suite (dispatch://INFRA-1413, A4).
 
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
 own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
-Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
+Pi, Claude Code and a Postgres server, which no other daemon lane needs together; their target
+starts that server itself (`//bazel/postgres:server`, through its `services`), and their NATS
+servers run in the test process (packages/daemon/internal/testnats).
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
@@ -2476,8 +2487,8 @@ check over this repository's own .dispatch/architecture through the composite ac
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
-envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
-suite), and the script tests, envoy-go-checks, are slow suites
+envoy-go job (the module's unit tests, the natslive rows, whose NATS servers run in the test
+process, and the integration suite), and the script tests, envoy-go-checks, are slow suites
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
 Postgres service: nothing here opens a database. It restores go-envoy rather than
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
@@ -2534,11 +2545,35 @@ so it keeps about one core busy (rows (cy) and (cz) pin their overlapping review
 
 ## What the envoy-go job runs
 
-The slow half: the unit tests of every package of the envoy module, the container-backed NATS
-matrix and the integration suite, all against this job's Postgres. Its format, generated-code,
-build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit
-step runs in legs by area, beside a job of the other steps
-([below](#why-envoys-go-tests-run-in-legs)).
+The slow half: the unit tests of every package of the envoy module, the in-process NATS
+version matrix and the integration suite. Its format, generated-code, build and pack steps are
+envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit step runs in legs by
+area, beside the other units ([below](#why-envoys-go-tests-run-in-legs)).
+
+### Server ownership and retained job services
+
+A Go PostgreSQL member owns its server through its target's `services`, using the
+checksum-pinned archives in `bazel/postgres`, unless the deciding pilot record keeps that exact
+label on `bazel/go/services-kept.txt`, with its service and measured bar.
+A Go NATS client runs its server in the test process, including version-harness builds, except
+the four `infra/gcp` cluster tests that start pinned child programs from runfiles.
+A target tagged `no-test-services` starts none of the measured servers (PostgreSQL, NATS,
+PgBouncer or SeaweedFS) and receives empty service URLs.
+The approved image-subject exceptions keep their Docker routes and real image pulls.
+
+A job service remains only for the exact eligible clients annotated under its service key.
+Besides measured waiting PostgreSQL Go targets, these are non-Go tests and a `go_binary` run by
+a step of that same job with the service's URL in that step's environment.
+The program must resolve as a binary and execute by its exact label or a binary built from its
+real package; a basename, comment, echoed command, another job or another step's URL proves none
+of that route.
+Non-Go test targets inherit exactly the job URLs their sources read, preserving other inherited
+variables; `.bazelrc` passes no NATS URL, and passes PostgreSQL URLs only for waiting Go targets.
+Removing a service also removes its unused URLs, settings read-back, ceiling, samplers, probes
+and step inputs, while shared inputs used by real clients remain.
+The existing lint inventory step runs `bash bazel/services-inventory.sh` on the real graph beside
+`bazel/test-inventory.sh`; its fixture harness is a separate parser/rule proof, not the real-tree
+inventory.
 
 No job of envoy-go installs Bun.
 pmdoc's Go tests read the browser editor's answers from testdata/engine-answers.json, which
@@ -2576,11 +2611,11 @@ each unit's reached targets across its legs:
   1 MB bound on the read route's judgment and its three tests of the fill of priority_members'
   fields, and the documents package's memory bounds, render
   storms, upload past the decode cap and settlement past ygo's default queue, and the four
-  `pg_stat_statements` priorities tests over its corpus of production's counts on a second
-  Postgres started on port 5433);
+  `pg_stat_statements` priorities tests over its corpus of production's counts, on the server
+  selected by the target's ownership or measured waiting route);
   `envoy-go-skips`, the skip counter's own test, the store-form counts, dispatch-route-adopt's
   tests and the five tagged vets; and
-  `envoy-go-natslive`, the container-backed matrix, the integration suite and the callout check;
+  `envoy-go-natslive`, the in-process version matrix, the integration suite and the callout check;
 - `envoy-go-race`'s four units: under `--config=race`, `envoy-go-race/listener[2]`, `cmd/listener`
   split into two groups (`packages/envoy/cmd/listener/test_groups.bzl`), the `go_test_part`
   `listener_group1_test` and the package's own `listener_test`, which skips that group,
@@ -2595,13 +2630,16 @@ product. Each of the twelve unit packages defines a `go_test_part` target with a
 `-test.run` for its alone rows while the package's own `go_test` skips them, held in step by
 `.github/scripts/go_name_lists.py` (rules 1, 3 and 4); the race packages' alone parts name the xid
 window rows by their prefix and the API's bound by name, the xid rig's part runs its whole
-package, and the legs' `natscallout_test` runs the auth service's restart storm too:
+package but its two CPU-quota rows, which text-checks runs outside the sandbox with no server
+(`storetest_quota_test`), and the legs' `natscallout_test` runs the auth service's restart storm
+too:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
   slowest reading (forty-five tests in twelve packages, read over paired runs);
 - the rows of the plain run the race build cannot make that a load on the runner can fail (every
-  xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
-  service's restart storm), with the documents package running under Go's cleanup detector.
+  xid window test, the xid rig's own tests but those two, the API's 200 ms bound on the issue
+  list, and the auth service's restart storm), with the documents package running under Go's
+  cleanup detector.
 
 It pulls no test image ([below](#why-envoy-go-alone-pulls-no-test-image)).
 
@@ -2736,18 +2774,17 @@ tests of their code stay in the race build. Those are out of the race build alto
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
 walk found, and the API's target in the step (`api_norace_test`) counts each walk's statements in a
 build of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the
-service's Postgres, and runs the 1 MB bound. On the same Postgres it runs the API's three tests
+Postgres its target's ownership route supplies, and runs the 1 MB bound.
+On that server it runs the API's three tests
 of the fill of the fields priority_members stores (`//go:build !race`): the priorities read keeps
 its answer while the fill runs, and answers as the walk over a row of an issue gone before it, on
 the corpus of production's counts its binary builds (priority_read_fields_fill_test.go), and the
 cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
 (priority_members_append_cost_test.go). The API's second target in the step
-(`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
-pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
-server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's
-database time from pg_stat_statements, which a server loads only at its start, and the service
-starts on the one command line every Postgres service is held to, which preloads nothing. The
-four assert no time: the
+(`api_pg_stat_test`) uses the `postgres_pg_stat` target service, or the second-server route if
+the pilot keeps it waiting, through DISPATCH_PG_STAT_DATABASE_URL (storetest's DatabaseURLFromEnv).
+The bound's test reads each statement's database time from pg_stat_statements, which a server
+loads only at its start. The four assert no time: the
 bound's test holds the answers of the reads it times, their shape under each plan (the statements,
 the round trips and the event probes) and each form's buffers on the generic plan against the plan
 for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
@@ -2788,40 +2825,42 @@ The test, step and job timeouts are derived in
 Running all four targets in one step lets the pg-stat target's 223 s run beside the others
 rather than after them.
 
-## Why envoy-go-race-impossible starts a second Postgres
+## How the pg_stat_statements tests get their server
 
-The priorities read's four tests over its corpus of production's counts run on a Postgres that
-preloads `pg_stat_statements` (`//packages/envoy/internal/dispatch/api:api_pg_stat_test`): the
-bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
-on such a server. A server loads that module only at its start, and the job's Postgres service
-starts on the one command line `.github/scripts/postgres-service-settings.sh --command` prints,
-which `check-workflow-files.sh`'s rule 7 holds every Postgres service to and which preloads
-nothing. So `envoy-go-race-impossible`'s step "Start a Postgres that preloads pg_stat_statements"
-(`.github/workflows/ci-job-envoy-go.yaml`) starts one more Postgres, from the service's own image,
-which the runner already holds, on port 5433, with the settings those checks name, and holds it
-to preloading the module before the Bazel step runs `api_pg_stat_test` on it. Its 3 minutes bound
-the seconds a server takes to start.
+The priorities read's four tests over its corpus of production's counts require a server that
+preloads `pg_stat_statements` (`//packages/envoy/internal/dispatch/api:api_pg_stat_test`).
+The bound's test reads each statement's database time from it, and the other tests use the same
+server. A server loads the module only at startup.
+The target-owned route is `postgres_pg_stat`, backed by `//bazel/postgres:server_pg_stat` and the
+pinned archive, with its assigned URL in DISPATCH_PG_STAT_DATABASE_URL.
+If the deciding pilot keeps this target waiting, its `postgres-5433` kept entry selects the
+second job-container route, including its preload check, URL, probes and CPU container input.
+The ownership contract, not the job name, determines which route supplies that server.
 
 ## The round trips of each envoy-go job's Postgres
 
-"Time round trips to the idle service and start the round-trip probe" builds the probe and measures each Postgres service before the tests start.
-It measures the published `localhost` port the tests use and the direct container address, so their difference can show the cost of the published port's proxy.
-It then starts one sampler per service, with a round trip on each path every 200 ms, or every 1 s in the `natslive` job because 200 ms sampling slowed `natslive` beyond its spread.
-"Report the round trips" runs even if a test failed, stops the samplers, and prints their summaries and the file row counts.
-The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
-`pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
-The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
+These diagnostics measure job-service containers, not target-owned startup.
+Where a retained service has probes, "Time round trips to the idle service and start the round-trip probe" builds the probe before tests start.
+It measures the published `localhost` port and the direct container address, then samples both paths.
+"Report the round trips" stops the samplers and prints their summaries and file row counts even after a test fails.
+The measurements are `pg/roundtrips-<service>.tsv` in the go-test-events artifact.
+Historical `pg/services.tsv` maps invocations to a second server; the historical race-impossible route named `pg-stat-statements`.
 The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window.
 Where two such windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
 A row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
-The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
-`plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add a mixed SQL and wall-time control to the idle measurements, except in `alone`.
-The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and repeat it with the delay in place.
-They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
-The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
-`sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
+For historical job-server comparisons, the `round-trips` choice defaults to `default`.
+`plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add the recorded mixed SQL/wall-time and
+delay controls. The historical `alone` route normally took only idle measurements so its
+sampler did not compete with the timed tests; `sample-alone` enabled that sampler too.
+These options affect only probes of retained job services, not the target-owned servers.
+
+The reader and its historical fixture validations stay strict: missing probes, missing invocation
+declarations and missing CPU rows remain missing evidence.
+A run of target-owned servers is not assigned to a job's Postgres, and no missing probe is made up.
+The job-only diagnostic is not the target-start measurement: `tools/servicespilot` reads the
+target's own `services-start.jsonl` and service-test evidence.
 
 ## The CPU time of each envoy-go test binary
 
@@ -2863,9 +2902,9 @@ Two steps around each job's tests print what the rows add up to:
   job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
   /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
   `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
-  entries the job added and the CPU of the job's Postgres containers (the service, and
-  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
-  runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
+  entries the job added and, where supplied, the CPU of retained Postgres containers. The upload
+  then carries the rows and the runner's files in `cpu/` of the artifact
+  `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, passes a job that kept no `*.jsonl`.
 
@@ -2880,14 +2919,11 @@ Postgres and no upload).
 
 ## Why envoy-go-alone pulls no test image
 
-envoy-go-alone runs no row that starts a container, so it has no "Pull test container images" step
-and does not set `TESTCONTAINERS_RYUK_DISABLED` (no job of envoy-go installs Bun; see "No job of
-envoy-go installs Bun" above). Its Bazel step passes no `--config` that sets a build tag, so the
-NATS rig's container half, built only under `natslive`, is not compiled, and the starters of the
-two rigs an untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have
-no caller in the rows' packages. At main the pull took 7 to 8 s of each run (jobs 140853846659 and
-140850239615, of runs 46104362970 and 46103162044). A row that comes to need a test image brings
-the step back.
+envoy-go-alone's selected tests need no image pull.
+NATS runs in the test process, PostgreSQL owners use the target archives, and tests3 uses pinned
+SeaweedFS from its runfiles. Envoy's `testpg.URL` image fallback remains available outside Bazel
+when no URL was supplied; it is not a reason to pre-pull an image for a target-owned test.
+Only a real image-subject or browser-owned container route brings its image pull.
 
 ## The envoy-infra module, its workspace and its live tests
 
@@ -2899,19 +2935,31 @@ at the one resolution of the repository, as Bazel does
 envoy-infra-build checks the module's format, vets it, the files behind the live-test tags
 (pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests
 under the race detector: builds, vets and fast tests, which a pull request runs (3.0 minutes).
-The unit tests start no container. envoy-infra-go runs the natslive files against real
-nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
-for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
-percentile as the one job it was), held back behind its `envoy_infra_go` output
-(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). That step runs only
+The unit tests start no container.
+envoy-infra-go's linked unit runs the natslive files against in-process nats-server and the
+Postgres selected by each target's ownership route.
+Its image-health tests still use testnats.HubImage, pulled first for the reason
+.github/actions/pull-test-images gives.
+The linked Dispatch target gets PostgreSQL through the ownership contract; a target-owned
+archive needs no pre-pull of testpg's outside-Bazel image fallback.
+The image pull, tagged-test listing and linked Bazel run each test this unit's presence in
+`bazel_units`; the `harness` unit's patch/jq preparation and version-harness run test that
+unit's presence instead, so neither runs the other unit when it is absent.
+Both share the Go and Bazel setup and cache restore.
+This slow suite (14.0 minutes at the 90th percentile as the one job it was) is held back behind
+its `envoy_infra_go` output
+(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+The linked step runs only
 the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
 runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit derives its test
 filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
 not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
 fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
-that names it. The gcp natslive tests pull no image: they install helm, nats-server, the config
-reloader and the exporter with `go install`, at the versions the clustered hub runs, and render
-the bundled chart from the path in the hub's registration. The per-target compile runs in the lint
+that names it. The gcp natslive tests pull no image and fetch nothing: they run helm, nats-server,
+the config reloader and the exporter, at the versions the clustered hub runs, from gcp_test's
+runfiles (built from the modules pinned by the `tool` block of packages/envoy/infra/go.mod, and helm from
+MODULE.bazel's release archive), and render the bundled chart from the path in the hub's
+registration. The per-target compile runs in the lint
 job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
@@ -2970,8 +3018,8 @@ each, the listener's tests split over two of them and the Dispatch store's over 
 ([why](#why-envoys-go-tests-run-in-legs)). Running a heavy package apart also reads its seconds
 as its own job's, and leaves the others' numbers standing when one is red.
 
-envoy-go-race-api's tests drive the Dispatch store, so its job carries the lane's Postgres
-service.
+Database clients in this lane use their target's ownership route or the exact measured
+waiting entry, under the server contract above.
 
 pmdoc is not in this lane: its tests run plain only, in envoy-go's unit-test step
 (INFRA-1408). It sat here because LEGION-571's flakes - pmdoc's own under -race and load, not
@@ -2986,17 +3034,12 @@ Go tests read committed fixtures without Bun; the fixture check and the differen
 browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
-Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
-kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
-this runner. The
-Dispatch store's tests take their databases from
-`packages/envoy/internal/dispatch/store/store_test.go#testDatabaseURL` and delivery's from storetest.Open
-(`packages/envoy/internal/dispatch/store/storetest/storetest.go#Open`), each of which reads
-DISPATCH_TEST_DATABASE_URL and skips without it, and
-`packages/envoy/cmd/listener/dispatch_resolution_test.go#migratedDispatchDatabase` gets its database through internal/testpg, so the
-job carries the lane's Postgres service; the registry store itself is the NATS KV view, and
-natscred's, the auth service's, the code flow's and the test NATS servers' tests open no store,
-so they need none.
+The Dispatch store's tests take their databases from
+`packages/envoy/internal/dispatch/store/store_test.go#testDatabaseURL`, delivery's from
+`storetest.Open`, and the listener's Dispatch-resolution tests through `internal/testpg`.
+Their URL variables come from the target-owned service unless the pilot keeps their exact
+target waiting. A package-level import classification alone does not identify a current
+job-service client.
 
 `packages/envoy/internal/dispatch/store/search_text_test.go#TestSearchTextKeepsEveryLexeme` reads
 a fixed corpus, testdata/search-corpus, which the store's test target names in its data.
@@ -3006,8 +3049,8 @@ A change to Markdown elsewhere in packages/envoy does not reach the store's test
 
 The mention sender's claim model alone, on a runner of its own: its search takes every core
 the runner has for as long as it runs, which beside envoy-go's other steps would put its
-minutes on theirs and theirs on its deadline. Its rules' test opens the store, so the job
-carries a Postgres service.
+minutes on theirs and theirs on its deadline. Its SQL comparison uses its target's database
+route under the same ownership contract.
 
 ## Why the document service runs alone under the race detector
 
@@ -3067,9 +3110,9 @@ service, which the test does not use. It runs beside the server's memory tests r
 them: run one after the other in one job, the two steps took dispatch-memory to a median of 10.1
 to 10.4 minutes in merge groups, over the 10-minute aim, and the CI store's step took 94 s of
 that (dispatch://INFRA-7847). The two are two units rather than two legs of one unit: a unit's
-legs are one job's matrix, each with the same services and steps, and each takes a contiguous run
-of the unit's reached targets in label order, so every leg would start the Postgres service only
-the server's tests use, and run whichever of the two targets the reach put on it.
+legs are one job's matrix, each with the same setup and steps, and each takes a contiguous run
+of the unit's reached targets in label order. Separate units keep each setup tied to the tests
+that use it.
 
 ## The Dispatch server's two-process tests
 
@@ -3217,10 +3260,10 @@ They build only under the `multiprocess` tag, so envoy-go's unit run leaves them
 they could not run there in any case: that step runs under go test's default ten-minute
 package deadline, which the memory tests already took red at 600 s (run 37116639565), and the
 rows here wait out a migration race, a ten-second fan-out window and a twelve-second drain,
-tens of seconds each. A job of their own rather than a step in dispatch-multiprocess, whose
-Postgres service and shape this copies, so that each runs only on what it reads: the broker's
-closure (broker_multiprocess) shares little with the Dispatch server's
-(dispatch_multiprocess). They need no NATS and no test-container pull - the broker starts
+tens of seconds each. A job of their own rather than a step in dispatch-multiprocess, so that
+each runs only on what it reads: the broker's closure (broker_multiprocess) shares little with
+the Dispatch server's (dispatch_multiprocess). Their database follows the target ownership
+contract. They need no NATS and no test-container pull - the broker starts
 nothing in a container - so neither step is here. The step runs only the tests the tag adds:
 `-tags multiprocess ./cmd/cipherd` would run the package's untagged tests a second time,
 envoy-go's unit step having run them already, so the -run comes from
@@ -3272,10 +3315,12 @@ model's time against its limit.
 
 Quint legs run simulation and exhaustive TLC where the manifest calls for them. Only a
 leg that needs Java installs the pinned JRE and Apalache. Lean legs restore elan and
-check their proofs and axioms. The matrix starts PostgreSQL only for Go tests that need it
-and installs Bun only for a generator that needs it. The command prints its summary to the
-log and to the Actions step summary, and uploads the Go test events on failure as well as
-on success.
+check their proofs and axioms. A Postgres-marked comparison makes the matrix request a server
+and gives its URL to the host-built `models run` program, the annotated service client
+`//tools/models/cmd/models:models`, not a comparison or checker test label.
+The command enforces the comparison's required-DSN branch.
+The matrix installs Bun only for a generator that needs it. The command prints its summary
+to the log and Actions step summary, and uploads Go test events on failure as well as success.
 
 All jobs run on the standard `ubuntu-24.04-arm` runner. The limit is 25 minutes for the
 select job and 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`.

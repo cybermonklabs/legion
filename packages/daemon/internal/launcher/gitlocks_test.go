@@ -327,7 +327,7 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 // re-enters alike (a *Helper test, the role stage, role-init, the session-peer stand-ins, the PID 1
 // helpers). The exceptions are main's own: the sites #4901 wrote bound their waits with
 // testwait.Bounded of three years and a margin of their own, 30 s at reaperBound (the waits on PID
-// 1's reaper), at pidNamespace's probe, at runAsPIDOne's wait for sudo and at the put-back case's
+// 1's reaper), at pidNamespace's probe, at runAsPIDOne's wait for unshare and at the put-back case's
 // checks of the restored workspaces, and 15 s at the put-back helper's wait for a put-back, which
 // must give up after the waits on the reaper. Each is the same bound as beforeDeadline's, or
 // ordered against it, but hands back a bound already spent where beforeDeadline fails t; each site

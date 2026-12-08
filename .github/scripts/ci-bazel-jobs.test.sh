@@ -60,10 +60,12 @@
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
 #                              it.
-#   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
-#                              job that unit belongs to runs it when the tool reaches it, or is
-#                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
-#                              change.
+#   every-test-target-in-a-unit each test target of the graph that is not tagged manual is held by
+#                              a unit of some job, so the job that unit belongs to runs it when the
+#                              tool reaches it, or is one ALWAYS_RUN_STEPS names, whose file a step
+#                              of lint runs on every change. A manual test runs only inside another
+#                              target (the `_inner` and `_run` of a go_test with services, inside
+#                              its service_test), which a unit holds.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
@@ -141,7 +143,7 @@ import yaml
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, expression, path_of  # noqa: E402
+from bazel_patterns import Graph, expression, path_of, without_manual  # noqa: E402
 from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
 
 BAZEL = os.environ["BAZEL"]
@@ -700,7 +702,7 @@ def every_test_target_in_a_unit():
     if not expressions:
         problems.append("bazel/bazel-select.sh units names no unit")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
+    unheld, error = query(f"{without_manual('tests(//...)')} except ({' + '.join(expressions)})")
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return

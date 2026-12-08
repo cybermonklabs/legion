@@ -23,7 +23,7 @@ func TestTheGrantRowsNameTheExpirySubjectBusWrites(t *testing.T) {
 
 // The listener's user stores an expiry notice the way its walk does (bus.Client.PublishKeptCopyExpiry),
 // under the copy's own message id (bus.KeptExpiryMsgID), and Dispatch's user reads the same notice
-// back with the stored-message read its outbox makes, on the hub's image with the grant rows' users.
+// back with the stored-message read its outbox makes, on the hub's server with the grant rows' users.
 func TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	ctx := testnats.Context(t)

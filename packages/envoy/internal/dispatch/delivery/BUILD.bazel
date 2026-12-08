@@ -227,6 +227,7 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -284,6 +285,7 @@ go_test_part(
         "^TestXidWindow",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    services = ["postgres"],
     tags = ["exclusive"],
 )
 

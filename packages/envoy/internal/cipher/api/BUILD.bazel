@@ -172,6 +172,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":api"],
+    services = ["postgres"],
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -245,6 +246,7 @@ go_test_part(
         "-test.run",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
+    services = ["postgres"],
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the

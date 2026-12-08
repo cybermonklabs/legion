@@ -223,11 +223,7 @@ go_test(
         "//packages/daemon:legion_go_srcs",  # keep
     ],
     embed = [":sandbox"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

@@ -8,8 +8,10 @@
 // then the checkout's own directory of the package: the directory of the checkout's .bazelrc,
 // which the runfiles of every test target link to (//:bazel_pins), joined with the package of
 // the test target Bazel runs ($TEST_TARGET), as bazel/sh/checkout.sh finds the checkout. A copy
-// of the test binary the test starts inherits both, wherever it runs. Such a target runs outside
-// the sandbox (its BUILD.bazel tags it no-sandbox), and its data names what the go command reads.
+// of the test binary the test starts inherits both, wherever it runs. Such a target runs in the
+// sandbox, which shows it the checkout read-only: the go command writes only its build cache, which
+// CI keeps writable, and reads the module cache the job filled, with GOPROXY=off (docs/testing.md,
+// "Running tests with Bazel"). Its data names what the go command reads.
 package testcheckout
 
 import (

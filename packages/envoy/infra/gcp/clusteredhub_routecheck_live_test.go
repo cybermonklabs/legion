@@ -88,8 +88,8 @@ import (
 // own (testport.LoopbackIP); a route listener, a hub's or a peer's, is at the address the row
 // names, often one another row names too, on a port reserved for the row on every address
 // (reservePort) until the row ends; and every reading a row makes is of its own servers' /routez,
-// /varz and output. What the rows do share is read-only: the renders, the installed nats-server
-// and the password below.
+// /varz and output. What the rows do share is read-only: the renders, the nats-server of the
+// test's runfiles and the password below.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	t.Parallel()
 	keys := newLiveHubKeys(t)
@@ -99,7 +99,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		args.RouteAuthorization = routeAuthorization(stage)
 		renders[stage] = renderClusteredHubArgs(t, keys, args)
 	}
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := liveTools(t, natsServerTool)[0]
 	password := "routePassword" + strings.Repeat("Ef", 16)
 	ctx := context.Background()
 	record := func(t *testing.T, h *stagedHub) routes.Record {

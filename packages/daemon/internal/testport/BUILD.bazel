@@ -2,14 +2,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testport",
-    srcs = ["testport.go"],
+    srcs = [
+        "loopback.go",
+        "testport.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testport",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
 go_test(
     name = "testport_test",
-    srcs = ["testport_test.go"],
+    srcs = [
+        "loopback_test.go",
+        "testport_test.go",
+    ],
     embed = [":testport"],
     deps = select({
         "@rules_go//go/platform:aix": [

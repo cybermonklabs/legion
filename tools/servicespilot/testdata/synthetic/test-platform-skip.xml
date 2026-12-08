@@ -1,0 +1,10 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.412" name="github.com/sjawhar/legion/envoy/loadtest.TestSamplerHeapReadDelaysNoSample" timestamp="2026-12-06T10:04:04.912Z">
+		<testcase classname="loadtest" name="TestSamplerHeapReadDelaysNoSample" time="0.410"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="1" tests="1" time="0.000" name="github.com/sjawhar/legion/envoy/loadtest.TestSamplerListensOnAnyLoopbackAddress" timestamp="2026-12-06T10:04:05.330Z">
+		<testcase classname="loadtest" name="TestSamplerListensOnAnyLoopbackAddress" time="0.000">
+			<skipped message="Skipped" type="">=== RUN   TestSamplerListensOnAnyLoopbackAddress&#xA;    sample_test.go:512: only Linux routes the whole of 127.0.0.0/8 to the loopback; elsewhere every server here listens on 127.0.0.1&#xA;--- SKIP: TestSamplerListensOnAnyLoopbackAddress (0.00s)&#xA;</skipped>
+		</testcase>
+	</testsuite>
+</testsuites>

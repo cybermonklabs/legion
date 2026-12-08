@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "servicespilot_lib",
+    srcs = [
+        "analyze.go",
+        "bep.go",
+        "fetch.go",
+        "files.go",
+        "main.go",
+        "noservice.go",
+        "render.go",
+        "runs.go",
+        "workflows.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/servicespilot",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/bazelci/bep"],
+)
+
+go_binary(
+    name = "servicespilot",
+    embed = [":servicespilot_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "servicespilot_test",
+    srcs = [
+        "bep_test.go",
+        "qualification_test.go",
+        "servicespilot_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//tools:bazelci_testdata",  # keep
+    ],
+    embed = [":servicespilot_lib"],
+)

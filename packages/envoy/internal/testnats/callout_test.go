@@ -20,7 +20,9 @@ import (
 )
 
 // The callout fixture sends the authorization of a client it has no static user for to the auth
-// service, encrypted to the service's key, and admits a listed static user without asking.
+// service, encrypted to the service's key, and admits a listed static user without asking. It runs
+// on the linked nats-server v2.15.1 and on the clustered hub's v2.15.3, the server the hub deploys,
+// in //packages/envoy/scripts:forced_order_testnats_v2_15_3_test.
 func TestTheCalloutFixtureSendsUnknownClientsToTheService(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

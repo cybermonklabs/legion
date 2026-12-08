@@ -1,0 +1,23 @@
+# Written by hand for tools/servicespilot's tests from .github/workflows/ci.yaml at b23ea834: the
+# jobs changes, daemon-go and envoy-go, each with the `needs` and `uses` it has there, and
+# envoy-go-checks as ci.yaml has it at f37961b8, and nothing the reader does not read.
+name: CI
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Answer which jobs and units run, and on which targets
+        run: echo the real job decides here
+
+  daemon-go:
+    needs: changes
+    uses: ./.github/workflows/ci-job-daemon-go.yaml
+
+  envoy-go:
+    needs: changes
+    uses: ./.github/workflows/ci-job-envoy-go.yaml
+
+  envoy-go-checks:
+    needs: changes
+    uses: ./.github/workflows/ci-job-envoy-go-checks.yaml

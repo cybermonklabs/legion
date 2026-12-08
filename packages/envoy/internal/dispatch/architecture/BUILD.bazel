@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
@@ -86,5 +87,6 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    services = ["postgres"],
     tags = ["exclusive"],
 )

@@ -67,7 +67,7 @@ var exporterConsumerMetrics = []string{
 // without the rules' mark, __tmp_kept_consumer, and every other series is kept as served.
 func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *testing.T) {
 	t.Parallel()
-	exporter := installTools(t, t.TempDir(), liveTool{exporterTool, "prometheus-nats-exporter"})[0]
+	exporter := liveTools(t, exporterTool)[0]
 	for _, row := range []struct {
 		name string
 		args func() *gcp.ClusteredNatsHubArgs

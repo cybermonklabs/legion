@@ -1,0 +1,8 @@
+Synthetic: written by hand on 2026-12-06, since no pilot run has run yet, from the svcinit lines of
+bazel/testdata/wrapped/part_test.skip.txt (the test.log of //bazel/postgres:part_test that task
+pg-macro captured), with the service //bazel/postgres:server_pg_stat in place of :server: the start
+of a moved target whose env names DISPATCH_PG_STAT_DATABASE_URL, whose kept line's service is
+postgres-5433. It is a .txt file because the root .gitignore excludes *.log. Task pilot replaces it
+with such a target's test.log from a pilot run:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
+  cp <dir>/testlogs/<package>/<target>/test.log test-pg-stat.txt

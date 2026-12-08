@@ -10,7 +10,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
     ],
 )
@@ -24,6 +24,7 @@ go_test(
     data = [
         "//packages/envoy:listener_go_srcs",  # keep
     ],
+    tags = ["block-network"],  # keep
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",

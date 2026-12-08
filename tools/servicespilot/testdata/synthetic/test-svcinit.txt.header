@@ -1,0 +1,12 @@
+A byte copy of bazel/testdata/wrapped/part_test.skip.txt, its comment lines included: the
+test.log of //bazel/postgres:part_test, a service_test of //bazel/postgres:server, that task
+pg-macro captured with Bazel 8.9.0 on 2026-12-06 (that file's comment lines give the command).
+svcinit colours each label with ANSI escapes ("Starting \e[38;5;99;1m@@//bazel/postgres:server\e[0m []",
+"CMD Healthchecking \e[38;5;99;1m@@//bazel/postgres:server\e[0m (pid 7665)"), and the reader reads
+the services svcinit started and each one's pid through them. tools/servicespilot's tests give it as
+the test.log of each result of a service_test that names no other: the synthetic timing files give
+their Postgres phases the server's pid 7665, as pg_server.sh gives its own $$, the process svcinit
+started. It is a .txt file because the root .gitignore excludes *.log. Task pilot replaces it with a
+moved target's test.log from a pilot run:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
+  cp <dir>/testlogs/<package>/<target>/test.log test-svcinit.txt

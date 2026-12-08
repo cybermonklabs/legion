@@ -26,6 +26,7 @@ go_test(
         "provider_test.go",
     ],
     embed = [":provider"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/testnats",

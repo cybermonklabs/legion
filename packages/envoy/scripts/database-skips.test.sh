@@ -21,7 +21,9 @@
 #      passes in the other has its failure's lines printed, whichever run failed, and none of the
 #      passing run's own, and one that passed in the first run and was running when the second
 #      timed out is printed as unfinished; a package spelled other than canonically
-#      (`./cmd/./cipherd/`, `.//cmd/cipherd/`, `./cmd/cipherd/../cipherd/`) is still counted; and a
+#      (`./cmd/./cipherd/`, `.//cmd/cipherd/`, `./cmd/cipherd/../cipherd/`) is still counted; the
+#      captured test.log of a go_test with services (bazel/testdata/wrapped), through go tool
+#      test2json, has its skip counted, svcinit's lines read as output of no test; and a
 #      report of the broker's tests whose only skips are the expected ones passes;
 #   4. --timeout 1s on ./internal/cipher/api/, beside a planted parallel test that runs three
 #      seconds and one that passes first, ends the package's binary on its timeout: the counter
@@ -412,6 +414,21 @@ for spelling in ./cmd/./cipherd/ .//cmd/cipherd/ ./cmd/cipherd/../cipherd/; do
     grep -qxF 'database_skips=1' "$WORK/spelled.out" && echo 0 || echo 1)" \
     "control 3: a skip in a package spelled $spelling is counted" "$(seen spelled)"
 done
+# The test.log of a go_test with services (bazel/go/defs.bzl), read as the envoy-go jobs' skip
+# steps read a target's: go tool test2json makes its events, and svcinit's and the server's lines
+# around the test binary's become output of no test. The log is
+# bazel/testdata/wrapped/part_test.skip.txt, a capture of //bazel/postgres:part_test (its
+# header says how), whose one pass and one skip are read as ./internal/holdrecord/'s, a package
+# the counter names, since the capture's own package is in no module of the counter's; a capture
+# of a moved envoy target's CI run is to replace it. Its skip is the one real test name a control
+# here prints, and only as a SKIP line.
+holdrecord="$MODULE/internal/holdrecord"
+(cd "$WORK" && GOWORK=off go tool test2json -p "$holdrecord") \
+  <"$SCRIPT_DIR/../../../bazel/testdata/wrapped/part_test.skip.txt" >"$WORK/wrapped.json"
+count wrapped bash "$COUNTER" --report "$WORK/wrapped.json" ./internal/holdrecord/
+judge "$([ "$(code wrapped)" = 1 ] && grep -qxF "SKIP $holdrecord TestThePgStatServerPreloadsPgStatStatements" "$WORK/wrapped.out" &&
+  grep -qxF 'database_skips=1' "$WORK/wrapped.out" && echo 0 || echo 1)" \
+  "control 3: the test.log of a go_test with services, through test2json, has its skip counted as an unwrapped one's" "$(seen wrapped)"
 QUIET=(./internal/cipher/api/ ./cmd/cipherd/ ./internal/cipher/proxyrules/)
 { ev pass "$brokerapi" TestHealthzIsPublic; ev pass "$brokerapi"
   ev pass "$cmdbroker" TestBootBindsOnlyAfterTheCatchUp; ev pass "$cmdbroker"

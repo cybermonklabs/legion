@@ -77,6 +77,7 @@ go_test(
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
     ],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -109,6 +110,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    services = ["postgres"],
     tags = ["exclusive"],
 )
 

@@ -68,6 +68,7 @@ jobs:
         with:
           job: listener-server-change
           export-go-env: 'true'
+          go-modules: packages/envoy
       # Only what the serverchange tag adds: envoy-go-race runs cmd/listener's untagged tests, so
       # the filter comes from go-tagged-tests.sh at run time
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).

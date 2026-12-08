@@ -15,7 +15,12 @@
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
 # each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
 # the real query listed at that commit (bazel/testdata/select/tests.txt, and the two binaries
-# this file names), and logs each query, so a row can say that no query ran.
+# this file names; manual.txt lists those tagged manual), and logs each query, so a row can say
+# that no query ran. wrapped.bazel-diff.txt, wrapped.query.txt and wrapped.reached.txt hold
+# bazel/affected.sh's own row: the raw answer it reads, the query it builds of it and the real
+# Bazel's answer, which its stand-ins replay; bazel/testdata/wrapped holds the captured test.log
+# files of a go_test with services that the action's conversion row reads. Each file's header
+# says how it was captured.
 #
 # No case reaches the network, starts a server or runs Bazel.
 #
@@ -35,9 +40,10 @@ trap 'rm -rf "$work"' EXIT
 
 # The stand-in Bazel: `query --output=label --query_file=<file>` over the universe below, with
 # the target patterns the units write (//a/..., //a:all, //a:b) and the operators the script
-# builds a query of (+, -, tests(...), parentheses). STUB_FAIL makes every query fail. It logs
-# every call to STUB_LOG, a query's text or any other command's words (which it refuses), so an
-# empty log is a run that called no Bazel at all.
+# builds a query of (+, -, except, tests(...), parentheses, and attr(tags, ...) with the pattern
+# of a manual tag, which it answers from manual.txt beside tests.txt). STUB_FAIL makes every
+# query fail. It logs every call to STUB_LOG, a query's text or any other command's words (which
+# it refuses), so an empty log is a run that called no Bazel at all.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env python3
 import os
@@ -58,8 +64,11 @@ if os.environ.get("STUB_FAIL"):
     sys.stderr.write("ERROR: the stand-in fails every query\n")
     sys.exit(7)
 tests = {l for l in Path(os.environ["STUB_TESTS"]).read_text().splitlines() if l and not l.startswith("#")}
+manual = {l for l in Path(os.environ["STUB_TESTS"]).with_name("manual.txt").read_text().splitlines()
+          if l and not l.startswith("#")}
 universe = tests | {"//packages/daemon/cmd/legion:legion", "//packages/envoy/cmd/dispatch:dispatch"}
-tokens = re.findall(r'"[^"]*"|tests\(|\(|\)|\+|-', text)
+MANUAL_TAG = r"[\[ ]manual[,\]]"
+tokens = re.findall(r'attr\(tags, "[^"]*", |"[^"]*"|tests\(|\(|\)|\+|-|\bexcept\b', text)
 
 def package(label):
     return label[2:].split(":", 1)[0]
@@ -77,7 +86,7 @@ def pattern(word):
 
 def parse(at):
     left, at = term(at)
-    while at < len(tokens) and tokens[at] in "+-":
+    while at < len(tokens) and tokens[at] in ("+", "-", "except"):
         operator = tokens[at]
         right, at = term(at + 1)
         left = left | right if operator == "+" else left - right
@@ -88,6 +97,11 @@ def term(at):
     if token == "tests(":
         inner, at = parse(at + 1)
         return inner & tests, at + 1
+    if token.startswith("attr(tags, "):
+        if token != f'attr(tags, "{MANUAL_TAG}", ':
+            sys.exit(f"stand-in bazel: {token!r} is no tag pattern it answers")
+        inner, at = parse(at + 1)
+        return inner & manual, at + 1
     if token == "(":
         inner, at = parse(at + 1)
         return inner, at + 1
@@ -796,6 +810,76 @@ check "and its leg file is not written" \
 check "a partially reached sibling unit runs only its reached target, not whole" \
   "$(file_is "$reached/dispatch-two-builds/partial.1.txt" //packages/pi-shared:bun_test)"
 
+echo "case: envoy-infra-go's linked and harness units select independently"
+# Read the real workflow's unit declarations with the existing YAML reader.
+# Only this job belongs to the small fixture router.
+infra_workflow="$script_dir/../.github/workflows/ci-job-envoy-infra-go.yaml"
+# The stand-in reads manual.txt beside the tests file it is given, so this case's copy of
+# tests.txt, which adds the two harness targets, has a copy of manual.txt beside it.
+infra_tests="$work/infra-select/tests.txt"
+mkdir "$work/infra-select"
+cp "$testdata/tests.txt" "$testdata/manual.txt" "$work/infra-select/"
+printf '%s\n' //packages/envoy/scripts:forced_order_core_v2_15_3_test \
+  //packages/envoy/scripts:forced_order_seed_v2_15_3_test >> "$infra_tests"
+for unit in harness envoy-infra-go; do
+  root=$(repo "infra-$unit")
+  cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+on: [pull_request, merge_group]
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
+      bazel_units: ${{ steps.select.outputs.bazel_units }}
+      selector_failed: ${{ steps.select.outputs.selector_failed }}
+    steps:
+      - run: "true"
+  envoy-infra-go:
+    needs: changes
+    if: needs.changes.outputs.envoy_infra_go == 'true'
+    uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    with:
+      job: envoy-infra-go
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+YAML
+  python3 - "$infra_workflow" "$root" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+job = yaml.safe_load(Path(sys.argv[1]).read_text())["jobs"]["envoy-infra-go"]
+root = Path(sys.argv[2])
+(root / ".github/workflows/ci-job-envoy-infra-go.yaml").write_text(
+    yaml.safe_dump({"on": "workflow_call", "jobs": {"envoy-infra-go": job}}, sort_keys=False)
+)
+PY
+  git -C "$root" add -A && git -C "$root" commit -qm 'infra unit fixture' && git -C "$root" tag -f base >/dev/null
+  change "$root" README.md
+  run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+  if [ "$unit" = harness ]; then
+    label=//packages/envoy/scripts:forced_order_core_v2_15_3_test
+    sibling=envoy-infra-go
+  else
+    label=//packages/envoy/infra/core:core_test
+    sibling=harness
+  fi
+  printf '%s\n' "$label" > "$root.run/affected/reached.txt"
+  printf '%s\n' "$label" > "$root.run/affected/bazel-diff.txt"
+  infra_status=0
+  infra_out=$(cd "$root" && env OUTCOMES="plan=success setup=success affected=success" \
+    BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$infra_tests" \
+    BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached2" BAZEL_AFFECTED_DIR="$root.run/affected" \
+    GITHUB_OUTPUT="$root.run/answer2.out" "$select_script" answer 2>&1) || infra_status=$?
+  outputs=$(cat "$root.run/answer2.out")
+  check "$unit only: exits 0 ($infra_out)" "$(is "$infra_status" 0)"
+  check "  selects the job without selector_failed" "$(is "$(value envoy_infra_go)/$(value selector_failed)" true/false)"
+  check "  bazel_units lists only $unit: $(units)" "$(is "$(units)" "{\"envoy-infra-go\":{\"$unit\":[1]}}")"
+  check "  the reached leg holds only $label, not the whole unit" \
+    "$(file_is "$root.run/reached2/envoy-infra-go/$unit.1.txt" "$label")"
+  check "  the unreached $sibling unit has no leg file" \
+    "$([ ! -e "$root.run/reached2/envoy-infra-go/$sibling.1.txt" ] && echo true || echo false)"
+done
+
 echo "case: a change no target reads: no job runs, and no leg starts"
 root=$(repo nothing)
 change "$root" README.md
@@ -931,6 +1015,21 @@ check "a build unit's whole file gives its patterns to leg 1" \
 printf '//a:b_test\n//a:c_test\n' > "$leg_dir/reached.txt"
 check "a reached file is the leg's targets as written" \
   "$(is "$("$select_script" leg "$leg_dir/reached.txt" 2 1 test | tr '\n' ' ')" "//a:b_test //a:c_test ")"
+
+echo "case: the leg verb leaves a whole unit's manual tests out: a go_test with services runs as its service_test"
+# //bazel/postgres:all holds two go_test targets with services (bazel/go/defs.bzl): each the
+# service_test <name> and the manual <name>_inner and <name>_run it runs inside, which tests()
+# keeps (testdata/select/manual.txt, as the real query answered it) and bazel test would run by
+# name.
+printf 'whole\n//bazel/postgres:all\n' > "$leg_dir/wrapped.txt"
+: > "$leg_dir/wrapped.log"
+wrapped_leg=$(BAZEL="$work/bazel" STUB_LOG="$leg_dir/wrapped.log" STUB_TESTS="$testdata/tests.txt" "$select_script" leg "$leg_dir/wrapped.txt" 1 1 test)
+check "a whole unit of //bazel/postgres:all runs its two service_tests and neither's _inner or _run" \
+  "$(is "$wrapped_leg" $'//bazel/postgres:part_test\n//bazel/postgres:server_test')"
+check "  which the stand-in's tests() alone holds beside them, as the real one does" \
+  "$(is "$(grep -c '^//bazel/postgres:.*_\(inner\|run\)$' "$testdata/tests.txt")/$(grep -c '^//' "$testdata/manual.txt")" 4/4)"
+check "  as the query of its tests less those tagged manual" \
+  "$(is "$(cat "$leg_dir/wrapped.log")" 'tests("//bazel/postgres:all") except attr(tags, "[\[ ]manual[,\]]", tests("//bazel/postgres:all"))')"
 
 echo "case: the units verb: each unit as the answer reads it, with the runner, setup-bazel and bazel-test steps that run it"
 root=$(repo units)
@@ -1170,5 +1269,132 @@ run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+
+echo "case: bazel/affected.sh prints the reached tests not tagged manual: a go_test with services and its part as their service_tests"
+# bazel/affected.sh itself, in a repository the rows above build, with a stand-in bazel-diff whose
+# answer is testdata/select/wrapped.bazel-diff.txt (what a change to tools/testservices/server_test.go
+# reaches: //bazel/postgres:server_test and its part part_test, each a service_test with its manual
+# _inner and _run, and a manual sh_test beside them) and a stand-in Bazel that answers the query
+# wrapped.query.txt as the real one did (wrapped.reached.txt) and refuses any other. Each file's
+# header says how it was captured.
+affected_root=$(repo affected)
+change "$affected_root" packages/daemon/internal/lookpath/lookpath.go
+affected_bin="$work/affected-bin"
+mkdir -p "$affected_bin"
+cat > "$affected_bin/bazel-diff" <<'STUB'
+#!/usr/bin/env bash
+# generate-hashes ... <file>: an empty hash file. get-impacted-targets ... --output <file>: the
+# fixture's labels.
+case $1 in
+  generate-hashes) : > "${!#}" ;;
+  get-impacted-targets)
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --output ]; then grep -v '^#' "$AFFECTED_RAW" > "$2"; exit 0; fi
+      shift
+    done
+    exit 2
+    ;;
+  *) exit 2 ;;
+esac
+STUB
+cat > "$affected_bin/bazel" <<'STUB'
+#!/usr/bin/env bash
+# query --output=label --query_file=<file>: the captured answer, when <file> is the captured query.
+[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
+for word; do
+  case $word in --query_file=*) file=${word#--query_file=} ;; esac
+done
+cp "$file" "$AFFECTED_SEEN"
+if ! cmp -s "$file" <(grep -v '^#' "$AFFECTED_QUERY"); then
+  echo "stand-in bazel: the query is not the captured one" >&2
+  exit 7
+fi
+grep -v '^#' "$AFFECTED_ANSWER"
+STUB
+chmod +x "$affected_bin/bazel-diff" "$affected_bin/bazel"
+affected_status=0
+affected_out=$(cd "$affected_root" && env BAZEL="$affected_bin/bazel" BAZEL_DIFF="$affected_bin/bazel-diff" \
+  AFFECTED_RAW="$testdata/wrapped.bazel-diff.txt" AFFECTED_QUERY="$testdata/wrapped.query.txt" \
+  AFFECTED_ANSWER="$testdata/wrapped.reached.txt" AFFECTED_SEEN="$work/affected-query.txt" \
+  "$script_dir/affected.sh" base head 2> "$work/affected.err") || affected_status=$?
+check "bazel/affected.sh exits 0" "$(is "$affected_status" 0)"
+check "  having handed Bazel the captured query" \
+  "$(cmp -s "$work/affected-query.txt" <(grep -v '^#' "$testdata/wrapped.query.txt") && echo true || echo false)"
+check "  and prints the captured answer" "$(is "$affected_out" "$(grep -v '^#' "$testdata/wrapped.reached.txt")")"
+check "  which names both service_tests" \
+  "$(is "$(grep -c '^//bazel/postgres:\(server_test\|part_test\)$' <<<"$affected_out")" 2)"
+check "  and no _inner, no _run and not the manual sh_test, all of which bazel-diff named" \
+  "$(is "$(grep -c '^//bazel/postgres:.*\(_inner\|_run\|manual_probe_test\)$' <<<"$affected_out" || true)/$(grep -c '^//bazel/postgres:.*\(_inner\|_run\|manual_probe_test\)$' "$testdata/wrapped.bazel-diff.txt")" 0/5)"
+
+echo "case: the bazel-test action's conversion turns a go_test with services' test.log into its tests' events"
+# .github/actions/bazel-test's step "Keep each Go test target's events beside the CPU record", as
+# the runner runs it, over a leg's BEP file and testlogs: a go_test, two service_tests whose
+# <name>_inner is a go_test (go_test with services, bazel/go/defs.bzl) and a service_test with no
+# _inner. The two wrapped targets' test.log files are bazel/testdata/wrapped/part_test.skip.txt
+# and part_test.fail.txt, captures of //bazel/postgres:part_test (their headers say how),
+# filed under labels of a package of a Go module (packages/envoy/internal/holdrecord), since the
+# step converts the targets of a module's packages alone and bazel/postgres is in none. The BEP
+# lines are the targetConfigured events the step reads, in the form the capture's bep.json wrote
+# them. The stand-in Bazel answers the step's query with the go_test targets of the two packages,
+# and logs its words.
+convert_step="$work/bazel-test-convert.sh"
+python3 - "$script_dir/../.github/actions/bazel-test/action.yml" > "$convert_step" <<'PY'
+import sys
+import yaml
+steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
+print(next(step["run"] for step in steps if step.get("name") == "Keep each Go test target's events beside the CPU record"))
+PY
+convert="$work/convert"
+leg_out="$convert/bazel-test/envoy-go-legs-1"
+logs="$leg_out/testlogs/packages/envoy/internal"
+mkdir -p "$convert/bin" "$convert/ws/packages/envoy" "$logs/holdrecord/holdrecord_test" \
+  "$logs/holdrecord/holdrecord_fail_test" "$logs/fold/fold_test" "$logs/fold/fold_hygiene_test"
+printf 'module github.com/sjawhar/envoy\n\ngo 1.27.3\n' > "$convert/ws/packages/envoy/go.mod"
+wrapped_fixtures="$script_dir/testdata/wrapped"
+cp "$wrapped_fixtures/part_test.skip.txt" "$logs/holdrecord/holdrecord_test/test.log"
+cp "$wrapped_fixtures/part_test.fail.txt" "$logs/holdrecord/holdrecord_fail_test/test.log"
+printf '\026=== RUN   TestPlain\n\026--- PASS: TestPlain (0.00s)\n\026PASS\n' > "$logs/fold/fold_test/test.log"
+printf 'the log of a test that is no Go test\n' > "$logs/fold/fold_hygiene_test/test.log"
+{
+  printf '{"id":{"targetConfigured":{"label":"%s"}},"configured":{"targetKind":"service_test rule","testSize":"SMALL","tag":["block-network"]}}\n' \
+    //packages/envoy/internal/holdrecord:holdrecord_test //packages/envoy/internal/holdrecord:holdrecord_fail_test \
+    //packages/envoy/internal/fold:fold_hygiene_test
+  printf '{"id":{"targetConfigured":{"label":"//packages/envoy/internal/fold:fold_test"}},"configured":{"targetKind":"go_test rule","testSize":"SMALL"}}\n'
+} > "$leg_out/bep.json"
+cat > "$convert/bin/bazel" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CONVERT_LOG"
+printf '%s\n' //packages/envoy/internal/fold:fold_test //packages/envoy/internal/holdrecord:holdrecord_fail_test_inner \
+  //packages/envoy/internal/holdrecord:holdrecord_test_inner
+STUB
+chmod +x "$convert/bin/bazel"
+: > "$convert/bazel.log"
+convert_status=0
+convert_out=$(cd "$convert/ws" && env PATH="$convert/bin:$PATH" GOWORK=off GOFLAGS= CONVERT_LOG="$convert/bazel.log" \
+  OUT="$leg_out" UNIT=legs LEG=1 STARTUP_FLAGS="--host_jvm_args=-Xmx1g" RUNNER_TEMP="$convert" GITHUB_WORKSPACE="$convert/ws" \
+  bash --noprofile --norc -eo pipefail "$convert_step" 2>&1) || convert_status=$?
+events="$convert/go-test-events"
+holdrecord=github.com/sjawhar/envoy/internal/holdrecord
+# ended <file>: each pass, fail and skip event of the file, as `<action> <package> <test>`.
+ended() { jq -r 'select(.Action == "pass" or .Action == "fail" or .Action == "skip") | "\(.Action) \(.Package) \(.Test // "")"' "$1"; }
+check "the conversion exits 0" "$(is "$convert_status" 0)"
+check "  asking Bazel once, with the leg's startup flags, for the go_test targets beside the two service_tests" \
+  "$(is "$(cat "$convert/bazel.log")" '--host_jvm_args=-Xmx1g query --output=label kind("go_test rule", siblings(set("//packages/envoy/internal/fold:fold_hygiene_test" "//packages/envoy/internal/holdrecord:holdrecord_fail_test" "//packages/envoy/internal/holdrecord:holdrecord_test" )))')"
+check "  and writes the events of the go_test and of the two service_tests with an _inner, and no other" \
+  "$(is "$(ls "$events")" $'bazel-legs-1-packages-envoy-internal-fold-fold_test.jsonl\nbazel-legs-1-packages-envoy-internal-holdrecord-holdrecord_fail_test.jsonl\nbazel-legs-1-packages-envoy-internal-holdrecord-holdrecord_test.jsonl')"
+check "a wrapped target's test.log gives its test's pass and its skip, and the package's pass" \
+  "$(is "$(ended "$events/bazel-legs-1-packages-envoy-internal-holdrecord-holdrecord_test.jsonl")" \
+    "pass $holdrecord TestTheURLNamesTheAssignedPort"$'\n'"skip $holdrecord TestThePgStatServerPreloadsPgStatStatements"$'\n'"pass $holdrecord ")"
+check "  and one whose test failed, the pass, the fail and the package's fail" \
+  "$(is "$(ended "$events/bazel-legs-1-packages-envoy-internal-holdrecord-holdrecord_fail_test.jsonl")" \
+    "pass $holdrecord TestTheURLNamesTheAssignedPort"$'\n'"fail $holdrecord TestThePgStatServerPreloadsPgStatStatements"$'\n'"fail $holdrecord ")"
+check "  svcinit's and the server's lines, before the test and after it, are output events of no test" \
+  "$(is "$(jq -r 'select(.Action == "output" and (.Output | test("@@//bazel/postgres:server|Test duration|Critical Path"))) | .Test // "none"' \
+    "$events"/bazel-legs-1-packages-envoy-internal-holdrecord-*.jsonl | sort -u)/$(jq -c 'select(.Action == "output" and (.Output | test("Test duration")))' \
+    "$events"/bazel-legs-1-packages-envoy-internal-holdrecord-*.jsonl | wc -l)" none/2)"
+check "the go_test's events are as before" \
+  "$(is "$(ended "$events/bazel-legs-1-packages-envoy-internal-fold-fold_test.jsonl")" \
+    "pass github.com/sjawhar/envoy/internal/fold TestPlain"$'\n'"pass github.com/sjawhar/envoy/internal/fold ")"
+check "  and it says nothing of its own" "$(is "$convert_out" "")"
 
 summary "bazel/bazel-select.sh"

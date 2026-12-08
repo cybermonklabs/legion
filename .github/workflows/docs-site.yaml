@@ -68,7 +68,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The database the screenshots' Dispatch boots on (the postgres service below), which the
-      # site's target reads through --test_env.
+      # site's target inherits through env_inherit (also passed explicitly by its Bazel steps).
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # ci.yaml's docs job: the typecheck with the job's step files, and the site's build and
       # screenshots, a unit of their own so the uploads of what the build writes, and the
@@ -84,6 +84,7 @@ jobs:
     # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
       postgres:
+        # service for: //docs/site:build
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
         env:

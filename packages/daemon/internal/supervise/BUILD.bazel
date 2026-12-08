@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
 # keep
@@ -218,16 +219,17 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
+        # readSealedSet (table_test.go) type-checks this package with the source importer, whose go
+        # list runs in the runfiles: it reads the workspace there and the sources of the packages
+        # this package imports (source_import_go_srcs).
+        ":source_import_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     embed = [":supervise"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -261,6 +263,17 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    services = [],
+    tags = ["no-test-services"],
+)
+
+# The sources of this package and of every package of this repository it imports, which the
+# source importer of readSealedSet (table_test.go) reads in supervise_test's runfiles
+# (bazel/go:srcs.bzl); the go command finds the other modules' in its module cache.
+# keep
+go_srcs(
+    name = "source_import_go_srcs",
+    deps = [":supervise"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

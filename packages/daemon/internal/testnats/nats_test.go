@@ -1,237 +1,34 @@
 package testnats
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/testbinary"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A start that fails after Docker created the container — here a readiness wait that can never
-// succeed, as a start timing out under load does — leaves no container behind once it returns: the
-// container is shared by the package, so no test's end would remove it. The container is asked for
-// by a label of this row's own on the Docker daemon the docker CLI reaches. A run on an external
-// server starts no container, and is how a host with no Docker runs these tests, so it skips this
-// one.
-func TestAFailedStartLeavesNoContainer(t *testing.T) {
-	if server, _, err := external(); err == nil && server != "" {
-		t.Skipf("%s names a running NATS server, so the package starts no container", externalURLEnv)
-	}
-	label := "legion-testnats-" + rand.Text()
-	created, err := start(Image, startOptions{
-		labels: map[string]string{"legion.test": label},
-		ready:  "a line NATS never prints",
-		within: 3 * time.Second,
-	})
-	if err == nil {
-		t.Fatal("a start whose readiness wait cannot succeed returned no error")
-	}
-	if created == nil {
-		t.Fatalf("the failed start created no container (%v), so there was nothing to leak", err)
-	}
-	left, err := docker(t.Context(), nil, "ps", "--all", "--quiet", "--filter", "label=legion.test="+label)
-	if err != nil {
-		t.Fatalf("list containers labelled %s: %v", label, err)
-	}
-	for _, id := range strings.Fields(left) {
-		t.Errorf("container %s of the failed start is still there", id)
-		_, _ = docker(context.Background(), nil, "rm", "--force", "--volumes", id)
-	}
-}
-
-// reaperChildEnv makes this test binary, started again by TestAKilledTestBinaryLeavesNoContainer,
-// start a container, print its ID and wait to be killed.
-const reaperChildEnv = "LEGION_TESTNATS_REAPER_CHILD"
-
-// A test binary that is killed before it removes its container leaves none behind: the kernel
-// closes the reaper's pipe when the binary ends, and the reaper removes every container of the
-// binary's session (container.go). The row starts this test binary again as a child that starts a
-// container and then waits, kills the child with SIGKILL, which no cleanup of the child outlives,
-// and waits for the container to be gone. A run on an external server starts no container, so it
-// skips this row.
-func TestAKilledTestBinaryLeavesNoContainer(t *testing.T) {
-	if os.Getenv(reaperChildEnv) != "" {
-		started, err := start(Image, startOptions{})
-		if err != nil {
-			fmt.Printf("start: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Printf("started %s\n", started.id)
-		// The parent holds this stdin open until it has killed this process.
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-		return
-	}
-	if server, _, err := external(); err == nil && server != "" {
-		t.Skipf("%s names a running NATS server, so the package starts no container", externalURLEnv)
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestAKilledTestBinaryLeavesNoContainer$", "-test.count=1")
-	child.Env = append(os.Environ(), reaperChildEnv+"=1")
-	stdin, err := child.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdin.Close()
-	stdout, err := child.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := child.Start(); err != nil {
-		t.Fatalf("start this test binary again: %v", err)
-	}
-	killed := false
-	defer func() {
-		if !killed {
-			_ = child.Process.Kill()
-			_ = child.Wait()
-		}
-	}()
-	line, err := bufio.NewReader(stdout).ReadString('\n')
-	id, ok := strings.CutPrefix(strings.TrimSpace(line), "started ")
-	if err != nil || !ok || id == "" {
-		t.Fatalf("the child started no container: %q, %v", line, err)
-	}
-	// A container this row could not see removed is removed here, by its ID, so a failing run
-	// leaves nothing behind either.
-	t.Cleanup(func() { _, _ = docker(context.Background(), nil, "rm", "--force", "--volumes", id) })
-	if _, err := docker(t.Context(), nil, "inspect", "--format", "{{.State.Running}}", id); err != nil {
-		t.Fatalf("the child's container %s is not there to be reaped: %v", id, err)
-	}
-	if err := child.Process.Kill(); err != nil {
-		t.Fatalf("kill the child: %v", err)
-	}
-	killed = true
-	var exit *exec.ExitError
-	if err := child.Wait(); !errors.As(err, &exit) || exit.ExitCode() != -1 {
-		t.Fatalf("the child ended with %v, want the SIGKILL this row sent", err)
-	}
-	testwait.Eventually(t, "the killed child's container "+id+" to be removed", func() bool {
-		_, err := docker(t.Context(), nil, "inspect", "--format", "{{.Id}}", id)
-		return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such object")
-	})
-}
-
-// This test binary, which TestAKilledTestBinaryLeavesNoContainer starts again, links no module of
-// testcontainers-go (testbinary.LinksNoTestcontainers), so no start of it pays that library's
-// package init (container.go).
+// This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers), so no
+// start of it pays that library's package init, which reads every process on the machine.
 func TestThisTestBinaryLinksNoTestcontainers(t *testing.T) { testbinary.LinksNoTestcontainers(t) }
 
-// A start Docker refuses because something took a probed port before the publish is tried again
-// on a fresh address and ports (start), and the server the retry runs is the one its caller
-// configured: an nkey server refuses a client with no credential and admits its user there, as at
-// a first start. Each attempt copies the caller's configuration into the container it created
-// (Container.run), so a retry carries the same configuration as the first; a retry that reused a
-// configuration an earlier attempt had used up started a server that admits anyone, as one did
-// under testcontainers-go, which read a configuration file's reader to its end as it created the
-// container. The row takes the first probe's client port at its address once the probe lets it go,
-// as another program can, and requires the start to have been tried again: a first start Docker
-// did not refuse checks no retry. Docker refuses only where this process can hold the port it
-// publishes: on a daemon on this machine. On a daemon on another machine the row fails as UNKNOWN,
-// naming the daemon, rather than fail on a probe count that says nothing of the configuration.
-func TestAStartRetriedAfterARefusedPublishEnforcesItsUsers(t *testing.T) {
-	if server, _, err := external(); err == nil && server != "" {
-		t.Skipf("%s names a running NATS server, so the package starts no container", externalURLEnv)
-	}
-	if daemon, err := reachedDaemon(); err != nil {
-		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
-	} else if !daemon.local() {
-		t.Fatalf("UNKNOWN: the Docker daemon is at %s, not this machine, so this process cannot hold the port Docker publishes there and cannot make Docker refuse a start; run the row against a daemon on this machine", daemon.dial)
-	}
-	probe := loopbackPorts
-	t.Cleanup(func() { loopbackPorts = probe })
-	probes := 0
-	loopbackPorts = func(n int) (string, []int, error) {
-		host, ports, err := probe(n)
-		probes++
-		if err != nil || probes > 1 {
-			return host, ports, err
-		}
-		taken, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(ports[0])))
-		if err != nil {
-			return "", nil, fmt.Errorf("take the probed client port %s:%d: %w", host, ports[0], err)
-		}
-		t.Cleanup(func() { _ = taken.Close() })
-		t.Logf("took %s, the first probe's client port, once the probe let it go", taken.Addr())
-		return host, ports, nil
-	}
-	user, err := nkeys.CreateUser()
-	if err != nil {
-		t.Fatalf("create an nkey user: %v", err)
-	}
-	public, err := user.PublicKey()
-	if err != nil {
-		t.Fatalf("read the nkey user's public key: %v", err)
-	}
-	_, url := StartNkeyAuthorizedUsers(t, Image, NkeyUser{Public: public})
-	if probes < 2 {
-		t.Fatalf("start chose ports %d time(s): Docker did not refuse the publish on the taken port, so no retry was checked", probes)
-	}
-	if conn, err := nats.Connect(url, nats.Timeout(time.Second), nats.NoReconnect()); err == nil {
-		conn.Close()
-		t.Fatalf("the server the retry started at %s admitted a client with no credential", url)
-	} else if !errors.Is(err, nats.ErrAuthorization) {
-		t.Fatalf("the server the retry started at %s refused a client with no credential with %v, not its authorization violation", url, err)
-	}
-	conn, err := nats.Connect(url, nats.Nkey(public, user.Sign), nats.Timeout(time.Second), nats.NoReconnect())
-	if err != nil {
-		t.Fatalf("the server the retry started at %s refused its own nkey user: %v", url, err)
-	}
-	conn.Close()
-	t.Logf("the server the retry started at %s refuses a client with no credential and admits its user", url)
-}
-
 func TestMain(m *testing.M) { os.Exit(Main(m)) }
-
-// A running server is named by both of its variables, the monitoring endpoint's trailing slash
-// dropped, since the reset appends its path; neither set is no external server, and one set without
-// the other is refused naming both, never taken as an instruction to start a container.
-func TestAnExternalServerIsNamedByBothVariables(t *testing.T) {
-	for _, tc := range []struct {
-		name, server, monitoring string
-		wantServer, wantMonitor  string
-		wantErr                  bool
-	}{
-		{name: "both", server: "nats://127.0.0.1:4222", monitoring: "http://127.0.0.1:8222/", wantServer: "nats://127.0.0.1:4222", wantMonitor: "http://127.0.0.1:8222"},
-		{name: "neither"},
-		{name: "the client URL alone", server: "nats://127.0.0.1:4222", wantErr: true},
-		{name: "the monitoring endpoint alone", monitoring: "http://127.0.0.1:8222", wantErr: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(externalURLEnv, tc.server)
-			t.Setenv(externalMonitorEnv, tc.monitoring)
-			server, monitoring, err := external()
-			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), externalURLEnv) || !strings.Contains(err.Error(), externalMonitorEnv) {
-					t.Fatalf("external() = %q, %q, %v; want an error naming %s and %s", server, monitoring, err, externalURLEnv, externalMonitorEnv)
-				}
-				return
-			}
-			if err != nil || server != tc.wantServer || monitoring != tc.wantMonitor {
-				t.Fatalf("external() = %q, %q, %v; want %q, %q", server, monitoring, err, tc.wantServer, tc.wantMonitor)
-			}
-		})
-	}
-}
 
 // A test's first create after URL's reset can meet nats-server still removing the account's
 // streams directory, and is answered with the store failure; CreateStream tries it again. Every
@@ -264,8 +61,8 @@ func TestRetryStreamStoreFailureRetriesOnlyTheStoreFailure(t *testing.T) {
 	})
 }
 
-// The package's tests share one server, and each gets it as a fresh container was: a stream, its
-// consumer and its messages left by one test are gone when the next asks for the server.
+// The package's tests share one server, and each gets it as a server just started would be: a
+// stream, its consumer and its messages left by one test are gone when the next asks for it.
 func TestEachTestGetsTheServerEmpty(t *testing.T) {
 	t.Run("leaves a stream, a consumer and a message", func(t *testing.T) {
 		js := JetStream(t)
@@ -290,15 +87,14 @@ func TestEachTestGetsTheServerEmpty(t *testing.T) {
 }
 
 // A test leaves the server as URL handed it over: the stream, consumer and message one test makes
-// are gone once it ends, before any other test takes the server, so a program that runs on an
-// external server after the test binary — a pod's Bun tests after its Go tests — finds none of
-// them. The stream is the one the daemon's tests make, ENVOY_NOTIFICATIONS on all of
-// `notifications.>`, whose publish ack answered a relay frame of pi-legion's relay row when one was
-// left on such a server. The parent reads the server's own count from its monitoring endpoint
-// while it holds the server (take), so no other test of the binary is on it, and not through URL,
-// whose reset would empty the server first. The pool hands the parent the server freed last, the
-// subtest's, and the parent fails by name when it is handed another. The same read inside the
-// subtest, with the stream still there, is the reader's positive control: it sees what it counts.
+// are gone once it ends, before any other test takes the server, so what reads the server between
+// the two finds none of them. The stream is the one the daemon's tests make, ENVOY_NOTIFICATIONS
+// on all of `notifications.>`. The parent reads the server's own count from its monitoring
+// endpoint while it holds the server (take), so no other test of the binary is on it, and not
+// through URL, whose reset would empty the server first. The pool hands the parent the server freed
+// last, the subtest's, and the parent fails by name when it is handed another. The same read inside
+// the subtest, with the stream still there, is the reader's positive control: it sees what it
+// counts.
 func TestATestLeavesTheServerEmpty(t *testing.T) {
 	var made *server
 	t.Run("makes the notification stream, a consumer and a message", func(t *testing.T) {
@@ -322,17 +118,17 @@ func TestATestLeavesTheServerEmpty(t *testing.T) {
 		t.Fatal("the pool handed this test another NATS server than the one its subtest made the stream on, so its count would prove nothing")
 	}
 	if held := jetStreamHeld(t, made); held != (jetStreamCounts{}) {
-		t.Errorf("the server holds %+v after the test that made them ended, want none: the next program on an external server is handed them", held)
+		t.Errorf("the server holds %+v after the test that made them ended, want none: what reads the server before its next take is handed them", held)
 	}
 }
 
-// The reset at the start of each test empties a server that something other than a test of this
-// package left streams on: a Bun suite on the same external server, a binary killed before its
-// cleanups ran, or a leaveEmpty that failed. The second subtest stands in for any of them: it
-// holds a server as a test does (take) and makes a stream on a client of its own (dialReady), with
-// no URL, so no leaveEmpty runs at its end. The first subtest only starts the server, for a run of
-// this test alone. The count inside the second subtest is the reader's positive control, and the
-// third fails by name when the pool hands it another server than the second's.
+// The reset at the start of each test empties a server that something other than the fixture's
+// own clients left streams on: a client a test dialled itself, or a leaveEmpty that failed. The
+// second subtest stands in for either: it holds a server as a test does (take) and makes a stream
+// on a client of its own (dialReady), with no URL, so no leaveEmpty runs at its end. The first
+// subtest only starts the server, for a run of this test alone. The count inside the second
+// subtest is the reader's positive control, and the third fails by name when the pool hands it
+// another server than the second's.
 func TestAStreamLeftOutsideTheFixtureIsGoneAtTheNextTake(t *testing.T) {
 	var left *server
 	t.Run("starts the server", func(t *testing.T) { URL(t) })
@@ -374,11 +170,15 @@ type jetStreamCounts struct {
 	Messages  uint64 `json:"messages"`
 }
 
+// jszClient bounds each read of a server's /jsz, so one the server never answers cannot hold the
+// row past it.
+var jszClient = &http.Client{Timeout: 5 * time.Second}
+
 // jetStreamHeld reads s's own count of its streams, consumers and messages from its monitoring
 // endpoint's /jsz, which no client connection, and so no reset, is needed for.
 func jetStreamHeld(t *testing.T, s *server) jetStreamCounts {
 	t.Helper()
-	response, err := monitorClient.Get(s.monitor + "/jsz")
+	response, err := jszClient.Get(s.monitor + "/jsz")
 	if err != nil {
 		t.Fatalf("read the NATS server's JetStream counts: %v", err)
 	}
@@ -445,7 +245,7 @@ func TestADurableOfAnEarlierTestDoesNotReachTheNextTest(t *testing.T) {
 	var held *server
 	t.Cleanup(func() {
 		if plant != "" {
-			onServersHost(t, held, "rm", "-rf", plant)
+			onServersHost(t, "rm", "-rf", plant)
 		}
 	})
 	leave := func(t *testing.T) {
@@ -457,9 +257,9 @@ func TestADurableOfAnEarlierTestDoesNotReachTheNextTest(t *testing.T) {
 			}
 		}
 		streams, held = streamsDirectory(t), heldBy(t)
-		onTheServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
+		onServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
 		plant = filepath.Join(streams, "."+config.Name)
-		onTheServersHost(t, "mkdir", "-p", filepath.Join(plant, "still-being-removed"))
+		onServersHost(t, "mkdir", "-p", filepath.Join(plant, "still-being-removed"))
 	}
 	if !t.Run("creates durables while an earlier delete of their stream is still being removed", leave) {
 		return
@@ -485,10 +285,10 @@ func TestADurableOfAnEarlierTestDoesNotReachTheNextTest(t *testing.T) {
 		// in the store for good (nats-server v2.15.1 filestore.go:12231-12237). It empties plant, so
 		// the parent's own removal, for a run that never reaches this subtest, has nothing to do.
 		t.Cleanup(func() {
-			onTheServersHost(t, "rm", "-rf", plant)
+			onServersHost(t, "rm", "-rf", plant)
 			plant = ""
 		})
-		onTheServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
+		onServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
 		stream := CreateStream(t, js, config)
 		published, err := js.Publish(t.Context(), "left.one", []byte("x"))
 		if err != nil {
@@ -513,14 +313,13 @@ func TestADurableOfAnEarlierTestDoesNotReachTheNextTest(t *testing.T) {
 
 // streamsDirectory is the directory the server t holds keeps its streams in: its JetStream store,
 // as its monitoring endpoint reports it, and in that the global account's directory, $G, which
-// holds every stream of a server with no accounts configured. The row that reads it acts on that
-// path where the server runs, so an external server's store must be on this host, writable by the
-// tests' user, and named by an absolute path (README.md says so); a relative one, which the
-// server resolves from its own working directory, fails t by name.
+// holds every stream of a server with no accounts configured. The server runs in this process, so
+// the store is on this host, and the row that reads it acts on that path here; a relative path,
+// which the server would resolve from its own working directory, fails t by name.
 func streamsDirectory(t *testing.T) string {
 	t.Helper()
 	monitorURL := heldServer(t).monitor
-	response, err := monitorClient.Get(monitorURL + "/jsz")
+	response, err := jszClient.Get(monitorURL + "/jsz")
 	if err != nil {
 		t.Fatalf("read the NATS server's JetStream configuration: %v", err)
 	}
@@ -555,28 +354,12 @@ func heldServer(t *testing.T) *server {
 	return s
 }
 
-// onTheServersHost runs a command where the server t holds keeps its store (onServersHost).
-func onTheServersHost(t *testing.T, name string, args ...string) {
+// onServersHost runs a command on this host, where every server of the package keeps its store,
+// and fails t when the command fails, with what the command printed.
+func onServersHost(t *testing.T, name string, args ...string) {
 	t.Helper()
-	onServersHost(t, heldServer(t), name, args...)
-}
-
-// onServersHost runs a command where s keeps its store: in its container (`docker exec`, through
-// the docker CLI the fixture starts it with), or on this host for an external server, which a host
-// with no Docker runs itself (the package comment). It fails t when the command fails, with what
-// the command printed.
-func onServersHost(t *testing.T, s *server, name string, args ...string) {
-	t.Helper()
-	command := strings.Join(append([]string{name}, args...), " ")
-	if s.container == nil {
-		if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
-			t.Fatalf("%s on this host, where the external NATS server keeps its store: %v: %s", command, err, out)
-		}
-		return
-	}
-	// docker exec exits with the command's own status, so a command that fails fails it.
-	if out, err := exec.Command("docker", append([]string{"exec", s.container.id, name}, args...)...).CombinedOutput(); err != nil {
-		t.Fatalf("%s in the NATS container %s: %v: %s", command, s.container.id, err, out)
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%s on this host, where the NATS server keeps its store: %v: %s", strings.Join(append([]string{name}, args...), " "), err, out)
 	}
 }
 
@@ -774,27 +557,6 @@ func TestASecondTakeByTheSameTestFailsAtOnce(t *testing.T) {
 	}
 	if !strings.Contains(again.message, "already holds a NATS server of the package") {
 		t.Errorf("a second take by the same test failed with %q, not the re-entry refusal", again.message)
-	}
-}
-
-// StartNkeyAuthorized's readiness wait refuses a server that admits a client with no credential:
-// such a server enforces no nkey users, and every refusal a test expects of it would pass for the
-// wrong reason. The shared server, which asks for no credential, stands in for one.
-func TestTheNkeyReadinessWaitRefusesAServerThatAdmitsAnyone(t *testing.T) {
-	url := URL(t)
-	wait := &fatalRecorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		answering(wait, url)
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the readiness wait is still waiting on a server that admits anyone")
-	}
-	if want := "admitted a client with no credential"; !strings.Contains(wait.message, want) {
-		t.Errorf("the readiness wait ended with %q, want it to say %q", wait.message, want)
 	}
 }
 

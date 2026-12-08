@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // signalled is the option, after natsauth.LogEvents, that sends on each channel once the handler
@@ -75,7 +76,7 @@ func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
 func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	seed, public := testnkeys.User(t)
 	const denied, deniedPublish = "notifications.envoy.exceptions.notifications.role.>", "notifications.role.denied"
-	_, url := testnats.StartNkeyAuthorizedUsers(t, testnats.Image, testnats.NkeyUser{
+	_, url := testnats.StartNkeyAuthorizedUsers(t, testnats.NkeyUser{
 		Public:      public,
 		Permissions: `{ subscribe: { deny: ["` + denied + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
 	})
@@ -125,7 +126,7 @@ func fakeServer(t *testing.T, then string) string {
 // lines, in reply to its first PING; it returns the server's URL.
 func fakeServerAnswering(t *testing.T, answer string) string {
 	t.Helper()
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +438,7 @@ type proxy struct {
 // dropProxy is a proxy to upstream, closed with t.
 func dropProxy(t *testing.T, upstream string) *proxy {
 	t.Helper()
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

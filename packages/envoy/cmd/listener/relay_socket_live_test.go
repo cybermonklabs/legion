@@ -5,9 +5,11 @@ package main
 // relay_socket_live_test.go holds rows 1-10 of the relay socket (relay_socket.go), and row 5b, an
 // owner's Reset, against what a deployment runs:
 //
-//   - nats-server at testnats.HubImage whose only users are the two edge replicas', each holding
-//     natsgrant.Edge for its machine id, and Dispatch's, holding natsgrant.Dispatch, which creates
-//     the stream and publishes each row's messages; there is no session user and no no_auth_user.
+//   - the nats-server this binary links (v2.15.1, and the clustered hub's v2.15.3 in
+//     //packages/envoy/scripts:forced_order_listener_v2_15_3_test), whose only users are the two
+//     edge replicas', each holding natsgrant.Edge for its machine id, and Dispatch's, holding
+//     natsgrant.Dispatch, which creates the stream and publishes each row's messages; there is no
+//     session user and no no_auth_user.
 //     These are the lists core.EdgePermissions and core.DispatchPermissions wrap
 //     (infra/core's TestEdgePermissionsAreTheEdgeGrant holds the first pair equal);
 //   - two envoy-listener processes in edge mode, serving the one project PRIV: replica A holds the

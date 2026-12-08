@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "seaweedready_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/testservices/seaweedready",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/testservicetiming"],
+)
+
+go_binary(
+    name = "seaweedready",
+    embed = [":seaweedready_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "seaweedready_test",
+    srcs = ["main_test.go"],
+    data = ["//bazel/seaweedfs:weed_server.sh"],  # keep
+    embed = [":seaweedready_lib"],
+)

@@ -1,4 +1,13 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The two natslive tests that reach the listener over this machine's own IPv4 address off loopback
+# (clusteredhub_listener_live_test.go, nonLoopbackIPv4), of which the network namespace that
+# block-network closes holds none: they run in gcp_listener_test, which may give that namespace
+# one, and gcp_test skips them.
+OFF_LOOPBACK_TESTS = [
+    "TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken",
+    "TestClusteredNatsHubListenerServesItsPodEnvironment",
+]
 
 go_library(
     name = "gcp",
@@ -146,18 +155,41 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(OFF_LOOPBACK_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
+        ":helm",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "@com_github_nats_io_nack//cmd/nats-server-config-reloader",  # keep
+        "@com_github_nats_io_nats_server_v2//:v2",  # keep
+        "@com_github_nats_io_prometheus_nats_exporter//:prometheus-nats-exporter",  # keep
     ],
     embed = [":gcp"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # The programs the natslive tests run as processes (clusteredhub_live_test.go, liveprogram),
+    # each by its runfiles path: nats-server, the config reloader and the exporter that go.mod's
+    # tool block pins, built from go_deps, and helm from MODULE.bazel's release archive.
+    env = {
+        "GCP_TEST_EXPORTER": "$(rlocationpath @com_github_nats_io_prometheus_nats_exporter//:prometheus-nats-exporter)",
+        "GCP_TEST_HELM": "$(rlocationpath :helm)",
+        "GCP_TEST_NATS_SERVER": "$(rlocationpath @com_github_nats_io_nats_server_v2//:v2)",
+        "GCP_TEST_RELOADER": "$(rlocationpath @com_github_nats_io_nack//cmd/nats-server-config-reloader)",
+    },
+    # starts-process names each natslive test whose passing run starts nats-server processes of
+    # its own (startLogged, awaitReady), which services-start.jsonl must then hold
+    # (testservicetiming); without --config=natslive none of them is in the binary.
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "block-network",
+        "starts-process:nats:TestClusteredNatsHubCluster",
+        "starts-process:nats:TestClusteredNatsHubRouteAuthorizationRendersAndRuns",
+        "starts-process:nats:TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
+        "starts-process:nats:TestRouteCheckRefusesARouteThatIsNotTheHubs",
     ],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/gcp/internal/liveprogram",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
@@ -169,10 +201,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnetns",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
+        "//packages/envoy/testservicetiming",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -198,6 +232,38 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/structpb",
     ],
+)
+
+# The tests of OFF_LOOPBACK_TESTS, under --config=natslive in envoy-infra-go (its step's
+# --test_filter gives way to this -test.run, which rules_go's test main parses after it). Each
+# reaches the listener over the machine's own IPv4 address off loopback, and the network namespace
+# block-network closes holds 127.0.0.1/8 and ::1 alone, so nonLoopbackIPv4 takes the address from
+# testnetns.OffLoopbackIPv4, which first adds 192.0.2.1/24 to it (packages/envoy/internal/testnetns).
+# That takes CAP_NET_ADMIN over the namespace: requires-fakeroot has linux-sandbox run the part as
+# root of the sandbox's own user namespace, which owns its network namespace, and no other test of
+# gcp_test runs so. The part keeps the sandbox and block-network, and takes none of gcp_test's
+# starts-process tags: its two tests run their nats-server in the test process (testnats.Start).
+# keep
+go_test_part(
+    name = "gcp_listener_test",
+    of = "gcp_test",
+    args = [
+        "-test.run",
+        anchored(OFF_LOOPBACK_TESTS),
+    ],
+    tags = [
+        "block-network",
+        "requires-fakeroot",
+    ],
+)
+
+# The helm of the host's CPU type, which gcp_test's natslive tests run (MODULE.bazel's archives).
+alias(
+    name = "helm",
+    actual = select({
+        "@platforms//cpu:aarch64": "@helm_linux_arm64//:helm",
+        "@platforms//cpu:x86_64": "@helm_linux_amd64//:helm",
+    }),
 )
 
 # Files the tests of other packages read, each named in the data of that test.

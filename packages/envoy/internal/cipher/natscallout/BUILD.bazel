@@ -50,7 +50,6 @@ go_test(
         "hubclock_test.go",
         "jsread_test.go",
         "liveness_test.go",
-        "open_image_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -76,14 +75,10 @@ go_test(
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
     embed = [":natscallout"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    deps = [
-        "//packages/envoy/internal/testnats",
-    ] + select({
+    services = ["postgres"],
+    # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
@@ -111,6 +106,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -154,6 +150,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -197,6 +194,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -240,6 +238,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -283,6 +282,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -326,6 +326,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -369,6 +370,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -412,6 +414,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -455,6 +458,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -498,6 +502,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -541,6 +546,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -571,9 +577,6 @@ go_test_part(
         "-test.run",
         anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
     ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    services = ["postgres"],
+    tags = ["exclusive"],
 )

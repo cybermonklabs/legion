@@ -1,0 +1,35 @@
+# Written by hand for bazel/services-inventory.test.sh: two jobs in the shape of
+# .github/workflows/ci-job-daemon-go.yaml (../../head/workflows/ci-job-daemon-go.yaml) once plan task
+# move takes the Go tests off the job's Postgres. Stage 1's script still reads it, and the second
+# job starts no service.
+name: daemon-go
+on:
+  workflow_call:
+jobs:
+  daemon-go-legs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 88
+    services:
+      postgres:
+        # service for: //scripts:stage1_skeleton_test
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+    env:
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: daemon-go/legs[3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+  daemon-go-race-rest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BAZEL_UNIT: daemon-go-race/rest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false

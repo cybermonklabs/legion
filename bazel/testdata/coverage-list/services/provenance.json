@@ -1,0 +1,36 @@
+{
+  "purpose": "Real wrapper graph and CI BEP event/field subsets for coverage-list; not passing-test or pilot evidence.",
+  "graph": {
+    "captured_utc": "2026-12-08",
+    "source": "Working tree, before the coverage reader repair; Bazel 8.9.0 through the existing low-memory Bazelisk command wrapper. CAPTURE names the new raw-capture directory and LOOKUP names the existing shared lookup caches; both are under TMPDIR.",
+    "command": "\"$BAZEL_COMMAND\" query --loading_phase_threads=2 --output=streamed_jsonproto 'deps(set(//bazel/postgres:server_test //packages/envoy/scripts:forced_order_core_v2_15_3_test))' | tee \"$CAPTURE/wrapper-graph.raw.jsonl\"",
+    "wrapper": "exec env GOWORK=off GOFLAGS=-mod=mod GOMAXPROCS=2 GOGC=20 GOCACHE=$LOOKUP/go-cache GOMODCACHE=$LOOKUP/go-modules BAZELISK_HOME=$LOOKUP/bazelisk go run github.com/bazelbuild/bazelisk@v1.31.0 --output_user_root=$LOOKUP/bazel --host_jvm_args=-Xmx1024m \"$@\"",
+    "shutdown_command": "\"$BAZEL_COMMAND\" shutdown",
+    "raw_sha256": "27cacd99b0732419e3c7ce711caa376d0c3893854963138061e9bd64f708a3d7",
+    "macro_sources_sha256": {
+      "bazel/go/defs.bzl": "a79c46898a15565f91ad1a7ed39d21a7034e36dd104331a845d5a41b20c34b84",
+      "bazel/sh/defs.bzl": "c79568a01ac7846a09fec6986d0c8a58f8f3bf939a84a3a3a72d0dbe927eed40"
+    },
+    "subset": "query.jsonl keeps the five service/runner/inner rule records, their original names and rule classes, and complete args, data, srcs, tags, scalar test and shard_count attributes where present. Locations, unrelated rules and other attributes are omitted, not replaced.",
+    "subset_sha256": "41ca7102e31a11eef31f9dd31baa193d7fda179ab324c0b7447b5511f75e4bff"
+  },
+  "bep": {
+    "repository": "cybermonklabs/legion",
+    "run_id": 48025611261,
+    "run_attempt": 1,
+    "head_sha": "f37961b8833f1b4f926b1e36be8eba07d48753b6",
+    "command": "gh run download 48025611261 -R cybermonklabs/legion -n <artifact> -D $CAPTURE/<artifact>",
+    "subset": "Each bep.json keeps the original started UUID/time, canonical command-line config/rules_go option objects, the named wrapper targetConfigured event, and testResult id/status/start/duration/cache/executionInfo fields. Other events and fields are omitted. The wrapped harness really FAILED in this earlier, incorrectly broad unit; that value is unchanged. These are parser fixtures, not repaired routing or runtime proof.",
+    "artifacts": {
+      "bazel-bep-daemon-go-legs-1": {
+        "raw_bep_sha256": "fae827afcb892f8bd8884e065c4e83b58620c3d30fcfcfc22669ca82f5cfc40a",
+        "subset_sha256": "65885a0d51556ec03bc6e5e63ff0e2d1cfad1e8c5e16ef611bbf8efe6343bd27"
+      },
+      "bazel-bep-envoy-go-checks-envoy-go-checks-1": {
+        "raw_bep_sha256": "13dfb0d040518eaa698b2a0185b7ef8f42f36ecc34f12591846f78c397c8b996",
+        "subset_sha256": "fd15a7ee62a12f3bc0733ff3b30480f14d0beb06a9443ed09519c48ef87051be"
+      }
+    }
+  },
+  "units": "units.json is a hand-written narrow map of the two historical captured units, not a captured full workflow inventory. Test-only variants change flags, names or result multiplicity explicitly in coverage-list.test.sh."
+}

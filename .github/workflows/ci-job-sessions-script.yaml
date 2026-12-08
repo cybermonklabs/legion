@@ -48,6 +48,7 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
+        # service for: //scripts/sessions:bun_test
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml),
         # the image .github/workflows/ci-job-daemon-go.yaml's service runs: one pinned Postgres
         # for the workflow rather than a second digest to bump.
@@ -93,8 +94,8 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: sessions-script
-      # The suite runs on Bazel's own Bun with no install (the target's install = False), and reads
-      # LEGION_TEST_PG_DSN, which .bazelrc's ci configuration passes to it.
+      # The suite runs on Bazel's own Bun with no install (the target's install = False), and
+      # inherits LEGION_TEST_PG_DSN from this job (scripts/sessions/BUILD.bazel's env_inherit).
       - name: Run the reached session message-wait script targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

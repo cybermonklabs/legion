@@ -46,6 +46,7 @@ filegroup(
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
+        "//packages/envoy/infra/gcp/internal/liveprogram:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",

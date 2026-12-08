@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "anchored")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -22,6 +22,19 @@ filegroup(
         ],
     ),
 )
+
+# The env of a harness tagged no-test-services, the services inventory's no-service class (rule 8
+# of bazel/services-inventory.sh): its selected tests start no server, so each URL a job or a
+# service of bazel/go/services.bzl gives a test of a Postgres or NATS server is empty, and no URL
+# a job passes reaches it.
+_NO_SERVICE_URLS = {
+    "BROKER_TEST_DATABASE_URL": "",
+    "DISPATCH_PG_STAT_DATABASE_URL": "",
+    "DISPATCH_TEST_DATABASE_URL": "",
+    "LEGION_TEST_NATS_MONITOR_URL": "",
+    "LEGION_TEST_NATS_URL": "",
+    "LEGION_TEST_PG_DSN": "",
+}
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the required-input and result test
 # for airlock-check.sh (no stack or network). Its two control edits copy this tree's airlock.go
@@ -229,11 +242,13 @@ harness_test(
 # Job envoy-go (unit envoy-go/skips, its envoy-go-skips runner): the database skip counter's test.
 # It plants skips into real tests of five packages through Go overlays and runs the counter, whose
 # go list and go test run in a git worktree of the checkout (git stash create, git worktree add),
-# against both databases of the job's Postgres service: it runs in the checkout, outside the
-# sandbox, and holds what those runs compile and read: the sources of each package's tests and of
-# every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; and bazel_patterns.py, which
-# database-skips-targets.py, run by control 7, imports.
+# against both databases of the job's Postgres service, whose URLs it inherits from the job
+# (BROKER_TEST_DATABASE_URL and DISPATCH_TEST_DATABASE_URL, env_inherit): it runs in the checkout,
+# outside the sandbox, and holds what those runs compile and read: the sources of each package's
+# tests and of every package they import, test-only helpers among them (database_skips_go_srcs),
+# and each package's own files, its testdata among them; the captured test.log of a go_test with
+# services, which its report row converts; and bazel_patterns.py, which database-skips-targets.py,
+# run by control 7, imports.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -244,11 +259,16 @@ harness_test(
         ":files",
         "//:go_work",
         "//bazel:bazel_patterns.py",
+        "//bazel:testdata/wrapped/part_test.skip.txt",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/holdrecord:all_files",
+    ],
+    env_inherit = [
+        "BROKER_TEST_DATABASE_URL",
+        "DISPATCH_TEST_DATABASE_URL",
     ],
     tags = [
         "no-sandbox",
@@ -272,12 +292,13 @@ go_srcs(
 )
 
 # Job envoy-go-race (unit envoy-go-race/forced-order, its envoy-go-race-forced-order job):
-# forced-order.sh's refusal harness. Its summary case runs the host go's go test -race in a module
-# of its own against the hooked nats-server, which forced-order.sh copies out of the module cache
-# (go mod download fetches what it lacks) and patches with internal/testnats/testdata/hooked:
-# no-sandbox, requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest
-# packages, which the host go builds in the module of the checkout, as the sibling
-# forced_order_*_test targets run it.
+# forced-order.sh's refusal harness. Its summary case runs the host go's go test -race on the
+# committed module testdata/forced-order-summary against the hooked nats-server, which
+# forced-order.sh takes from the module tree (@go_proxy_tree, FORCED_ORDER_MODULE_TREE) and patches
+# with internal/testnats/testdata/hooked. Its other cases run forced-order.sh on packages/envoy's
+# hooktest packages and internal/testnats, which the host go builds in the module of the checkout,
+# as the sibling forced_order_*_test targets run it: in the sandbox, which shows it the checkout
+# read-only, under block-network.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -288,11 +309,11 @@ harness_test(
         ":forced_order_test_go_srcs",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
 )
 
 # The packages forced-order.test.sh's cases run forced-order.sh on, with every package their tests
@@ -302,8 +323,29 @@ go_srcs(
     name = "forced_order_test_go_srcs",
     testonly = True,
     deps = [
+        "//packages/envoy/internal/testnats:testnats_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
         "//packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test",
+    ],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): forced-order-inputs.sh's harness. Its
+# parse case reads the captured query answer testdata/forced-order-targets.jsonproto against the
+# committed selections.txt; its scratch case runs the script on a scratch selection through a
+# file:// module proxy of its own with a stand-in for forced-order.sh. It reaches no network and
+# starts no NATS server: no-test-services.
+harness_test(
+    name = "forced_order_inputs_test",
+    src = "forced-order-inputs.test.sh",
+    data = [
+        ":files",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    env = _NO_SERVICE_URLS,
+    tags = [
+        "block-network",
+        "no-test-services",
     ],
 )
 
@@ -459,12 +501,18 @@ exports_files(
     ],
 )
 
-# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
-# forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
-# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit), and the
+# runs of natslive rows on another nats-server release (envoy-go-natslive, envoy-infra-go and
+# daemon-go): forced-order.sh takes nats-server's module out of the module tree
+# (@go_proxy_tree, FORCED_ORDER_MODULE_TREE), patches it with internal/testnats/testdata/hooked and
+# runs the host go's `go test -tags odatrace -race` of the packages against the copy, in the
+# checkout, which the sandbox shows it read-only, under block-network: it reads every module from
+# the tree or the job's module cache and none from the network. It fails a package whose
+# forced-order tests (or tests the -run selection names) all skipped. Each holds what that go test
+# compiles (go_srcs, and the packages' own files, whose odatrace and natslive files no default build
+# compiles), the hooks and the tree. Each target's args are a line of
+# internal/testnats/testdata/hooked/selections.txt, which forced-order-inputs.sh writes from them
+# (bazel/services-inventory.sh holds every target to its line).
 # A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub
 # runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
@@ -489,11 +537,11 @@ harness_test(
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
 )
 
 # keep
@@ -515,11 +563,11 @@ harness_test(
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
 )
 
 # keep
@@ -541,11 +589,11 @@ harness_test(
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
 )
 
 # keep
@@ -569,11 +617,11 @@ harness_test(
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
 )
 
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
@@ -600,11 +648,13 @@ harness_test(
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
     ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
     tags = [
+        "block-network",
         "exclusive",
-        "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -620,10 +670,481 @@ go_srcs(
     ],
 )
 
+# Job daemon-go (legs): TestDaemonPermissionsOnRealServers on the clustered hub's nats-server
+# 2.15.3, the daemon's test package built against that release (the daemon's own target runs the
+# row on the linked 2.15.1). Its workflow runtime takes a database of the target's own Postgres
+# (services).
+# keep
+harness_test(
+    name = "forced_order_daemon_permissions_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/daemon",
+        "-server",
+        "2.15.3",
+        "-run",
+        anchored(["TestDaemonPermissionsOnRealServers"]),
+        "./internal/daemon/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_daemon_permissions_go_srcs",
+        "//:go_work",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/intake:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    services = ["postgres"],
+    tags = ["block-network"],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_daemon_permissions_go_srcs",
+    testonly = True,
+    deps = ["//packages/daemon/internal/daemon:daemon_test"],
+)
+
+# Job envoy-go-natslive (unit envoy-go/natslive-harness): the natslive rows on the clustered hub's
+# nats-server 2.15.3 and the internal/bus rows of v2.10.29, each package built against that
+# release (the rows on the linked 2.15.1 run in the package's own target, --config=natslive). The
+# callout and empty-allow-list rows are untagged; cmd/listener's relay socket rows take the
+# broker's database from the target's own Postgres (services).
+# keep
+harness_test(
+    name = "forced_order_testnats_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.3",
+        "-run",
+        anchored(["TestTheCalloutFixtureSendsUnknownClientsToTheService"]),
+        "./internal/testnats/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
+)
+
+# The bus rows on 2.15.3: the hand-over cases and the cap's hub half (its "2.10" half reads only
+# the version a server reports and runs on the linked server's relay, testnats.Announcing).
+# keep
+harness_test(
+    name = "forced_order_bus_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.3",
+        "-tags",
+        "natslive",
+        "-run",
+        anchored([
+            "TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTraffic",
+            "TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOne",
+        ]) + "/" + anchored([
+            "hub",
+            "sent_while_the_pull_waits",
+            "stored_while_the_session_was_released",
+        ]),
+        "./internal/bus/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
+)
+
+# The bus rows only nats-server v2.10.29's own code shows: the refusal's control and the cap's
+# refused raise, behind natsv2_10_29, beside the natslive files they take their helpers from.
+# keep
+harness_test(
+    name = "forced_order_bus_v2_10_29_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.10.29",
+        "-tags",
+        "natslive,natsv2_10_29",
+        "-run",
+        anchored([
+            "TestADeployedCapBelowTheCompiledOneIsRaisedAndTheOlderServerRefusesIt",
+            "TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage",
+        ]),
+        "./internal/bus/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "forced_order_natscallout_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.3",
+        "-run",
+        anchored(["TestAnEmptyAllowListIsRefused"]),
+        "./internal/cipher/natscallout/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/cipher/natscallout:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
+)
+
+# Every natslive row of natsgrant (go-tagged-tests.sh natslive packages/envoy/natsgrant). The
+# offline row of v2.15.3 runs this selection in full, which covers the run step.
+# keep
+harness_test(
+    name = "forced_order_natsgrant_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.3",
+        "-tags",
+        "natslive",
+        "-run",
+        anchored([
+            "TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack",
+            "TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete",
+            "TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt",
+            "TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts",
+            "TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI",
+            "TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice",
+            "TestTheEdgeCannotPublishADispatchEvent",
+            "TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI",
+            "TestTheEdgeGrantPublishesOnlyItsOwnLanes",
+            "TestTheEdgeGrantsConsumerCallsReachPastItsPublishList",
+            "TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI",
+            "TestTheGrantRowsNameTheExpirySubjectBusWrites",
+        ]),
+        "./natsgrant/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/natsgrant:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
+)
+
+# The rows of cmd/listener that ran on the clustered hub's image: the edge listener under its
+# rendered grant, its roles, and the relay socket, whose broker reads the target's own Postgres.
+# keep
+harness_test(
+    name = "forced_order_listener_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.3",
+        "-tags",
+        "natslive",
+        "-run",
+        anchored([
+            "TestAProbeOfASocketSessionReadsConnected",
+            "TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant",
+            "TestARelaySocketRefusesAnotherSessionsSubjects",
+            "TestARoleHeldAtTheEdgeIsReachedThroughASharedListener",
+            "TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst",
+            "TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole",
+            "TestAnEdgeSessionIsRelayedARoleMessageWhoseRoleAnotherSessionHolds",
+            "TestAnEdgeSessionTakesARoleAnotherSessionHolds",
+            "TestAnOpenSocketClosesAfterAResetRevokesItsLogin",
+            "TestAnOpenSocketClosesWhenItsPersonIsHeld",
+            "TestAnOpenSocketClosesWhenItsPersonLosesTheProject",
+            "TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses",
+            "TestAnOpenSocketClosesWhenItsTokenExpires",
+            "TestAnOpenSocketClosesWhenItsTokenIsRevoked",
+            "TestAnOpenSocketClosesWhenTheAnswersProjectsChange",
+            "TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked",
+            "TestTheEdgeStartsAndServesUnderItsRenderedGrant",
+        ]),
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    services = ["postgres"],
+    tags = ["block-network"],
+)
+
+# Job envoy-infra-go (unit envoy-infra-go/harness): core's and seed's natslive rows on the
+# clustered hub's nats-server 2.15.3 (the two image-subject health checks stay on the image,
+# core_image_health_test). core's Dispatch row takes its database from the target's own Postgres
+# (services, through testpg.URL).
+# keep
+harness_test(
+    name = "forced_order_core_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy/infra",
+        "-server",
+        "2.15.3",
+        "-tags",
+        "natslive",
+        "-run",
+        anchored([
+            "TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient",
+            "TestAClientThatStallsFifteenSecondsStaysConnected",
+            "TestAHungReplicaLeavesTheCalloutsQueueGroup",
+            "TestAuthCalloutOnTheHubServer",
+            "TestDispatchPermissionsOnRealServers",
+            "TestHostPermissionsOnRealServers",
+            "TestHubListenerServesItsTailnetName",
+            "TestListenerAndCredentialFreeSessionsOnRealServers",
+            "TestListenerHostPermissionsOnRealServers",
+            "TestListenerPermissionsManageSessionConsumersOnRealServers",
+            "TestListenerPermissionsOpenTheListenerStateBucketOnRealServers",
+            "TestRenderedAuthorizationOnRealServers",
+            "TestSessionPermissionsOnRealServers",
+            "TestSubscribeDenyOnRealServers",
+            "TestTheRigCountsARequestOnlyAfterItsAnswer",
+            "TestWithThreeSecondPingsAStalledClientIsClosed",
+            "TestWithoutThePingLinesAHungReplicaKeepsItsPlace",
+        ]),
+        "./core/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_infra_go_srcs",
+        "//:go_work",
+        "//packages/envoy:dispatch_listener_go_srcs",
+        "//packages/envoy/infra/core:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    services = ["postgres"],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "forced_order_seed_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy/infra",
+        "-server",
+        "2.15.3",
+        "-tags",
+        "natslive",
+        "-run",
+        anchored(["TestAGeneratedSeedReachesNATS"]),
+        "./seed/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_infra_go_srcs",
+        "//:go_work",
+        "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
+)
+
+# The packages the natslive runs of other releases compile, with every package their tests import.
+# keep
+go_srcs(
+    name = "forced_order_natslive_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/internal/cipher/natscallout:natscallout_test",
+        "//packages/envoy/internal/testnats:testnats_test",
+        "//packages/envoy/natsgrant:natsgrant_test",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_infra_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/infra/core:core_test",
+        "//packages/envoy/infra/seed:seed_test",
+    ],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the offline row, which proves the module
+# lists forced-order-inputs.sh wrote whole, one target for each version so that no target compiles
+# every selection under -race. forced-order-offline.test.sh runs forced-order.sh -build-only on
+# every line of internal/testnats/testdata/hooked/selections.txt of its version with the checksum
+# database at a closed port of 127.0.0.1, GOPROXY=file://<the tree>,off and an empty module cache,
+# and its negative controls. A build starts no server, so the v2.15.1 and v2.10.29 targets are
+# tagged no-test-services; the v2.15.3 target also runs the natsgrant selection in full, whose
+# tests run a NATS server in their process, so it owns that server.
+# keep
+harness_test(
+    name = "forced_order_offline_v2_15_1_test",
+    timeout = "eternal",
+    src = "forced-order-offline.test.sh",
+    args = ["2.15.1"],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        ":forced_order_test_go_srcs",
+        "//:go_work",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = _NO_SERVICE_URLS | {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = [
+        "block-network",
+        "no-test-services",
+    ],
+)
+
+# keep
+harness_test(
+    name = "forced_order_offline_v2_15_3_test",
+    timeout = "eternal",
+    src = "forced-order-offline.test.sh",
+    args = ["2.15.3"],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_daemon_permissions_go_srcs",
+        ":forced_order_go_srcs",
+        ":forced_order_infra_go_srcs",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/envoy:dispatch_listener_go_srcs",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/infra/core:all_files",
+        "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/cipher/natscallout:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+        "//packages/envoy/natsgrant:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "forced_order_offline_v2_10_29_test",
+    timeout = "eternal",
+    src = "forced-order-offline.test.sh",
+    args = ["2.10.29"],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        ":forced_order_natslive_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+        "@go_proxy_tree//:files",
+        "@go_proxy_tree//:tree/MODULE_TREE",
+    ],
+    env = _NO_SERVICE_URLS | {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = [
+        "block-network",
+        "no-test-services",
+    ],
+)
+
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
 # auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
-# and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
-# no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
+# and runs them on the job's Postgres, whose URL the target inherits from its step's environment
+# (LEGION_TEST_PG_DSN, env_inherit), on loopback ports, in the checkout: no-sandbox. Its data is
+# those commands' sources (go_srcs) and the scripts it sources.
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -636,6 +1157,7 @@ harness_test(
         "//:go_work",
         "//scripts/e2e/lib:all_files",
     ],
+    env_inherit = ["LEGION_TEST_PG_DSN"],
     tags = [
         "no-sandbox",
         "requires-network",

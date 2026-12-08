@@ -1,0 +1,92 @@
+# Written by hand for tools/servicespilot's tests from .github/workflows/ci-job-daemon-go.yaml at
+# b23ea834: each job's id, name, runner, needs and services (each service's key and image), and each
+# step that runs .github/actions/bazel-test with its job, unit and leg, in the layout of the real
+# file, and nothing the reader does not read.
+name: CI job daemon-go
+
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+
+jobs:
+  daemon-go-legs:
+    name: daemon-go (leg ${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+      - name: Test the Go daemon
+        uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: legs
+          leg: ${{ matrix.leg }}
+          flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
+
+  daemon-go-race-legs:
+    name: daemon-go-race (daemon ${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+      - name: Test the daemon package under the race detector
+        uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: race-daemon
+          leg: ${{ matrix.leg }}
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=1800 --test_env=LEGION_KEPT_PROPERTY_RUNS
+
+  daemon-go-race-rest:
+    name: daemon-go-race (rest and merge-order)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    steps:
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+      - name: Test intake, launcher, sessionproxy and shimwire under the race detector
+        uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: race
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=900 --test_env=LEGION_KEPT_PROPERTY_RUNS
+      - name: Report the service's peak connections
+        run: |
+          # A script line that looks like a key is no input of the step above.
+          echo "job: not-a-unit"
+      - name: Test the merge order
+        uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: merge-order
+          flags: --stamp --workspace_status_command=bazel/go/contract-order-status.sh --test_timeout=60

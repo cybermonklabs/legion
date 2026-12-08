@@ -96,6 +96,19 @@ def expression(patterns):
     return text
 
 
+# The `attr(tags, ...)` pattern of a target tagged manual: query reads a list attribute as Bazel
+# prints it, `[a, b]`, so manual is matched as a whole tag (Bazel's query docs give this form).
+MANUAL_TAG = r"[\[ ]manual[,\]]"
+
+
+def without_manual(tests):
+    """The query of the tests of the query `tests` that are not tagged manual: the ones a job runs
+    by name. `tests(...)` keeps a manual test, and bazel test runs one named on its command line, but
+    a manual test runs only inside another target (the `_inner` and `_run` a go_test with services
+    runs inside its service_test, bazel/go/defs.bzl). bazel/affected.sh leaves them out the same way."""
+    return f'{tests} except attr(tags, "{MANUAL_TAG}", {tests})'
+
+
 def path_of(label):
     """package/name for //package:name, the file's path in the repository; None for a label of
     another repository."""

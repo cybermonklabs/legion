@@ -4,14 +4,15 @@ package natsgrant_test
 
 // The rows of this file aim a server's own answer - a republish, a direct get's answer, a push
 // consumer's delivery or heartbeat, a pull's status and an ack's reply - at the JetStream API
-// ($JS.API.), each on nats-server 2.15.1 and on 2.15.3 (apiReachServers).
+// ($JS.API.), each on the server this binary links: nats-server 2.15.1 in this package's own
+// target, and 2.15.3 in //packages/envoy/scripts:forced_order_natsgrant_v2_15_3_test, which builds
+// the package against that release (apiReachServers).
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -29,41 +30,50 @@ import (
 )
 
 // apiReachServers are the servers the rows of this file run on, each named with what it does with
-// a JetStream answer aimed at $JS.API.: nats-server 2.15.1 (testnats.VMHubImage, the VM hub's)
-// takes a republish, a push consumer's delivery and heartbeat, a request's answer and an ack's
-// reply there, which each row pins as a reach. nats-server 2.15.3 (testnats.HubImage, the
-// clustered hub's) refuses every one of them: a $JS. reply at the publish (client.go:4599,
+// a JetStream answer aimed at $JS.API.: nats-server 2.15.1 (the VM hub's, and the release this
+// module links) takes a republish, a push consumer's delivery and heartbeat, a request's answer
+// and an ack's reply there, which each row pins as a reach. nats-server 2.15.3 (the clustered
+// hub's) refuses every one of them: a $JS. reply at the publish (client.go:4599,
 // isReservedReply), a push consumer delivering on one at its create (consumer.go:825,
 // isReservedDestination), and a republish into one by suppressing it (stream.go:7421-7425), each
 // at v2.15.3. The deployment renders the edge set on the clustered hub alone, so the 2.15.1 half
-// is a record of what that release does, not a reach a deployed edge holds; it and VMHubImage go
-// when the VM hub is removed.
+// is a record of what that release does, not a reach a deployed edge holds; it goes when the VM
+// hub is removed. Each build runs the row of the release it links (apiReachServer).
 var apiReachServers = []struct {
-	name, image string
+	version, name string
 	// reaches is whether the server delivers a JetStream answer aimed at $JS.API.
 	reaches bool
 }{
-	{"nats-server 2.15.1 delivers into the API", testnats.VMHubImage, true},
-	{"nats-server 2.15.3 refuses it", testnats.HubImage, false},
+	{"2.15.1", "nats-server 2.15.1 delivers into the API", true},
+	{"2.15.3", "nats-server 2.15.3 refuses it", false},
+}
+
+// apiReachServer is the row of apiReachServers of the nats-server this binary links
+// (testnats.ServerVersion), and fails t when there is none: a module that moves to another
+// release has its rows written for it first.
+func apiReachServer(t *testing.T) (name string, reaches bool) {
+	t.Helper()
+	version := testnats.ServerVersion()
+	for _, server := range apiReachServers {
+		if server.version == version {
+			return server.name, server.reaches
+		}
+	}
+	t.Fatalf("this binary links nats-server %s, which apiReachServers has no row for", version)
+	return "", false
 }
 
 // replyRefused is the text of nats-server 2.15.3's refusal of a publish whose reply is under $JS.
 // (client.go:6108-6109, replySubjectViolation), for refusedNaming.
 func replyRefused(reply string) string { return fmt.Sprintf("Publish with Reply of %q", reply) }
 
-// logged waits through testwait.Until for a line of ctr's log holding what, and fails the test
+// logged waits through testwait.Until for a line of server's log holding what, and fails the test
 // with the log's last reading when none comes.
-func logged(t *testing.T, ctr interface {
-	Logs(context.Context) (io.ReadCloser, error)
-}, what string) {
+func logged(t *testing.T, server *testnats.Server, what string) {
 	t.Helper()
 	testwait.Until(t, "a line of the server's log holding "+strconv.Quote(what), func() (string, bool) {
-		logs, err := ctr.Logs(context.Background())
-		require.NoError(t, err, "read the server's log")
-		defer logs.Close()
-		read, err := io.ReadAll(logs)
-		require.NoError(t, err, "read the server's log")
-		return string(read), strings.Contains(string(read), what)
+		read := server.Log()
+		return read, strings.Contains(read, what)
 	})
 }
 
@@ -85,16 +95,15 @@ func logged(t *testing.T, ctr interface {
 //     stay; its control is the same republish to scratch.republished, which a subscriber
 //     receives.
 func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
-	for _, server := range apiReachServers {
-		t.Run(server.name, func(t *testing.T) { edgeCannotSetABucketToRepublish(t, server.image, server.reaches) })
-	}
+	name, reaches := apiReachServer(t)
+	t.Run(name, func(t *testing.T) { edgeCannotSetABucketToRepublish(t, reaches) })
 }
 
-func edgeCannotSetABucketToRepublish(t *testing.T, image string, reaches bool) {
+func edgeCannotSetABucketToRepublish(t *testing.T, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge := edge(t, "m", "PRIV")
-	ctr, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
+	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
@@ -158,7 +167,7 @@ func edgeCannotSetABucketToRepublish(t *testing.T, image string, reaches bool) {
 		_, err = bucket.Put(ctx, "rp", control.value)
 		require.NoError(t, err)
 		if !reaches {
-			logged(t, ctr, fmt.Sprintf("suppressing republish with invalid subject %q", target))
+			logged(t, server, fmt.Sprintf("suppressing republish with invalid subject %q", target))
 			require.True(t, present(t, ctx, admin, control.victim), "%s, whose delete the server suppressed the republish to", control.victim)
 			continue
 		}
@@ -208,17 +217,16 @@ func edgeCannotSetABucketToRepublish(t *testing.T, image string, reaches bool) {
 // The edge's probes are made before the control's, and the streams they aimed at are read after
 // the control's changes are seen.
 func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) {
-	for _, server := range apiReachServers {
-		t.Run(server.name, func(t *testing.T) { edgeHoldsNoDirectGet(t, server.image, server.reaches) })
-	}
+	name, reaches := apiReachServer(t)
+	t.Run(name, func(t *testing.T) { edgeHoldsNoDirectGet(t, reaches) })
 }
 
-func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
+func edgeHoldsNoDirectGet(t *testing.T, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -386,19 +394,18 @@ func twoAccountsConfig(a, b []testnats.StaticUser) string {
 // stream is seen as deleted; and a stream of the same name in another account stays. A key the
 // row cannot read reads as unread, never as absent (keyState).
 func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
-	for _, server := range apiReachServers {
-		t.Run(server.name, func(t *testing.T) { edgePushConsumerOnTheAPI(t, server.image, server.reaches) })
-	}
+	name, reaches := apiReachServer(t)
+	t.Run(name, func(t *testing.T) { edgePushConsumerOnTheAPI(t, reaches) })
 }
 
-func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
+func edgePushConsumerOnTheAPI(t *testing.T, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	otherSeed, otherKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	everything := []string{">"}
-	_, uri := testnats.StartImageConfig(t, image, twoAccountsConfig(
+	_, uri := testnats.StartConfig(t, twoAccountsConfig(
 		[]testnats.StaticUser{
 			{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 			{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
@@ -574,17 +581,16 @@ func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
 // creates ("invalid push consumer deliver subject") and both streams stay; its control is the same
 // consumer delivering on scratch.hb, whose subscriber receives its heartbeat.
 func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *testing.T) {
-	for _, server := range apiReachServers {
-		t.Run(server.name, func(t *testing.T) { pushConsumersHeartbeatOnTheAPI(t, server.image, server.reaches) })
-	}
+	name, reaches := apiReachServer(t)
+	t.Run(name, func(t *testing.T) { pushConsumersHeartbeatOnTheAPI(t, reaches) })
 }
 
-func pushConsumersHeartbeatOnTheAPI(t *testing.T, image string, reaches bool) {
+func pushConsumersHeartbeatOnTheAPI(t *testing.T, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -658,17 +664,16 @@ func pushConsumersHeartbeatOnTheAPI(t *testing.T, image string, reaches bool) {
 // nats-server 2.15.3 refuses each API-aimed publish naming its $JS.API. reply, and both streams
 // stay.
 func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
-	for _, server := range apiReachServers {
-		t.Run(server.name, func(t *testing.T) { pullStatusAndAckAnswerOnTheAPI(t, server.image, server.reaches) })
-	}
+	name, reaches := apiReachServer(t)
+	t.Run(name, func(t *testing.T) { pullStatusAndAckAnswerOnTheAPI(t, reaches) })
 }
 
-func pullStatusAndAckAnswerOnTheAPI(t *testing.T, image string, reaches bool) {
+func pullStatusAndAckAnswerOnTheAPI(t *testing.T, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},

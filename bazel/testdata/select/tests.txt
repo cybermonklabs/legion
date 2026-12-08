@@ -682,3 +682,10 @@
 //tools/quality/internal/runs:runs_test
 //tools/quality/internal/textout:textout_test
 //tools/quality/internal/tools:tools_test
+# and the test targets of //bazel/postgres, which a go_test with services makes three of each (bazel query --output=label 'tests(//bazel/postgres:all)' in the pod on 2026-12-06, at task pg-macro's tree, uncommitted on 838af29b)
+//bazel/postgres:part_test
+//bazel/postgres:part_test_inner
+//bazel/postgres:part_test_run
+//bazel/postgres:server_test
+//bazel/postgres:server_test_inner
+//bazel/postgres:server_test_run

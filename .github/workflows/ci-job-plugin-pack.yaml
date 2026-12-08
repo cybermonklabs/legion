@@ -139,6 +139,7 @@ jobs:
         with:
           job: plugin-pack
           export-go-env: 'true'
+          go-modules: packages/daemon packages/envoy
 
       # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
       # (held current by .github/scripts/go_name_lists.py). --test_env=HOME keeps Oh My Pi's and
@@ -170,9 +171,6 @@ jobs:
   # What this job holds that the pack job does not:
   #   * Claude Code at the pin .claude-code-pin names, which the tester panes run.
   #   * jj, which the workspace seed runs.
-  #   * The NATS test container image of the package's own broker.
-  #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the
-  #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
@@ -185,38 +183,12 @@ jobs:
     # (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
     # "Runners").
     runs-on: ubuntu-24.04
-    # The step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that names
-    # the pane it waited for before the runner cancels the job. Around it are the Bun install, the
-    # two harness installs, the image pull and the Go build of internal/daemon's test binary. The
-    # cache restore makes that build incremental. 60 minutes leaves that setup room on a slow
-    # runner and still fails inside the hour.
+    # The step's own timeout is 40 minutes, so a hung chain prints the goroutine dump before
+    # the runner cancels the job. Keep the existing 60-minute budget for the Bun install,
+    # harness tools, Go build and target-owned service startup.
     timeout-minutes: 60
-    services:
-      postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-        env:
-          POSTGRES_PASSWORD: ci
-        ports:
-          - 5432:5432
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The daemon's store, and the store of the Dispatch the test starts beside it.
-      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
-      # clean up. Its image (testcontainers/ryuk, on Docker Hub) would be one more registry pull a
-      # test could fail on.
-      TESTCONTAINERS_RYUK_DISABLED: "true"
       BAZEL_UNIT: step-models-chain/step-models-chain
       BAZEL_TARGETS: >-
         //packages/daemon/internal/daemon:daemon_step_models_chain_test
@@ -268,55 +240,30 @@ jobs:
       # Actions without one. The action exports LEGION_TEST_CLAUDE.
       - uses: ./.github/actions/install-claude-code
 
-      # The broker the test's daemon consumes is the package's own (testnats.Image), pulled first
-      # for the reason the action gives.
-      - name: Pull the NATS test container images
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/daemon/internal/testnats/nats.go Image
-
-      # The settings the service's command: line asks for, read back from the server.
-      # .github/scripts/postgres-service-settings.sh's header says why each one is set.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-
-      # The test starts a Dispatch process, and one such process opens up to
-      # store.ConnectionsPerProcess connections, more than PostgreSQL's default max_connections
-      # allows. So the service's command line allows what a Dispatch test lane needs, and this
-      # checks it, as every lane that starts a Dispatch process does. The go run of the script
-      # builds envoy's internal/dispatch/store/cmd/connections, after the cache restore so that it
-      # reads the restored module cache.
-      - name: Check the service allows this lane's Dispatch processes
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: step-models-chain
           export-go-env: 'true'
+          go-modules: packages/daemon packages/envoy
 
       # The two e2e-tagged tests of internal/daemon in
       # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
-        env:
-          LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
-          LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
         uses: ./.github/actions/bazel-test
         with:
           job: step-models-chain
           changes: ${{ inputs.ci-ok-changes }}
           unit: step-models-chain
-          flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
+          flags: --config=e2e --test_timeout=2400
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.
+      # The test writes under TEST_UNDECLARED_OUTPUTS_DIR; bazel-test copies that directory from
+      # the BEP-discovered testlogs path before returning, including when the test fails.
       - name: Fail where the step-models chain did not pass
-        run: test -s "$RUNNER_TEMP/step-models-evidence/passed.txt"
+        run: test -s "$RUNNER_TEMP/bazel-test/step-models-chain-step-models-chain-1/testlogs/packages/daemon/internal/daemon/daemon_step_models_chain_test/test.outputs/step-models-evidence/passed.txt"
 
       # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
       # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.
@@ -324,7 +271,7 @@ jobs:
         if: always()
         with:
           name: step-models-evidence-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/step-models-evidence
+          path: ${{ runner.temp }}/bazel-test/step-models-chain-step-models-chain-1/testlogs/packages/daemon/internal/daemon/daemon_step_models_chain_test/test.outputs/step-models-evidence
           if-no-files-found: warn
 
       - name: Report ci-ok when this job decides a merge-group run

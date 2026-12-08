@@ -50,6 +50,7 @@ go_test(
         "written_before_read_test.go",
     ],
     embed = [":kvwatch"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/goroutinetest",

@@ -37,6 +37,7 @@ go_test(
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
     embed = [":blockers"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/intake",

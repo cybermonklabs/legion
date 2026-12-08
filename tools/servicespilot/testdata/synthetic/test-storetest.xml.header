@@ -1,0 +1,10 @@
+Synthetic: written by hand on 2026-12-06 in the shape of the test.xml that rules_go writes from
+-test.v=test2json (the captured blockers_test test.xml under captured/47556742744): a run of the
+broker's storetest_test in which its two tests that call ownServer (lockwait_test.go:41,
+TestABuilderBehindAHeldTemplateLockGivesUpNamingIt, ownServer at :57; url_test.go:51,
+TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames, ownServer at :54) passed, the second
+with two subtests, beside a test that starts no server of its own. The subtests' names are made
+up: they show that a declaration starts-process:postgres:<TestName> counts once for its top-level
+test. Task pilot replaces it with that target's test.xml from a pilot run:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
+  cp <dir>/testlogs/<package>/<target>/test.xml test-storetest.xml

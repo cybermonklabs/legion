@@ -1,0 +1,24 @@
+# Written by hand for bazel/services-inventory.test.sh: a job in the shape of
+# .github/workflows/ci-job-envoy-go.yaml that keeps its Postgres for one kept target.
+name: envoy-go
+on:
+  workflow_call:
+jobs:
+  envoy-go-legs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # service for: //packages/envoy/internal/dispatch/legionfacts:legionfacts_test
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: envoy-go/legs[3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false

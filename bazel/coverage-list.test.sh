@@ -44,10 +44,15 @@
 #         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
 #         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
 #         rule cut to its name, rule class, srcs, data and args.
+#   services/  the real Go service_test -> manual sh_test runner -> manual go_test chain and
+#         service_test -> manual harness sh_test chain. provenance.json gives the exact query,
+#         original/subset hashes, macro hashes and CI sources. BEP fields retain the real
+#         statuses, including the earlier harness failure in its historical broad unit.
+#         units.json is a hand-written narrow map for replay, not a captured workflow inventory.
 # The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
 # written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+# answers each query --from-graph and --from-bep ask with the rules of a query.jsonl the query
+# reaches, so nothing here reaches Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -343,19 +348,170 @@ jobs:
       - run: echo
 YAML
 
-# The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
-# query.jsonl; each query's text is logged.
+# The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`. It logs each query's
+# text, and answers, in STUB_QUERY's order and bytes, the rules of STUB_QUERY the query reaches,
+# read as Bazel's query language reads it over those rules and their label attributes: let … in,
+# union, set(), a pattern ("//..." or a label), tests(), kind(), labels() and deps() to a depth,
+# the operators coverage-list.py's queries use. So a query that drops a service_test's scalar test
+# link, or its runner's data, reaches no inner executable, and the wrapped rows below fail. Any other
+# operator fails, and so does a label the file does not hold.
 cat > "$work/bazel" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
-for arg in "$@"; do
-  case $arg in
-    --query_file=*) cat "${arg#--query_file=}" >> "$STUB_LOG" ;;
-  esac
-done
-[[ " $* " == *" --output=streamed_jsonproto "* ]] || { echo "stand-in bazel: no streamed_jsonproto" >&2; exit 2; }
-cat "$STUB_QUERY"
+#!/usr/bin/env python3
+import json
+import os
+import re
+import sys
+
+
+def fail(message):
+    print(f"stand-in bazel: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+args = sys.argv[1:]
+if not args or args[0] != "query":
+    fail(f"{' '.join(args)} is no query")
+text = None
+for arg in args:
+    if arg.startswith("--query_file="):
+        with open(arg[len("--query_file="):]) as handle:
+            text = handle.read()
+        with open(os.environ["STUB_LOG"], "a") as log:
+            log.write(text)
+if "--output=streamed_jsonproto" not in args:
+    fail("no streamed_jsonproto")
+if text is None:
+    fail("no --query_file")
+
+with open(os.environ["STUB_QUERY"]) as handle:
+    lines = handle.readlines()
+rules = {}
+for line in lines:
+    if line.strip() and not line.startswith("#"):
+        rule = json.loads(line).get("rule")
+        if rule:
+            rules[rule["name"]] = rule
+
+tokens = []
+token = re.compile(r'\s*(?:"(?P<string>[^"]*)"|(?P<punct>[(),=$])|(?P<word>[^\s(),="$]+))')
+text = text.strip()
+at = 0
+while at < len(text):
+    match = token.match(text, at)
+    if not match:
+        fail(f"cannot read the query at {text[at:]!r}")
+    at = match.end()
+    tokens.append(next((kind, value) for kind, value in match.groupdict().items() if value is not None))
+
+
+def peek():
+    return tokens[0] if tokens else (None, None)
+
+
+def take(kind, value=None):
+    got = peek()
+    if got[0] != kind or (value is not None and got[1] != value):
+        fail(f"wants {value or kind} where the query has {got[1]!r}")
+    tokens.pop(0)
+    return got[1]
+
+
+def pattern(word):
+    if word == "//...":
+        return set(rules)
+    if word not in rules:
+        fail(f"no rule {word} in {os.environ['STUB_QUERY']}")
+    return {word}
+
+
+def kind_of(label):
+    return f"{rules[label]['ruleClass']} rule" if label in rules else "source file"
+
+
+def labels_of(label, names=None):
+    found = set()
+    for attribute in rules.get(label, {}).get("attribute", []):
+        if attribute.get("type") in ("LABEL", "LABEL_LIST") and (names is None or attribute["name"] in names):
+            found |= set(attribute.get("stringListValue", [])) | ({attribute["stringValue"]} if attribute.get("stringValue") else set())
+    return found
+
+
+def call(name, env):
+    if name == "set":
+        found = set()
+        while peek()[0] == "word":
+            found |= pattern(take("word"))
+        return found
+    if name == "tests":
+        return {label for label in expression(env) if kind_of(label).endswith("_test rule")}
+    if name == "kind":
+        wanted = take("string")
+        take("punct", ",")
+        return {label for label in expression(env) if re.search(wanted, kind_of(label))}
+    if name == "labels":
+        attribute = take("word")
+        take("punct", ",")
+        return set().union(*(labels_of(label, {attribute}) for label in expression(env)))
+    if name == "deps":
+        reached = set(expression(env))
+        depth = None
+        if peek() == ("punct", ","):
+            take("punct", ",")
+            depth = int(take("word"))
+        frontier, level = set(reached), 0
+        while frontier and (depth is None or level < depth):
+            frontier = set().union(*(labels_of(label) for label in frontier)) - reached
+            reached |= frontier
+            level += 1
+        return reached
+    fail(f"no operator {name}")
+
+
+def primary(env):
+    kind, value = peek()
+    if (kind, value) == ("punct", "("):
+        take("punct", "(")
+        found = expression(env)
+        take("punct", ")")
+        return found
+    if (kind, value) == ("punct", "$"):
+        take("punct", "$")
+        name = take("word")
+        if name not in env:
+            fail(f"no variable ${name}")
+        return set(env[name])
+    if kind == "string":
+        return pattern(take("string"))
+    word = take("word")
+    if peek() != ("punct", "("):
+        return pattern(word)
+    take("punct", "(")
+    found = call(word, env)
+    take("punct", ")")
+    return found
+
+
+def expression(env):
+    if peek() == ("word", "let"):
+        take("word", "let")
+        name = take("word")
+        take("punct", "=")
+        value = expression(env)
+        take("word", "in")
+        return expression({**env, name: value})
+    found = primary(env)
+    while peek() in (("word", "union"), ("word", "+")):
+        tokens.pop(0)
+        found = found | primary(env)
+    return found
+
+
+reached = expression({})
+if tokens:
+    fail(f"cannot read the query from {tokens[0][1]!r}")
+for line in lines:
+    if line.strip() and not line.startswith("#") and (json.loads(line).get("rule") or {}).get("name") in reached:
+        sys.stdout.write(line)
 STUB
 chmod +x "$work/bazel"
 
@@ -390,6 +546,103 @@ BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl"
 check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
+
+# ------------------------------------------------------------- wrapped --from-graph / --from-bep
+
+# These checkouts are hand-written, as above; the wrapper records and BEP values are real.
+services="$data/services"
+root="$work/root-services"
+cp -r "$work/root-bep" "$root"
+mkdir -p "$root/tools/testservices" "$root/packages/envoy/infra/core" "$root/packages/envoy/scripts"
+printf 'package testservices\nfunc TestTheServerAcceptsBeforeTheTestStarts() {}\n' > "$root/tools/testservices/server_test.go"
+printf 'package core\nfunc TestAuthCalloutOnTheHubServer() {}\n' > "$root/packages/envoy/infra/core/core_test.go"
+touch "$root/packages/envoy/scripts/forced-order.sh"
+printf 'build:race --@rules_go//go/config:race\nbuild:natslive --@rules_go//go/config:tags=natslive\n' > "$root/.bazelrc"
+
+echo "case: real service wrappers hold their executable's tests under the logical outer label"
+status=0
+graph=$(BAZEL="$work/bazel" STUB_LOG="$work/services-query.log" STUB_QUERY="$services/query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$services/units.json" 2> "$work/err") || status=$?
+check "graph exits 0" "$(is "$status" 0)"
+check "graph says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "wrapped Go follows the runner data to the source package, not the wrapper package" \
+  "$(has "$graph" "go${tab}tools/testservices tags=- race=off${tab}daemon-go/legs${tab}//bazel/postgres:server_test")"
+check "wrapped harness follows its scalar test link and inner arguments" \
+  "$(has "$graph" "harness${tab}packages/envoy/scripts/forced-order.sh${tab}envoy-go-checks/envoy-go-checks${tab}//packages/envoy/scripts:forced_order_core_v2_15_3_test")"
+check "wrapped harness retains the package it runs with its own flags" \
+  "$(has "$graph" "go-run${tab}packages/envoy/infra/core${tab}envoy-go-checks/envoy-go-checks${tab}//packages/envoy/scripts:forced_order_core_v2_15_3_test")"
+check "manual inner and runner rules are not standalone missing tests" "$(lacks "$graph" "_inner\|_run${tab}\|${tab}no-unit${tab}")"
+printf '%s\n' "$graph" > "$work/services-graph.list"
+
+echo "case: real service-test BEP records and the graph agree"
+status=0
+bep=$(BAZEL="$work/bazel" STUB_LOG="$work/services-query.log" STUB_QUERY="$services/query.jsonl" \
+  python3 "$tool" --from-bep "$services" --root "$root" --units "$services/units.json" 2> "$work/err") || status=$?
+check "BEP exits 0" "$(is "$status" 0)"
+check "BEP says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "BEP emits the real wrapped Go action, not its manual implementation" \
+  "$(has "$bep" "go${tab}tools/testservices tags=- race=off${tab}daemon-go/legs${tab}//bazel/postgres:server_test (leg 1)")"
+check "a failed wrapped harness still ran and retains its logical label" \
+  "$(has "$bep" "harness${tab}packages/envoy/scripts/forced-order.sh${tab}envoy-go-checks/envoy-go-checks${tab}//packages/envoy/scripts:forced_order_core_v2_15_3_test (leg 1)")"
+check "BEP exposes no manual implementation rule" "$(lacks "$bep" "_inner\|_run${tab}")"
+printf '%s\n' "$bep" > "$work/services-bep.list"
+status=0
+out=$(python3 "$tool" --compare "$work/services-bep.list" "$work/services-graph.list" --root "$root") || status=$?
+check "compare exits 0 for the real graph/BEP projections" "$(is "$status" 0)"
+check "compare has no false missing service-wrapper coverage" "$(lacks "$out" "^MISSING${tab}")"
+
+echo "case: wrapper resolution reads links, not target suffixes; tags and race stay in the key"
+# Explicit synthetic variants of the real capture: rename implementation labels only, and
+# give the Go unit race/natslive flags. No captured source or selected-test argument changes.
+jq -c 'walk(if type == "string" then
+  if . == "//bazel/postgres:server_test_run" then "//bazel/postgres:chosen_runner"
+  elif . == "//bazel/postgres:server_test_inner" then "//bazel/postgres:chosen_go"
+  elif . == "//packages/envoy/scripts:forced_order_core_v2_15_3_test_inner" then "//packages/envoy/scripts:chosen_harness"
+  else . end else . end)' "$services/query.jsonl" > "$work/renamed-query.jsonl"
+jq '."daemon-go".legs.runs[0].steps[0].flags += ["--config=race", "--config=natslive"]' \
+  "$services/units.json" > "$work/services-modes.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/services-query.log" STUB_QUERY="$work/renamed-query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$work/services-modes.json" 2> "$work/err") || status=$?
+check "renamed executable links exit 0" "$(is "$status" 0)"
+check "outer Go label retains the unit's race and tag distinctions" \
+  "$(has "$list" "go${tab}tools/testservices tags=natslive race=on${tab}daemon-go/legs${tab}//bazel/postgres:server_test")"
+check "renamed manual rules stay hidden" "$(lacks "$list" "chosen_\|${tab}no-unit${tab}")"
+
+echo "case: repeated service-test shards retain the BEP tag/race mode without exposing inners"
+# Synthetic variants of the real Go event: two shard results in the same invocation and
+# explicit canonical build settings. They do not claim another real execution or measurement.
+mkdir -p "$work/services-shards/bazel-bep-daemon-go-legs-1"
+jq -c '
+  if .id.structuredCommandLine.commandLineLabel == "canonical" then
+    .structuredCommandLine.sections[-1].optionList.option += [
+      {"combinedForm":"--@@rules_go+//go/config:race=true"},
+      {"combinedForm":"--@@rules_go+//go/config:tags=natslive"}]
+  elif .id.testResult then ., (.id.testResult.shard = 2)
+  else . end' "$services/bazel-bep-daemon-go-legs-1/bep.json" \
+  > "$work/services-shards/bazel-bep-daemon-go-legs-1/bep.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/services-query.log" STUB_QUERY="$services/query.jsonl" \
+  python3 "$tool" --from-bep "$work/services-shards" --root "$root" --units "$services/units.json" 2> "$work/err") || status=$?
+check "sharded replay exits 0" "$(is "$status" 0)"
+check "canonical settings stay on the logical wrapped Go test" \
+  "$(has "$list" "go${tab}tools/testservices tags=natslive race=on${tab}daemon-go/legs${tab}//bazel/postgres:server_test (leg 1)")"
+check "the existing package-level interface lists repeated shards once" "$(is "$(count "$list" "^go${tab}")" 1)"
+
+echo "case: manual inners do not conceal an outer target missing from every unit"
+jq 'del(."envoy-go-checks")' "$services/units.json" > "$work/services-idle.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/services-query.log" STUB_QUERY="$services/query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$work/services-idle.json" 2> "$work/err") || status=$?
+check "unassigned outer wrapper is still listed" \
+  "$(has "$list" "target${tab}//packages/envoy/scripts:forced_order_core_v2_15_3_test${tab}no-unit${tab}a test target in no job's unit")"
+check "its manual executable is not another unassigned test" "$(lacks "$list" "_inner\|_run${tab}")"
+printf '%s\n' "$list" > "$work/services-idle.list"
+status=0
+out=$(python3 "$tool" --compare "$work/services-bep.list" "$work/services-idle.list" --root "$root") || status=$?
+check "compare still refuses genuinely unassigned wrapper coverage" "$(is "$status" 1)"
+check "compare names the logical wrapper, not its manual executable" \
+  "$(contains "$out" 'held only by //packages/envoy/scripts:forced_order_core_v2_15_3_test, which no job')"
 
 # --------------------------------------------------------------------------------- --compare
 

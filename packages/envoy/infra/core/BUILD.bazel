@@ -1,4 +1,22 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The two tests whose subject is the NATS image itself (nats_monitor_healthcheck_live_test.go): the
+# task's health check, a busybox wget, run inside the clustered hub's image. The approved
+# test-isolation spec (R10) gives them Docker in a no-sandbox target of their own,
+# core_image_health_test, and core_test skips them.
+IMAGE_HEALTH_TESTS = [
+    "TestThePrivateTasksHealthCheckPasses",
+    "TestThePublicTasksHealthCheckPasses",
+]
+
+# The two tests of nats_monitor_test.go that read a start script's monitoring at this machine's own
+# IPv4 address off loopback (outsideAddress), of which the network namespace that block-network
+# closes holds none: they run in core_monitor_test, which gives that namespace one, and core_test
+# skips them.
+MONITOR_TESTS = [
+    "TestAPrivateStartScriptServesMonitoringOnLoopbackAlone",
+    "TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore",
+]
 
 go_library(
     name = "core",
@@ -27,6 +45,7 @@ go_test(
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
+        "callout_fixture_test.go",
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
@@ -54,17 +73,19 @@ go_test(
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(IMAGE_HEALTH_TESTS + MONITOR_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
     ],
     embed = [":core"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
+    # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
@@ -78,6 +99,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnetns",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
@@ -88,6 +110,74 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The image-subject health checks of IMAGE_HEALTH_TESTS, under --config=natslive in envoy-infra-go
+# (its step's --test_filter gives way to this -test.run, which rules_go's test main parses after
+# it): each starts testnats.HubImage through Docker (internal/testnats/image.go) and runs the task's
+# health check in the container, so the part runs outside the sandbox and reaches the network for
+# the image the job pulled. It is a line of bazel/go/services-r10-exceptions.txt (docker-subject):
+# it starts no service, and each Postgres URL .bazelrc passes is empty in its env, so it takes none
+# from the job.
+# keep
+go_test_part(
+    name = "core_image_health_test",
+    of = "core_test",
+    args = [
+        "-test.run",
+        anchored(IMAGE_HEALTH_TESTS),
+    ],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "",
+        "DISPATCH_TEST_DATABASE_URL": "",
+        "LEGION_TEST_PG_DSN": "",
+    },
+    services = [],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The tests of MONITOR_TESTS, in the race unit of envoy-infra-build. Each reads the monitoring of
+# a nats-server started in the test process (testnats.StartConfig) at this machine's own IPv4
+# address off loopback, and the network namespace block-network closes holds 127.0.0.1/8 and ::1
+# alone, so outsideAddress takes the address from testnetns.OffLoopbackIPv4, which first adds
+# 192.0.2.1/24 to it (packages/envoy/internal/testnetns). That takes CAP_NET_ADMIN over the
+# namespace: requires-fakeroot has linux-sandbox run the target as root of the sandbox's own user
+# namespace, which owns its network namespace, and core_test, its PostgreSQL among it, keeps its
+# user. It is a go_test of its own sources rather than a go_test_part, which would copy
+# core_test's dependencies, internal/testpg among them: its two files, the tests and the fixtures
+# they start from (callout_fixture_test.go), import no Postgres helper, and it starts no service.
+# Each Postgres URL .bazelrc passes is empty in its env, so it takes none from the job.
+# keep
+go_test(
+    name = "core_monitor_test",
+    srcs = [
+        "callout_fixture_test.go",
+        "nats_monitor_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored(MONITOR_TESTS),
+    ],
+    embed = [":core"],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "",
+        "DISPATCH_TEST_DATABASE_URL": "",
+        "LEGION_TEST_PG_DSN": "",
+    },
+    tags = [
+        "block-network",
+        "requires-fakeroot",
+    ],
+    deps = [
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnetns",
+        "//packages/envoy/testexec",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
 )

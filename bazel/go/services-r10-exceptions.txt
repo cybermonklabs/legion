@@ -1,0 +1,7 @@
+# The image-subject tests that keep Docker in a no-sandbox target of their own: each starts no
+# service and takes no service URL from the job, by the approved test-isolation spec version that
+# the hash names (bazel/services-inventory.sh's APPROVED holds the same hash). One a line, fields
+# separated by a space: <label> docker-subject <the content hash of that spec version>.
+//packages/envoy/infra/core:core_image_health_test docker-subject sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d
+//packages/envoy/infra/host:host_test docker-subject sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d
+//packages/envoy/internal/smoke:smoke_test docker-subject sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d

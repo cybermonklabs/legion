@@ -35,14 +35,15 @@ pair in step:
   ([What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
-## Why the unit leg samples its Postgres connections
+## Connection samples of retained job services
 
-“Unit test envoy Go package” runs each leg's targets in one `bazel test`, with several test binaries using the same Postgres service at once.
-Some binaries also run tests in parallel, with a database and connection pools for each test.
-“Sample the service's connections while the unit tests run” counts the Postgres service's client connections every 2 s.
-“Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.
-Postgres's own background processes are not counted, and each sample counts one connection of the sampler's own.
-The loop runs in the background past its own step, until the runner ends the job.
+A connection sampler measures only a retained job-service container.
+Its samples say nothing about the connections of target-owned PostgreSQL servers.
+When an exact measured waiting client needs a job server, the workflow retains that server's
+settings read-back, connection ceiling, probes and sampler with the declaration.
+When its last client moves, those steps and their unused inputs go with the service.
+The source of truth is `bazel/go/services-kept.txt` and each declaration's `# service for:` labels,
+checked by the real services inventory in lint; package imports alone do not establish clients.
 
 ## What the backend count counts
 
@@ -81,43 +82,42 @@ The sum is about 228 s, not a measured whole-binary duration.
 Eight minutes is twice the roughly 228 s allowance, rounded up, and `--test_timeout=480` enforces that test allowance.
 
 One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
-Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
+The job keeps its existing 27-minute ceiling for setup, the Bazel step, target-service startup and the CPU record.
 
 ## What the natslive step runs
 
-internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.
-“Test the container-backed NATS matrix (natslive)” runs `internal/testnats`'s tagged tests, including the two-image matrix that proves a rendered authorization on nats:2.15.1 (testnats.Image) and on testnats.HubImage (nats-server 2.15.3, the clustered hub's), which an in-process server cannot reproduce.
-internal/bus has tests of its own there.
-One is the consumer cap: the module links nats-server v2.15.1, the VM hub's, in process, which
-caps a stream that sets no cap at a default of its own and takes a change of MaxConsumers
-on a stream that already exists, so the raise of an uncapped ENVOY_NOTIFICATIONS to the
-consumer cap this binary compiles and the keeper's restore of a cap an operator lowered
-or unset are proved in process.
-What is left for a real image is the pair of 2.10 cases -
-the stream with no cap the binary must leave alone, and the refusal of the raise of a
-lower cap, naming the field, the cap and the first server taking the change, each on the copy of nats:2.10 (testnats.LegacyImage) - and the
-hub's own reconcile on the nats:2.15.3-alpine image the clustered hub runs.
-The others are a session consumer's own messages behind other sessions' traffic on testnats.HubImage,
-the listener's refusal of nats:2.10 (natsversion), and that refusal's control: on 2.10,
-stepped past, the consumer loses its old-form message.
-internal/cipher/natscallout has one too: that testnats.HubImage (2.15.3) lets a user with an empty publish allow list
-publish anywhere, the fail-open its guard refuses, so the guard is shown able to fail
-on the server production runs.
-natsgrant and cmd/listener have the edge listener's: the
-server refuses the edge's user a Dispatch event, and the edge listener starts, relays a
-send and is reached by a role message through a shared listener under its rendered grant,
-with no violation, and ends its start, naming its inbox prefix, under a grant without it;
-natsgrant's rows of the `$JS.API.` reaches run on nats-server 2.15.1 (testnats.VMHubImage),
-which has them, and on 2.15.3, which refuses them; a role message of the edge reaches
-no holder of another project's role; and the relay socket's rows, most of the step's
-time, run two edge listeners and the real broker with 30 s tokens, and carry frames and
-receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
-a revoke, a Reset, a person's removal, a changed answer and an unreachable broker.
+No step of this job starts a NATS container: every NATS server of Envoy's tests runs in the test
+process (internal/testnats).
+"Test the natslive rows on the linked server" runs the natslive-tagged tests of internal/bus,
+natsgrant and cmd/listener on the nats-server the module links, v2.15.1, the VM hub's.
+The linked-server unit also runs the four untagged locality tests selected by `//packages/envoy/internal/bus:bus_remote_test`.
+"Test the natslive rows on the other nats-server releases" runs the rows that need another
+release, each in a harness target of packages/envoy/scripts that builds its package against
+that release with packages/envoy/scripts/forced-order.sh's -run mode, in the process all the
+same: on v2.15.3, the clustered hub's, internal/testnats's callout fixture, internal/bus's
+hand-over rows and its consumer cap's hub subtest, internal/cipher/natscallout's empty publish
+allow list (the fail-open its guard refuses, so the guard is shown able to fail on the server
+production runs), and natsgrant's and cmd/listener's natslive rows; on v2.10.29, internal/bus's
+two rows whose subject is that release's own code (natsv2_10_29 tag): the refusal of a raise of
+a lower consumer cap, and the control of the listener's refusal of v2.10, on which, stepped past,
+the consumer loses its old-form message. The listener's refusal itself and the stream with no cap
+the binary leaves alone read only the version a server reports, so they run on a relay that
+announces 2.10.29 (testnats.Announcing) in the linked server's rows.
+The linked rows: the server refuses the edge's user a Dispatch event, and the edge listener
+starts, relays a send and is reached by a role message through a shared listener under its
+rendered grant, with no violation, and ends its start, naming its inbox prefix, under a grant
+without it; natsgrant's rows of the `$JS.API.` reaches run on v2.15.1, which has them, and on
+v2.15.3, which refuses them; a role message of the edge reaches no holder of another project's
+role; and the relay socket's rows, most of the step's time, run two edge listeners and the real
+broker with 30 s tokens, and carry frames and receipts, refuse other sessions' subjects, and
+close the socket at a token's expiry, a revoke, a Reset, a person's removal, a changed answer and
+an unreachable broker.
 Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
 the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
-internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
-internal/testnats in both -
+internal/bus and cmd/listener in envoy-go-race -
 so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-source at run time, and no test name is spelled here.
+source at run time, and no test name is spelled here. A harness target's -run is its line of
+packages/envoy/internal/testnats/testdata/hooked/selections.txt, which
+bazel/services-inventory.sh holds it to.
 Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.

@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "independent_test",
     srcs = ["independent_test.go"],
+    services = ["postgres"],
     deps = [
         ":independent",
         "//packages/envoy/internal/dispatch/legion/legiontest",

@@ -66,6 +66,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock/clocktest",

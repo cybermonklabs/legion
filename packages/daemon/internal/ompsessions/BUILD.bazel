@@ -42,12 +42,24 @@ go_test(
         "-test.skip",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//bazel/postgres:bin_pgbouncer",  # keep
+        "//bazel/postgres:bin_postgres16",  # keep
+        "//bazel/postgres:pgbouncer",  # keep
+        "//bazel/postgres:postgres16",  # keep
+    ],
     embed = [":ompsessions"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # The pinned PostgreSQL 16 and PgBouncer its tests start (searchpath_test.go, pinnedPrograms).
+    env = {
+        "OMPSESSIONS_TEST_PGBOUNCER": "$(rlocationpath //bazel/postgres:bin_pgbouncer)",
+        "OMPSESSIONS_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
+    },
+    services = ["postgres"],
+    # starts-process names each top-level test whose passing run starts a server process of its
+    # own, which services-start.jsonl must then hold (testservicetiming): the pools of
+    # TestEveryPoolPinsItsSearchPath.
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "starts-process:pgbouncer:TestEveryPoolPinsItsSearchPath",
     ],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
@@ -55,13 +67,16 @@ go_test(
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
 # The session client under PostgreSQL 16's and PgBouncer's left settings (daemon-go's legs unit,
-# daemon-go/legs), with -test.v for its summary line.
+# daemon-go/legs), with -test.v for its summary line. It starts both servers from its runfiles on
+# unix sockets alone and reads no server of the job's, so it runs in the sandbox with no network.
+# Its tags replace ompsessions_test's, so they name both servers its one test starts.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
@@ -70,5 +85,11 @@ go_test_part(
         "-test.run",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
+    ],
+    services = ["postgres"],
+    tags = [
+        "block-network",
+        "starts-process:pgbouncer:TestTheClientHoldsUnderEveryLeftSetting",
+        "starts-process:postgres:TestTheClientHoldsUnderEveryLeftSetting",
     ],
 )

@@ -1,0 +1,195 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //packages/envoy/internal/dispatch/files:files_service_smoke
+-----------------------------------------------------------------------------
+08:33:11.597221 Assigning port 40105 to @@//bazel/seaweedfs:server.filer
+08:33:11.597263 Assigning port 40105 to @@//bazel/seaweedfs:server:filer
+08:33:11.597363 Assigning port 52048 to @@//bazel/seaweedfs:server.filer_grpc
+08:33:11.597381 Assigning port 52048 to @@//bazel/seaweedfs:server:filer_grpc
+08:33:11.597441 Assigning port 26201 to @@//bazel/seaweedfs:server.master
+08:33:11.597452 Assigning port 26201 to @@//bazel/seaweedfs:server:master
+08:33:11.597511 Assigning port 52166 to @@//bazel/seaweedfs:server.master_grpc
+08:33:11.597522 Assigning port 52166 to @@//bazel/seaweedfs:server:master_grpc
+08:33:11.597581 Assigning port 39672 to @@//bazel/seaweedfs:server.s3
+08:33:11.597595 Assigning port 39672 to @@//bazel/seaweedfs:server:s3
+08:33:11.597666 Assigning port 28097 to @@//bazel/seaweedfs:server.s3_grpc
+08:33:11.597677 Assigning port 28097 to @@//bazel/seaweedfs:server:s3_grpc
+08:33:11.597738 Assigning port 17497 to @@//bazel/seaweedfs:server.volume
+08:33:11.597750 Assigning port 17497 to @@//bazel/seaweedfs:server:volume
+08:33:11.597828 Assigning port 42714 to @@//bazel/seaweedfs:server.volume_grpc
+08:33:11.597843 Assigning port 42714 to @@//bazel/seaweedfs:server:volume_grpc
+08:33:11.597909 Assigning port 30469 to @@//bazel/postgres:server
+08:33:11.597921 Assigning port 30469 to @@//bazel/postgres:server
+08:33:11.609217 Starting [38;5;99;1m@@//bazel/postgres:server[0m []
+08:33:11.609359 Starting [38;5;21;1m@@//bazel/seaweedfs:server[0m [-master.port=26201 -master.port.grpc=52166 -volume.port=17497 -volume.port.grpc=42714 -filer.port=40105 -filer.port.grpc=52048 -s3.port=39672 -s3.port.grpc=28097]
+08:33:11.611388 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:11.613855 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:11.638047 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:11.662685 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:11.838300 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:11.838888 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:11.864868 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:11.885521 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:12.039830 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:12.040248 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:12.126528 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:12.178173 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:12.241500 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:12.241830 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:12.388242 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:12.435517 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:12.442171 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:12.461464 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:12.662877 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:12.670099 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:12.670366 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:12.681883 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:12.870454 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:12.870805 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:12.885076 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:12.902907 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:13.071712 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:13.072197 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:13.104865 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:13.127205 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:13.273682 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:13.273947 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:13.329346 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:13.453210 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:13.474445 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:13.474899 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:13.658285 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:13.675504 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:13.675866 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:13.702613 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:13.876325 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:13.876777 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:13.926493 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:14.084768 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:14.085172 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:14.128559 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:14.286341 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:14.286631 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:14.332980 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:14.376321 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:14.487357 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:14.487703 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:14.578066 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:14.655621 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:14.689388 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:14.689793 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:14.857728 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:14.890359 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:14.890722 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:14.941173 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:15.091020 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:15.091424 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:15.145081 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:15.178675 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - no response
+08:33:15.291576 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:15.292461 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:15.380974 CMD Healthchecking [38;5;99;1m@@//bazel/postgres:server[0m (pid 38286) : [38;5;99;1m@@//bazel/postgres:pg_ready[0m 30469 +postgres+postgresql_x86_64/bin/pg_isready
+08:33:15.439108 [38;5;99;1m@@//bazel/postgres:server? [0m127.0.0.1:30469 - accepting connections
+08:33:15.444965 [38;5;99;1m@@//bazel/postgres:server[0m healthy!
+08:33:15.493696 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:15.494204 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:15.694291 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:15.694655 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:15.898801 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:15.899229 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:16.100214 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:16.100624 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:16.326417 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:16.327214 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:16.527764 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:16.528247 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:16.729337 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:16.729743 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:16.931130 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:16.931478 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:17.132296 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:17.136484 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:17.336854 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:17.337241 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:17.539715 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:17.540110 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:17.740416 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:17.740680 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:17.941681 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:17.941989 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:18.144212 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:18.144529 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:18.344964 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:18.345418 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:18.546156 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:18.546797 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:18.746960 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:18.747250 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:18.953176 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:18.954541 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:19.155515 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:19.155817 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:19.356464 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:19.356746 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:19.557238 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:19.558157 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:19.758855 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:19.759557 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:19.960687 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:19.961043 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:20.161487 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:20.161908 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:20.362884 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:20.363232 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:20.565485 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:20.566513 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:20.767461 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:20.767731 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:20.968850 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:20.969127 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:21.169678 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:21.170053 healthcheck for [38;5;21;1m@@//bazel/seaweedfs:server[0m failed: Get "http://127.0.0.1:39672": dial tcp 127.0.0.1:39672: connect: connection refused
+08:33:21.371155 HTTP Healthchecking [38;5;21;1m@@//bazel/seaweedfs:server[0m (pid 38287) : http://127.0.0.1:39672
+08:33:21.374700 [38;5;21;1m@@//bazel/seaweedfs:server[0m healthy!
+
+Target                            Critical Path Contribution
+@@//bazel/seaweedfs:server        9.765314787s
+
+08:33:21.375676 Executing test: /legion/scratch/tmp/bazel-pgbin/bb01974dff580efad3c6723097b73265/sandbox/processwrapper-sandbox/40/execroot/_main/bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/files/files_service_smoke.runfiles/_main/packages/envoy/internal/dispatch/files/files_service_smoke_run, -test.run=^(TestS3AgainstAnS3CompatibleServer|TestTheS3ServerIsTheTargetsSeaweedfsService)$
+
+=== RUN   TestS3AgainstAnS3CompatibleServer
+    s3_server_test.go:25: tests3: the S3 port answers
+    s3_server_test.go:25: tests3: prepare ended
+    s3_server_test.go:25: tests3: the first object written, read back and deleted
+    s3_server_test.go:25: tests3: check ended
+    s3_server_test.go:26: s3 test: tests3.Start returned
+    s3_server_test.go:63: s3 test: storetest.Open returned
+    s3_server_test.go:75: s3 test: its own work ended
+    seaweedfs.go:145: tests3: the check after the test ended
+--- PASS: TestS3AgainstAnS3CompatibleServer (16.30s)
+=== NAME  
+=== RUN   TestTheS3ServerIsTheTargetsSeaweedfsService
+    s3_server_test.go:94: tests3: the S3 port answers
+    s3_server_test.go:94: tests3: prepare ended
+    s3_server_test.go:94: tests3: the first object written, read back and deleted
+    s3_server_test.go:94: tests3: check ended
+    s3_server_test.go:99: s3 test: tests3.Start answered http://127.0.0.1:39672, the port of TESTS3_ENDPOINT
+    seaweedfs.go:145: tests3: the check after the test ended
+--- PASS: TestTheS3ServerIsTheTargetsSeaweedfsService (1.27s)
+=== NAME  
+PASS
+storetest clones: n=1 wait_s=0.000 wait_max_s=0.000 create_s=0.306 create_max_s=0.306 open_s=0.012 in_progress_s=0.318 tests_s=17.577
+08:33:39.111341 Test duration: 17.73565089s
+08:33:39.111409 Stopping [38;5;99;1m@@//bazel/postgres:server[0m
+08:33:39.111440 Sent SIGTERM to [38;5;99;1m@@//bazel/postgres:server[0m
+08:33:39.111455 Sent SIGTERM to [38;5;99;1m@@//bazel/postgres:server[0m, waiting for 10s to stop gracefully
+08:33:39.111476 Stopping [38;5;21;1m@@//bazel/seaweedfs:server[0m
+08:33:39.111493 Sent SIGTERM to [38;5;21;1m@@//bazel/seaweedfs:server[0m
+08:33:39.111501 Sent SIGTERM to [38;5;21;1m@@//bazel/seaweedfs:server[0m, waiting for 1s to stop gracefully
+08:33:40.115701 WARNING: [38;5;21;1m@@//bazel/seaweedfs:server[0m did not exit within 1s, sending SIGKILL. If you are trying to collect coverage, you will most likely miss stats, try increasing the default shutdown timeout flag (--@rules_itest//:shutdown_timeout) or the service `shutdown_timeout` attribute.
+Target                                                              User Time        System Time
+@@//bazel/postgres:server                                           3.92s            2.8s
+@@//bazel/seaweedfs:server                                          680ms            160ms
+//packages/envoy/internal/dispatch/files:files_service_smoke        2.72s            880ms
+
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found

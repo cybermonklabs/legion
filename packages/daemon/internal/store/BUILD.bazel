@@ -294,6 +294,7 @@ go_test(
         "//:docs/kubernetes.md",  # keep
     ],
     embed = [":store"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",

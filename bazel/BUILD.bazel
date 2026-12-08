@@ -14,10 +14,22 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The always-run lint inventory step reads these scripts directly; its input manifest is
+# //.github/ci/jobs:lint_inventory_inputs, not a selection unit.
+exports_files(
+    [
+        "services-inventory.sh",
+        "test-inventory.sh",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Job test: bazel-select.sh's answer for each event and each case that runs a job whole, over
 # bazel-diff's answers (captured in the pod) and event payloads, with a stand-in Bazel that
 # answers bazel query over the test targets testdata/select/tests.txt
-# lists; and .github/actions/bazel-test's run step over that answer's files, and with none. The
+# lists; and .github/actions/bazel-test's run step over that answer's files, and with none, and its
+# conversion step over the captured test.log of a go_test with services (testdata/wrapped); and
+# affected.sh over a captured raw answer and the real query's answer to it. The
 # answer reads the job each output selects through ci_ok_classes.py, which runs ci-ok-classes.jq.
 # The merge-group rows of a group behind another take the plan's base from the base step's own
 # script, edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
@@ -25,15 +37,28 @@ harness_test(
     name = "bazel_select_test",
     src = "bazel-select.test.sh",
     data = [
+        "affected.sh",
         "bazel-select.sh",
         "bazel_patterns.py",
+        "//:.github/workflows/ci-job-envoy-infra-go.yaml",
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:test-lib.sh",
-    ] + glob(["testdata/select/**"]),
+    ] + glob([
+        "testdata/select/**",
+        "testdata/wrapped/**",
+    ]),
+)
+
+# The captured test.log of a go_test with services (its header says how it was made), which
+# database-skips.test.sh's report row converts and counts, as the envoy-go jobs' skip steps do.
+# The fixtures end in .txt, since the root .gitignore leaves out every *.log.
+exports_files(
+    ["testdata/wrapped/part_test.skip.txt"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
@@ -41,8 +66,9 @@ harness_test(
 # shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
-# files with a stand-in Bazel that answers its one query from
-# testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
+# files with a stand-in Bazel answering from testdata/coverage-list/bep/query.jsonl and the real
+# wrapped-Go/wrapped-harness graph and BEP subsets under testdata/coverage-list/services, plus
+# --from-graph and --compare over those records and the checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",
@@ -65,6 +91,22 @@ harness_test(
         "cache-fill.sh",
         "//.github/scripts:test-lib.sh",
     ],
+)
+
+# Job test: services-inventory.sh, the rules of the services class (its header), with a
+# row for each rule broken, naming the target or line, and the rows that pass. A stand-in Bazel
+# answers each query from testdata/services-inventory/<tree>/queries: the queries captured at
+# #6877's head, and a tree in the shape after the moves, written by hand from those labels.
+harness_test(
+    name = "services_inventory_test",
+    src = "services-inventory.test.sh",
+    data = [
+        "services-inventory.sh",
+        "//.github/scripts:postgres_service_steps.py",
+        "//.github/scripts:shell_commands.py",
+        "//.github/scripts:test-lib.sh",
+        "//.github/scripts:workflow_paths.py",
+    ] + glob(["testdata/services-inventory/**"]),
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

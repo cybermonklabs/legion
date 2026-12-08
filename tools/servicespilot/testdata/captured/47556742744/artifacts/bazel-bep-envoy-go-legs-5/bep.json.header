@@ -1,0 +1,8 @@
+The BEP file of the artifact bazel-bep-envoy-go-legs-5 of #6877's run 47556742744 (Bazel 8.9.0,
+--config=ci, arm64), captured on 2026-12-06 and cut to the started, optionsParsed and configuration
+events and the events of four members (roundtrips_test and Envoy's testdb_test, Postgres members
+that make no template; testnats_test, a NATS member; loadtest_test, both):
+
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47556742744/artifacts?per_page=100'
+  gh run download 47556742744 -R cybermonklabs/legion -n bazel-bep-envoy-go-legs-5 -D envoy-go-legs-5
+  jq -c --argjson keep '["//packages/envoy/internal/testpg/roundtrips:roundtrips_test","//packages/envoy/internal/testpg/testdb:testdb_test","//packages/envoy/internal/testnats:testnats_test","//packages/envoy/loadtest:loadtest_test"]' 'select(.id.started or .id.optionsParsed or .id.configuration or ((.id.targetConfigured.label // .id.testResult.label // .id.testSummary.label) as $l | $l != null and ($l | IN($keep[]))))' envoy-go-legs-5/bep.json > bep.json

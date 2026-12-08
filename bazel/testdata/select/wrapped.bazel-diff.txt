@@ -1,0 +1,23 @@
+# changed: tools/testservices/server_test.go
+# The labels whose hash a change to that file changes, as bazel-diff names them (get-impacted-targets): bazel query 'rdeps(//..., //tools/testservices:server_test.go)', in the pod on 2026-12-06 at task pg-macro's tree (uncommitted, on 838af29b), with //bazel/postgres:manual_probe_test, an sh_test tagged manual that holds the file in its data, added for the capture and removed after: an existing manual test beside the _inner and _run targets of the two go_test targets with services
+//:tree
+//.github/scripts:check_go_work_sum
+//.github/scripts:ci_citations_test
+//bazel/postgres:manual_probe_test
+//bazel/postgres:part_test
+//bazel/postgres:part_test_inner
+//bazel/postgres:part_test_run
+//bazel/postgres:server_test
+//bazel/postgres:server_test_inner
+//bazel/postgres:server_test_run
+//packages/daemon/internal/api:api_census_test
+//packages/daemon/internal/textcheck:textcheck_repository_walk_test
+//packages/envoy/internal/dispatch/api:api_repository_walk_test
+//packages/envoy/internal/textcheck:textcheck_go_list_test
+//packages/envoy/internal/textcheck:textcheck_packages_walk_test
+//scripts/e2e/lib:bun_test_nats_image
+//scripts/e2e/lib:bun_test_worker_tar
+//tools:tree
+//tools/models/internal/runner:runner_nested_command_test
+//tools/testservices:all_files
+//tools/testservices:server_test.go

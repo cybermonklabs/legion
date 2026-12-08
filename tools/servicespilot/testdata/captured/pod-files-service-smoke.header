@@ -1,0 +1,16 @@
+A capture from a Legion pod, not from CI: the test.log (here test.txt, since the root .gitignore
+excludes *.log), test.outputs/services-start.jsonl and test.xml of
+//packages/envoy/internal/dispatch/files:files_service_smoke, a service_test of
+//bazel/postgres:server and //bazel/seaweedfs:server, which another worker of this change ran with
+Bazel 8.9.0 under processwrapper-sandbox on 2026-12-06 at 08:33 (its test.log's lines say so; its
+command line is not kept beside it). Copied on 2026-12-06, byte for byte:
+  out=<output base>/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/dispatch/files/files_service_smoke
+  cp $out/test.log pod-files-service-smoke/test.txt
+  cp $out/test.outputs/services-start.jsonl pod-files-service-smoke/services-start.jsonl
+  cp $out/test.xml pod-files-service-smoke/test.xml
+It is the evidence that svcinit's pid of a Postgres itest_service is the pid of its timing lines:
+svcinit's "CMD Healthchecking @@//bazel/postgres:server (pid 38286)" and pg_server.sh's and
+pg_ready.sh's lines with pid 38286. svcinit started //bazel/seaweedfs:server as pid 38287 ("HTTP
+Healthchecking"), and that run's SeaweedFS wrote no timing line yet, so the reader refuses its result
+naming that service and pid. Task pilot replaces it with a moved files_test's CI capture:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>

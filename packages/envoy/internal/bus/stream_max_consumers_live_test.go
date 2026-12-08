@@ -1,34 +1,30 @@
 //go:build natslive
 
-// The cases of the consumer cap that no server in this process can show, each against a real
-// nats-server image. packages/envoy/go.mod links nats-server v2.15.1, the server every in-process
+// The cases of the consumer cap on the servers the hubs run and on a server older than the ones
+// this binary takes. packages/envoy/go.mod links nats-server v2.15.1, the server every in-process
 // test of this package runs, and a 2.15 release as the hubs run: the raise of an uncapped stream,
 // the keeper's restore of a cap an operator lowered or unset and the version read each pass makes
 // are therefore proved in process
-// (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset). What is
-// left needs a server this binary cannot link. One is the copy of nats:2.10
-// (testnats.LegacyImage): it is older than streamMaxConsumersFloor, so it refuses every update
-// that changes MaxConsumers on a stream that already exists (maxConsumersRefusal), and older
-// than 2.15, so it caps no stream that sets no cap and this binary leaves such a stream alone
-// there (serverDefaultsAnUnsetCap), and both of those cases are proved here. The other is the
-// image the clustered hub itself runs, nats:2.15.3-alpine, which the hub half below reconciles
-// the stream on: only a real image is the image the hub runs, and the issue's c-hub-reconcile
-// check names it.
+// (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset). The hub
+// half below runs them again on the server the clustered hub runs, v2.15.3, which the issue's
+// c-hub-reconcile check names: packages/envoy/scripts/forced-order.sh builds this package against
+// that release in //packages/envoy/scripts:forced_order_bus_v2_15_3_test, and the half runs on the
+// linked v2.15.1 in this package's own target. The older server is nats-server v2.10.29: older
+// than 2.15, it caps no stream that sets no cap, and this binary, which reads that from the
+// version the server reports (serverDefaultsAnUnsetCap), leaves such a stream alone there; the
+// "2.10" half proves it on the linked server announcing v2.10.29 (testnats.Announcing). Older than
+// streamMaxConsumersFloor, v2.10.29 also refuses every update that changes MaxConsumers on a
+// stream that already exists (maxConsumersRefusal), which only that release's own code shows:
+// stream_max_consumers_v2_10_29_test.go proves it in the build forced-order.sh makes against it.
 //
-// A real image needs a container runtime, which Envoy's agents do not have, so the file sits
-// behind the natslive tag, and the envoy-go CI job runs the tests that tag adds to this package,
-// their names read off the source by .github/scripts/go-tagged-tests.sh
-// (.github/workflows/ci-job-envoy-go.yaml, "Test the container-backed NATS matrix (natslive)").
-// The runtime is reached only through testnats.StartImageConfig, as every package outside the
-// three container rigs must (TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime,
-// textcheck/container_runtime_test.go).
+// The file sits behind the natslive tag, and the envoy-go CI job runs the tests that tag adds to
+// this package, their names read off the source by .github/scripts/go-tagged-tests.sh
+// (.github/workflows/ci-job-envoy-go.yaml, "Test the natslive rows on the linked server").
 
 package bus
 
 import (
 	"fmt"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -37,25 +33,14 @@ import (
 )
 
 // liveServerArgs are the JetStream arguments the VM hub (gcp:NatsHub) runs nats-server with,
-// without its monitor port: the store the server keeps for the run lives at /data, as the hub's
-// does.
+// without its monitor port; the rig keeps each server's store under its own directory in place of
+// /data (testnats.StartConfig).
 var liveServerArgs = []string{"-js", "--store_dir", "/data"}
 
-// olderServerDeployedCap is the cap the stream carries where a subtest wants a start to raise one
-// rather than leave it: 1000, the number the hub's own uncapped stream behaved as, and below the
-// cap this binary compiles, so a start raises it and a server before streamMaxConsumersFloor
-// refuses that raise.
-const olderServerDeployedCap = 1000
-
 // liveServerEnvironment is the environment the starts below read (WithEnvironment): the opt-in to
-// a NATS server that is not this machine's, and nothing else. A container's client URL is the port
-// Docker publishes (testnats.ImageURL): on a loopback address of the container's own when the
-// Docker daemon is this machine (a unix socket, as on a CI runner), and otherwise at the daemon's
-// host, which is the machine DOCKER_HOST names, or the gateway through which a test running in a
-// container reaches the host's daemon. A start refuses every URL it cannot read as this machine's
-// (LocalNATSURL, refuseRemoteNATS) unless the environment opts in. Handing the environment also
-// keeps a NATS_NKEY_SEED the run happens to hold out of a connect to a server that wants no
-// credential.
+// a NATS server that is not this machine's, and nothing else, as a start against a hub's server
+// takes it (LocalNATSURL, refuseRemoteNATS). Handing the environment also keeps a NATS_NKEY_SEED
+// the run happens to hold out of a connect to a server that wants no credential.
 func liveServerEnvironment(key string) (string, bool) {
 	if key == AllowRemoteEnvVar {
 		return "1", true
@@ -63,13 +48,14 @@ func liveServerEnvironment(key string) (string, bool) {
 	return "", false
 }
 
-// liveServerJetStream starts image, connects to it and answers its JetStream context. The
-// connection is closed when the test ends.
-func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamContext) {
+// liveServerJetStream starts a server whose one nkey user is also its no_auth_user, with options
+// (testnats.Announcing), connects to it and answers its JetStream context. The connection is
+// closed when the test ends.
+func liveServerJetStream(t *testing.T, options ...testnats.StartOption) (string, nats.JetStreamContext) {
 	t.Helper()
 	_, public := testnats.User(t)
 	config := fmt.Sprintf("authorization {\n  users: [ { nkey: %q } ]\n}\nno_auth_user: %q\n", public, public)
-	_, uri := testnats.StartImageConfig(t, image, config, liveServerArgs, true)
+	_, uri := testnats.StartConfig(t, config, liveServerArgs, true, options...)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -80,12 +66,12 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 }
 
 // What a stream carrying no consumer cap means is the server's, and this test puts both answers
-// to a real server. On the image the clustered hub runs, nats-server 2.15.3, such a stream is
+// to a server. On the servers the hubs run, nats-server 2.15.1 and 2.15.3, such a stream is
 // capped at the server's own default of 1000, so this binary raises it to the cap it compiles
-// (streamMaxConsumers); on the copy of nats:2.10 the same stream has no limit at all, so the
-// binary leaves it exactly as it is. The gate between the two is serverDefaultsAnUnsetCap, read
-// from the version the connected server answers, and each case below says which direction of
-// that read it fails on:
+// (streamMaxConsumers); on nats-server 2.10 the same stream has no limit at all, so the binary
+// leaves it exactly as it is. The gate between the two is serverDefaultsAnUnsetCap, read from the
+// version the connected server answers, and each case below says which direction of that read it
+// fails on:
 //
 //   - on "hub", the start's raise and the keeper's raise of a cap an operator lowered to a
 //     positive value prove the raise and the keeper's period, and no more: a positive cap below
@@ -96,26 +82,26 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 //     2.15.1 a server that defaults an unset cap writes 24000 over it; a pass that read it
 //     wrongly leaves the stream at -1 and the wait runs out;
 //   - "2.10"/"a stream with no cap is left exactly as it is" proves the gate's no, in both
-//     halves of the pass. The cap stays as it was deployed, and the keeper logged no refusal
-//     while its periods ran: a pass that wrongly sent this server a raise has it refused, which
-//     leaves the cap at -1 for the first assertion to pass as well and is the only reason the
-//     second assertion exists, since that refusal reaches nothing but
-//     `envoy nats keeper could not restore the stream` at WARN;
-//   - "2.10"/"a deployed cap below the compiled one" proves the refusal: that stream's cap does
-//     bind its consumers on every server, so the start raises it, the server before
-//     streamMaxConsumersFloor refuses the update, and the refusal names the field, the cap asked
-//     for, the first server that can take the change (refusedSettings) and the server's own
-//     words, so an operator reading it knows both what was refused and what takes it.
+//     halves of the pass, on a server that reports v2.10.29 (testnats.Announcing): the gate reads
+//     nothing but that version, and the case creates no bucket, whose create is gated on the
+//     version too. The cap stays as it was deployed, and the keeper logged no refusal while its
+//     periods ran: a pass that wrongly sent this server a raise would have it taken by the linked
+//     server underneath, which leaves the cap at 24000 and fails the first assertion; on a
+//     v2.10.29 it is refused, which leaves the cap at -1 for the first assertion to pass as well
+//     and is the only reason the second assertion exists, since that refusal reaches nothing but
+//     `envoy nats keeper could not restore the stream` at WARN.
 //
-// Only the "2.10" cases need a server this process cannot run: the module links nats-server
-// v2.15.1, so the "hub" cases above are each proved in process as well
-// (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset). They stay
-// here because the image the clustered hub runs (testnats.HubImage, nats-server 2.15.3) is the one
-// the deployment reconciles its stream on, and only a real image is that.
-func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereALowerCapIsRefused(t *testing.T) {
+// The refusal of a deployed cap below the compiled one needs v2.10.29's own code, so it is
+// TestADeployedCapBelowTheCompiledOneIsRaisedAndTheOlderServerRefusesIt
+// (stream_max_consumers_v2_10_29_test.go). The module links nats-server v2.15.1, so the "hub"
+// cases above are each proved in process as well
+// (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset); they stay
+// here because //packages/envoy/scripts:forced_order_bus_v2_15_3_test runs them on the release the
+// clustered hub runs (nats-server 2.15.3), the one the deployment reconciles its stream on.
+func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOne(t *testing.T) {
 	t.Parallel()
 	t.Run("hub", func(t *testing.T) {
-		uri, js := liveServerJetStream(t, testnats.HubImage)
+		uri, js := liveServerJetStream(t)
 		if deployed := deployStreamWithCap(t, js, 0); deployed != -1 && deployed != 0 {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
@@ -168,7 +154,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 		t.Run("a stream with no cap is left exactly as it is", func(t *testing.T) {
 			// The client's logger, so every keeper pass of this subtest logs into it.
 			logs := captureLogs()
-			uri, js := liveServerJetStream(t, testnats.LegacyImage)
+			uri, js := liveServerJetStream(t, testnats.Announcing("2.10.29"))
 			deployed := deployStreamWithCap(t, js, 0)
 			if deployed != -1 && deployed != 0 {
 				t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
@@ -188,29 +174,6 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 			// period tries again (keepPass). So the passes that just ran are read for it here.
 			if refusals := logs.recordsWithMsg(t, "envoy nats keeper could not restore the stream"); len(refusals) != 0 {
 				t.Fatalf("the keeper logged %v, want no pass that sent this server a cap change it refuses", refusals)
-			}
-		})
-
-		t.Run("a deployed cap below the compiled one is raised, and the server refuses it", func(t *testing.T) {
-			uri, js := liveServerJetStream(t, testnats.LegacyImage)
-			if deployed := deployStreamWithCap(t, js, olderServerDeployedCap); deployed != olderServerDeployedCap {
-				t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, olderServerDeployedCap)
-			}
-
-			client, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval))
-			if err == nil {
-				client.Close()
-				t.Fatal("the start raised the cap on a server that cannot take the change, want a refusal")
-			}
-			// The first three names are the bus's own (refusedSettings) and the fourth is the
-			// server's own words, which the bus writes nowhere itself. The floor is written only
-			// where maxConsumersRefused holds, the predicate the production path reads, so a
-			// refusal naming it is that refusal and no other answer this server happened to give:
-			// asserting the floor asserts the predicate, and the test checks it no second time.
-			for _, want := range []string{"max_consumers", strconv.Itoa(streamMaxConsumers), streamMaxConsumersFloor, maxConsumersRefusal} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the start's refusal %q does not name %q", err, want)
-				}
 			}
 		})
 	})

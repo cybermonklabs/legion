@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -24,13 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// noDockerForLeftSettings is what TestTheClientHoldsUnderEveryLeftSetting says with no docker on
-// PATH (dockerFor): a skip outside CI, and a failure on GitHub Actions, whose runners have docker.
-const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the PostgreSQL 16 server and the PgBouncer in front of it " +
-	"that it runs the session client against, under each setting another client can leave on a server connection. It reads no " +
-	"LEGION_TEST_* variable: CI's daemon-go job runs it in a step of its own, and elsewhere it runs where docker is on PATH, " +
-	"starting both servers itself."
 
 // The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
 // client, whose own statements end before one would. The admin holds the row of the case's session
@@ -51,30 +46,15 @@ const leftBound = 10 * time.Second
 // .s.PGSQL.5432.
 const leftServerPort = 5432
 
-// postgres16Start is the command PostgreSQL 16's container runs as the test's own uid (poolUser):
-// initdb, with trust for every connection, since the socket's directory is the test's alone, mode
-// 0700; then the server, on its unix socket in the mounted directory alone, with the log settings
-// the log rule reads (clientStatementsInLog), which testdata/pg16-statement-log.jsonl's capture used
-// too: jsonlog, one file (log/server.json, never rotated), a line for each statement when it ends
-// (log_min_duration_statement = 0), and the statement's text on each ERROR line. initdb looks the
-// running user up, and the image's /etc/passwd lacks the test's uid, so where it is missing the
-// command names it postgres through the image's nss_wrapper, as the image's own entrypoint does
-// (docker_init_database_dir in docker-entrypoint.sh).
-const postgres16Start = `set -e
-if ! getent passwd "$(id -u)" >/dev/null; then
-	for wrapper in /usr/lib/*/libnss_wrapper.so; do
-		if [ -s "$wrapper" ]; then
-			printf 'postgres:x:%s:%s:PostgreSQL:/tmp:/bin/false\n' "$(id -u)" "$(id -g)" >/tmp/passwd
-			printf 'postgres:x:%s:\n' "$(id -g)" >/tmp/group
-			export LD_PRELOAD="$wrapper" NSS_WRAPPER_PASSWD=/tmp/passwd NSS_WRAPPER_GROUP=/tmp/group
-			break
-		fi
-	done
-fi
-initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
-exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server \
-	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error`
+// postgres16Settings are the settings PostgreSQL 16 runs with (startLeftServers), after the unix
+// socket directory it listens in alone: the log settings the log rule reads (clientStatementsInLog),
+// which testdata/pg16-statement-log.jsonl's capture used too: jsonlog, one file (log/server.json in
+// that directory, never rotated), a line for each statement when it ends
+// (log_min_duration_statement = 0), and the statement's text on each ERROR line.
+var postgres16Settings = []string{
+	"-c", "log_destination=jsonlog", "-c", "logging_collector=on", "-c", "log_filename=server.log",
+	"-c", "log_rotation_age=0", "-c", "log_rotation_size=0", "-c", "log_min_duration_statement=0", "-c", "log_min_error_statement=error",
+}
 
 // The PgBouncer entries of the pooled run (startLeftServers), each to the server as its superuser,
 // postgres, so that a client of a pool may leave every entry and send SET SESSION AUTHORIZATION:
@@ -111,19 +91,23 @@ type leftServer struct {
 	log                                string
 }
 
-// startLeftServers starts PostgreSQL 16 (Postgres16Image) with docker, as startPool starts the
-// pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and a unix
-// socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no network
-// at all. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
-// (PoolImage) in front of it through the same socket: pool_mode = transaction,
-// max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
-// one login, which it trusts (its socket's directory is the test's alone too), and its admin, so
-// that the test reads SHOW VERSION and sends RECONNECT on its admin console.
-func startLeftServers(t *testing.T, docker string) leftServer {
+// startLeftServers starts PostgreSQL 16.16 from the test's runfiles (pinnedPrograms), as startPool
+// starts the pool: a cluster initdb makes in a directory of the test's own, with trust for every
+// connection, since the socket's directory is the test's alone, mode 0700, UTF8 and the
+// en_US.utf8 locale of the image the test ran on before; then the server, as a child of the test
+// process, on its unix socket in that directory (testtmp.Dir) alone and on no TCP address, with
+// postgres16Settings. The server's start is timed from here, its directory and its initdb
+// included, to its first connection (awaitConnection). It makes the logins and databases
+// (prepareLeftServer), and then starts PgBouncer 1.25.2 in front of it through the same socket:
+// pool_mode = transaction, max_prepared_statements = 1000, server_round_robin = 0, its three
+// entries, and postgres both its one login, which it trusts (its socket's directory is the test's
+// alone too), and its admin, so that the test reads SHOW VERSION and sends RECONNECT on its admin
+// console.
+func startLeftServers(t *testing.T, programs pinnedServers) leftServer {
 	t.Helper()
+	began := time.Now()
 	dir := testtmp.Dir(t, ".s.PGSQL."+strconv.Itoa(leftServerPort))
-	user, err := poolUser(os.Getuid(), os.Getgid())
-	if err != nil {
+	if err := refuseRoot(os.Geteuid()); err != nil {
 		t.Fatal(err)
 	}
 	direct := func(login, database string) string {
@@ -140,13 +124,18 @@ func startLeftServers(t *testing.T, docker string) leftServer {
 		clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
 		log: filepath.Join(dir, "log", "server.json"),
 	}
-	name := runContainer(t, docker, "legion-ompsessions-pg16", "PostgreSQL 16", nil, "--network", "none", "--cpus", "1",
-		"--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
-		"--entrypoint", "sh", Postgres16Image, "-c", postgres16Start)
-	awaitConnection(t, docker, name, "PostgreSQL 16", server.maintenance)
+	data := filepath.Join(t.TempDir(), "data")
+	if out, err := exec.Command(programs.initdb, "--pgdata="+data, "--username=postgres", "--auth=trust", "--encoding=UTF8",
+		"--locale=en_US.utf8", "--no-sync").CombinedOutput(); err != nil {
+		t.Fatalf("initdb of PostgreSQL 16 (%s): %v\n%s", programs.initdb, err, out)
+	}
+	postgres := startProcess(t, "PostgreSQL 16", "postgres", began, syscall.SIGINT, nil, programs.postgres, append([]string{"-D", data,
+		"-c", "listen_addresses=", "-c", "unix_socket_directories=" + dir, "-c", "log_directory=" + filepath.Join(dir, "log")},
+		postgres16Settings...)...)
+	awaitConnection(t, postgres, server.maintenance)
 	prepareLeftServer(t, server)
 
-	poolDir := startPool(t, docker, poolTarget{
+	poolDir := startPool(t, programs, poolTarget{
 		host: dir, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true, ready: poolSet,
 		entries: []poolEntry{
 			{name: poolSet, database: names.database, user: "postgres", size: 1},
@@ -1558,7 +1547,7 @@ func pgBouncerVersion(t *testing.T, console *pgx.Conn) string {
 	minor, _ := strconv.Atoi(match[2])
 	if major > 1 || major == 1 && minor >= 26 {
 		t.Fatalf("PgBouncer %s.%s.%s is 1.26.0 or later, which resets default_transaction_read_only for each client and so hides "+
-			"the fault the read-only cases are for: run the test with a PgBouncer before 1.26.0 (PoolImage)", match[1], match[2], match[3])
+			"the fault the read-only cases are for: run the test with a PgBouncer before 1.26.0 (//bazel/postgres:pgbouncer)", match[1], match[2], match[3])
 	}
 	return match[1] + "." + match[2] + "." + match[3]
 }
@@ -1582,7 +1571,7 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 
 // The client holds under each setting another client can leave on a server connection of the
 // session database's pool, on PostgreSQL 16 directly and again through PgBouncer 1.25.2
-// in transaction mode, each started by the test with docker (startLeftServers). Each run has one
+// in transaction mode, each started by the test from its runfiles (startLeftServers). Each run has one
 // case for each entry of LeftSettings the server has, role and each temporary table included,
 // which the server's own parameters of context user must not outgrow (userSettings); the pooled run
 // leaves out the six parameters PgBouncer resets for each client (poolerResets). Each case leaves
@@ -1602,11 +1591,11 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // every transaction of the client (holdLog). The test's last line is its summary, which CI's run
 // of the test records.
 //
-// A pod has no docker, so there the test skips, saying so; under GITHUB_ACTIONS=true it fails
-// instead (dockerFor). It reads no LEGION_TEST_* variable: it makes the servers it runs on.
+// Without the two programs in its runfiles, as under a plain go test, the test skips, saying so;
+// under GITHUB_ACTIONS=true it fails instead (pinnedPrograms). It reads no LEGION_TEST_* variable: it
+// makes the servers it runs on.
 func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
-	docker := dockerFor(t, noDockerForLeftSettings)
-	runLeftSettings(t, startLeftServers(t, docker))
+	runLeftSettings(t, startLeftServers(t, pinnedPrograms(t)))
 }
 
 // runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on server: the versions, the class,

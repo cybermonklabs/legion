@@ -1,0 +1,4 @@
+# bazel query --output=label 'attr(generator_function, harness_test, //packages/envoy/scripts:all) intersect attr(args, "forced-order", //packages/envoy/scripts:all)'
+# Written by hand: two of the head's six (../../head/queries/version-harness.txt).
+//packages/envoy/scripts:forced_order_daemon_test
+//packages/envoy/scripts:forced_order_v2_15_3_test

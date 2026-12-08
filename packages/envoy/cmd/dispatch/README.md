@@ -1465,7 +1465,7 @@ the table shrinks on disk only after `VACUUM FULL` or `pg_repack`, while the nig
 
 To run a local server against a bucket of your own, point the SDK at an S3-compatible server with `AWS_ENDPOINT_URL_S3=http://127.0.0.1:<port>` (an IP literal:
 with `localhost` the SDK addresses the bucket as a subdomain, which does not resolve), `AWS_REGION`, static `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_EC2_METADATA_DISABLED=true`.
-The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO's image left Docker Hub) and create the bucket with an anonymous `PUT /<bucket>`.
+The Go tests start one (`internal/tests3`, SeaweedFS from the release archive Bazel pins, since MinIO's image left Docker Hub) and create the bucket with an anonymous `PUT /<bucket>`.
 
 ## Identity
 

@@ -1,0 +1,8 @@
+# bazel query --output=label 'kind("go_test rule", rdeps(//..., set(//packages/daemon/internal/testpg/testdb:testdb //packages/envoy/internal/testpg/testdb:testdb)))'
+# Written by hand from the head's answer (../../head/queries/postgres.txt): six of its members as plan tasks pg-macro, nats-versions and move leave them. store_test, launcher_test and core_test are wrapped, so the go_test of each is <name>_inner; core_test's two health checks are the go_test_part core_health_test, a line of the exceptions file; legionfacts_test and api_pg_stat_test wait, as lines of the kept file.
+//packages/daemon/internal/launcher:launcher_test_inner
+//packages/daemon/internal/store:store_test_inner
+//packages/envoy/infra/core:core_health_test
+//packages/envoy/infra/core:core_test_inner
+//packages/envoy/internal/dispatch/api:api_pg_stat_test
+//packages/envoy/internal/dispatch/legionfacts:legionfacts_test

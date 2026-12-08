@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="packages/envoy/scripts/forced_order_offline_v2_15_1_test" tests="1" failures="0" errors="0">
+    <testcase name="packages/envoy/scripts/forced_order_offline_v2_15_1_test" status="run" duration="402" time="402"></testcase>
+      <system-out>
+Generated test.log (if the file is not UTF-8, then this may be unreadable):
+<![CDATA[exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //packages/envoy/scripts:forced_order_offline_v2_15_1_test
+-----------------------------------------------------------------------------
+PASS build-only: 2.15.1 -C packages/daemon ./internal/testnats/
+PASS build-only: 2.15.1 -C packages/envoy ./internal/testnats/hooktest/ ./cmd/listener/
+PASS build-only: 2.15.1 GOWORK=off -C packages/envoy/scripts/testdata/forced-order-summary ./mixed ./pass
+forced-order-offline.test.sh 2.15.1: 0 failed of 3]]>
+      </system-out>
+    </testsuite>
+</testsuites>

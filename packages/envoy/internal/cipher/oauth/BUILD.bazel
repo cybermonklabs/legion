@@ -84,6 +84,7 @@ go_test(
         "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
     ],
     embed = [":oauth"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",

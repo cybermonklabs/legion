@@ -35,11 +35,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["block-network"],  # keep
+    # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         ":natsgrant",
         "//packages/envoy/internal/bus",

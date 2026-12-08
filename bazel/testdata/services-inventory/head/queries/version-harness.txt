@@ -1,0 +1,8 @@
+# bazel query --output=label 'attr(generator_function, harness_test, //packages/envoy/scripts:all) intersect attr(args, "forced-order", //packages/envoy/scripts:all)'
+# Captured at 4ba204e8 (the head of #6877) in the issue pod on 2026-12-06, through bazelisk v1.31.0 running Bazel 8.9.0, by bazel/services-inventory.sh itself.
+//packages/envoy/scripts:forced_order_daemon_test
+//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+//packages/envoy/scripts:forced_order_linked_test
+//packages/envoy/scripts:forced_order_test
+//packages/envoy/scripts:forced_order_v2_10_29_test
+//packages/envoy/scripts:forced_order_v2_15_3_test

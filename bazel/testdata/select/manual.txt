@@ -1,0 +1,5 @@
+# bazel query --output=label 'attr(tags, "[\[ ]manual[,\]]", tests(//...))' in the pod on 2026-12-06 at task pg-macro's tree (uncommitted, on 838af29b): the tests tagged manual the stand-in Bazel of bazel-select.test.sh answers attr(tags, ...) from
+//bazel/postgres:part_test_inner
+//bazel/postgres:part_test_run
+//bazel/postgres:server_test_inner
+//bazel/postgres:server_test_run

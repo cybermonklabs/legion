@@ -136,7 +136,7 @@ func StartGate(t testing.TB, srv *Server) *Gate {
 			last = err
 			continue
 		}
-		g.relay = newRelay(listener, g.target, false)
+		g.relay = newRelay(listener, g.target, false, "")
 		// Cleanups run last first: the gate closes, then gives up its port.
 		t.Cleanup(g.release)
 		t.Cleanup(g.Close)
@@ -214,5 +214,5 @@ func (g *Gate) Open() {
 		_ = listener.Close()
 		g.t.Fatalf("open the gate at %s: got %T, want *net.TCPListener", g.address, listener)
 	}
-	g.relay = newRelay(tcpListener, g.target, false)
+	g.relay = newRelay(tcpListener, g.target, false, "")
 }

@@ -53,6 +53,7 @@ go_test(
         "verify_watch_test.go",
     ],
     embed = [":cireconcile"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",

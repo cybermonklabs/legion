@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testnetns",
+    srcs = [
+        "sandbox_linux.go",
+        "sandbox_other.go",
+        "testnetns.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/testnetns",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)

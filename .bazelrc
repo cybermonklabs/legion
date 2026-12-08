@@ -9,6 +9,12 @@
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
 
+# A test whose go_test starts services (bazel/go/defs.bzl) runs under rules_itest's svcinit, which
+# by default sets TMPDIR to TEST_TMPDIR for the test and its servers. With this flag it leaves the
+# TMPDIR the test was given, so a moved test sees the TMPDIR it saw before (the flag is
+# rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).
+build --@rules_itest//:allow_configuring_tmpdir
+
 # The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
 # of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
 # files plain files of //tools, so //... holds none of their targets (one fails and one times out on
@@ -26,8 +32,7 @@ test --test_env=LEGION_GH_PATH
 # an absolute path, and exports it only if that HOME came in the environment, so the empty value
 # puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
 # The runner's own HOME is no answer: the sandbox mounts it read-only. A unit whose tests need the
-# runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
-# sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
+# runner's HOME passes --test_env=HOME on its own command line.
 test --test_env=HOME=
 test --test_output=errors
 
@@ -45,6 +50,24 @@ build:ci --verbose_failures
 build:ci --lockfile_mode=error
 # CI runs each reached test once in each run: no result is read back from a cache.
 test:ci --nocache_test_results
+# A test that may run sandboxed runs under linux-sandbox alone. Bazel registers linux-sandbox only
+# where it works and otherwise falls back to processwrapper-sandbox without a word, which applies
+# no block-network and mounts nothing read-only; naming the strategy makes a runner that cannot run
+# it fail the job's first test command instead ("'linux-sandbox' was requested for mnemonic
+# TestRunner but no strategy with that identifier was registered"). local runs only a test tagged
+# no-sandbox or local, which linux-sandbox does not take. .github/actions/setup-bazel lifts Ubuntu
+# 24.04's AppArmor restriction on user namespaces, which linux-sandbox needs, before the job's
+# first Bazel command; in a job that runs in a container, which can do neither, that action has
+# its tests run local (its step "Let linux-sandbox run the job's tests").
+test:ci --strategy=TestRunner=linux-sandbox,local
+# The directory a launcher test lays a role out under (LAUNCHER_TEST_LAYOUT_BASE in
+# packages/daemon/internal/launcher/BUILD.bazel): linux-sandbox mounts an empty memory filesystem
+# there for each test, outside every directory a role's namespace covers with its own (/tmp,
+# /var/tmp, /run/lock, /var/lock, /dev/shm) and short enough for the unix sockets a layout holds,
+# where the test's /tmp and TEST_TMPDIR are not. linux-sandbox mounts it over a directory that
+# must exist on the runner (LinuxSandboxedSpawnRunner: "tmpfs mount points and writable dirs must
+# exist"), which .github/actions/setup-bazel makes; processwrapper-sandbox and local ignore it.
+test:ci --sandbox_tmpfs_path=/run/legion-test
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default
 # cap of 1 MiB prints none of a log past it.
@@ -55,26 +78,28 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
 # events go tool test2json makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
-# The environment the tests read to decide whether a missing tool fails or skips the test, and
-# the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
-# only where the job sets it.
+# The environment the tests read to decide whether a missing tool fails or skips the test. A bare
+# --test_env passes a variable only where the job sets it. No server's URL is among them: a Go
+# test starts its Postgres and NATS servers itself (bazel/go/defs.bzl's services, its NATS in its
+# own process), and a test that is no Go test and reads a job's server takes that server's URL by
+# env_inherit on its own target (bazel/services-inventory.sh's rule 6 says which).
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
 test:ci --test_env=LEGION_TEST_CLAUDE
 test:ci --test_env=LEGION_TEST_UV
-test:ci --test_env=LEGION_TEST_PG_DSN
-test:ci --test_env=DISPATCH_TEST_DATABASE_URL
-test:ci --test_env=BROKER_TEST_DATABASE_URL
-test:ci --test_env=LEGION_TEST_NATS_URL
-test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
-# The host go of a test that runs it outside the sandbox (a no-sandbox target such as
-# //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
-# cache and its proxy where the job put them.
+# The host go of a test that runs it (a go_test in the checkout through testcheckout or cmdtest, a
+# harness, a vet) finds its module cache and its build cache where the job put them
+# (.github/actions/setup-bazel's export-go-env), and a GOPATH a job sets. Inside the sandbox the
+# build cache is writable (.github/actions/bazel-test passes it to --sandbox_writable_path) and the
+# module cache is not:
+# a go_test runs with GOPROXY=off (bazel/go/defs.bzl), so the job fills that cache before Bazel
+# runs (setup-bazel's go-modules), and a module it lacks fails the test, naming the module. A suite
+# whose host go fetches what the cache lacks, a Bun suite or a go_test outside the sandbox, takes
+# the job's GOPROXY by env_inherit instead.
 test:ci --test_env=GOMODCACHE
 test:ci --test_env=GOCACHE
 test:ci --test_env=GOPATH
-test:ci --test_env=GOPROXY
 # go/build, which the source importer of a type-checking test runs, finds the go command under
 # GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
 # a job whose tests type-check sources exports GOROOT=$(go env GOROOT).

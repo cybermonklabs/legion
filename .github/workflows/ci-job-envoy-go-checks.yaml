@@ -73,10 +73,19 @@ jobs:
         -//packages/envoy/scripts:dispatch_previous_build
         -//packages/envoy/scripts:e2e_local_test
         -//packages/envoy/scripts:e2e_refill
+        -//packages/envoy/scripts:forced_order_bus_v2_15_3_test
+        -//packages/envoy/scripts:forced_order_bus_v2_10_29_test
+        -//packages/envoy/scripts:forced_order_core_v2_15_3_test
+        -//packages/envoy/scripts:forced_order_daemon_permissions_v2_15_3_test
         -//packages/envoy/scripts:forced_order_daemon_test
         -//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
         -//packages/envoy/scripts:forced_order_linked_test
+        -//packages/envoy/scripts:forced_order_listener_v2_15_3_test
+        -//packages/envoy/scripts:forced_order_natscallout_v2_15_3_test
+        -//packages/envoy/scripts:forced_order_natsgrant_v2_15_3_test
+        -//packages/envoy/scripts:forced_order_seed_v2_15_3_test
         -//packages/envoy/scripts:forced_order_test
+        -//packages/envoy/scripts:forced_order_testnats_v2_15_3_test
         -//packages/envoy/scripts:forced_order_v2_15_3_test
         -//packages/envoy/scripts:forced_order_v2_10_29_test
         //.github/ci/jobs:envoy-go-checks_steps

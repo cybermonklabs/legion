@@ -1,0 +1,10 @@
+The lines of the log of job 145795117178 ("daemon-go / daemon-go (leg 1)") of #6877's run 47556742744 that say what the
+two Bazel cache restores of its "Set up Bazel" step found, captured on 2026-12-06 with the filter
+that tools/servicespilot applies when it downloads a log (cacheLine in runs.go):
+
+  gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/145795117178/logs | grep -aE 'Cache restored from key: bazel-|Cache not found for input keys: bazel-|^[^ ]+ +key: bazel-' > 145795117178.txt
+
+The filter now also keeps .github/actions/setup-bazel's "servicespilot: runner_cpus=" line. This log
+predates that line, so it holds none, and the reader reads its job's J as unknown.
+It sits in joblogs/, the reader's directory of job logs (jobLogsDir in runs.go), because the root
+.gitignore leaves out every directory named logs.

@@ -1,0 +1,18 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //packages/envoy/internal/dispatch/store:store_group1_test
+-----------------------------------------------------------------------------
+09:27:22.498968 Assigning port 46009 to @@//bazel/postgres:server
+09:27:22.499005 Assigning port 46009 to @@//bazel/postgres:server
+09:27:22.510152 Starting @@//bazel/postgres:server []
+09:27:22.510951 CMD Healthchecking @@//bazel/postgres:server (pid 27) : @@//bazel/postgres:pg_ready 46009 +postgres+postgresql_aarch64/bin/pg_isready
+09:27:22.516275 @@//bazel/postgres:server? 127.0.0.1:46009 - no response
+09:27:22.717875 CMD Healthchecking @@//bazel/postgres:server (pid 27) : @@//bazel/postgres:pg_ready 46009 +postgres+postgresql_aarch64/bin/pg_isready
+09:27:22.722608 @@//bazel/postgres:server? 127.0.0.1:46009 - no response
+09:27:22.923938 CMD Healthchecking @@//bazel/postgres:server (pid 27) : @@//bazel/postgres:pg_ready 46009 +postgres+postgresql_aarch64/bin/pg_isready
+09:27:22.928544 @@//bazel/postgres:server? 127.0.0.1:46009 - no response
+09:27:23.129501 CMD Healthchecking @@//bazel/postgres:server (pid 27) : @@//bazel/postgres:pg_ready 46009 +postgres+postgresql_aarch64/bin/pg_isready
+09:27:23.136038 @@//bazel/postgres:server? 127.0.0.1:46009 - accepting connections
+09:27:23.137226 @@//bazel/postgres:server healthy!
+
+Target                           Critical Path Contribution
+@@//bazel/postgres:server        626.974769ms

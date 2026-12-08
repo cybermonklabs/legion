@@ -34,15 +34,16 @@ _TEST_DATA = _PACK_DATA + [
 # Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
 # passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
 # four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
-# NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
-# runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does.
+# NATS service, whose URL the target inherits from the job's environment (env_inherit). The
+# Docker row talks to the runner's Docker daemon, so the target runs outside the sandbox, as every
+# target that uses Docker does.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
+    env_inherit = ["LEGION_TEST_NATS_URL"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -72,8 +73,9 @@ bun_script_test(
 # The session-stall job's suites of this package: each starts the Envoy stack of
 # packages/envoy-client/test/envoy-stack.ts, whose natsd and listener the host go builds in
 # packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
-# //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). In the job they, and the role takeover
+# //:go_work and runs outside the sandbox, reading the job's Go caches (--config=ci passes GOCACHE
+# and GOMODCACHE) and fetching what they lack through the job's GOPROXY (env_inherit). In the job
+# they, and the role takeover
 # smoke below, start the natsd and listener the job links before Bazel runs
 # (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
 
@@ -100,6 +102,7 @@ bun_test(
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
+    env_inherit = ["GOPROXY"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -120,6 +123,7 @@ bun_test(
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
+    env_inherit = ["GOPROXY"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -146,6 +150,7 @@ bun_script_test(
         "//packages/envoy:envoy_stack_go_srcs",
     ],
     directory = "",
+    env_inherit = ["GOPROXY"],
     tags = [
         "no-sandbox",
         "requires-network",

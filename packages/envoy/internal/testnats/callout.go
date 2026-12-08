@@ -3,11 +3,13 @@
 package testnats
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
 
@@ -281,14 +283,31 @@ func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...St
 // speaks the client protocol and enforces its configured users. A server with an auth callout
 // cannot be probed with a client that has no credential, as awaitAuth probes one, because the
 // server holds such a client for its authorization timeout while it waits for an answer no
-// service gives yet. A server can answer a dial before the NATS protocol handshake, so a refused
-// connect is tried again until the end of a wait on a server's own fact (until, testDeadline),
-// whose reading is the last refusal; each connect's dial carries that end (endDial).
+// service gives yet. A server can answer a dial before the NATS protocol handshake, so a connect
+// that fails otherwise is tried again until the end of a wait on a server's own fact (until,
+// testDeadline), whose reading is the last failure; each connect's dial carries that end
+// (endDial). A refusal (nats.ErrAuthorization) fails t at once, naming the user by its public
+// key: it comes from a server that finished the handshake, and nats-server checks nkey users and
+// auth_users against the configuration it loaded before it accepted the connection, so every
+// later try would be refused alike. A server with an auth callout refuses a user its auth_users
+// leaves out that way: it sends the user to the service, and with none answering yet refuses it
+// at its authorization timeout.
 func awaitSeed(t testing.TB, uri, seed string) {
 	t.Helper()
+	user, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		t.Fatalf("read the seed: %v", err)
+	}
+	public, err := user.PublicKey()
+	if err != nil {
+		t.Fatalf("read the seed's public key: %v", err)
+	}
 	end := boundOf(t)
-	until(t, end, fmt.Sprintf("NATS at %s to admit the auth service's user", uri), func() (error, bool) {
+	until(t, end, fmt.Sprintf("NATS at %s to admit the nkey user %s", uri, public), func() (error, bool) {
 		conn, err := ConnectSeed(t, uri, seed, endDial(end))
+		if errors.Is(err, natsgo.ErrAuthorization) {
+			t.Fatalf("NATS at %s refused the nkey user %s (%v): the server's configuration refuses that user, so no later try is admitted", uri, public, err)
+		}
 		if err != nil {
 			return err, false
 		}

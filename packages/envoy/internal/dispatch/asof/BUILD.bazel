@@ -38,6 +38,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    services = ["postgres"],
     deps = [
         ":asof",
         "//packages/envoy/internal/dispatch/deliveryrank",

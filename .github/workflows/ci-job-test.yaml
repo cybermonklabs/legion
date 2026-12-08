@@ -82,11 +82,20 @@ jobs:
       # Every target of .github/scripts and of bazel/ (the selector's and the coverage list's own
       # harnesses) but those another job runs: lint's citation check,
       # private-names-port's harness, tooling-checks' fragment fold, ci-images' package check and
-      # ci-filters' three checks.
+      # ci-filters' three checks. //bazel/postgres:server_test is the PostgreSQL services' own
+      # test, which starts its servers itself, and part_test its part on a server of its own (the
+      # go_test macro's services): here they prove the arm64 tree, and daemon-go's legs run them
+      # on x86-64.
+      # server_stop_test replays both servers' completed lifecycles from one real captured run.
+      # Fresh server_test logs remain in bazel-bep-test-test-1 for the same reader after CI ends.
       BAZEL_UNIT: test/test
       BAZEL_TARGETS: >-
         //.github/scripts:all
         //bazel:all
+        //bazel/go:defs_test
+        //bazel/postgres:server_test
+        //bazel/postgres:part_test
+        //bazel/postgres:server_stop_test
         -//.github/scripts:ci_citations_test
         -//.github/scripts:check_private_names_port_test
         -//.github/scripts:release_push_fold_check
@@ -123,19 +132,6 @@ jobs:
       # absent, as on a developer's machine, those cases print a SKIP line and count nothing.
       - uses: ./.github/actions/install-changie
 
-      # The machine watch's test runs as the first process of its own unprivileged user, mount and
-      # PID namespaces, so no sampler it starts outlives it, and its falling-least case watches a
-      # tmpfs it mounts in a further namespace, so that no other writer moves the free space it
-      # reads; both fail rather than skip under GITHUB_ACTIONS. Ubuntu 24.04 restricts unprivileged
-      # user namespaces with an AppArmor sysctl, so the job turns it off on its throwaway runner,
-      # as daemon-go does (`|| true`: a runner image without the key restricts nothing), and the
-      # unshare after it is the verdict that the restriction is gone. It runs on every run of the
-      # job, since which targets run is Bazel's answer, read after it.
-      - name: Allow unprivileged user namespaces (the machine watch's test)
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          unshare --user --map-root-user --mount --pid --fork --mount-proc true
-
       # Go, but no Actions cache: what runs go here is the harnesses' own go over scratch modules
       # and fixture workspaces, the held-port build of the envoy listener, and the go.work.sum
       # check's download of the root workspace, none of which the go-daemon entry is filled for.
@@ -154,6 +150,15 @@ jobs:
         with:
           job: test
           export-go-env: 'true'
+      # The machine watch's test runs as the first process of its own unprivileged user, mount and
+      # PID namespaces, so no sampler it starts outlives it, and its falling-least case watches a
+      # tmpfs it mounts in a further namespace, so that no other writer moves the free space it
+      # reads; both fail rather than skip under GITHUB_ACTIONS. Ubuntu 24.04 restricts unprivileged
+      # user namespaces with an AppArmor sysctl, which setup-bazel above turns off for linux-sandbox
+      # (and fails where it cannot); this unshare is the verdict that the restriction is gone. It
+      # runs on every run of the job, since which targets run is Bazel's answer, read after it.
+      - name: Check unprivileged user namespaces are allowed (the machine watch's test)
+        run: unshare --user --map-root-user --mount --pid --fork --mount-proc true
       # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
       # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
       # bazel, so no Runner.Worker is among its parents. Its target passes over that case, and this

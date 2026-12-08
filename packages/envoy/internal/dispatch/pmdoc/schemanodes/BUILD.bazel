@@ -29,6 +29,7 @@ go_test(
         "//packages/envoy/cmd/dispatch:all_files",  # keep
     ],
     embed = [":schemanodes"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/graphstore",

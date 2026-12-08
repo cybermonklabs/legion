@@ -1,6 +1,7 @@
 package ompsessions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,57 +11,117 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/testservicetiming"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
-// PoolImage is ghcr.io/cybermonklabs/legion/ci, the copy of PgBouncer 1.25.2 (.github/ci-images.yaml),
-// the pool TestEveryPoolPinsItsSearchPath starts in transaction mode in front of its test server.
-// 1.25.2 refuses search_path as a startup parameter, and 1.26.0 and later accept it, so it stays
-// at 1.25.2 while a pool the session database is reached through does. CI's daemon-go job pulls it
-// before its tests run (.github/actions/pull-test-images reads this constant).
-const PoolImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340"
+// The variables that name the pinned servers the package's tests start, in the test's runfiles:
+// PostgreSQL 16.16's postgres, the server TestTheClientHoldsUnderEveryLeftSetting starts, directly
+// and behind the pool, with initdb beside it; and PgBouncer 1.25.2's pgbouncer, the pool
+// TestEveryPoolPinsItsSearchPath starts in transaction mode in front of its test server, with the
+// libraries it loads in lib/ beside its bin/. ompsessions_test's BUILD.bazel gives each one's
+// runfiles path ($(rlocationpath //bazel/postgres:bin_postgres16) and
+// $(rlocationpath //bazel/postgres:bin_pgbouncer)), from the archives
+// bazel/postgres/extensions.bzl checks by sha256. 16.4 is the first 16 release with
+// restrict_nonsystem_relation_kind, which every transaction of the session client sets, so the
+// server stays at 16.4 or later; 1.25.2 refuses search_path as a startup parameter, and 1.26.0 and
+// later accept it, so the pool stays at 1.25.2 while a pool the session database is reached
+// through does.
+const (
+	postgres16Env = "OMPSESSIONS_TEST_POSTGRES16"
+	pgBouncerEnv  = "OMPSESSIONS_TEST_PGBOUNCER"
+)
 
-// Postgres16Image is ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 16.16
-// (.github/ci-images.yaml, its postgres-3950ad7c row), the server TestTheClientHoldsUnderEveryLeftSetting
-// starts with docker, directly and behind PoolImage. 16.4 is the first 16 release with
-// restrict_nonsystem_relation_kind, which every transaction of the session client sets, so it stays
-// at 16.4 or later. CI's daemon-go job pulls it before its tests run (.github/actions/pull-test-images
-// reads this constant).
-const Postgres16Image = "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"
+// serverReadiness bounds the wait for a server the test started, the pool or PostgreSQL 16, to
+// answer a connection once it started.
+const serverReadiness = 60 * time.Second
 
-// containerReadiness bounds the wait for a server the test started with docker, the pool or
-// PostgreSQL 16, to answer a connection once docker started it.
-const containerReadiness = 60 * time.Second
+// serverStop bounds the wait for a server the test started to exit once its cleanup signalled it.
+const serverStop = 30 * time.Second
 
-// noDocker is what TestEveryPoolPinsItsSearchPath says when LEGION_TEST_PG_DSN names a server and
-// no docker is on PATH (dockerFor): a skip outside CI, and a failure on GitHub Actions, whose runners
-// have docker, so a skip there would take the pooled leg out of the one run that holds it.
-const noDocker = "no docker on PATH, so the pooled leg cannot start the PgBouncer it runs through. The session database's " +
-	"pods reach it through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter and " +
-	"gives a server connection, with the session settings another client left on it, to the next client, so a pin a " +
-	"direct connection alone holds would pass here and fail there. Run the test where docker is on PATH: it starts the pool itself."
+// noPinnedServers is what a test that starts PostgreSQL 16 or PgBouncer says when its runfiles hold
+// neither, as a plain go test's do (pinnedPrograms): a skip outside CI, and a failure on GitHub
+// Actions, where bazel test always gives them, so a skip there would take the pooled leg out of the
+// one run that holds it.
+const noPinnedServers = "PostgreSQL 16 and PgBouncer 1.25.2 are not in the test's runfiles, so the test cannot start the " +
+	"servers it runs the session client against. The session database's pods reach it through a PgBouncer pool in " +
+	"transaction mode, which refuses search_path as a startup parameter and gives a server connection, with the session " +
+	"settings another client left on it, to the next client, so a pin a direct connection alone holds would pass here and " +
+	"fail there. Run the test with bazel test: ompsessions_test's BUILD.bazel puts both programs in its runfiles and names " +
+	"them in " + postgres16Env + " and " + pgBouncerEnv + "."
 
-// dockerFor is the docker on PATH, for a test that starts its servers with it; why is what the test
-// says without one. Outside CI the test skips with why, and under GITHUB_ACTIONS=true it fails with
-// it, the module's rule for an input CI provides (testbin's binary): CI's runners have docker, so a
-// skip there would take the test out of the one run that must hold it.
-func dockerFor(t *testing.T, why string) string {
+// pinnedServers is where the package's tests find the pinned servers: PostgreSQL 16's initdb and
+// postgres, PgBouncer's pgbouncer, and the directory of the libraries pgbouncer loads, which it
+// runs with in LD_LIBRARY_PATH.
+type pinnedServers struct {
+	initdb, postgres, pgbouncer, lib string
+}
+
+// pinnedPrograms is the pinned servers in the test's runfiles (findPinned). Where one is missing,
+// t skips outside CI and fails under GITHUB_ACTIONS=true, saying noPinnedServers and what is
+// missing: the module's rule for an input CI provides (testbin's binary), since a skip there would
+// take the test out of the one run that must hold it.
+func pinnedPrograms(t *testing.T) pinnedServers {
 	t.Helper()
-	docker, err := exec.LookPath("docker")
+	programs, err := findPinned()
 	if err != nil {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal(why)
+			t.Fatalf("%s\n%v", noPinnedServers, err)
 		}
-		t.Skip(why)
+		t.Skipf("%s\n%v", noPinnedServers, err)
 	}
-	return docker
+	return programs
+}
+
+// findPinned is the pinned servers in the test's runfiles, which are $RUNFILES_DIR's, else
+// $TEST_SRCDIR's, as Bazel sets them for a test, or an error naming each program that is missing
+// there or is no executable file.
+func findPinned() (pinnedServers, error) {
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	var errs []error
+	executable := func(name, path string) string {
+		info, err := os.Stat(path)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			return ""
+		case !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0:
+			errs = append(errs, fmt.Errorf("%s: %s is not an executable file", name, path))
+			return ""
+		}
+		return path
+	}
+	inRunfiles := func(name, env string) string {
+		rel := os.Getenv(env)
+		switch {
+		case rel == "":
+			errs = append(errs, fmt.Errorf("%s: %s names no runfiles path", name, env))
+			return ""
+		case root == "":
+			errs = append(errs, fmt.Errorf("%s: %s names %s, and neither RUNFILES_DIR nor TEST_SRCDIR is set", name, env, rel))
+			return ""
+		}
+		return executable(name, filepath.Join(root, filepath.FromSlash(rel)))
+	}
+	var programs pinnedServers
+	if programs.postgres = inRunfiles("PostgreSQL 16's postgres", postgres16Env); programs.postgres != "" {
+		programs.initdb = executable("PostgreSQL 16's initdb", filepath.Join(filepath.Dir(programs.postgres), "initdb"))
+	}
+	if programs.pgbouncer = inRunfiles("PgBouncer", pgBouncerEnv); programs.pgbouncer != "" {
+		programs.lib = filepath.Join(filepath.Dir(filepath.Dir(programs.pgbouncer)), "lib")
+		if info, err := os.Stat(programs.lib); err != nil || !info.IsDir() {
+			errs = append(errs, fmt.Errorf("PgBouncer's libraries: %s is no directory (%v)", programs.lib, err))
+		}
+	}
+	return programs, errors.Join(errs...)
 }
 
 // pinnedPath is search_path as every transaction of the package must read it: pg_catalog, and
@@ -276,28 +337,26 @@ func TestThePoolURLRefusesASocketDirectoryWithAComma(t *testing.T) {
 	}
 }
 
-// poolUser is the --user the pool's container runs as, and PostgreSQL 16's
-// (TestTheClientHoldsUnderEveryLeftSetting), the test's own uid and gid, so that each server can make
-// its socket in the test's directory, which is mode 0700, and the pool can reach PostgreSQL 16's
-// there. A test run as root is refused here: PgBouncer stops at a uid of 0 ("PgBouncer should not run
-// as root"), as PostgreSQL does, so the pool would end before it answered a connection and say only
-// that.
-func poolUser(uid, gid int) (string, error) {
+// refuseRoot refuses a test that runs as root, uid 0: PgBouncer stops at a uid of 0 ("PgBouncer
+// should not run as root"), as PostgreSQL does, so the pool would end before it answered a
+// connection and say only that. The pool and PostgreSQL 16 run as the test's own user, which makes
+// their sockets in the test's own directories, each mode 0700.
+func refuseRoot(uid int) error {
 	if uid == 0 {
-		return "", errors.New("the test runs as root, and PgBouncer refuses to (\"PgBouncer should not run as root\"), while " +
-			"the pool must run as the test's own user to make its socket in the test's own directory: run the test as another user")
+		return errors.New("the test runs as root, and PgBouncer refuses to (\"PgBouncer should not run as root\"), as PostgreSQL " +
+			"does, while the pool runs as the test's own user to make its socket in the test's own directory: run the test as another user")
 	}
-	return fmt.Sprintf("%d:%d", uid, gid), nil
+	return nil
 }
 
-// TestThePoolRefusesToRunAsRoot: the pool's user is the test's own, and root is refused by a
+// TestThePoolRefusesToRunAsRoot: a test of another user starts the pool, and root is refused by a
 // message that names PgBouncer's own refusal.
 func TestThePoolRefusesToRunAsRoot(t *testing.T) {
-	if user, err := poolUser(1001, 118); err != nil || user != "1001:118" {
-		t.Fatalf("poolUser(1001, 118) = %q, %v; want 1001:118", user, err)
+	if err := refuseRoot(1001); err != nil {
+		t.Fatalf("refuseRoot(1001) = %v; want nil", err)
 	}
-	if _, err := poolUser(0, 0); err == nil || !strings.Contains(err.Error(), "PgBouncer should not run as root") {
-		t.Fatalf("poolUser(0, 0) = %v; want a refusal naming PgBouncer's own refusal of root", err)
+	if err := refuseRoot(0); err == nil || !strings.Contains(err.Error(), "PgBouncer should not run as root") {
+		t.Fatalf("refuseRoot(0) = %v; want a refusal naming PgBouncer's own refusal of root", err)
 	}
 }
 
@@ -310,14 +369,14 @@ type poolEntry struct {
 }
 
 // poolTarget is the server a pool startPool starts reaches, and who signs in to the pool. host is a
-// TCP host, or the directory of the server's unix socket on this machine, which docker mounts into
-// the container at /server; port is the server's. entries are the pool's [databases] entries, and
-// none is one wildcard entry that serves every database of the server under its own name, as the
-// login that signed in to the pool. auth is its auth_type and users the logins of its auth_file,
-// each with its password; admins is its admin_users, "" for none; lifo writes server_round_robin =
-// 0, PgBouncer's own default, which hands out the server connection released last first, so the
-// file names the order a test rests on. ready is the database through the pool that startPool waits
-// to open a connection to, as the first of users.
+// TCP host, or the directory of the server's unix socket on this machine; port is the server's.
+// entries are the pool's [databases] entries, and none is one wildcard entry that serves every
+// database of the server under its own name, as the login that signed in to the pool. auth is its
+// auth_type and users the logins of its auth_file, each with its password; admins is its
+// admin_users, "" for none; lifo writes server_round_robin = 0, PgBouncer's own default, which hands
+// out the server connection released last first, so the file names the order a test rests on.
+// ready is the database through the pool that startPool waits to open a connection to, as the first
+// of users.
 type poolTarget struct {
 	host    string
 	port    uint16
@@ -329,53 +388,44 @@ type poolTarget struct {
 	ready   string
 }
 
-// startPool starts PgBouncer 1.25.2 (PoolImage) with docker in front of the server target names,
-// set up as settings says, and answers the directory of the pool's unix socket, once a connection
-// through it has opened (poolURL reaches a database through it). The container is removed when the
-// test ends, and its removal is registered before docker runs (runContainer).
+// startPool starts PgBouncer 1.25.2 from the test's runfiles (programs) in front of the server
+// target names, set up as settings says, and answers the directory of the pool's unix socket, once a
+// connection through it has opened (poolURL reaches a database through it). It runs as a child of
+// the test process, stopped when the test ends (startProcess). Its start is timed from here, its
+// socket directory and its two files included, to its first connection (awaitConnection).
 //
-// The pool listens on a unix socket alone, in a directory of the test's own (testtmp.Dir) that
-// docker mounts into the container, and on no TCP port. A port is the machine's: one the test
-// probed and released for PgBouncer to bind by number was taken by another process in between on
-// a shared box (dispatch://INFRA-3904), and a port Docker picks comes from its own record, which
-// picked one already held (docs/testing.md, on the host side of a port Docker publishes). The
+// The pool listens on a unix socket alone, in a directory of the test's own (testtmp.Dir), and on
+// no TCP port. A port is the machine's: one the test probed and released for PgBouncer to bind by
+// number was taken by another process in between on a shared box (dispatch://INFRA-3904). The
 // socket's directory is the test's alone, mode 0700, so no other user's process can bind there
-// before PgBouncer does, and PgBouncer runs as the test's own user (poolUser) so that it can, and so
-// that it can reach a server's socket in another directory of the test's, which docker mounts at
-// /server. The container runs with SELinux labelling off (--security-opt label=disable), so that on
-// a host that enforces SELinux it can make its socket in the mounted directory, which carries no
-// container label; on a host without SELinux the option changes nothing. The mount needs docker's
-// daemon on this machine, as the host network below already does.
-//
-// The container runs on the host's network, so it reaches a TCP server as the test does. Its
-// configuration reaches it through its environment, never its command line, so no process list
-// holds a password. It runs with 1 CPU and 256 MiB, as docs/testing.md asks of every container a
-// test starts.
-func startPool(t *testing.T, docker string, target poolTarget, settings pool) string {
+// before PgBouncer does, and PgBouncer runs as the test's own user so that it can, and so that it can
+// reach a server's socket in another directory of the test's. Its configuration and its auth_file
+// are files of the test's own, mode 0600, which its command line names, so no process list holds a
+// password. It reaches a TCP server as the test does, and finds the libraries it loads that the
+// machine may lack in its lib/ (LD_LIBRARY_PATH).
+func startPool(t *testing.T, programs pinnedServers, target poolTarget, settings pool) string {
 	t.Helper()
+	began := time.Now()
 	socketDir := testtmp.Dir(t, ".s.PGSQL."+poolPort)
 	address, err := poolURL(target.users[0][0], target.users[0][1], target.ready, socketDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, err := poolUser(os.Getuid(), os.Getgid())
-	if err != nil {
+	if err := refuseRoot(os.Geteuid()); err != nil {
 		t.Fatal(err)
 	}
-	host, mounts := target.host, []string{"--mount", "type=bind,src=" + socketDir + ",dst=/pool"}
-	if strings.HasPrefix(target.host, "/") {
-		host, mounts = "/server", append(mounts, "--mount", "type=bind,src="+target.host+",dst=/server")
-	}
+	files := t.TempDir()
+	userlist, ini := filepath.Join(files, "userlist.txt"), filepath.Join(files, "pgbouncer.ini")
 	lines := []string{"[databases]"}
 	if len(target.entries) == 0 {
-		lines = append(lines, fmt.Sprintf("* = host=%s port=%d", host, target.port))
+		lines = append(lines, fmt.Sprintf("* = host=%s port=%d", target.host, target.port))
 	}
 	for _, entry := range target.entries {
 		lines = append(lines, fmt.Sprintf("%s = host=%s port=%d dbname=%s user=%s pool_size=%d",
-			entry.name, host, target.port, entry.database, entry.user, entry.size))
+			entry.name, target.host, target.port, entry.database, entry.user, entry.size))
 	}
-	lines = append(lines, "", "[pgbouncer]", "listen_port = "+poolPort, "unix_socket_dir = /pool", "auth_type = "+target.auth,
-		"auth_file = /tmp/userlist.txt")
+	lines = append(lines, "", "[pgbouncer]", "listen_port = "+poolPort, "unix_socket_dir = "+socketDir, "auth_type = "+target.auth,
+		"auth_file = "+userlist)
 	if target.admins != "" {
 		lines = append(lines, "admin_users = "+target.admins)
 	}
@@ -384,17 +434,24 @@ func startPool(t *testing.T, docker string, target poolTarget, settings pool) st
 	if target.lifo {
 		lines = append(lines, "server_round_robin = 0")
 	}
-	config := strings.Join(append(lines, ""), "\n")
 	quote := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 	users := make([]string, len(target.users))
 	for i, login := range target.users {
-		users[i] = quote(login[0]) + " " + quote(login[1])
+		users[i] = quote(login[0]) + " " + quote(login[1]) + "\n"
 	}
-	args := append([]string{"--network", "host", "--cpus", "1", "--memory", "256m", "--user", user, "--security-opt", "label=disable"}, mounts...)
-	name := runContainer(t, docker, "legion-ompsessions-pool", "the pool", []string{"POOL_CONFIG=" + config, "POOL_USERS=" + strings.Join(users, "\n")},
-		append(args, "-e", "POOL_CONFIG", "-e", "POOL_USERS", "--entrypoint", "sh", PoolImage, "-c",
-			`printf "%s\n" "$POOL_USERS" > /tmp/userlist.txt && printf "%s" "$POOL_CONFIG" > /tmp/pgbouncer.ini && exec pgbouncer /tmp/pgbouncer.ini`)...)
-	awaitConnection(t, docker, name, "the pool", address)
+	if err := os.WriteFile(userlist, []byte(strings.Join(users, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ini, []byte(strings.Join(append(lines, ""), "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	libraries := programs.lib
+	if inherited := os.Getenv("LD_LIBRARY_PATH"); inherited != "" {
+		libraries += string(os.PathListSeparator) + inherited
+	}
+	// SIGQUIT is PgBouncer's immediate shutdown; SIGINT and SIGTERM wait on its clients.
+	pool := startProcess(t, "the pool", "pgbouncer", began, syscall.SIGQUIT, []string{"LD_LIBRARY_PATH=" + libraries}, programs.pgbouncer, ini)
+	awaitConnection(t, pool, address)
 	return socketDir
 }
 
@@ -405,20 +462,17 @@ func startPool(t *testing.T, docker string, target poolTarget, settings pool) st
 // pod's test login, signs in as well as CI's postgres. The pool reaches the server as the test does,
 // with localhost read as 127.0.0.1 (PgBouncer tries every address a name resolves to, and a server
 // published on IPv4 alone refuses the connections it sends to ::1).
-func poolInFrontOf(t *testing.T, docker, direct string, settings pool) string {
+func poolInFrontOf(t *testing.T, programs pinnedServers, direct string, settings pool) string {
 	t.Helper()
 	server, err := pgconn.ParseConfig(direct)
 	if err != nil {
 		t.Fatalf("read the test database's URL: %v", err)
 	}
-	if strings.HasPrefix(server.Host, "/") {
-		t.Fatal("LEGION_TEST_PG_DSN names a unix socket, which a pool in a container cannot reach: name a TCP host")
-	}
 	host := server.Host
 	if host == "localhost" {
 		host = "127.0.0.1"
 	}
-	socketDir := startPool(t, docker, poolTarget{host: host, port: server.Port, auth: "scram-sha-256",
+	socketDir := startPool(t, programs, poolTarget{host: host, port: server.Port, auth: "scram-sha-256",
 		users: [][2]string{{server.User, server.Password}}, ready: server.Database}, settings)
 	address, err := poolURL(server.User, server.Password, server.Database, socketDir)
 	if err != nil {
@@ -427,59 +481,101 @@ func poolInFrontOf(t *testing.T, docker, direct string, settings pool) string {
 	return address
 }
 
-// runContainer starts a container of the test's own, named from prefix, with docker run -d and
-// args, the image and its command among them, and answers its name; what names the container in a
-// failure ("the pool"). env is put in docker's own environment, for args that pass a value by
-// -e NAME alone, so that no process list holds it. The container is removed with its anonymous
-// volumes when the test ends (docs/testing.md, "Containers a test starts"), and its removal is
-// registered before docker runs, so a container docker made but could not start goes too.
-func runContainer(t *testing.T, docker, prefix, what string, env []string, args ...string) string {
+// serverProcess is a server the test started from its runfiles (startProcess): what names it in a
+// failure, the file its output goes to, and a channel closed once it has exited, with its Wait's
+// answer in exit; and, for the timing file (testservicetiming), the service it is, its pid, when
+// its start began and when its Start returned.
+type serverProcess struct {
+	what, output   string
+	exited         chan struct{}
+	exit           error
+	service        string
+	pid            int
+	began, started time.Time
+}
+
+// wrote is what the server wrote to its output so far.
+func (p *serverProcess) wrote() string {
+	out, err := os.ReadFile(p.output)
+	if err != nil {
+		return fmt.Sprintf("(its output %s cannot be read: %v)", p.output, err)
+	}
+	return string(out)
+}
+
+// startProcess starts program with args, as a child of the test process with env added to the
+// test's own environment and its output in a file of the test's own, and stops it when the test
+// ends: stop, the server's own shutdown signal, then a wait of up to serverStop for its exit, after
+// which it is killed and the test fails. A server started later stops first, so the pool stops
+// before the PostgreSQL behind it. what names the server in a failure; service is its name in the
+// timing file, and began is when the caller began to prepare this start, which awaitConnection
+// times from, with the moment Start returned.
+func startProcess(t *testing.T, what, service string, began time.Time, stop os.Signal, env []string, program string, args ...string) *serverProcess {
 	t.Helper()
-	name, err := testdb.RandomName(prefix)
+	p := &serverProcess{what: what, output: filepath.Join(t.TempDir(), "output.log"), exited: make(chan struct{}), service: service, began: began}
+	output, err := os.Create(p.output)
 	if err != nil {
 		t.Fatal(err)
 	}
+	server := exec.Command(program, args...)
+	server.Env = append(os.Environ(), env...)
+	server.Stdout, server.Stderr = output, output
+	if err := server.Start(); err != nil {
+		_ = output.Close()
+		t.Fatalf("start %s (%s): %v", what, program, err)
+	}
+	p.started, p.pid = time.Now(), server.Process.Pid
+	go func() {
+		p.exit = server.Wait()
+		close(p.exited)
+	}()
 	t.Cleanup(func() {
-		out, err := exec.Command(docker, "rm", "-f", "-v", name).CombinedOutput()
-		if err != nil && !strings.Contains(string(out), "No such container") {
-			t.Errorf("remove %s's container %s: %v: %s", what, name, err, out)
+		defer func() { _ = output.Close() }()
+		if err := server.Process.Signal(stop); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("send %s %v: %v", what, stop, err)
+		}
+		select {
+		case <-p.exited:
+		case <-time.After(serverStop):
+			_ = server.Process.Kill()
+			<-p.exited
+			t.Errorf("%s had not exited %s after %v, so it was killed; it wrote:\n%s", what, serverStop, stop, p.wrote())
 		}
 	})
-	run := exec.Command(docker, append([]string{"run", "-d", "--name", name}, args...)...)
-	run.Env = append(os.Environ(), env...)
-	if out, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("start %s: docker run: %v: %s", what, err, out)
-	}
-	return name
+	return p
 }
 
-// awaitConnection waits until a connection to address opens, for at most containerReadiness, and
-// fails the test with the log of the container name, which serves it, where the container exits
-// first or the bound passes; what names the server in the failure.
-func awaitConnection(t *testing.T, docker, name, what, address string) {
+// awaitConnection waits until a connection to address opens, for at most serverReadiness, and
+// fails the test with what the server p wrote where it exits first or the bound passes. At that
+// first connection it appends p's start to the timing file (testservicetiming.Process): from its
+// began to its Start, and from its Start to that connection. Each caller waits once for each start
+// startProcess made, so each start appends one pair, and a start that never answers appends none.
+// An append that fails fails the test.
+func awaitConnection(t *testing.T, p *serverProcess, address string) {
 	t.Helper()
-	logs := func() string {
-		out, _ := exec.Command(docker, "logs", name).CombinedOutput()
-		return string(out)
-	}
-	deadline := time.Now().Add(containerReadiness)
+	deadline := time.Now().Add(serverReadiness)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		conn, err := pgx.Connect(ctx, address)
 		if err == nil {
+			ready := time.Now()
 			_ = conn.Close(ctx)
 			cancel()
+			if err := testservicetiming.Process(p.service, p.pid, p.began, p.started, ready); err != nil {
+				t.Fatalf("%s answered a connection, and its start was not timed: %v", p.what, err)
+			}
 			return
 		}
 		cancel()
-		running, _ := exec.Command(docker, "container", "inspect", "-f", "{{.State.Running}}", name).Output()
-		if strings.TrimSpace(string(running)) != "true" {
-			t.Fatalf("%s's container %s exited before it answered a connection (%v); its log:\n%s", what, name, err, logs())
+		select {
+		case <-p.exited:
+			t.Fatalf("%s exited (%v) before it answered a connection (%v); it wrote:\n%s", p.what, p.exit, err, p.wrote())
+		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s in container %s answered no connection within %s (%v); its log:\n%s", what, name, containerReadiness, err, logs())
+			t.Fatalf("%s answered no connection within %s (%v); it wrote:\n%s", p.what, serverReadiness, err, p.wrote())
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
@@ -502,23 +598,23 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 //     setting, to the second;
 //   - and the package's own client, which passes every leg.
 //
-// The test starts the pools itself with docker (poolInFrontOf). A pod has no docker, so in a pod the
-// test skips, saying so, and its pooled legs run in CI's daemon-go job, where the test fails
-// rather than skips without docker (dockerFor). Every other test of the package runs in a pod as
-// usual.
+// The test starts the pools itself, from the PgBouncer of its runfiles (poolInFrontOf). Without it
+// in the runfiles, as under a plain go test in a pod, the test skips, saying so, and its pooled legs
+// run in CI's daemon-go job, where the test fails rather than skips without it (pinnedPrograms).
+// Every other test of the package runs in a pod as usual.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
-	// a database does. Where there is one and no docker, the test skips outside CI and fails on
-	// GitHub Actions (dockerFor).
+	// a database does. Where there is one and no PgBouncer in the runfiles, the test skips outside CI
+	// and fails on GitHub Actions (pinnedPrograms).
 	direct := testdb.PlainDatabase(t, "legion_ompsessions_pin")
-	docker := dockerFor(t, noDocker)
+	programs := pinnedPrograms(t)
 	ctx := context.Background()
-	throughFresh, throughReusing := poolInFrontOf(t, docker, direct, fresh), poolInFrontOf(t, docker, direct, reusing)
+	throughFresh, throughReusing := poolInFrontOf(t, programs, direct, fresh), poolInFrontOf(t, programs, direct, reusing)
 
 	if failure := modeFailure(ctx, throughFresh); failure != "" {
 		t.Fatalf("the fresh pool: %s", failure)
 	}
-	if failure := modeFailure(ctx, poolInFrontOf(t, docker, direct, sessionMode)); failure == "" {
+	if failure := modeFailure(ctx, poolInFrontOf(t, programs, direct, sessionMode)); failure == "" {
 		t.Fatal("control: modeFailure found a pool in session mode in transaction mode, so it cannot tell the fresh pool's mode")
 	} else {
 		t.Logf("control: a pool in session mode: %s", failure)
@@ -566,34 +662,51 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	}
 }
 
-// TestEveryPoolPinsItsSearchPath, run in a test binary of its own, skips where there is no
-// database to test against, as every test of the module that needs one does; skips saying so
-// where there is a database and no docker on PATH outside CI; and fails there under
-// GITHUB_ACTIONS, where a skip would take the pooled leg out of the one run that must hold it.
+// The pinned servers are in the test's runfiles, each the release its tests rest on: PostgreSQL
+// 16.16's postgres and initdb, and PgBouncer 1.25.2, which runs from the runfiles with the
+// libraries beside it, each by its --version. Without them TestEveryPoolPinsItsSearchPath, run in a
+// test binary of its own, skips where there is no database to test against, as every test of the
+// module that needs one does; skips saying so where there is a database outside CI; and fails there
+// under GITHUB_ACTIONS, where a skip would take the pooled leg out of the one run that must hold it.
 // TestTheClientHoldsUnderEveryLeftSetting, which reads no LEGION_TEST_* variable and starts its
-// servers itself, skips saying so with no docker on PATH outside CI, and fails so under
-// GITHUB_ACTIONS, through the same rule (dockerFor). Each child is this test binary, run with one
-// test alone, with LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment and PATH an
-// empty directory of the test's, and the case's own settings put back. Each case looks for the
-// first line of the message it wants, since `go test -v` indents the lines after it. The two cases
-// of the pin check with a database need one themselves, and skip without it.
-func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
+// servers itself, skips saying so outside CI, and fails so under GITHUB_ACTIONS, through the same
+// rule (pinnedPrograms). Each child is this test binary, run with one test alone, with the two
+// programs' variables, LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment, and the
+// case's own settings put back. Each case looks for the first line of the message it wants, since
+// `go test -v` indents the lines after it. The two cases of the pin check with a database need one
+// themselves, and skip without it.
+func TestThePinnedServersAreInTheRunfilesAndTheirTestsSkipWithoutThemOutsideCI(t *testing.T) {
 	const pinTest, leftTest = "TestEveryPoolPinsItsSearchPath", "TestTheClientHoldsUnderEveryLeftSetting"
+	t.Run("the pinned servers", func(t *testing.T) {
+		programs := pinnedPrograms(t)
+		for _, program := range []struct {
+			what, path string
+			env        []string
+			want       string
+		}{
+			{"PostgreSQL 16's postgres", programs.postgres, nil, "postgres (PostgreSQL) 16.16\n"},
+			{"PostgreSQL 16's initdb", programs.initdb, nil, "initdb (PostgreSQL) 16.16\n"},
+			{"PgBouncer", programs.pgbouncer, []string{"LD_LIBRARY_PATH=" + programs.lib}, "PgBouncer 1.25.2\n"},
+		} {
+			version := exec.Command(program.path, "--version")
+			version.Env = append(os.Environ(), program.env...)
+			out, err := version.CombinedOutput()
+			if err != nil || !strings.HasPrefix(string(out), program.want) {
+				t.Errorf("%s --version (%s) = %v, %q; want it to begin %q", program.what, program.path, err, out, program.want)
+			}
+		}
+	})
 	firstLine := func(message string) string {
 		line, _, _ := strings.Cut(message, "\n")
 		return line
-	}
-	noPath := filepath.Join(t.TempDir(), "bin")
-	if err := os.Mkdir(noPath, 0o755); err != nil {
-		t.Fatal(err)
 	}
 	run := func(t *testing.T, test string, set ...string) (string, error) {
 		t.Helper()
 		child := exec.Command(os.Args[0], "-test.run=^"+test+"$", "-test.count=1", "-test.v")
 		child.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
 			name, _, _ := strings.Cut(entry, "=")
-			return slices.Contains([]string{"LEGION_TEST_PG_DSN", "GITHUB_ACTIONS", "PATH"}, name)
-		}), append([]string{"PATH=" + noPath}, set...)...)
+			return slices.Contains([]string{postgres16Env, pgBouncerEnv, "LEGION_TEST_PG_DSN", "GITHUB_ACTIONS"}, name)
+		}), set...)
 		out, err := child.CombinedOutput()
 		return string(out), err
 	}
@@ -604,36 +717,36 @@ func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *te
 		}
 	})
 	database := os.Getenv("LEGION_TEST_PG_DSN")
-	t.Run("a database and no docker outside CI", func(t *testing.T) {
+	t.Run("a database and no pinned servers outside CI", func(t *testing.T) {
 		if database == "" {
 			t.Skip(testdb.SkipMessage)
 		}
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN and no docker on PATH outside CI the run = %v; want it to skip saying so:\n%s", err, out)
+		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noPinnedServers)) {
+			t.Errorf("with LEGION_TEST_PG_DSN and no pinned servers in the runfiles outside CI the run = %v; want it to skip saying so:\n%s", err, out)
 		}
 	})
-	t.Run("a database and no docker on GitHub Actions", func(t *testing.T) {
+	t.Run("a database and no pinned servers on GitHub Actions", func(t *testing.T) {
 		if database == "" {
 			t.Skip(testdb.SkipMessage)
 		}
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database, "GITHUB_ACTIONS=true")
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN, no docker on PATH and GITHUB_ACTIONS=true the run = %v; want it to fail saying so:\n%s", err, out)
+		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+pinTest) || !strings.Contains(out, firstLine(noPinnedServers)) {
+			t.Errorf("with LEGION_TEST_PG_DSN, no pinned servers in the runfiles and GITHUB_ACTIONS=true the run = %v; want it to fail saying so:\n%s", err, out)
 		}
 	})
-	t.Run("the left-setting test with no docker outside CI", func(t *testing.T) {
+	t.Run("the left-setting test with no pinned servers outside CI", func(t *testing.T) {
 		out, err := run(t, leftTest)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+leftTest) || !strings.Contains(out, firstLine(noDockerForLeftSettings)) {
-			t.Errorf("with no docker on PATH outside CI the left-setting run = %v; want it to skip saying so:\n%s", err, out)
+		if err != nil || !strings.Contains(out, "--- SKIP: "+leftTest) || !strings.Contains(out, firstLine(noPinnedServers)) {
+			t.Errorf("with no pinned servers in the runfiles outside CI the left-setting run = %v; want it to skip saying so:\n%s", err, out)
 		}
 	})
-	t.Run("the left-setting test with no docker on GitHub Actions", func(t *testing.T) {
+	t.Run("the left-setting test with no pinned servers on GitHub Actions", func(t *testing.T) {
 		out, err := run(t, leftTest, "GITHUB_ACTIONS=true")
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+leftTest) || !strings.Contains(out, firstLine(noDockerForLeftSettings)) {
-			t.Errorf("with no docker on PATH and GITHUB_ACTIONS=true the left-setting run = %v; want it to fail saying so:\n%s", err, out)
+		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+leftTest) || !strings.Contains(out, firstLine(noPinnedServers)) {
+			t.Errorf("with no pinned servers in the runfiles and GITHUB_ACTIONS=true the left-setting run = %v; want it to fail saying so:\n%s", err, out)
 		}
 	})
 }

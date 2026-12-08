@@ -2,7 +2,6 @@ package bus_test
 
 import (
 	"errors"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnetns"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 )
 
@@ -249,22 +249,19 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 // test rig's servers listen on loopback alone, so the address is one a relay of this test's own
 // holds on that interface, which carries the connection to the server at uri: a connect that the
 // refusal lets through still reaches the NATS the test started, and no test reaches a NATS it did
-// not start.
+// not start. A machine with no such address skips the test; under Bazel the closed network
+// namespace of block-network is such a machine until testnetns.OffLoopbackIPv4 gives it one, and
+// where it cannot, the test fails naming its error.
 func remoteLookingURL(t *testing.T, uri string) string {
 	t.Helper()
-	addresses, err := net.InterfaceAddrs()
+	ip, err := testnetns.OffLoopbackIPv4()
+	if errors.Is(err, testnetns.ErrNoAddress) {
+		t.Skipf("no address to reach the test server by: %v", err)
+	}
 	if err != nil {
-		t.Fatalf("list this machine's addresses: %v", err)
+		t.Fatalf("an address of this machine off loopback to reach the test server by: %v", err)
 	}
-	for _, address := range addresses {
-		network, ok := address.(*net.IPNet)
-		if !ok || network.IP.IsLoopback() || network.IP.To4() == nil {
-			continue
-		}
-		return startRelayProxyFrom(t, network.IP.String(), uri).url()
-	}
-	t.Skip("no non-loopback IPv4 address on this machine to reach the test server by")
-	return ""
+	return startRelayProxyFrom(t, ip.String(), uri).url()
 }
 
 // checkRefusal fails t unless err, a connect's refusal of remote, the one URL of its list, names

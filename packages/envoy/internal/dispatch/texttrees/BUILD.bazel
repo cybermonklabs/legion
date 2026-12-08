@@ -19,6 +19,7 @@ go_library(
 go_test(
     name = "texttrees_test",
     srcs = ["texttrees_test.go"],
+    services = ["postgres"],
     deps = [
         ":texttrees",
         "//packages/envoy/internal/dispatch/pmdoc",

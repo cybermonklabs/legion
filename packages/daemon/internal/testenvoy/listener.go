@@ -30,7 +30,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -111,14 +111,14 @@ func (l *Listener) Output() string { return l.output.String() }
 // Start runs the listener binary against the NATS at natsURL and returns once it reports healthy.
 // It is stopped when t ends.
 //
-// The port is held open here, on an address of its own (testnats.ListenLoopback), and handed to
+// The port is held open here, on an address of its own (testport.ListenLoopback), and handed to
 // the listener as a descriptor (ENVOY_LISTEN_FD), as internal/intake's proof does, so no other
 // process of a loaded host takes the port between the kernel choosing it and the listener binding
 // it.
 func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	t.Helper()
 
-	held, err := testnats.ListenLoopback()
+	held, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("hold a loopback port for the listener: %v", err)
 	}

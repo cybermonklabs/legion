@@ -2,7 +2,10 @@ package testdb
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +14,56 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// A Template writes the pilot's timing line of its template (timing.go) once, however many clones
+// its tests take, with the seconds the template took to make, which hold its migration's.
+//
+// Not parallel: it calls t.Setenv, for the outputs directory Bazel gives a test.
+func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
+	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Skip(SkipMessage)
+	}
+	outputs := t.TempDir()
+	t.Setenv(outputsVariable, outputs)
+	const migration = 50 * time.Millisecond
+	var fixture Template
+	code := fixture.Main("legion_testdb_timing", func(context.Context, string) error {
+		time.Sleep(migration)
+		return nil
+	}, func() int {
+		t.Run("two clones", func(t *testing.T) {
+			fixture.Clone(t, "legion_testdb_timing_clone")
+			fixture.Clone(t, "legion_testdb_timing_clone")
+		})
+		return 0
+	})
+	if code != 0 {
+		t.Fatalf("template lifecycle returned %d, want 0", code)
+	}
+	text, err := os.ReadFile(filepath.Join(outputs, timingFile))
+	if err != nil {
+		t.Fatalf("read the timing file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("the timing file holds %d lines, want the template's one: %q", len(lines), text)
+	}
+	var got struct {
+		Service string  `json:"service"`
+		Part    string  `json:"part"`
+		Seconds float64 `json:"seconds"`
+		PID     int     `json:"pid"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatalf("the timing line %q is no JSON object: %v", lines[0], err)
+	}
+	if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() {
+		t.Errorf("the timing line is %+v, want service postgres, part template and this process's pid %d", got, os.Getpid())
+	}
+	if got.Seconds < migration.Seconds() {
+		t.Errorf("the template's line holds %v seconds, less than its migration's %v", got.Seconds, migration.Seconds())
+	}
+}
 
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()

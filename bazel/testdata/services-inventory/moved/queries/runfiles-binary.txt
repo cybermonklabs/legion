@@ -1,0 +1,8 @@
+# bazel query --output=label 'let bin = rdeps(//..., set(//bazel/postgres:postgres //bazel/seaweedfs:weed)) in kind("go_test rule", $bin) + kind("service_test rule", $bin)'
+# Written by hand, since no tree holds the pinned targets yet: the go_test and service_test targets that reach PostgreSQL 18's tree or weed. Each wrapped target's service_test reaches the tree through //bazel/postgres:server; launcher_test's go_test holds the tree in its data (TestPGDisk's PGBIN), so its _inner is here too, and its _run, an sh_test, is not; tests3_test starts its weed servers itself; //bazel/postgres:server_test is the macro's own test. The itest_services that run the tree and weed and the Bun suite are of other rule kinds, so they are not here.
+//bazel/postgres:server_test
+//packages/daemon/internal/launcher:launcher_test
+//packages/daemon/internal/launcher:launcher_test_inner
+//packages/daemon/internal/store:store_test
+//packages/envoy/infra/core:core_test
+//packages/envoy/internal/tests3:tests3_test

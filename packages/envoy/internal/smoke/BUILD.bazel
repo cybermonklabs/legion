@@ -16,6 +16,13 @@ go_test(
         # image reaches these tests too.
         "//packages/envoy:smoke_image",  # keep
     ],
+    # A line of bazel/go/services-r10-exceptions.txt (docker-subject): it starts no service, and
+    # each Postgres URL .bazelrc passes is empty in its env, so it takes none from the job.
+    env = {
+        "BROKER_TEST_DATABASE_URL": "",
+        "DISPATCH_TEST_DATABASE_URL": "",
+        "LEGION_TEST_PG_DSN": "",
+    },
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

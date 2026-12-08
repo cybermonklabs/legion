@@ -2,11 +2,13 @@
 
 package main
 
-// The edge listener under its rendered grant, on the hub's NATS image: every user of these servers
+// The edge listener under its rendered grant, on the hub's NATS server: every user of these servers
 // is an nkey user held to a grant of natsgrant's, as a hub renders its static users (natsgrant.Edge
 // for the edge listener; infra/core.EdgePermissions wraps the same lists, and
 // TestEdgePermissionsAreTheEdgeGrant there holds the two equal), and no client is admitted without
-// a credential.
+// a credential. The server is the one this binary links: nats-server v2.15.1, the VM hub's, and
+// the clustered hub's v2.15.3 in //packages/envoy/scripts:forced_order_listener_v2_15_3_test,
+// which builds this package against that release (packages/envoy/scripts/forced-order.sh).
 
 import (
 	"context"
@@ -61,13 +63,11 @@ func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 	return grant
 }
 
-// edgeLiveHub is one hub-image server whose only users are nkey users, each held to a grant of
+// edgeLiveHub is one hub server whose only users are nkey users, each held to a grant of
 // natsgrant's as a hub renders its static users, with each user's seed, and the client of
 // Dispatch's user on it, which created the stream as Dispatch's server does.
 type edgeLiveHub struct {
-	server interface {
-		Logs(context.Context) (io.ReadCloser, error)
-	}
+	server   *testnats.Server
 	uri      string
 	seeds    map[string]string
 	dispatch *bus.Client
@@ -88,7 +88,7 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 		grant := grants[name]
 		static = append(static, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	}
-	hub.server, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
+	hub.server, hub.uri = testnats.StartConfig(t, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
 	dispatchSeed := hub.seeds[dispatch]
 	client, err := bus.ConnectOwningStream([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
 	if err != nil {
@@ -107,17 +107,8 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 // violations is every permissions violation the server has logged, as kind and subject.
 func (h edgeLiveHub) violations(t *testing.T) [][]string {
 	t.Helper()
-	logs, err := h.server.Logs(context.Background())
-	if err != nil {
-		t.Fatalf("read the server's log: %v", err)
-	}
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
-	if err != nil {
-		t.Fatalf("read the server's log: %v", err)
-	}
 	var found [][]string
-	for _, match := range edgeServerViolation.FindAllStringSubmatch(string(text), -1) {
+	for _, match := range edgeServerViolation.FindAllStringSubmatch(h.server.Log(), -1) {
 		found = append(found, match[1:])
 	}
 	return found

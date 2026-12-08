@@ -917,7 +917,7 @@ harness_test(
 
 # Job test: the testcontainers link check. The check runs go list over fixture modules with
 # the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE): the
-# sandbox mounts that read-only, so no-sandbox.
+# sandbox keeps that one writable (.github/actions/bazel-test).
 harness_test(
     name = "testcontainers_links_test",
     src = "testcontainers_links.test.sh",
@@ -926,7 +926,6 @@ harness_test(
         "test-lib.sh",
         "testcontainers_links.py",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Job test: the go.work.sum check over fixture workspaces and a file proxy. The host go,
@@ -944,8 +943,9 @@ harness_test(
 
 # Job test: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go test,
 # go run, go vet and go list through the wrapper over a scratch module that imports nothing, with a
-# build cache, module cache and GOFLAGS of its own; its runner cases read fixtures captured from
-# real runners.
+# build cache, module cache and GOFLAGS of its own; its W15 case runs the <name>_run script of a
+# go_test with services (bazel/go/service-test-run.sh) under a stand-in svcinit; its runner cases
+# read fixtures captured from real runners.
 harness_test(
     name = "go_cpu_test",
     src = "go-cpu.test.sh",
@@ -953,6 +953,28 @@ harness_test(
         "go-cpu-exec.py",
         "go-cpu-runner.py",
         "test-lib.sh",
+        "//bazel/go:service-test-run.sh",
+    ],
+)
+
+# Job test: go_name_lists.py's own test (python3 -m unittest -v go_name_lists_test): its rules over
+# a fixture tree of go_test targets with services (bazel/go/defs.bzl), with a stand-in Bazel;
+# bazel/bazel-select.sh units reads the tree's units, and the host go lists its test files.
+harness_test(
+    name = "go_name_lists_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "go_name_lists_test",
+    ],
+    data = [
+        "ci-ok-classes.jq",
+        "ci_ok_classes.py",
+        "go_build_tags.py",
+        "go_name_lists.py",
+        "go_name_lists_test.py",
+        "//bazel:bazel-select.sh",
+        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -995,7 +1017,7 @@ harness_test(
 
 # Job test: the legion release path check and the legion build it asks. It runs the host
 # go's go list and go build over scratch modules of its own, which write the job's build cache
-# (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
+# (GOCACHE): the sandbox keeps that one writable (.github/actions/bazel-test).
 harness_test(
     name = "check_legion_release_paths_test",
     src = "check-legion-release-paths.test.sh",
@@ -1007,13 +1029,12 @@ harness_test(
         "release-push.sh",
         "test-lib.sh",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Job test: the legion release path check and the legion build it asks, its second harness.
 # Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a scratch module
-# of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that read-only, so
-# no-sandbox, as check_legion_release_paths_test above.
+# of its own, which writes the job's build cache (GOCACHE), as check_legion_release_paths_test
+# above.
 harness_test(
     name = "release_build_legion_test",
     src = "release-build-legion.test.sh",
@@ -1022,7 +1043,6 @@ harness_test(
         "release-push.sh",
         "test-lib.sh",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
@@ -1270,7 +1290,6 @@ exports_files(
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
-        "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go-tagged-tests.sh",
@@ -1285,11 +1304,13 @@ exports_files(
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "postgres_service_steps.py",
         "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
         "runner-shutdown.sh",
+        "shell_commands.py",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",
@@ -1309,6 +1330,13 @@ exports_files(
     ],
 )
 
+# The CPU record's wrapper, which a job's steps run (--run_under) and which the `<name>_run` target
+# of each go_test with services runs the Go test binary through (bazel/go/defs.bzl), in any package.
+exports_files(
+    ["go-cpu-exec.py"],
+    visibility = ["//visibility:public"],
+)
+
 # The library each harness sources, for the harnesses of other directories.
 exports_files(
     ["test-lib.sh"],
@@ -1316,6 +1344,7 @@ exports_files(
         "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
+        "//bazel/postgres:__pkg__",
     ],
 )
 

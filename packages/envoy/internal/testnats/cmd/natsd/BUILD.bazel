@@ -22,6 +22,7 @@ go_test(
     name = "natsd_test",
     srcs = ["main_test.go"],
     embed = [":natsd_lib"],
+    tags = ["block-network"],  # keep
     deps = [
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",

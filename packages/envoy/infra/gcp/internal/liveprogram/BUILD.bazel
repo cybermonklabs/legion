@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "liveprogram",
+    srcs = ["liveprogram.go"],
+    importpath = "github.com/sjawhar/envoy/infra/gcp/internal/liveprogram",
+    visibility = ["//packages/envoy/infra/gcp:__subpackages__"],
+)
+
+go_test(
+    name = "liveprogram_test",
+    srcs = ["liveprogram_test.go"],
+    embed = [":liveprogram"],
+    deps = ["@com_github_stretchr_testify//require"],
+)

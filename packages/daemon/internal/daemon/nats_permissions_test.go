@@ -18,7 +18,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testnatsimages"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -56,140 +55,137 @@ func withoutEarlierDelete(lines []string) []string {
 // acknowledgements, and exceptions subscription through it. The one call the grant refuses is
 // each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
 // daemon logs it at warn and starts.
+//
+// It runs on the in-process server this binary links, named by its version: v2.15.1, the VM
+// hub's, in this package's own target, and v2.15.3, the clustered hub's, in
+// //packages/envoy/scripts:forced_order_daemon_permissions_v2_15_3_test, which builds this test
+// against that release (packages/envoy/scripts/forced-order.sh -server 2.15.3).
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	for _, image := range testnatsimages.Images {
-		t.Run(image.Name, func(t *testing.T) {
-			t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
-				grant := natsgrant.Daemon()
-				daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, image.Ref, grant)
-				defer admin.Close()
-				stream := createDaemonNotificationStream(t, js)
+	t.Run(testnats.ServerVersion(), func(t *testing.T) {
+		t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
+			grant := natsgrant.Daemon()
+			daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, grant)
+			defer admin.Close()
+			stream := createDaemonNotificationStream(t, js)
 
-				first := connectDaemonGrant(t, uri, daemonSeed, &syncBuffer{})
-				for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
-					if _, err := stream.Consumer(t.Context(), name); err != nil {
-						t.Fatalf("the first daemon creates %s: %v", name, err)
-					}
+			first := connectDaemonGrant(t, uri, daemonSeed, &syncBuffer{})
+			for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+				if _, err := stream.Consumer(t.Context(), name); err != nil {
+					t.Fatalf("the first daemon creates %s: %v", name, err)
 				}
-				first.closeNATS()
+			}
+			first.closeNATS()
 
-				logs := &syncBuffer{}
-				restarted := connectDaemonGrant(t, uri, daemonSeed, logs)
-				defer restarted.closeNATS()
-				conn := restarted.conn.Load()
+			logs := &syncBuffer{}
+			restarted := connectDaemonGrant(t, uri, daemonSeed, logs)
+			defer restarted.closeNATS()
+			conn := restarted.conn.Load()
 
-				exception := make(chan []byte, 1)
-				subscription, err := subscribeNoticeExceptions(conn, func(data []byte) { exception <- append([]byte(nil), data...) })
-				if err != nil {
-					t.Fatalf("subscribe to role-lane exceptions: %v", err)
-				}
-				defer subscription.Unsubscribe()
-				if err := conn.Flush(); err != nil {
-					t.Fatalf("flush the exceptions subscription: %v", err)
-				}
+			exception := make(chan []byte, 1)
+			subscription, err := subscribeNoticeExceptions(conn, func(data []byte) { exception <- append([]byte(nil), data...) })
+			if err != nil {
+				t.Fatalf("subscribe to role-lane exceptions: %v", err)
+			}
+			defer func() { _ = subscription.Unsubscribe() }()
+			if err := conn.Flush(); err != nil {
+				t.Fatalf("flush the exceptions subscription: %v", err)
+			}
 
-				publishDaemonGrantFixture(t, js, "../intake/testdata/dispatch/issue-updated.json")
-				publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
-				publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
-					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
-				// Before the consumers run, each has its one event waiting, so the state's lag read
-				// makes every request it can under the grant: each consumer's info and its oldest
-				// waiting message's stored-message get. A publish's ack says the stream stored the
-				// event, and nats-server counts it for each consumer only after that ack, so the read
-				// waits for the server to count each consumer's event first (awaitWaiting).
-				for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
-					awaitWaiting(t, stream, name, 1)
+			publishDaemonGrantFixture(t, js, "../intake/testdata/dispatch/issue-updated.json")
+			publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
+			publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
+				fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
+			// Before the consumers run, each has its one event waiting, so the state's lag read
+			// makes every request it can under the grant: each consumer's info and its oldest
+			// waiting message's stored-message get. A publish's ack says the stream stored the
+			// event, and nats-server counts it for each consumer only after that ack, so the read
+			// waits for the server to count each consumer's event first (awaitWaiting).
+			for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+				awaitWaiting(t, stream, name, 1)
+			}
+			for _, lag := range restarted.consumers.Lag(t.Context()) {
+				if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
+					t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
 				}
-				for _, lag := range restarted.consumers.Lag(t.Context()) {
-					if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-						t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
-					}
-				}
+			}
 
-				handler := &failFirstDaemonGrantHandler{}
-				stop := runDaemonGrantConsumers(t, restarted, handler)
-				defer stop()
+			handler := &failFirstDaemonGrantHandler{}
+			stop := runDaemonGrantConsumers(t, restarted, handler)
+			defer stop()
 
-				if err := admin.Publish("notifications.envoy.exceptions.notifications.role.example", []byte("retry this notice")); err != nil {
-					t.Fatalf("publish the role-lane exception: %v", err)
-				}
-				if err := admin.Flush(); err != nil {
-					t.Fatalf("flush the role-lane exception: %v", err)
-				}
+			if err := admin.Publish("notifications.envoy.exceptions.notifications.role.example", []byte("retry this notice")); err != nil {
+				t.Fatalf("publish the role-lane exception: %v", err)
+			}
+			if err := admin.Flush(); err != nil {
+				t.Fatalf("flush the role-lane exception: %v", err)
+			}
 
-				var got []byte
-				testwait.Eventually(t, "the daemon receiving the role-lane exception", func() bool {
-					select {
-					case got = <-exception:
-						return true
-					default:
-						return false
-					}
-				})
-				if string(got) != "retry this notice" {
-					t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
+			var got []byte
+			testwait.Eventually(t, "the daemon receiving the role-lane exception", func() bool {
+				select {
+				case got = <-exception:
+					return true
+				default:
+					return false
 				}
-				testwait.Eventually(t, "the daemon naking one delivery and applying its redelivery with every event type", func() bool {
-					return handler.calls.Load() >= 4
-				})
-				requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
-				if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
-					t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
-				}
-				serverLog := daemonGrantServerLogs(t, server)
-				if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
-					t.Fatalf("the server refused a permission other than the earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
-				}
-				if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
-					t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
-				}
-				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
 			})
-
-			t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
-				const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
-				grant := natsgrant.Daemon()
-				held := len(grant.Publish)
-				grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool { return subject == removed })
-				if len(grant.Publish) != held-1 {
-					t.Fatalf("the daemon grant does not contain %s: %v", removed, grant.Publish)
-				}
-
-				daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, image.Ref, grant)
-				defer admin.Close()
-				createDaemonNotificationStream(t, js)
-
-				logs := &syncBuffer{}
-				cfg := daemonGrantConfig(uri)
-				attempt, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
-				w := grantWorkflow(t, logs)
-				if err := w.connect(attempt, cfg, natsConnection{seed: daemonSeed}); err == nil {
-					t.Fatal("the daemon connected without the dispatch consumer-create permission")
-				}
-
-				denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer
-				var daemonLine, serverLine string
-				testwait.Eventually(t, "the daemon log naming the refused JetStream API publish", func() bool {
-					daemonLine = matchingLogLine(logs.String(), "NATS refused the daemon a permission", denied)
-					return daemonLine != ""
-				})
-				var serverLogErr error
-				testwait.Eventually(t, "the server log naming the refused JetStream API publish", func() bool {
-					var serverLog string
-					serverLog, serverLogErr = server.Logs(context.Background())
-					serverLine = matchingLogLine(serverLog, "Publish Violation", denied)
-					return serverLine != ""
-				})
-				if serverLogErr != nil {
-					t.Fatalf("read the server log: %v", serverLogErr)
-				}
-				t.Logf("observed daemon refusal: %s", daemonLine)
-				t.Logf("observed server refusal: %s", serverLine)
+			if string(got) != "retry this notice" {
+				t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
+			}
+			testwait.Eventually(t, "the daemon naking one delivery and applying its redelivery with every event type", func() bool {
+				return handler.calls.Load() >= 4
 			})
+			requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
+			if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
+				t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
+			}
+			serverLog := server.Log()
+			if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
+				t.Fatalf("the server refused a permission other than the earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
+			}
+			if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
+				t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
+			}
+			t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
 		})
-	}
+
+		t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
+			const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
+			grant := natsgrant.Daemon()
+			held := len(grant.Publish)
+			grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool { return subject == removed })
+			if len(grant.Publish) != held-1 {
+				t.Fatalf("the daemon grant does not contain %s: %v", removed, grant.Publish)
+			}
+
+			daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, grant)
+			defer admin.Close()
+			createDaemonNotificationStream(t, js)
+
+			logs := &syncBuffer{}
+			cfg := daemonGrantConfig(uri)
+			attempt, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			w := grantWorkflow(t, logs)
+			if err := w.connect(attempt, cfg, natsConnection{seed: daemonSeed}); err == nil {
+				t.Fatal("the daemon connected without the dispatch consumer-create permission")
+			}
+
+			denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer
+			var daemonLine, serverLine string
+			testwait.Eventually(t, "the daemon log naming the refused JetStream API publish", func() bool {
+				daemonLine = matchingLogLine(logs.String(), "NATS refused the daemon a permission", denied)
+				return daemonLine != ""
+			})
+			testwait.Eventually(t, "the server log naming the refused JetStream API publish", func() bool {
+				serverLine = matchingLogLine(server.Log(), "Publish Violation", denied)
+				return serverLine != ""
+			})
+			t.Logf("observed daemon refusal: %s", daemonLine)
+			t.Logf("observed server refusal: %s", serverLine)
+		})
+	})
 }
 
 func grantLogger(logs *syncBuffer) *slog.Logger {
@@ -349,7 +345,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	t.Fatalf("the server counts %d message(s) waiting for %s at the row's hang guard, want %d", waiting, name, n)
 }
 
-func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.Container, string) {
+func startDaemonGrantServer(t *testing.T, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.InProcessServer, string) {
 	t.Helper()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
@@ -363,7 +359,7 @@ func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissi
 	}); err != nil {
 		t.Fatalf("encode the daemon permissions: %v", err)
 	}
-	server, uri := testnats.StartNkeyAuthorizedUsers(t, image,
+	server, uri := testnats.StartNkeyAuthorizedUsers(t,
 		testnats.NkeyUser{Public: daemonPublic, Permissions: strings.TrimSpace(permissions.String())},
 		testnats.NkeyUser{Public: adminPublic})
 	admin, err := natsauth.Connect([]string{uri}, adminSeed, t.Name()+" admin", nats.Timeout(5*time.Second))
@@ -375,15 +371,6 @@ func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissi
 		t.Fatalf("open JetStream as the admin user: %v", err)
 	}
 	return daemonSeed, admin, js, server, uri
-}
-
-func daemonGrantServerLogs(t *testing.T, server *testnats.Container) string {
-	t.Helper()
-	text, err := server.Logs(context.Background())
-	if err != nil {
-		t.Fatalf("read the server log: %v", err)
-	}
-	return text
 }
 
 func matchingLogLine(text string, terms ...string) string {

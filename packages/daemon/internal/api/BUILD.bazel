@@ -333,6 +333,7 @@ go_test(
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":api"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -400,11 +401,13 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
+    services = ["postgres"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data; text-checks runs it, keeping a change outside packages/daemon from starting daemon-go.
+# The census (PLAN_ROUTE_CENSUS), with the host go in the checkout (testcheckout), and the whole
+# tree in its data; text-checks runs it, keeping a change outside packages/daemon from starting
+# daemon-go.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -414,11 +417,8 @@ go_test_part(
         anchored(PLAN_ROUTE_CENSUS),
     ],
     data = ["//:tree"],
-    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

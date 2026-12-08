@@ -1,4 +1,13 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The two CPU-quota rows (xidwindow_quota_linux_test.go): each runs its child in a systemd scope
+# whose cpu.max the host's cgroup controller sets, which linux-sandbox's nested user namespace
+# cannot reach, and neither opens a database or a NATS server. storetest_quota_test runs them
+# outside the sandbox with no server, and storetest_alone_test skips them.
+QUOTA_TESTS = [
+    "TestAQuotasThrottlingReadsAsAWaitForACPU",
+    "TestAQuotasReadingSeesASleepAsASleep",
+]
 
 go_library(
     name = "storetest",
@@ -18,6 +27,7 @@ go_library(
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "timing.go",
         "traced.go",
         "xidwindow.go",
         "xidwindow_gaps.go",
@@ -92,6 +102,7 @@ go_test(
     # server_template_test.go digests every file under ../migrations, the store's.
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":storetest"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
@@ -115,15 +126,44 @@ go_test(
     }),
 )
 
-# The package whole without the race detector, alone on a runner (envoy-go's alone unit), where
-# its xid window rows judge their gaps.
+# The package without the race detector, but for QUOTA_TESTS, alone on a runner (envoy-go's alone
+# unit), where its xid window rows judge their gaps.
 # keep
 go_test_part(
     name = "storetest_alone_test",
     of = "storetest_test",
-    args = [],
+    args = [
+        "-test.skip",
+        anchored(QUOTA_TESTS),
+    ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    services = ["postgres"],
     tags = ["exclusive"],
+)
+
+# QUOTA_TESTS, in text-checks, which starts no job Postgres and passes no service URL. Their child
+# needs a scope with cpu.max "1000 10000" from the runner's systemd (systemd-run --user, else
+# sudo -n systemd-run); under linux-sandbox the first found no user bus and the second found sudo
+# owned by nobody rather than root, so the part runs outside the sandbox. Neither row, nor the
+# package's TestMain, opens a server, so it is tagged no-test-services (bazel/go/defs.bzl): it
+# starts no server and every service URL is empty in its env. It is exclusive as the alone unit's
+# rows are, so no other test loads the runner while its child reads its clocks, and
+# DISPATCH_XID_REQUIRE_GAP_JUDGMENT fails, rather than skips, a run that cannot set the quota.
+# keep
+go_test_part(
+    name = "storetest_quota_test",
+    of = "storetest_test",
+    args = [
+        "-test.run",
+        anchored(QUOTA_TESTS),
+    ],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    services = [],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "no-test-services",
+    ],
 )
 
 # A file the tests of another package read, named in the data of that test:

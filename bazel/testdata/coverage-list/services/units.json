@@ -1,0 +1,14 @@
+{
+  "daemon-go": {
+    "legs": {
+      "patterns": ["//bazel/postgres:server_test"],
+      "runs": [{"steps": [{"flags": ["--config=ci"]}]}]
+    }
+  },
+  "envoy-go-checks": {
+    "envoy-go-checks": {
+      "patterns": ["//packages/envoy/scripts:forced_order_core_v2_15_3_test"],
+      "runs": [{"steps": [{"flags": ["--config=ci"]}]}]
+    }
+  }
+}

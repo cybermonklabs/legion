@@ -784,6 +784,8 @@ packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hookt
 packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
+packages/envoy/scripts/forced-order.sh -server 2.15.3 -tags natslive -run '^(TestAnEmptyAllowListIsRefused)$' ./internal/cipher/natscallout/
+packages/envoy/scripts/forced-order.sh -server 2.10.29 -build-only ./internal/testnats/hooktest/
 ```
 
 It copies nats-server's module at the version it runs out of the module cache, applies
@@ -829,12 +831,57 @@ on a compile error. It fails, naming the package, when a package declares no `Te
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
 
-`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks nine cases:
-five refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
-`-C`, and a module that replaces nats-server), verbose test output with no gotestsum summary, two
+`-run <regexp>` runs the tests the regexp selects in place of every `TestForcedOrder…` test:
+that is how a test that needs another nats-server release runs it in the process, built in.
+Each test binary then prints the version its NATS server reports (`testnats: the NATS server
+reports version …`, `TESTNATS_PRINT_VERSION`), and a selection that names no test of a package
+fails, naming the package. `-tags <tags>` adds build tags to `odatrace` (`natslive`, and
+`natsv2_10_29` for the two `internal/bus` rows whose subject is v2.10.29's own code).
+`-build-only` runs every step up to and including `go test -list`, which compiles each test
+binary, and runs no test. `FORCED_ORDER_MODULE_TREE` names a module proxy's tree, and every go
+command then reads modules from it or the module cache and nowhere else
+(`GOPROXY=file://<tree>,off`); `FORCED_ORDER_SUMS_OUT` appends the checksum lines the build
+needed beyond the repository's; `FORCED_ORDER_HOOKED` names a copy of `testdata/hooked` to read.
+
+Each harness target of this package that runs the script is a line of
+`internal/testnats/testdata/hooked/selections.txt` (`<version> [NAME=VALUE]... <args>`), and
+`bazel/services-inventory.sh` (rule 3) fails a target with no line. The modules those builds
+read come from `@go_proxy_tree` (`bazel/go/proxy_tree.bzl`), every `.info`, `.mod` and `.zip`
+fetched by its sha256 from the list `bazel/go/go_proxy_tree.bzl`, and the checksums the
+repository's `go.sum` files lack from `testdata/hooked/v<version>/go.sum`, so each target runs
+under `block-network`. `forced-order-inputs.sh` writes `selections.txt`, both lists and each
+`go.sum` from runs of this script itself, with the network: run it whenever a hooked version, a
+patch, a harness target or the workspace's modules change, and commit what it writes; never edit
+the lists by hand.
+The three `forced_order_offline_<version>_test` targets (`forced-order-offline.test.sh`) run only
+in `ci.yaml`'s `envoy-go-checks/envoy-go-checks` unit, not in `envoy-go-race`'s forced-order unit.
+Each uses a private empty module cache and builds every line of its version with `-build-only`
+from the tree and the committed `go.sum` alone,
+with the checksum database at a closed port, so a list that lacks a file or a line fails there,
+naming the module; its negative controls take one line or file out and fail the same way.
+`forced_order_inputs_test` (`forced-order-inputs.test.sh`) runs the generator on a scratch
+selection through a `file://` proxy and parses the committed query answer
+`testdata/forced-order-targets.jsonproto`.
+
+Under a harness target, the go commands that list, build and run the tests run without
+`TEST_TARGET`, which names the harness target, not the test: a test binary that `go test` starts in
+its own package's directory would otherwise take `packages/envoy/scripts` for its package
+(`testcheckout.Find`, where `cmdtest`'s builds start), and a `cmd/listener` row's build of
+`envoy-listener` would find no Go files there. Without it the binary takes its working directory
+for its package, as under a plain `go test`. The target's `TEST_SRCDIR`, `TEST_WORKSPACE`,
+`TEST_TMPDIR` and `TEST_UNDECLARED_OUTPUTS_DIR` (where the servers' timing records go) and its
+services' URLs reach the tests unchanged.
+
+`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks refusals, output and selected-test execution:
+six refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
+`-C`, a module that replaces nats-server, and a workspace that replaces a module with a
+directory), verbose test output with no gotestsum summary, two
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
-package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
-another package's output chunk with no newline.
+package's output chunk with no newline, a failing package whose `--- FAIL` event follows
+another package's output chunk with no newline, and the `-run` mode: a selection that runs and
+prints the server's version, a selection that names no test (failing, naming the package),
+three subtest cases (no match, all selected children skipped, and a selected child passed), and
+a missing module archive (failing, naming the module, with no network reached).
 `ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
 so on the version the workspace links, and with `-server 2.15.3`, each on
 `./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds

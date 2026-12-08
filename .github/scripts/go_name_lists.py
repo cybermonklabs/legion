@@ -35,6 +35,10 @@ module's), and a by-name file (a _test.go file whose tests a plain part's -test.
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race unit and in their part, not nowhere).
 
+A go_test with services (bazel/go/defs.bzl) is read by the label a unit names it by, its
+service_test's: its Go binary is the go_test <name>_inner, whose args the service_test passes on.
+go_name_lists_test.py holds the rules over a fixture tree with such targets.
+
 Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
@@ -198,16 +202,34 @@ def bazel_query(text: str, output: str = "label") -> list:
         raise SystemExit(f"go_name_lists.py: {error}") from None
 
 
-def go_tests() -> dict:
-    """Each go_test rule of the tree: label -> (package, name, args)."""
+# The go_test targets this program reads, and the suffix of the one a go_test with services
+# (bazel/go/defs.bzl) runs its Go binary as: the service_test <name> runs <name>_inner, and a unit
+# names the service_test.
+SCOPE = "//packages/... + //tools/..."
+INNER = "_inner"
+
+
+def run_label(label: str, services: set) -> str:
+    """The label a unit runs label's tests by: the service_test, for the <name>_inner of a go_test
+    with services; label itself for any other go_test."""
+    if label.endswith(INNER) and label[: -len(INNER)] in services:
+        return label[: -len(INNER)]
+    return label
+
+
+def go_tests() -> tuple:
+    """Each go_test rule of the tree, as (rules, services): rules maps the label a unit runs it by
+    (run_label) to (package, name, args), and services is the set of service_test labels. The args
+    of a go_test with services are its <name>_inner's, which the service_test passes on."""
+    services = set(bazel_query(f'kind("service_test rule", {SCOPE})'))
     rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    for line in bazel_query(f'kind("go_test rule", {SCOPE})', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
-        label = rule.get("name", "")
+        label = run_label(rule.get("name", ""), services)
         args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
         package, _, name = label[2:].partition(":")
         rules[label] = (package, name, args)
-    return rules
+    return rules, services
 
 
 def alternatives(pattern: str) -> list:
@@ -248,24 +270,26 @@ def units():
     ]
 
 
-def reached(patterns: list, graph: Graph) -> set:
+def reached(patterns: list, graph: Graph, services: set) -> set:
     """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+    The patterns are read against the go_test rules themselves, each by the label a unit runs it
+    by (run_label), which is what `kind("go_test rule", tests(...))` answers here, with each
+    service_test that runs one: no test_suite widens a pattern (this tree declares none), and only
+    a label of `graph` is read below. A pattern of another shape is asked of Bazel, one query a
+    unit."""
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)
     if found is not None:
         return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    asked = bazel_query(f'kind("^(go_test|service_test) rule$", tests({expression(patterns)}))')
+    return {run_label(label, services) for label in asked}
 
 
 def main():
     if len(sys.argv) != 1:
         raise SystemExit("usage: go_name_lists.py")
-    rules = go_tests()
+    rules, services = go_tests()
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     needed = {
         package
@@ -328,8 +352,8 @@ def main():
                         "rule of the tests only a plain run covers reads no race unit")
     plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
     graph = Graph(rules)
-    race_reached = set().union(*(reached(u[0], graph) for u in race)) if race else set()
-    plain_reached = set().union(*(reached(u[0], graph) for u in plain)) if plain else set()
+    race_reached = set().union(*(reached(u[0], graph, services) for u in race)) if race else set()
+    plain_reached = set().union(*(reached(u[0], graph, services) for u in plain)) if plain else set()
     for package in sorted({rules[label][0] for label in race_reached if label in rules}):
         try:
             only_plain = set()

@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,12 +22,11 @@ import (
 // whole trip: Postgres, the bucket, back through the verifying reader, and the row cleared.
 func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process (tests3.Start).
-	if os.Getenv("DISPATCH_TEST_NO_CONTAINERS") == "1" {
-		t.Skip("DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
-	}
+	// Read the service assignment before Start configures the SDK. Its return value alone
+	// would let an accidentally started second server prove only that it can read itself.
+	assigned := os.Getenv("TESTS3_ENDPOINT")
 	const bucket = "example-files-bucket"
 	tests3.Start(t, bucket)
-	t.Log("s3 test: tests3.Start returned")
 	ctx := context.Background()
 	store, err := files.NewS3(ctx, bucket)
 	if err != nil {
@@ -39,6 +40,27 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 	sha := files.SHA256(body)
 	if err := store.Put(ctx, sha, "application/octet-stream; charset=binary", body); err != nil {
 		t.Fatalf("Put: %v", err)
+	}
+	// When the target assigns a service, read it independently of the SDK's endpoint.
+	// A client that wrote to another server leaves this object absent here.
+	if assigned != "" {
+		client := &http.Client{Timeout: time.Minute, Transport: &http.Transport{}}
+		defer client.CloseIdleConnections()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(assigned, "/")+"/"+bucket+"/"+files.Key(sha), nil)
+		if err != nil {
+			t.Fatalf("assigned service request: %v", err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("read the client's object from the assigned service: %v", err)
+		}
+		assignedBody, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if readErr != nil || response.StatusCode != http.StatusOK || !bytes.Equal(assignedBody, body) {
+			t.Fatalf("assigned service read: status %d, %d bytes, %v; want 200 and %d identical bytes",
+				response.StatusCode, len(assignedBody), readErr, len(body))
+		}
+		t.Logf("files: independently read %d bytes from the assigned SeaweedFS service", len(assignedBody))
 	}
 	if err := store.Put(ctx, sha, "application/octet-stream", body); err != nil {
 		t.Fatalf("second Put of the same bytes: %v", err)
@@ -62,7 +84,6 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 
 	// A row seeded as an upload before the store existed makes the whole trip and ends cleared,
 	database := storetest.Open(t)
-	t.Log("s3 test: storetest.Open returned")
 	id := seedFileVersion(t, database, "trip", []byte("the whole trip"))
 	report, err := files.BackfillRows(ctx, database.Pool, store, &strings.Builder{})
 	if err != nil || report.Done != 1 || len(report.Failed) != 0 || rowBytes(t, database, id) != nil {
@@ -74,5 +95,4 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 	if report, err := files.RestoreRows(ctx, database.Pool, store, &strings.Builder{}); err != nil || report.Done != 1 || !bytes.Equal(rowBytes(t, database, id), []byte("the whole trip")) {
 		t.Fatalf("RestoreRows over the server: %+v, %v", report, err)
 	}
-	t.Log("s3 test: its own work ended")
 }

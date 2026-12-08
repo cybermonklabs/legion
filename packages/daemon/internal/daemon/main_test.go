@@ -50,7 +50,7 @@ var processDSN string
 // LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It
 // drops the migrated template testDSN and isolatedOutboxPool clone their databases from
 // (testpg.Main), removes the directory the tests' Envoy binaries were built into (testbuild.Main),
-// and removes the NATS container the package's tests share (testnats.Main).
+// and shuts down the NATS servers the package's tests share (testnats.Main).
 //
 // It names one gh for every daemon the tests boot, LEGION_GH_PATH, this test binary: a boot
 // resolves gh from the process's environment (resolveTools), and the first gh on a machine's PATH

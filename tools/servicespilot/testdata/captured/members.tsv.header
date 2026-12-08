@@ -1,0 +1,5 @@
+Written by hand for tools/servicespilot's tests in the format of `bash bazel/services-inventory.sh
+--members` (a label and its classes, separated by a tab): the members of services-class.md
+(the services class, computed at #6877's head e0455a3c) whose events the captured bep.json files
+of run 47556742744 keep, each with its PG and NATS columns, and pause_test, a member those files do
+not hold, so the record's line for a member with no result is tested.

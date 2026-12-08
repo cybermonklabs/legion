@@ -37,6 +37,7 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":legionagents"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
@@ -58,5 +59,8 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    tags = [
+        "block-network",
+        "exclusive",
+    ],
 )

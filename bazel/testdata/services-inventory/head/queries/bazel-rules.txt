@@ -1,0 +1,9 @@
+# bazel query --output=label 'kind(rule, //bazel/...)'
+# Captured at 4ba204e8 (the head of #6877) in the issue pod on 2026-12-06, through bazelisk v1.31.0 running Bazel 8.9.0, by bazel/services-inventory.sh itself.
+//bazel:all_files
+//bazel:bazel_select_test
+//bazel:cache_fill_test
+//bazel:coverage_list_test
+//bazel/bun:all_files
+//bazel/go:all_files
+//bazel/sh:all_files

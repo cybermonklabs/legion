@@ -28,6 +28,7 @@ go_test(
     name = "roundtrips_test",
     srcs = ["main_test.go"],
     embed = [":roundtrips_lib"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testpg",

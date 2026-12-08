@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "replaced_subjects.go",
         "storetest.go",
+        "timing.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -35,13 +36,22 @@ go_test(
     ],
     data = [
         ":storetest",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # The pinned PostgreSQL 18 its own servers run (ownserver_test.go, serverPrograms).
+    env = {
+        "BROKER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    services = ["postgres"],
+    # starts-process names each top-level test whose passing run starts a server process of its
+    # own (ownServer), which services-start.jsonl must then hold (testservicetiming).
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "starts-process:postgres:TestABuilderBehindAHeldTemplateLockGivesUpNamingIt",
+        "starts-process:postgres:TestOwnServerRunsThePinnedPostgres",
+        "starts-process:postgres:TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames",
     ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/store",
@@ -50,6 +60,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

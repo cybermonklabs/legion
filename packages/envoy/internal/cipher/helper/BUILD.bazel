@@ -104,6 +104,7 @@ go_test(
         "urlcredential_test.go",
     ],
     embed = [":helper"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",

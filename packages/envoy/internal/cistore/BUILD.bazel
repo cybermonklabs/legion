@@ -82,6 +82,7 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
     ],
     embed = [":cistore"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
@@ -98,7 +99,6 @@ go_test(
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -111,5 +111,8 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    tags = [
+        "block-network",
+        "exclusive",
+    ],
 )

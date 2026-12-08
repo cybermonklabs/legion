@@ -24,6 +24,7 @@ go_test(
         "//packages/envoy/infra:README.md",  # keep
     ],
     embed = [":kvrecords"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/clock/clocktest",

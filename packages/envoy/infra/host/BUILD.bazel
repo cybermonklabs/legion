@@ -37,6 +37,18 @@ go_test(
         "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
     ],
     embed = [":host"],
+    # A line of bazel/go/services-r10-exceptions.txt (docker-subject): it starts no service, and
+    # each Postgres URL .bazelrc passes is empty in its env, so it takes none from the job.
+    env = {
+        "BROKER_TEST_DATABASE_URL": "",
+        "DISPATCH_TEST_DATABASE_URL": "",
+        "LEGION_TEST_PG_DSN": "",
+    },
+    # Its live TestLiveGoConsumersCanUseTheSDK runs go mod tidy (pulumi package add) and go build
+    # in a consumer module outside the workspace (GOWORK=off), whose module graph the job's fill of
+    # the module cache (setup-bazel's go-modules) does not load, so it takes the job's GOPROXY and
+    # fetches what the cache lacks.
+    env_inherit = ["GOPROXY"],
     # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
     tags = [
         "no-sandbox",

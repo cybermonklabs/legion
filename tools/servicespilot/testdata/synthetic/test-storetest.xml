@@ -1,0 +1,13 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="2.104" name="github.com/sjawhar/envoy/internal/cipher/store/storetest.TestABuilderBehindAHeldTemplateLockGivesUpNamingIt" timestamp="2026-12-06T10:41:02.118Z">
+		<testcase classname="storetest" name="TestABuilderBehindAHeldTemplateLockGivesUpNamingIt" time="2.100"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="3" time="1.873" name="github.com/sjawhar/envoy/internal/cipher/store/storetest.TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames" timestamp="2026-12-06T10:41:04.231Z">
+		<testcase classname="storetest" name="TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames" time="1.870"></testcase>
+		<testcase classname="storetest" name="TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames/postgres" time="0.402"></testcase>
+		<testcase classname="storetest" name="TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames/another_database" time="0.388"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.611" name="github.com/sjawhar/envoy/internal/cipher/store/storetest.TestEachURLIsAMigratedDatabaseOfItsOwn" timestamp="2026-12-06T10:41:06.110Z">
+		<testcase classname="storetest" name="TestEachURLIsAMigratedDatabaseOfItsOwn" time="0.610"></testcase>
+	</testsuite>
+</testsuites>

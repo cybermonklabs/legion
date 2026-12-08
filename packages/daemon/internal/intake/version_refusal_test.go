@@ -16,14 +16,16 @@ import (
 // The daemon opens no consumer on a NATS server that can skip a message on a consumer filtering
 // on a wildcard and a literal at the same token: OpenConsumers answers an error naming the
 // server's version and the fixed releases (natsversion.Refusal), and the daemon's boot ends on it.
-// nats:2.10, v2.10.29, is such a server. The control is the package's own server, the clustered
-// hub's v2.15.3, on which the same call opens the consumers.
+// nats:2.10, v2.10.29, is such a server. The refusal reads only the version the server reports
+// (ConnectedServerVersion), so the refused server is the linked one announcing v2.10.29 to its
+// clients (testnats.StartAnnouncing). The control is the package's own server, the linked
+// v2.15.1, on which the same call opens the consumers.
 func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 
-	url := testnats.StartImage(t, testnats.SkippingImage)
+	_, url := testnats.StartAnnouncing(t, "2.10.29")
 	conn, err := nats.Connect(url, nats.Name(t.Name()))
 	if err != nil {
 		t.Fatalf("connect to nats:2.10: %v", err)

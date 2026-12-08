@@ -1,0 +1,10 @@
+The jobs API of #6877's run 47556742744 (a pull_request run of that pull request at head
+8980394172eb60e6729ff785755ce2a54cd7a903, every cache cold), captured on 2026-12-06 and cut to the
+jobs of the daemon-go and envoy-go suites, each keeping only its last step (the one whose end ends
+the job's run time):
+
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47556742744/jobs?per_page=100' > jobs-full.json
+  jq -c '{total_count, jobs: [.jobs[] | select(.name | test("^(daemon-go|envoy-go) / ")) | {id, run_id, run_attempt, head_sha, name, status, conclusion, started_at, completed_at, labels, steps: [.steps | max_by(.number) | {name, number, started_at, completed_at}]}]}' jobs-full.json > jobs.json
+
+gh api --paginate writes one JSON object for each page (two here, 118 jobs), and the cut keeps one
+line for each page, so the reader's parse of a paginated answer is tested as well.

@@ -61,13 +61,13 @@ go_test(
 
 # The tests of this package that run the host's go (test_support_test.go: go list ./... from
 # packages/envoy, and go list over the fixture modules it writes; agent_secrets_env_reads_test.go:
-# go list -deps ./cmd/cipher from packages/envoy), outside the sandbox: go needs
-# its module cache, its build cache and the network for a module the cache lacks, which .bazelrc's
-# ci config passes through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which
-# every runfiles entry is, so go list runs in the checkout the runfiles link to. The module check
-# also walks the whole repository from its runfiles and parses every Go file, so its data is the
-# whole tree (//:tree), which holds what that go list reads too: text-checks' unit runs it on every
-# change; the package's other tests read only textcheck_test's data.
+# go list -deps ./cmd/cipher from packages/envoy). go reads the job's module cache, which the job
+# fills before Bazel runs, and writes its build cache, which the sandbox keeps writable (.bazelrc's
+# ci configuration says how), and go embeds no link, which every runfiles entry is, so go list
+# runs in the checkout the runfiles link to. The module check also walks the whole repository from
+# its runfiles and parses every Go file, so its data is the whole tree (//:tree), which holds what
+# that go list reads too: text-checks' unit runs it on every change; the package's other tests
+# read only textcheck_test's data.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -77,10 +77,6 @@ go_test_part(
         "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],
     data = ["//:tree"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # The census of the key-set routes' callers (broker_route_callers_test.go), which parses the

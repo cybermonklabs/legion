@@ -12,6 +12,7 @@ go_test(
         "webhook_redelivery_sweep_test.go",
         "webhook_redelivery_test.go",
     ],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",

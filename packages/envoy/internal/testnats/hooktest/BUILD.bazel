@@ -18,6 +18,7 @@ go_test(
         "hooks_test.go",
     ],
     embed = [":hooktest"],
+    tags = ["block-network"],  # keep
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs and :forced_order_test_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

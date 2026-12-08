@@ -75,6 +75,7 @@ go_test(
         "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",  # keep
     ],
     embed = [":graphstore"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",

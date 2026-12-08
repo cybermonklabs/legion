@@ -335,7 +335,7 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 		// The seed no server admits, retried until nats.go closes the connection on the same
 		// refusal twice (TestADaemonSeedRefusedTwiceCloses).
 		const denied, deniedPublish = "legion.printed.denied", "legion.printed.denied-publish"
-		_, nkeyURL := testnats.StartNkeyAuthorizedUsers(t, testnats.Image, testnats.NkeyUser{
+		_, nkeyURL := testnats.StartNkeyAuthorizedUsers(t, testnats.NkeyUser{
 			Public:      public,
 			Permissions: `{ subscribe: { deny: ["` + denied + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
 		})

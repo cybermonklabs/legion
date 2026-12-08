@@ -105,11 +105,11 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     embed = [":spec-check_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its ownership rows give their entries a supplementary group of the process (otherGroup in
+    # owner_test.go): linux-sandbox's user namespace maps the process's own uid and gid alone, so
+    # the kernel refuses that lchown with EINVAL before the rows' assertions. It owns no server,
+    # which bazel/services-inventory.sh would hold in the sandbox.
+    tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/architecture/notes",

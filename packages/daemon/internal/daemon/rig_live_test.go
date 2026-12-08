@@ -60,7 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -200,7 +200,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// the kernel and never answered, so each call a pane or the daemon makes through the front
 		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
 		// instead be answered by the front itself, with a 502, which is an answer.
-		held, err := testnats.ListenLoopback()
+		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
 		}

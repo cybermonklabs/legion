@@ -14,7 +14,6 @@ reported that tmux was already installed, spent 5 s in the old installer, and pa
 
 The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
 Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
-daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
 To measure this setup on a non-draft pull request whose change Bazel's answer says reaches the daemon lane,
 add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
@@ -61,11 +60,11 @@ So each step runs in legs: one runner per leg, all at the same time.
 targets across its legs in contiguous runs of equal count. The leg counts rest on these
 measurements:
 
-- **The plain step takes three legs.** Its long packages compete for the runner's cores and its
-  one Postgres service. Run alone on 4 CPUs, cmd/legion keeps 1.1 cores busy, about 2.4 once its
-  tests run beside each other, and internal/runtime/sandbox 1.2; internal/store,
-  internal/workflow and the other long packages mostly wait on Postgres or a child, under half a
-  core each, but their one Postgres service runs on the same runner. Two legs could not keep both
+- **The plain step takes three legs.** In these historical measurements, its long packages
+  competed for the runner's cores and one shared Postgres service. Run alone on 4 CPUs,
+  cmd/legion kept 1.1 cores busy, about 2.4 once its tests ran beside each other, and
+  internal/runtime/sandbox 1.2; internal/store, internal/workflow and the other long packages
+  mostly waited on Postgres or a child, under half a core each. Two legs could not keep both
   apart: with cmd/legion and internal/store in one leg, cmd/legion took 421.1 s, internal/store
   440.4 s and internal/api 244.3 s; with cmd/legion alone beside three packages that need neither
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
@@ -111,7 +110,7 @@ safety on, where the four other race packages took 290 s together. Measured on G
 runner, in the throwaway run
 [45609991742](https://github.com/cybermonklabs/legion/actions/runs/45609991742) (branch
 ci/daemon-race-cpu-scratch, deleted after it), each row a job of its own on ubuntu-24.04 with
-this job's Postgres service, its images and its command, and the merge group's property count:
+the then-shared Postgres service, its image and that run's command, and the merge group's property count:
 
 - **The step is not CPU-bound**, so a bigger runner would buy little. Over the whole step
   (job 139190706860, 615.9 s, package 611.6 s, 1,527 of the 1,530 listed tests run) `/proc/stat`

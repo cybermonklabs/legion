@@ -1,0 +1,40 @@
+{
+  "purpose": "Actual producer POD parser fixture only; never a deciding CI pilot measurement",
+  "surface": "gVisor pod, linux/amd64; no Docker or user namespace",
+  "captured_at_utc": "2026-12-08T14:33:05.276698977Z",
+  "working_copy_snapshot": "61f636b64e19a5008efbe69133852ff42d47dd88",
+  "source_note": "Working-copy capture, not a clean published commit. Original source snapshots and full provenance remain in private evidence; this fixture copies no source tree.",
+  "capture_command": "GOMAXPROCS=2 GOGC=20 GOFLAGS=-p=1 bash \"$WORKSPACE/bazel/seaweedfs/capture-readiness.sh\" --weed \"$WEED\" --ready \"$READY\" --out \"$CAPTURE\"",
+  "variables": {
+    "WORKSPACE": "<source checkout>",
+    "CAPTURE": "<empty owned capture directory>",
+    "WEED": "<executable independently verified against the pinned archive>",
+    "READY": "<built seaweedready executable>",
+    "ARCHIVE": "<pinned SeaweedFS archive>"
+  },
+  "source_sha256": {
+    "MODULE.bazel": "0a3615cfde0acbf2fe521a263dd004908867462c1be86eaede5d046c26613285",
+    "bazel/seaweedfs/weed_server.sh": "2f16b5aefa28dd3b9ced3141e91eebdc119ea0ff591317b8b18049e304c9364d",
+    "bazel/seaweedfs/capture-readiness.sh": "54dc07a45387db683dda8e7ae088ef5708938850dec7f270891a798963f01d31",
+    "packages/envoy/internal/tests3/cmd/capturereadiness/main.go": "d1d51e91d3d989e459295ce161dd9627850da6b50d9bf0e17a8449b8e08b0be1",
+    "tools/testservices/seaweedready/main.go": "41b32860c48d4bbcae8cafc8bc6461f2fd8e011f60eaa535a1618bff2ffed735"
+  },
+  "binary_sha256": {
+    "READY": "7c3c046de1ae13f936c45fc1f8055d01764fb08c58c10cdd72f72066f37a0c91",
+    "WEED": "a99945256565dd85f017585dd97776215acb11bb6918e23d7f8343148e5d0452"
+  },
+  "archive": {
+    "url": "https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_amd64.tar.gz",
+    "sha256": "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
+    "weed_member_sha256": "a99945256565dd85f017585dd97776215acb11bb6918e23d7f8343148e5d0452",
+    "independent_verification_commands": "sha256sum \"$ARCHIVE\"; tar -xOf \"$ARCHIVE\" weed | sha256sum; sha256sum \"$WEED\""
+  },
+  "original_sha256": {
+    "out/services-start.jsonl": "d2dc5c19d93ae9ebbb152bd341567b03675d0940d46c5fadb2f88d625c702f84",
+    "tmp/seaweedfs.started": "7094bdf1939b80d6e63019901ef8206ef4637b5dc448d9374ccec9f335f61d2b"
+  },
+  "launcher_pid": 60476,
+  "capture_exit_status": 0,
+  "result": "passed",
+  "cleanup": "Waited for the same child; server exit -9 is the capture's intentional SIGKILL, not a cleanup error."
+}

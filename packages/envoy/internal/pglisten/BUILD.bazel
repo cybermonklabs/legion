@@ -30,6 +30,7 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":pglisten"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/delivery",
@@ -51,5 +52,6 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    services = ["postgres"],
     tags = ["exclusive"],
 )

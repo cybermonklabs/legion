@@ -117,13 +117,13 @@ go_test(
 )
 
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
-# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
-# sandbox: go needs its module cache, its build cache and the network for a module the cache
-# lacks, which .bazelrc's ci config passes
-# through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
-# entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
-# that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
-# workspace's go.work, go.work.sum and tools module files, since go.work names every module.
+# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too). go reads the
+# job's module cache, which the job fills before Bazel runs, and writes its build cache, which
+# the sandbox keeps writable (.bazelrc's ci configuration says how), and go embeds no link, which
+# every runfiles entry is, so the tests run go in the checkout the runfiles link to (moduleDir).
+# Its data is what that go list reads, so a change to it reaches the target: the daemon and envoy
+# trees and the workspace's go.work, go.work.sum and tools module files, since go.work names every
+# module.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -141,10 +141,6 @@ go_test_part(
         "//packages/envoy:tree",
         "//tools:go.mod",
         "//tools:go.sum",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
     ],
 )
 

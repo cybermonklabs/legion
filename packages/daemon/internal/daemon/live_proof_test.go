@@ -48,8 +48,7 @@ import (
 const liveNATSURLEnv = "LEGION_E2E_NATS_URL"
 
 // liveDaemonLogEnv names the file the booted daemon's own log is written to, at debug, for the
-// run's evidence. Unset, the daemon's log is dropped, as every other test in this package drops
-// it.
+// run's evidence. A proof may set its own logPath instead; without either, the log is dropped.
 const liveDaemonLogEnv = "LEGION_E2E_DAEMON_LOG"
 
 // liveSettle is how long a step that must see nothing happen watches for it: what it must not see
@@ -94,6 +93,8 @@ type liveProof struct {
 	st      *store.Store
 	records record.Store
 	project string
+	// logPath overrides liveDaemonLogEnv for this proof alone.
+	logPath string
 }
 
 // newLiveProof is newLiveProofOn over the broker liveNATSURLEnv names, which boot refuses to run
@@ -138,11 +139,14 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	return p
 }
 
-// log is where the booted daemon writes its own log: the file liveDaemonLogEnv names, appended to
-// across a restart, and nowhere when it names none.
+// log is where the booted daemon writes its own log: logPath, or the file liveDaemonLogEnv names,
+// appended to across a restart, and nowhere when neither names a file.
 func (p *liveProof) log() *slog.Logger {
 	p.t.Helper()
-	path := os.Getenv(liveDaemonLogEnv)
+	path := p.logPath
+	if path == "" {
+		path = os.Getenv(liveDaemonLogEnv)
+	}
 	if path == "" {
 		return quietLogger()
 	}

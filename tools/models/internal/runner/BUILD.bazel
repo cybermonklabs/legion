@@ -97,9 +97,9 @@ go_test(
 
 # TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
 # (the checkout's copy of this package, where the package's TestMain runs the tests), copies a
-# model's tree and runs `go run ./models/cmd/models select` there with the host go, so it runs
-# outside the sandbox with the runner's module cache, and its data is the whole tree the manifest
-# names paths of.
+# model's tree and runs `go run ./models/cmd/models select` there with the host go, which reads the
+# job's module cache and writes its build cache (.bazelrc's ci configuration says how the sandbox
+# allows both), and its data is the whole tree the manifest names paths of.
 # keep
 go_test_part(
     name = "runner_nested_command_test",
@@ -109,8 +109,4 @@ go_test_part(
         anchored(["TestActualNestedModelCommand"]),
     ],
     data = ["//:tree"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )

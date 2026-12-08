@@ -26,6 +26,7 @@ go_test(
         "purge_test.go",
     ],
     embed = [":kvchunk"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvchunk/kvchunktest",

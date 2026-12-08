@@ -51,6 +51,7 @@ go_test(
         "resultstoken_test.go",
     ],
     data = glob(["testdata/**"]),
+    services = ["postgres"],
     deps = [
         ":ciphertoken",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

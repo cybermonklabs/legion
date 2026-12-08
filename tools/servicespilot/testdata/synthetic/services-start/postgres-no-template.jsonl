@@ -1,0 +1,3 @@
+{"service":"postgres","part":"initdb","seconds":1.398120,"pid":7665}
+{"service":"postgres","part":"start","seconds":0.702311,"pid":7665}
+{"service":"postgres","part":"healthy","seconds":0.889540,"pid":7665}

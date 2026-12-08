@@ -1,11 +1,15 @@
 //go:build natslive
 
 // A session consumer's own messages, in both forms of its agent subject, behind other sessions'
-// traffic, against a real nats-server image; and the listener's refusal of a server that can skip
+// traffic, on the server this binary links; and the listener's refusal of a server that can skip
 // them. The module links nats-server v2.15.1 in process, whose scan of a consumer's stored
-// messages sees every filter, so only an image can run a server whose scan does not: nats-server
-// v2.10.29, the copy of nats:2.10 envoy's natslive step pulls (testnats.LegacyImage; natsversion
-// says why, and which servers).
+// messages sees every filter, and packages/envoy/scripts/forced-order.sh builds this package
+// against the clustered hub's v2.15.3 for the hand-over rows below
+// (//packages/envoy/scripts:forced_order_bus_v2_15_3_test). A server whose scan does not see
+// every filter, nats-server v2.10.29 (natsversion says why, and which servers), runs only in the
+// build forced-order.sh makes against it, for the control in
+// session_consumer_scan_v2_10_29_test.go; the refusal reads only the version a server reports, so
+// its row runs on the linked server announcing v2.10.29 (testnats.Announcing).
 //
 // The file sits behind the natslive tag for the reason stream_max_consumers_live_test.go gives, and
 // the envoy-go CI job runs it in the same step.
@@ -35,9 +39,11 @@ const otherSessionsTraffic = 24
 
 // The consumer a session gets from the listener is handed every message stored on its own agent
 // subject, in the old form and under a project, however much other sessions' traffic stands
-// between its position and that message, on the server the clustered hub runs (nats-server
-// v2.15.3). Each case drives the calls cmd/listener makes, in its order: a registration's Ensure,
-// the relay's RestartAtFloor and Pull; a release's Delete; and a registration again.
+// between its position and that message, on the server the hubs run: the linked nats-server
+// v2.15.1, the VM hub's, and v2.15.3, the clustered hub's, in
+// //packages/envoy/scripts:forced_order_bus_v2_15_3_test. Each case drives the calls cmd/listener
+// makes, in its order: a registration's Ensure, the relay's RestartAtFloor and Pull; a release's
+// Delete; and a registration again.
 //
 //   - "stored while the session was released" is the Legion daemon's idle release: the
 //     registration's create starts the consumer at the session's resume record, below the
@@ -50,12 +56,12 @@ const otherSessionsTraffic = 24
 func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("stored while the session was released", func(t *testing.T) {
-		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
+		owner, consumers := liveSessionConsumers(t)
 		pull, own := releasedAndRegisteredAgain(t, owner, consumers)
 		requireHandedOver(t, pull, own)
 	})
 	t.Run("sent while the pull waits", func(t *testing.T) {
-		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
+		owner, consumers := liveSessionConsumers(t)
 		ctx := context.Background()
 		publishOthers(t, owner, 2)
 		if _, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0); err != nil {
@@ -77,59 +83,26 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 // filtering on a wildcard and a literal at the same token: its start connects its session
 // consumers (cmd/listener connectSessionDelivery, ConnectSessionConsumers) and ends the process on
 // the error, which names the server's version and the fixed releases (natsversion.Refusal). The
-// control is the clustered hub's v2.15.3, which it connects to.
+// refusal reads only the version the server reports (ConnectedServerVersion), so the refused
+// server is the linked one announcing v2.10.29 (testnats.Announcing). The control is the linked
+// server itself, v2.15.1, which it connects to.
 func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
-	_, refused := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
+	_, refused := testnats.StartConfig(t, "jetstream {}\n", liveServerArgs, true, testnats.Announcing("2.10.29"))
 	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, WithEnvironment(liveServerEnvironment))
 	if err == nil {
 		consumers.Close()
-		t.Fatal("ConnectSessionConsumers to nats:2.10 connected, want a refusal naming its version")
+		t.Fatal("ConnectSessionConsumers to a server announcing v2.10.29 connected, want a refusal naming its version")
 	}
 	if !strings.Contains(err.Error(), "2.10.29") || !strings.Contains(err.Error(), natsversion.FixedReleases) {
 		t.Fatalf("the refusal = %q, want it to name 2.10.29 and %q", err, natsversion.FixedReleases)
 	}
-	_, taken := testnats.StartImageConfig(t, testnats.HubImage, "jetstream {}\n", liveServerArgs, true)
+	_, taken := testnats.StartConfig(t, "jetstream {}\n", liveServerArgs, true)
 	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, WithEnvironment(liveServerEnvironment))
 	if err != nil {
-		t.Fatalf("ConnectSessionConsumers to the hub's image: %v, want a connection", err)
+		t.Fatalf("ConnectSessionConsumers to the linked server: %v, want a connection", err)
 	}
 	control.Close()
-}
-
-// The control the refusal leans on: the session consumers stepped past it (sessionConsumersOn) on
-// nats-server v2.10.29 lose the session's old-form message stored while it was released, and hand
-// over the new-form one alone. The server reads the block by subject (server/sublist.go:1750-1784,
-// intersectStree), follows the wildcard notifications.agent.*.<session> and never the literal
-// notifications.agent.<session> beside it, so it finds nothing on the old form and moves the
-// consumer past it (server/consumer.go:3700-3708, getNextMsg). If this stops failing that way on
-// the pinned image, the refusal's reason has to be measured again.
-func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
-	t.Parallel()
-	_, uri := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	client, err := Connect([]string{uri}, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	consumers := sessionConsumersOn(client, 0, nil)
-	t.Cleanup(consumers.Close)
-	version := client.Connection().ConnectedServerVersion()
-	if version == "" {
-		t.Fatal("the connection reports no server version: this control needs the pinned nats:2.10 image's own, which natsversion refuses")
-	}
-	if err := natsversion.Refusal(version); err == nil {
-		t.Fatalf("the pinned nats:2.10 image reports %s, which natsversion takes; this control needs a server it refuses", version)
-	}
-	pull, _ := releasedAndRegisteredAgain(t, owner, consumers)
-	got := next(t, pull)
-	if got.Subject != contracts.AgentSubject("INFRA", scanSession) {
-		t.Fatalf("handed over %d on %s first, want the new-form message: the old-form one stored before it is skipped on this server", got.StreamSeq, got.Subject)
-	}
 }
 
 // scanSession is the session every case of this file follows its own messages for.
@@ -170,11 +143,12 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 // liveQuietWindow is how long a case waits to see that a pull hands over nothing.
 const liveQuietWindow = 500 * time.Millisecond
 
-// liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
-func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
+// liveSessionConsumers starts a server with JetStream that admits a client with no credential,
+// owns the stream on it and connects SessionConsumers beside the owner, both closed when the test
+// ends.
+func liveSessionConsumers(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
-	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
+	_, uri := testnats.StartConfig(t, "jetstream {}\n", liveServerArgs, true)
 	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)

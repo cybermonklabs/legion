@@ -1,0 +1,3 @@
+# Written by hand for bazel/services-inventory.test.sh: the image-subject targets that the approved test-isolation spec excepts, <label> <route> <content hash of the approved spec version>.
+//packages/envoy/infra/core:core_health_test docker-subject sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d
+//packages/envoy/internal/smoke:smoke_test docker-subject sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d

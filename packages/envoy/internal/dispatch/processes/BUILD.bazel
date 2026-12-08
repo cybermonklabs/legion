@@ -28,6 +28,7 @@ go_test(
         "//packages/envoy/cmd/dispatch:README.md",  # keep
     ],
     embed = [":processes"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

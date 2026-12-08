@@ -1,0 +1,197 @@
+load("@rules_itest//:itest.bzl", "itest_service")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
+# cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
+# and the pinned trees a test that starts its own servers takes into its runfiles (PostgreSQL 18,
+# PostgreSQL 16 and PgBouncer), each with the program whose runfiles path the test's env names.
+
+# The tree of the host's CPU type, which pg_server.sh runs and a test that starts a server itself
+# takes into its runfiles; and the two programs of it whose runfiles paths the scripts and such a
+# test are given (initdb is beside postgres).
+alias(
+    name = "postgres",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_pg_isready",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/pg_isready",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/pg_isready",
+    }),
+)
+
+# PostgreSQL 16.16, the server internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting starts
+# for itself, with its postgres (initdb is beside it).
+alias(
+    name = "postgres16",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql16_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql16_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres16",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql16_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql16_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+# PgBouncer 1.25.2, the pool internal/ompsessions' tests start in front of a server: bin/pgbouncer,
+# and lib/ beside bin/ with the libraries it loads that Ubuntu 24.04 may lack, which the test names
+# in LD_LIBRARY_PATH.
+alias(
+    name = "pgbouncer",
+    actual = select({
+        "@platforms//cpu:aarch64": "@pgbouncer_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@pgbouncer_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_pgbouncer",
+    actual = select({
+        "@platforms//cpu:aarch64": "@pgbouncer_aarch64//:bin/pgbouncer",
+        "@platforms//cpu:x86_64": "@pgbouncer_x86_64//:bin/pgbouncer",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "pg_server",
+    srcs = ["pg_server.sh"],
+    data = [":postgres"],
+)
+
+sh_binary(
+    name = "pg_ready",
+    srcs = ["pg_ready.sh"],
+    data = [":postgres"],
+)
+
+# The settings of CI's job services (pg_server.sh says which). The port is svcinit's choice, not a
+# fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not in use. SIGTERM
+# is a smart shutdown, which waits for every client, and svcinit sends it after the test process
+# ended, so none is left; 10 seconds leaves the checkpoint of a shutdown room before the SIGKILL.
+# No hygiene test: //bazel/postgres:server_test starts both servers.
+itest_service(
+    name = "server",
+    autoassign_port = True,
+    data = [
+        ":bin_pg_isready",
+        ":bin_postgres",
+    ],
+    env = {
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath :bin_postgres)",
+    },
+    exe = ":pg_server",
+    health_check = ":pg_ready",
+    health_check_args = [
+        "$${PORT}",
+        "$(rlocationpath :bin_pg_isready)",
+    ],
+    health_check_timeout = "60s",
+    hygienic = False,
+    shutdown_timeout = "10s",
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+# The server of the pg_stat tests, with pg_stat_statements preloaded and 200 connections, as
+# ci-job-envoy-go.yaml's pg_stat job service starts.
+itest_service(
+    name = "server_pg_stat",
+    args = [
+        "-c",
+        "shared_preload_libraries=pg_stat_statements",
+        "-c",
+        "max_connections=200",
+    ],
+    autoassign_port = True,
+    data = [
+        ":bin_pg_isready",
+        ":bin_postgres",
+    ],
+    env = {
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath :bin_postgres)",
+    },
+    exe = ":pg_server",
+    health_check = ":pg_ready",
+    health_check_args = [
+        "$${PORT}",
+        "$(rlocationpath :bin_pg_isready)",
+    ],
+    health_check_timeout = "60s",
+    hygienic = False,
+    shutdown_timeout = "10s",
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+# The servers' own test, the tests of tools/testservices on both servers, as the go_test macro's
+# services start them for a moved test and with the URLs it gives one (bazel/go/defs.bzl): the
+# macro writes server_test_inner, server_test_run and the service_test server_test. It runs in the
+# test job (arm64) and in daemon-go's legs (x86-64), so each CPU type's tree serves it. Its target
+# is here, not beside its file, because its part below reads it from its own package
+# (go_test_part), and Gazelle writes none in tools/testservices. The import path is the package's,
+# so the events and test.xml name the package as go test does.
+go_test(
+    name = "server_test",
+    size = "small",
+    srcs = ["//tools/testservices:server_test.go"],
+    importpath = "github.com/sjawhar/legion/tools/testservices",
+    services = [
+        "postgres",
+        "postgres_pg_stat",
+    ],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# A part of server_test with services of its own: the URL test alone, on the plain server alone,
+# which holds go_test_part over a go_test with services (part_test_inner, part_test_run and the
+# service_test part_test).
+go_test_part(
+    name = "part_test",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheURLNamesTheAssignedPort"]),
+    ],
+    services = ["postgres"],
+)
+
+# The completed two-service lifecycle, replayed from one real CI invocation. The same script
+# accepts fresh server_test test.log and both test.outputs/postgres-*.log paths after CI ends.
+harness_test(
+    name = "server_stop_test",
+    src = "server_stop.test.sh",
+    data = [
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/server-stop/**"]),
+)

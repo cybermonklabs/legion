@@ -2,15 +2,12 @@ package core_test
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
@@ -95,9 +92,11 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 }
 
 // authorizationRequestTags starts nats-server in this process on the rendered text of an
-// authorization whose only user is the auth service's, with privateProjects as private, connects
-// a stub auth service (refuseEachClient) as that user, connects one client with a token, and
-// returns the server tags of the authorization request the server sent the service for it.
+// authorization whose only user is the auth service's, with privateProjects as private
+// (testnats.StartConfig, which waits for the server to admit that user, since a client with no
+// credential would wait out the callout), connects a stub auth service (refuseEachClient) as that
+// user, connects one client with a token, and returns the server tags of the authorization request
+// the server sent the service for it.
 func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	t.Helper()
 	serviceSeed, serviceKey := testnats.User(t)
@@ -122,18 +121,9 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	}
 	text, err := a.Render(header)
 	require.NoError(t, err)
-	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
-	require.NoError(t, os.WriteFile(configPath, []byte(text), 0o600))
-	opts, err := natsserver.ProcessConfigFile(configPath)
-	require.NoError(t, err)
-	opts.NoSigs, opts.Host, opts.Port = true, "127.0.0.1", natsserver.RANDOM_PORT
-	server, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go server.Start()
-	t.Cleanup(server.Shutdown)
-	require.True(t, server.ReadyForConnections(10*time.Second), "nats-server did not start")
+	_, uri := testnats.StartConfig(t, text, nil, false, testnats.AwaitSeed(serviceSeed))
 
-	service, err := testnats.ConnectSeed(t, server.ClientURL(), serviceSeed)
+	service, err := testnats.ConnectSeed(t, uri, serviceSeed)
 	require.NoError(t, err, "the auth service's user, in auth_users, connects without a callout")
 	t.Cleanup(service.Close)
 	requests := make(chan *jwt.AuthorizationRequestClaims, 1)
@@ -141,7 +131,7 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	require.NoError(t, err)
 	require.NoError(t, service.Flush())
 
-	client, err := natsgo.Connect(server.ClientURL(), natsgo.Token("example-client-token"), natsgo.NoReconnect(), natsgo.Timeout(5*time.Second))
+	client, err := natsgo.Connect(uri, natsgo.Token("example-client-token"), natsgo.NoReconnect(), natsgo.Timeout(5*time.Second))
 	if err == nil {
 		client.Close()
 	}

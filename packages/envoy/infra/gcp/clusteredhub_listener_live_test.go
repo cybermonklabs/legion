@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnetns"
 )
 
 // The tests in this file run the listener binary of this checkout in the environment
@@ -219,29 +220,16 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 // pod's own address: the listener binds every interface, and only an address that is not loopback
 // shows that a request reaching it from outside the pod is served on the Host fence alone. A
 // machine with no such address fails the test naming the problem, since a skip here would leave
-// the binding the component renders untested.
+// the binding the component renders untested. Under Bazel (TEST_SRCDIR) such a machine is the
+// closed network namespace of block-network, which testnetns.OffLoopbackIPv4 first gives one, and
+// where it cannot, the failure names its error.
 func nonLoopbackIPv4(t *testing.T) string {
 	t.Helper()
-	addrs, err := net.InterfaceAddrs()
-	require.NoError(t, err)
-	examined := 0
-	for _, addr := range addrs {
-		ipnet, ok := addr.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		ip := ipnet.IP.To4()
-		if ip == nil {
-			continue
-		}
-		examined++
-		if ip.IsLoopback() {
-			continue
-		}
-		return ip.String()
+	ip, err := testnetns.OffLoopbackIPv4()
+	if err != nil {
+		t.Fatalf("nothing here can reach a listener the way a pod's clients do: %v", err)
 	}
-	t.Fatalf("none of the %d IPv4 interface addresses of this machine is off loopback, so nothing here can reach a listener the way a pod's clients do: %v", examined, addrs)
-	return ""
+	return ip.String()
 }
 
 // The listener pod gcp:ClusteredNatsHub renders starts on this machine, and

@@ -35,11 +35,7 @@ go_test(
         "unreachable_test.go",
     ],
     embed = [":natsauth"],
-    # Its tests start NATS containers through the runner's Docker (testnats, testnkeys).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/notify",

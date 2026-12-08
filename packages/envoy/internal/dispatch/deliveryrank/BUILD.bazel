@@ -22,6 +22,7 @@ go_test(
         "rank_test.go",
     ],
     embed = [":deliveryrank"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",

@@ -1,8 +1,27 @@
 # A Go test that opens a NATS client
 
-The daemon's NATS tests share one server per test binary, and `packages/daemon/internal/testnats` hands it to one test at a time (`URL`, `JetStream`).
+The daemon's NATS tests take their servers from a pool per test binary, each server running inside the test process (`packages/envoy/testnatsinprocess`, the nats-server the module links), on a random port of a loopback address of its own and with its store under the test's `TEST_TMPDIR` when Bazel sets one, and `packages/daemon/internal/testnats` hands each server to one test at a time (`URL`, `JetStream`).
+No daemon test reads a NATS server a CI job or a pod started.
 A test that wants a client of its own takes it from `testnats.Connect(t, url)`, which names it after the test and closes it when the test ends.
 A test that dials the shared server itself leaves a connection nobody named.
+
+A test whose wall-clock bound must not include JetStream's disk writes takes Envoy's `internal/testnats.StartOnMemoryFilesystem`.
+It uses nonempty `TEST_TMPDIR`, or `/dev/shm` only when that variable is unset or empty, and checks that root with `statfs` before creating anything.
+A root that is not tmpfs or ramfs fails the test, naming the root and its filesystem type; a root the check cannot read or a platform whose filesystem type the helper cannot check fails too.
+It never falls back from a configured root or uses a disk store.
+Its test log records the selected root, the filesystem type from that check and the running server's actual `StoreDir`.
+For plain `go test`, leave `TEST_TMPDIR` unset or give the run a memory-backed directory of its own.
+No helper changes the process environment while parallel tests run.
+The bus and listener timing targets use the private tmpfs mount described in [`running-tests-with-bazel.md`](running-tests-with-bazel.md#every-bazel-test-runs-under-linux-sandbox-and-the-host-go-reads-a-full-module-cache).
+
+A test that needs a nats-server release other than the one the module links runs it in the process too, never in a container.
+When the test reads only the version a server reports (a refusal of an old server, a version gate), it takes a relay that writes that version into every `INFO` the server sends (`testnats.StartAnnouncing(t, "2.10.29")`;
+Envoy's `testnats.Announcing` option), and the server behind it is the linked v2.15.1, which is the control.
+When the test's subject is that release's own code, a harness target of `packages/envoy/scripts` builds its package against the release, from the pinned modules in its runfiles, and runs the selected tests (`forced-order.sh -run`, `packages/envoy/scripts/README.md`);
+each binary prints the version its server reports (`ConnectedServerVersion`).
+Such a target runs under `block-network`, so the modules and checksums it reads are the lists `packages/envoy/scripts/forced-order-inputs.sh` writes, with the network, from its line of `selections.txt`;
+`bazel/services-inventory.sh` fails a target with no line, and the `forced_order_offline_<version>_test` targets fail a list that misses a file.
+Only a test whose subject is the NATS image itself starts a container, and each such test is a line of `bazel/go/services-r10-exceptions.txt`, which names the approved test-isolation spec version by its content hash.
 
 The fixture reads the server's client connections when a test takes it and again when that test ends, so a connection that was not there at the start and is still there at the end fails the test that left it, naming each one by the id the server gave it and the name its client carries (`packages/daemon/internal/testnats/leakcheck.go`).
 A client the fixture opened it also closes, so the next test still gets the server empty;

@@ -664,8 +664,8 @@ const (
 )
 
 // stepModelsEvidenceEnv names the directory the run writes its evidence to, which the CI job
-// uploads whatever the result. Unset, the run writes under its own temporary directory, so a
-// developer's run leaves nothing behind.
+// uploads whatever the result. Unset, Bazel keeps it under TEST_UNDECLARED_OUTPUTS_DIR; a plain
+// go test writes under its own temporary directory, so a developer's run leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
 // The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
@@ -968,12 +968,21 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		t.Fatal(err)
 	}
 	r.personsPath = personsDispatchPATH(t, r.root, r.cliHome)
+	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
 	r.evidence = os.Getenv(stepModelsEvidenceEnv)
 	if r.evidence == "" {
-		r.evidence = filepath.Join(r.work, "step-models-evidence")
+		base := outputs
+		if base == "" {
+			base = r.work
+		}
+		r.evidence = filepath.Join(base, "step-models-evidence")
 	}
 	if err := os.MkdirAll(r.evidence, 0o700); err != nil {
 		t.Fatalf("make the evidence directory %s: %v", r.evidence, err)
+	}
+	r.logPath = os.Getenv(liveDaemonLogEnv)
+	if r.logPath == "" && outputs != "" {
+		r.logPath = r.evidenceFileAt("daemon.log")
 	}
 	r.note("the run writes its evidence to %s", r.evidence)
 	for _, binary := range []string{omp, claudeCode} {
@@ -984,7 +993,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		r.note("%s at %s", strings.TrimSpace(string(version)), binary)
 	}
 
-	r.dispatch = startHandoffDispatch(t, r.root)
+	r.dispatch = startHandoffDispatch(t, r.root, r.logPath)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -1383,8 +1392,8 @@ func (r *stepModelsLive) seed() {
 }
 
 // boot starts the whole daemon over the local runtime. Its one log goes twice. It goes as text
-// where the package's other live proofs write theirs (liveProof.log, which LEGION_E2E_DAEMON_LOG
-// names). It also goes as JSON into daemon.jsonl of the evidence, the log the comparator reads, as
+// at logPath (the explicit LEGION_E2E_DAEMON_LOG, or daemon.log in Bazel's evidence directory).
+// It also goes as JSON into daemon.jsonl of the evidence, the log the comparator reads, as
 // `legion start` writes its log (cmd/legion's start).
 func (r *stepModelsLive) boot() {
 	t := r.t

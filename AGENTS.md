@@ -93,6 +93,10 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - After you add, move or delete a Go file or package, or change a Go file's imports, run `bazel run //:gazelle` from the repository root and commit the `BUILD.bazel` files it writes: the `lint` job refuses a `BUILD.bazel` that is not the one Gazelle writes (`docs/testing.md`).
 
+- A Go test that needs a nats-server release other than the one the modules link runs it in the process, never in a container:
+  a relay that announces that version (`StartAnnouncing`) when only the reported version matters, else a harness target of `packages/envoy/scripts` that builds the package against the release (`forced-order.sh -run`).
+  After you add or change such a target, run `packages/envoy/scripts/forced-order-inputs.sh` with the network and commit what it writes (`docs/testing.md`, "A Go test that opens a NATS client").
+
 - Version control is jj (Jujutsu).
 
 ## Documentation

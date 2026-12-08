@@ -380,11 +380,7 @@ go_test(
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",
@@ -544,11 +540,8 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    services = ["postgres"],
+    tags = ["exclusive"],
 )
 
 # keep
@@ -559,6 +552,7 @@ go_test_part(
         "-test.run",
         anchored(BACKEND_COUNT),
     ],
+    services = ["postgres"],
 )
 
 # The commands the tests build with the host go (this package and cmd/cipherd, through

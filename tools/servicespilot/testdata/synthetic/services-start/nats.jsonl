@@ -1,0 +1,6 @@
+{"service":"nats","part":"nats-start","seconds":0.004215829,"pid":8120}
+{"service":"nats","part":"nats-jetstream","seconds":0.031877,"pid":8120}
+{"service":"nats","part":"nats-ready","seconds":0.012004113,"pid":8120}
+{"service":"nats","part":"nats-start","seconds":0.003311,"pid":8120}
+{"service":"nats","part":"nats-ready","seconds":0.009875402,"pid":8120}
+{"service":"nats","part":"nats-accounts","seconds":0.0521,"pid":8120}

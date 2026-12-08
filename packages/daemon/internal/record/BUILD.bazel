@@ -206,6 +206,7 @@ go_test(
         "//packages/daemon:tree",  # keep
     ],
     embed = [":record"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

@@ -22,6 +22,7 @@ go_test(
     name = "natstail_test",
     srcs = ["main_test.go"],
     embed = [":natstail_lib"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

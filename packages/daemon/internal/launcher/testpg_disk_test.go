@@ -56,16 +56,48 @@ type pgDiskRig struct {
 	log       *lockedBuffer
 }
 
+// pgDiskPostgresEnv names the runfiles path of the pinned PostgreSQL 18's bin/postgres, with
+// pgvector merged into its tree, which launcher_test's BUILD.bazel gives as
+// $(rlocationpath //bazel/postgres:bin_postgres), with that tree (//bazel/postgres:postgres),
+// checked by its archives' sha256, in its data. Under bazel test the rig serves its cluster from it.
+const pgDiskPostgresEnv = "LAUNCHER_TEST_POSTGRES"
+
+// pgDiskPinnedBin is the bin directory of the pinned PostgreSQL 18 in the test's runfiles, "" where
+// pgDiskPostgresEnv names none, as under a plain go test. The runfiles are $RUNFILES_DIR's, else
+// $TEST_SRCDIR's, as Bazel sets them for a test.
+func pgDiskPinnedBin(t *testing.T) string {
+	t.Helper()
+	rel := os.Getenv(pgDiskPostgresEnv)
+	if rel == "" {
+		return ""
+	}
+	root := os.Getenv("RUNFILES_DIR")
+	if root == "" {
+		root = os.Getenv("TEST_SRCDIR")
+	}
+	if root == "" {
+		t.Fatalf("%s names %s, and neither RUNFILES_DIR nor TEST_SRCDIR is set, so the pinned PostgreSQL 18 is not found", pgDiskPostgresEnv, rel)
+	}
+	return filepath.Dir(filepath.Join(root, filepath.FromSlash(rel)))
+}
+
 // newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
-// attempt does, and stops it when the test ends. Where the machine has no server for the script to
-// run, it skips the test in one line naming what is missing, and fails it in that line under
-// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server.
+// attempt does, and stops it when the test ends. Under bazel test the server is the pinned
+// PostgreSQL 18 of the test's runfiles (pgDiskPinnedBin): PGBIN names its bin directory, which the
+// script reads, and that directory follows the script's link on PATH, so psql and pg_isready are its
+// own too. Elsewhere it is the server the machine has. Where there is none for the script to run, it
+// skips the test in one line naming what is missing, and fails it in that line under GITHUB_ACTIONS
+// (skipOutsideCI).
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
 	path := t.TempDir()
 	link := filepath.Join(path, testPGProgram)
 	if err := os.Symlink(pgDiskScript(t), link); err != nil {
 		t.Fatal(err)
+	}
+	if bin := pgDiskPinnedBin(t); bin != "" {
+		t.Setenv("PGBIN", bin)
+		path += string(os.PathListSeparator) + bin
 	}
 	t.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var missing []string
@@ -78,8 +110,8 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	if out, err := exec.Command(testPGProgram, "check").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector: %s check: %v: %s",
-			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
+		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server with pgvector, the pinned one of its runfiles under bazel test (%s) or one under /usr/lib/postgresql/*/bin (or PGBIN): %s check: %v: %s",
+			pgDiskPostgresEnv, testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
 	superuser, err := exec.Command("id", "-un").Output()
 	if err != nil {
@@ -99,6 +131,17 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	testPGServedDSN = r.dsn
 	t.Cleanup(func() { testPGServedDSN = TestPGDSN })
 	t.Cleanup(func() { r.stop(t) })
+	// checkTestPGDisk deliberately logs script errors instead of failing the launcher. Timing
+	// errors must still fail this test, without changing the startup/reset behavior it checks.
+	// Later cleanups wait for background checks before this reads their timing failures.
+	t.Cleanup(func() {
+		path := filepath.Join(r.dir, ".process-timing-error")
+		if text, err := os.ReadFile(path); err == nil {
+			t.Errorf("record the test's pg_ctl startup command timing:\n%s", text)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("read the test's startup timing failures: %v", err)
+		}
+	})
 	if err := makeTestPGLog(r.cfg.RolesDir); err != nil {
 		t.Fatal(err)
 	}

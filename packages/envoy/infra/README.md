@@ -203,7 +203,7 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `namespace` | required | The existing namespace every child is created in, a DNS label. The component never creates it. |
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
-| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
+| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on those three versions, built from the modules the `tool` block of `go.mod` pins; the `core` `natslive` tests run the rendered authorization on the nats-server the module links, 2.15.1, in the test process, and on the clustered hub's 2.15.3 in the harness target `//packages/envoy/scripts:forced_order_core_v2_15_3_test`, which builds them against that release. Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
@@ -4561,7 +4561,8 @@ closes the connection as "Stale Connection" when one more PING would exceed `pin
 queue group 40 to 80 s after it hangs: after 2 to 3 intervals if it sent nothing in the interval
 before, after 3 to 4 if it sent data up to the hang. Under nats-server's defaults (`ping_interval`
 2 minutes, `ping_max` 2: `const.go:120-123`) it is 4 to 8 minutes. `core/nats_ping_live_test.go`
-measures it on `testnats.HubImage` (nats-server 2.15.3), with the control that under the
+measures it on the nats-server the module links, 2.15.1, in the test process, and on 2.15.3 in
+`//packages/envoy/scripts:forced_order_core_v2_15_3_test`, with the control that under the
 defaults the hung replica keeps its place and clients are refused. The ping is the hub's
 backstop for a replica that stops reading its connection, because its process froze or
 its node lost its network. The auth service must give the auth service a liveness probe
@@ -4939,8 +4940,8 @@ the host, holds the whole grant above, host sessions included, since sessions ru
 that already reads the host's seed. This repository's listener and a session, connected as one
 user holding `HostPermissions`, and connected as a user holding `ListenerPermissions` beside a
 credential-free session user holding `SessionPermissions`, are checked against real nats-server
-2.10 and 2.15.1 servers, the session user's refusal of the stream's stored-message get included,
-as are a
+2.15.1 and 2.15.3 servers in the test process, the session user's refusal of the stream's
+stored-message get included, as are a
 session consumer the listener's user creates, pulls, acks, restarts and deletes, both of its role
 lane queue groups, and the session user's refusal of a consumer create, in
 `core/permissions_live_test.go` under the `natslive` tag; "Changing the module", below, gives the
@@ -5126,8 +5127,9 @@ projects the entry lists, and the deployment repository's hub user for an edge l
 entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
 and project `PRIV`.
 
-Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
-2.15.3), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
+Under the `natslive` tag, on the linked nats-server 2.15.1 and, through
+`//packages/envoy/scripts:forced_order_natsgrant_v2_15_3_test`, on the clustered hub's 2.15.3,
+`natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
 lane, another project's role, a role that names no project, the Legion wake topic, a Slack topic
 and a GitHub exception lane, and the server refuses exactly the second group.
 `TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts` there has one edge
@@ -5139,8 +5141,9 @@ event, a deliver subject the stream carries is refused as a cycle, the edge upda
 another listener's durable, and a subscription under `deliver.>` is delivered a two-token subject.
 
 `natsgrant/natsgrant_jsapi_live_test.go` holds five rows that aim a server's own answer at the
-JetStream API, each run on nats-server 2.15.1 (`testnats.VMHubImage`) and on 2.15.3
-(`testnats.HubImage`). `TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI` pins the
+JetStream API, each run on nats-server 2.15.1, which this module links, and on 2.15.3, in
+`//packages/envoy/scripts:forced_order_natsgrant_v2_15_3_test`, which builds the package against
+that release. `TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI` pins the
 JetStream API and capture outcomes on scratch streams and buckets of the edge's account, and the
 stream subject a delivery is received under, and
 `TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt` the heartbeat's.
@@ -5159,8 +5162,8 @@ each row with a control that the same route works to a plain subject. The deploy
 edge set on the clustered hub alone, which runs 2.15.3, so no deployed edge has these reaches, and
 day one's acceptance of the edge's stream delete, until the hub that renders the set ran 2.15.3,
 is met. Of the users these rows run, only the listener's is one the VM hub renders, on 2.15.1: its
-direct get still reaches the API there. The rows keep their 2.15.1 half, and
-`testnats.VMHubImage`, until the VM hub is removed.
+direct get still reaches the API there. The rows keep their 2.15.1 half until the VM hub is
+removed.
 `cmd/listener/edge_live_test.go` runs the listener under the set: it starts, relays a send, is
 reached by a role message through a shared listener, takes a role another session holds and is
 relayed a role message of a role another session holds, with no refusal, and its start ends,
@@ -5229,9 +5232,10 @@ that durable on any filter, so it can read any retained notification; and, since
 push consumer's deliver subject against a grant, a consumer it creates can deliver any payload onto
 a session's frames. Its `_INBOX.>` subscription, the base grant's, receives every reply any
 client on the server gets, other listeners' durable push deliveries included. The real
-`envoy-dispatch` runs under that grant against nats-server 2.10 and 2.15.1 in
-`core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
-publish to a session's frames.
+`envoy-dispatch` runs under that grant against the linked nats-server 2.15.1 in
+`core/dispatch_permissions_live_test.go`, and against 2.15.3 through
+`//packages/envoy/scripts:forced_order_core_v2_15_3_test`.
+The test also checks that Dispatch's own user is refused a publish to a session's frames.
 
 Six grants have no static set, since no hub renders a user for them: the auth service alone
 answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,
@@ -5813,7 +5817,9 @@ gofmt -l .
 go vet -tags pulumilive,natslive ./...
 go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
-go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
+go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/      # on the linked nats-server 2.15.1
+bazel test //packages/envoy/scripts:forced_order_core_v2_15_3_test //packages/envoy/scripts:forced_order_seed_v2_15_3_test   # on 2.15.3
+bazel test --config=natslive //packages/envoy/infra/gcp:gcp_test //packages/envoy/infra/gcp:gcp_listener_test   # from the repository root
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 ```
 
@@ -5821,9 +5827,16 @@ The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
-The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
-takes minutes on a cold cache.
+The `natslive` tests run a real nats-server.
+The `core` and `seed` tests run it in the test process, on the linked release and on 2.15.3 through the harness targets above.
+`packages/envoy/scripts/forced-order.sh` builds each package against that release.
+The two `core` tests whose subject is the NATS image itself (`core_image_health_test`) keep Docker.
+The two off-loopback `gcp` tests run their embedded server in `gcp_listener_test`.
+The four `gcp` cluster tests run programs from `gcp_test`'s runfiles.
+Bazel builds nats-server, the config reloader and the exporter from the modules pinned in `go.mod`'s `tool` block.
+It fetches Helm from the release archive whose SHA-256 `MODULE.bazel` checks.
+These tests fetch nothing when they run under `bazel test`.
+Under a plain `go test`, a test that needs a runfile program fails and names it.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

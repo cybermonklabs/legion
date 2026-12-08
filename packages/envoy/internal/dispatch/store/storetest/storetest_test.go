@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,6 +95,51 @@ func migrateRowSet(databaseURL, gate string) error {
 		return fmt.Errorf("create storetest_row_set: %w", err)
 	}
 	return nil
+}
+
+// makeTemplate writes the pilot's timing line of a template (timing.go) once, however many tests
+// ask for it, with the seconds the template took to make, its fill's among them.
+//
+// Not parallel: it calls t.Setenv, for the outputs directory Bazel gives a test.
+func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
+	ready(t)
+	outputs := t.TempDir()
+	t.Setenv(outputsVariable, outputs)
+	end, bounded := testdb.ConnectEnd(t)
+	const fill = 50 * time.Millisecond
+	for range 2 {
+		_, err := makeTemplate("the timing row's (TestATemplateWritesItsTimingLineOnce)", end, bounded, emptyTemplate, nil, "fill",
+			func(string, string) error {
+				time.Sleep(fill)
+				return nil
+			})
+		if err != nil {
+			t.Fatalf("make the template: %v", err)
+		}
+	}
+	text, err := os.ReadFile(filepath.Join(outputs, timingFile))
+	if err != nil {
+		t.Fatalf("read the timing file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("the timing file holds %d lines, want the template's one: %q", len(lines), text)
+	}
+	var got struct {
+		Service string  `json:"service"`
+		Part    string  `json:"part"`
+		Seconds float64 `json:"seconds"`
+		PID     int     `json:"pid"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatalf("the timing line %q is no JSON object: %v", lines[0], err)
+	}
+	if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() {
+		t.Errorf("the timing line is %+v, want service postgres, part template and this process's pid %d", got, os.Getpid())
+	}
+	if got.Seconds < fill.Seconds() {
+		t.Errorf("the template's line holds %v seconds, less than its fill's %v", got.Seconds, fill.Seconds())
+	}
 }
 
 // Open clones the template by copying its files (the package comment says why). The test reads

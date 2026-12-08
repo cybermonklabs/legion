@@ -22,6 +22,7 @@ go_test(
         "pause_test.go",
     ],
     embed = [":pause"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",

@@ -10,7 +10,8 @@ import (
 	"github.com/docker/go-connections/nat"
 )
 
-// publishedAt is a container whose client port Docker published at hostIP, on a daemon at host.
+// publishedAt is a container whose client port Docker published at hostIP, on a daemon at host:
+// the imageServer imageURL reads, with no Docker behind it.
 type publishedAt struct{ hostIP, host string }
 
 func (p publishedAt) Inspect(context.Context) (*container.InspectResponse, error) {
@@ -34,8 +35,8 @@ func TestAnImageURLNamesTheDaemonsHostForAPortOnEveryAddress(t *testing.T) {
 		{"a loopback address of its own", "127.44.5.6", "nats://127.44.5.6:32801"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := ImageURL(t, publishedAt{hostIP: row.hostIP, host: daemon}); got != row.want {
-				t.Errorf("ImageURL of a port published at %q on a daemon at %s = %s, want %s", row.hostIP, daemon, got, row.want)
+			if got := imageURL(t, publishedAt{hostIP: row.hostIP, host: daemon}); got != row.want {
+				t.Errorf("imageURL of a port published at %q on a daemon at %s = %s, want %s", row.hostIP, daemon, got, row.want)
 			}
 		})
 	}

@@ -52,6 +52,7 @@ go_test(
         "why_state_test.go",
     ],
     embed = [":projection"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

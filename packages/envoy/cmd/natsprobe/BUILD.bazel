@@ -27,6 +27,7 @@ go_test(
     name = "natsprobe_test",
     srcs = ["main_test.go"],
     embed = [":natsprobe_lib"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",

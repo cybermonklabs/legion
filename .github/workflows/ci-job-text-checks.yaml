@@ -27,11 +27,16 @@ name: CI job text-checks
 # (`textcheck_repository_walk_test`), Envoy's test-support and program check (envoy's
 # `textcheck_go_list_test`), Envoy's census of the key-set routes' callers
 # (`textcheck_packages_walk_test`), the daemon plan-route code census (`api_census_test`), the
-# Dispatch API's repository walks (`api_repository_walk_test`) and the models runner's nested
-# command (`runner_nested_command_test`). Bazel reaches those on every change, so they start this
+# Dispatch API's repository walks (`api_repository_walk_test`), the launcher's plain-only
+# child-start source walk (`launcher_norace_test`) and the models runner's nested command
+# (`runner_nested_command_test`). Bazel reaches those on every change, so they start this
 # one cheap runner, with no database, rather than the multi-leg daemon-go and envoy-go-race-api
 # jobs; the product lanes leave them out of their own runs, so each test runs once per run of the
-# router.
+# router. The exclusive loadtest sampler row runs here too: it needs no measured service, and
+# this job starts no Postgres and supplies no service URL, as its no-test-services proof requires.
+# So do the Dispatch store rig's two CPU-quota rows (storetest_quota_test), exclusive, no-service
+# and outside the sandbox: each runs a child under a CPU quota that the runner's own systemd sets,
+# which linux-sandbox cannot reach, and the race build compiles neither.
 #
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
@@ -104,6 +109,9 @@ jobs:
         //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
+        //packages/daemon/internal/launcher:launcher_norace_test
+        //packages/envoy/loadtest:loadtest_alone_test
+        //packages/envoy/internal/dispatch/store/storetest:storetest_quota_test
         //.github/ci/jobs:text-checks_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,15 +130,7 @@ jobs:
         with:
           job: text-checks
           export-go-env: 'true'
-      # legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls
-      # (//tools/moves/cmd/legion-carry:legion-carry_test) builds the command with the host go and
-      # GOPROXY=off, so every module that build reads must already be in the module cache. This step
-      # fills it: tools is a module of the root go.work, so `go mod download` there downloads every
-      # module the workspace's graph names into the GOMODCACHE that setup-bazel exported, which
-      # .bazelrc passes to the tests (`test:ci --test_env=GOMODCACHE`).
-      - name: Download the Go workspace's modules for legion-carry's offline build
-        run: go mod download
-        working-directory: tools
+          go-modules: packages/daemon packages/envoy packages/envoy/infra tools
       # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
       # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),
       # so jj is installed first. legion-carry's specifier pass reads TypeScript and JavaScript files
@@ -163,7 +163,8 @@ jobs:
           git update-ref refs/remotes/origin/main "$base"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
       # the Dispatch API's static source guards, the supervise table's two pure pins, and the
-      # whole-tree tests the header names.
+      # whole-tree tests the header names, plus the exclusive no-service loadtest sampler row and
+      # the store rig's two CPU-quota rows.
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

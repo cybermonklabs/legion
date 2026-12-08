@@ -28,7 +28,7 @@ import (
 const workflowTestParallelism = 4
 
 // TestMain sets this package's default -parallel (workflowTestParallelism), drops the migrated
-// template migratedPool clones its databases from (testpg.Main) and removes the NATS containers
+// template migratedPool clones its databases from (testpg.Main) and shuts down the NATS servers
 // the package's tests take (testnats.Main).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(workflowTestParallelism)); err != nil {

@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "capturereadiness_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/tests3/cmd/capturereadiness",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/testport"],
+)
+
+go_binary(
+    name = "capturereadiness",
+    embed = [":capturereadiness_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

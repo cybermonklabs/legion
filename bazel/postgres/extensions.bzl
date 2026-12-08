@@ -1,0 +1,225 @@
+"""The PostgreSQL servers and the pool that //bazel/postgres's targets run, one repository of each
+for each CPU type of CI's runners, every archive checked by its sha256:
+
+- `postgresql_x86_64` and `postgresql_aarch64`: PostgreSQL 18.7 with pgvector 0.8.6, the tree
+  //bazel/postgres's servers run and a test that starts its own PostgreSQL 18 takes.
+- `postgresql16_x86_64` and `postgresql16_aarch64`: PostgreSQL 16.16, the server
+  internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting starts for itself.
+- `pgbouncer_x86_64` and `pgbouncer_aarch64`: PgBouncer 1.25.2, the pool internal/ompsessions'
+  tests start in front of a server.
+
+Each PostgreSQL is theseus-rs's build, one tree of `bin/`, `lib/` and `share/`; PostgreSQL 18 has
+conda-forge's pgvector merged into it:
+
+- theseus-rs/postgresql-binaries bundles every library its binaries load but glibc's (2.36 or
+  later; Ubuntu 24.04 has 2.39), with the RUNPATH `$ORIGIN:$ORIGIN/../lib`, and PostgreSQL's own
+  time-zone data, so the tree runs wherever it is unpacked. Its contrib extensions hold
+  `btree_gin`, `pgcrypto`, `pg_stat_statements` and `auto_explain`. conda-forge's own `postgresql`
+  binaries name a build's placeholder path for their time-zone data, which only conda's installer
+  rewrites, so unpacked they know no named zone; the pgvector image's binaries need ICU 76 or 72,
+  which Ubuntu 24.04 does not carry.
+- No pgvector is in that archive. conda-forge's `vector.so` loads nothing but libc, and an
+  extension built for one minor version of a major loads on another (it was built for 18.6).
+  A `.conda` file is a zip holding the package's files as `pkg-<name>-<version>-<build>.tar.zst`:
+  `lib/vector.so`, `share/extension/vector*` and the headers under `include/`.
+
+PgBouncer publishes its source alone, and 1.25.2 is in no binary archive but the Debian packages of
+apt.postgresql.org's archive (the current pool holds 1.26 and later, which reset
+default_transaction_read_only for each client and so would hide what the ompsessions tests are for).
+Its tree is `bin/pgbouncer` from PGDG's noble package and, in `lib/`, the two libraries it loads that
+Ubuntu 24.04 may lack, libevent and c-ares, from Ubuntu noble's own packages; a test runs it with
+`LD_LIBRARY_PATH` naming that `lib/`, and the rest (libc, OpenSSL, libldap, libpam, libsystemd) is the
+host's, as glibc is the PostgreSQL trees'. Each sha256 is the one the archive's `Packages` index
+gives the file. A `.deb` is an `ar` archive of `debian-binary`, `control.tar.*` and `data.tar.*`,
+which Bazel's own extraction reads (type `deb`), so the files come out of `data.tar.*` with no
+program of the host.
+
+The extension declares every repository on every host, so its entry in MODULE.bazel.lock is
+`general`, as `--lockfile_mode=error` in .bazelrc needs, and each alias of //bazel/postgres picks
+the host's by `@platforms//cpu`.
+"""
+
+_POSTGRESQL = "https://github.com/theseus-rs/postgresql-binaries/releases/download/{version}/postgresql-{version}-{cpu}-unknown-linux-gnu.tar.gz"
+_PGVECTOR = "https://conda.anaconda.org/conda-forge/{subdir}/{package}.conda"
+_PGDG = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.25.2-1.pgdg24.04%2B1_{arch}.deb"
+
+_ARCHIVES = {
+    "aarch64": struct(
+        postgresql_sha256 = "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
+        pgvector_subdir = "linux-aarch64",
+        pgvector_package = "pgvector-0.8.6-h5a35c78_0",
+        pgvector_sha256 = "507d3ebfe2e04e20adb64d4d17281803d6fa6e5c3198893c6faed5cd434900dc",
+        postgresql16_sha256 = "05f13472e1da9df11e801fc7b1ad92408ba02fb6af7f7cbaffd346934a5e5b0a",
+        deb_arch = "arm64",
+        multiarch = "aarch64-linux-gnu",
+        pgbouncer_sha256 = "5d62e021af4c60bb4e7c2d931214fcd34cbb9c05009e837fe8243dda69abc1c3",
+        ubuntu = "http://ports.ubuntu.com/ubuntu-ports",
+        libevent_sha256 = "e095ad42f0ab92bc63c007234ad90c34bc27b1e01d55f971161581d96bc0107a",
+        libcares_sha256 = "67947d310297512ac7882455b4d2a153e95ad11fad574c51a3494038cf06da52",
+    ),
+    "x86_64": struct(
+        postgresql_sha256 = "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
+        pgvector_subdir = "linux-64",
+        pgvector_package = "pgvector-0.8.6-h1b92c21_0",
+        pgvector_sha256 = "c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395",
+        postgresql16_sha256 = "f668fbc685cdcb71d6a82f57035bed7d97b059e2d8a1d3adf317ec36c5e861d2",
+        deb_arch = "amd64",
+        multiarch = "x86_64-linux-gnu",
+        pgbouncer_sha256 = "660146d7e434f1a74b3514dffd29519cb9c7882dd4aa40ac1d47ad8a42e7c47e",
+        ubuntu = "http://archive.ubuntu.com/ubuntu",
+        libevent_sha256 = "f95eddfc9e9028567a21b8162a1cb8aae96b2fb168f149c0a5b01d72bfd42471",
+        libcares_sha256 = "f84475f79e5b95c4caf98a7aef781bada3de44e9db05438b45b231da8fc7fc04",
+    ),
+}
+
+# Ubuntu noble's release pocket, whose files never change once the release is out; the CPU type's
+# archive and Debian architecture are filled in.
+_LIBEVENT = "{ubuntu}/pool/main/libe/libevent/libevent-2.1-7t64_2.1.12-stable-9ubuntu2_{arch}.deb"
+_LIBCARES = "{ubuntu}/pool/main/c/c-ares/libcares2_1.27.0-1.0ubuntu1_{arch}.deb"
+
+_BUILD = """\
+# The tree a server runs from (//bazel/postgres): PostgreSQL finds its share/ and lib/ beside the
+# bin/ its programs run from. The manual is left out.
+filegroup(
+    name = "tree",
+    srcs = glob(
+        ["bin/**", "lib/**", "share/**"],
+        exclude = ["share/doc/**"],
+    ),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["bin/initdb", "bin/pg_isready", "bin/postgres"],
+    visibility = ["//visibility:public"],
+)
+"""
+
+_PGBOUNCER_BUILD = """\
+# PgBouncer and the libraries it loads from lib/, which a test names in LD_LIBRARY_PATH
+# (//bazel/postgres:pgbouncer).
+filegroup(
+    name = "tree",
+    srcs = glob(["bin/**", "lib/**"]),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["bin/pgbouncer"],
+    visibility = ["//visibility:public"],
+)
+"""
+
+def _postgresql_impl(rctx):
+    rctx.download_and_extract(
+        url = rctx.attr.postgresql_url,
+        sha256 = rctx.attr.postgresql_sha256,
+        stripPrefix = rctx.attr.postgresql_strip_prefix,
+    )
+    required = ["bin/initdb", "bin/postgres", "lib/btree_gin.so"]
+    if rctx.attr.pgvector_url:
+        rctx.download_and_extract(
+            url = rctx.attr.pgvector_url,
+            sha256 = rctx.attr.pgvector_sha256,
+            type = "zip",
+            output = "pgvector",
+        )
+
+        # Into the root, so its lib/ and share/extension/ merge into the archive's.
+        rctx.extract("pgvector/pkg-%s.tar.zst" % rctx.attr.pgvector_package)
+        rctx.delete("pgvector")
+        required += ["lib/vector.so", "share/extension/vector.control"]
+    for path in required:
+        if not rctx.path(path).exists:
+            fail("%s: the merged tree holds no %s" % (rctx.name, path))
+    rctx.file("BUILD.bazel", _BUILD)
+
+_postgresql = repository_rule(
+    implementation = _postgresql_impl,
+    attrs = {
+        "pgvector_package": attr.string(),
+        "pgvector_sha256": attr.string(),
+        "pgvector_url": attr.string(doc = "The pgvector package merged into the tree; none when empty."),
+        "postgresql_sha256": attr.string(mandatory = True),
+        "postgresql_strip_prefix": attr.string(mandatory = True),
+        "postgresql_url": attr.string(mandatory = True),
+    },
+)
+
+def _deb_data(rctx, name, url, sha256):
+    """The data.tar.* of the .deb at url, unpacked by Bazel into the directory name."""
+    rctx.download_and_extract(url = url, sha256 = sha256, type = "deb", output = name)
+    data = [entry for entry in rctx.path(name).readdir() if entry.basename.startswith("data.tar.")]
+    if len(data) != 1:
+        fail("%s: %s holds %d data.tar.* members, not one" % (rctx.name, url, len(data)))
+    return data[0]
+
+def _pgbouncer_impl(rctx):
+    rctx.extract(
+        _deb_data(rctx, "pgbouncer.deb", rctx.attr.pgbouncer_url, rctx.attr.pgbouncer_sha256),
+        output = "bin",
+        stripPrefix = "usr/sbin",
+    )
+    for library in ["libevent", "libcares"]:
+        url, sha256 = getattr(rctx.attr, library + "_url"), getattr(rctx.attr, library + "_sha256")
+        rctx.extract(
+            _deb_data(rctx, library + ".deb", url, sha256),
+            output = "lib",
+            stripPrefix = "usr/lib/" + rctx.attr.multiarch,
+        )
+    for unpacked in ["pgbouncer.deb", "libevent.deb", "libcares.deb"]:
+        rctx.delete(unpacked)
+    for path in ["bin/pgbouncer", "lib/libevent-2.1.so.7", "lib/libcares.so.2"]:
+        if not rctx.path(path).exists:
+            fail("%s: the tree holds no %s" % (rctx.name, path))
+    rctx.file("BUILD.bazel", _PGBOUNCER_BUILD)
+
+_pgbouncer = repository_rule(
+    implementation = _pgbouncer_impl,
+    attrs = {
+        "libcares_sha256": attr.string(mandatory = True),
+        "libcares_url": attr.string(mandatory = True),
+        "libevent_sha256": attr.string(mandatory = True),
+        "libevent_url": attr.string(mandatory = True),
+        "multiarch": attr.string(mandatory = True, doc = "The Debian multiarch directory under usr/lib that holds the libraries."),
+        "pgbouncer_sha256": attr.string(mandatory = True),
+        "pgbouncer_url": attr.string(mandatory = True),
+    },
+)
+
+def _postgres_impl(module_ctx):
+    for cpu, archive in _ARCHIVES.items():
+        _postgresql(
+            name = "postgresql_" + cpu,
+            postgresql_url = _POSTGRESQL.format(version = "18.7.0", cpu = cpu),
+            postgresql_sha256 = archive.postgresql_sha256,
+            postgresql_strip_prefix = "postgresql-18.7.0-%s-unknown-linux-gnu" % cpu,
+            pgvector_url = _PGVECTOR.format(subdir = archive.pgvector_subdir, package = archive.pgvector_package),
+            pgvector_sha256 = archive.pgvector_sha256,
+            pgvector_package = archive.pgvector_package,
+        )
+        _postgresql(
+            name = "postgresql16_" + cpu,
+            postgresql_url = _POSTGRESQL.format(version = "16.16.0", cpu = cpu),
+            postgresql_sha256 = archive.postgresql16_sha256,
+            postgresql_strip_prefix = "postgresql-16.16.0-%s-unknown-linux-gnu" % cpu,
+        )
+        _pgbouncer(
+            name = "pgbouncer_" + cpu,
+            pgbouncer_url = _PGDG.format(arch = archive.deb_arch),
+            pgbouncer_sha256 = archive.pgbouncer_sha256,
+            libevent_url = _LIBEVENT.format(ubuntu = archive.ubuntu, arch = archive.deb_arch),
+            libevent_sha256 = archive.libevent_sha256,
+            libcares_url = _LIBCARES.format(ubuntu = archive.ubuntu, arch = archive.deb_arch),
+            libcares_sha256 = archive.libcares_sha256,
+            multiarch = archive.multiarch,
+        )
+    return module_ctx.extension_metadata(
+        root_module_direct_deps = "all",
+        root_module_direct_dev_deps = [],
+    )
+
+postgres = module_extension(
+    implementation = _postgres_impl,
+    doc = "The PostgreSQL 18, PostgreSQL 16 and PgBouncer trees of //bazel/postgres, one of each for each CPU type.",
+)

@@ -29,6 +29,7 @@ go_test(
         "session_test.go",
     ],
     embed = [":natscred"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",

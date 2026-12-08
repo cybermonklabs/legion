@@ -132,20 +132,44 @@ go_test(
         "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":launcher"],
-    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
-    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
-    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
-    # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
-    # runs without, it is writable).
-    env_inherit = ["HOME"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # LAUNCHER_TEST_POSTGRES: the pinned PostgreSQL 18, with pgvector, that its TestPGDisk tests
+    # serve their clusters from through PGBIN (testpg_disk_test.go, newPGDiskRig).
+    # LAUNCHER_TEST_LAYOUT_BASE: the role layouts of namespaceScratch (rolenamespace_test.go) sit
+    # outside /tmp and every other directory a role's namespace covers with its own, with a unix
+    # socket under them that holds at most 107 bytes, which the test's TEST_TMPDIR passes: they go
+    # under LAUNCHER_TEST_LAYOUT_BASE, where .bazelrc's ci configuration has linux-sandbox mount an
+    # empty memory filesystem for each test (--sandbox_tmpfs_path=/run/legion-test) and
+    # .github/actions/setup-bazel makes the mount point. A run without that configuration needs a
+    # writable /run/legion-test of its own, or its role-namespace tests fail at their start.
+    env = {
+        "LAUNCHER_TEST_LAYOUT_BASE": "/run/legion-test",
+        "LAUNCHER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },  # keep
+    services = ["postgres"],
+    # starts-process names each TestPGDisk test whose passing run starts its own cluster
+    # (newPGDiskRig, through legion-testpg's pg_ctl start), which services-start.jsonl must then
+    # hold; launcher_norace_test runs none of those tests and declares its own no-service tags.
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "starts-process:postgres:TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne",
+        "starts-process:postgres:TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyCluster",
+        "starts-process:postgres:TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne",
+        "starts-process:postgres:TestPGDiskAResetMovesNothingAProcessStillHolds",
+        "starts-process:postgres:TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace",
+        "starts-process:postgres:TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace",
+        "starts-process:postgres:TestPGDiskAResetWaitsForTheStartLock",
+        "starts-process:postgres:TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed",
+        "starts-process:postgres:TestPGDiskAtOrOverTheFloorChangesNothing",
+        "starts-process:postgres:TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames",
+        "starts-process:postgres:TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest",
+        "starts-process:postgres:TestPGDiskTheResetLineReplacesANewlineInADatabaseName",
+        "starts-process:postgres:TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld",
+        "starts-process:postgres:TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer",
     ],  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
@@ -194,7 +218,7 @@ go_test(
     }),
 )
 
-# The one test the race build cannot run (//go:build !race), for daemon-go's plain legs.
+# The source walk the race build cannot run (//go:build !race), in text-checks with no server.
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -203,6 +227,8 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

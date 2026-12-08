@@ -200,8 +200,10 @@ The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
 Give each run its own database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
-run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+run at the head for them. The SeaweedFS, PostgreSQL 16 and PgBouncer servers that Envoy's
+`internal/tests3` and `internal/dispatch/files` and the daemon's `internal/ompsessions` start come
+from their targets' runfiles, so a plain `go test` in the pod skips those tests, naming what is
+missing; `bazel test` runs them.
 
 The Bun test scripts that run a package's files side by side name their worker count:
 `--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
@@ -226,25 +228,28 @@ runs; the order changes how long the step takes, never what runs. Refresh the fi
 duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<a copy>
 --update-timings` writes each file's duration into the copy.
 
-Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
-`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
-use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
-and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
-`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
-on ports no other role of the pod holds. That server's JetStream store must be on this host,
-writable by the user running the tests, and named by an absolute path
-(`nats-server -js -sd /abs/path`): one `testnats` row
-plants a directory in the store the monitoring endpoint reports. That server, and any nats-server
-an Envoy of your own runs against, must be 2.12 or later, since an older one answers a retry of a
-publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My
-Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
-the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and
-`packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL` too. On GitHub Actions they fail
-instead, and `.github/actions/install-omp` and `.github/actions/install-claude-code` install the
-pins there.
+Envoy's and the daemon's Go tests run their NATS servers in the test process, on the nats-server
+the modules link. A test that needs another release runs that release in the process too: a
+relay that announces its version (`StartAnnouncing`), or a harness target of
+`packages/envoy/scripts` that builds the package against it (`forced-order.sh`). So they need
+neither Docker nor a running nats-server, but for the two health checks of the NATS image itself
+in `packages/envoy/infra/core` and the smoke and host stacks; the tests that need a
+Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's). Under
+Bazel that Postgres is the target's own: `//bazel/postgres:server`, the checksum-pinned PostgreSQL
+18.7 with pgvector of `bazel/postgres`, which the target starts through its `services`, unless
+`bazel/go/services-kept.txt` keeps the target on its CI job's server, as
+[docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+says; a plan test can fail on another major. The suites that run the real Oh My Pi or Claude Code skip
+unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and the Bun ones print
+no line saying so; the Oh My Pi suites of `packages/pi-envoy` and `packages/pi-legion` that need
+NATS read a running nats-server with JetStream from `LEGION_TEST_NATS_URL`. In a Legion issue pod,
+which has no nats-server, start one with
+`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -sd "$TMPDIR/nats" &` on a port
+no other role of the pod holds. That server, and any nats-server an Envoy of your own runs
+against, must be 2.12 or later, since an older one answers a retry of a publish its full stream
+refused as a duplicate it does not hold. On GitHub Actions the suites that run Oh My Pi or Claude
+Code fail instead of skipping, and `.github/actions/install-omp` and
+`.github/actions/install-claude-code` install the pins there.
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its

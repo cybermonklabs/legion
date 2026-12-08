@@ -7,9 +7,10 @@ description: >-
   bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
   `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
   file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
-  whole: this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
-  patterns themselves for a build) and takes its share, the same contiguous run of the sorted
-  labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split).
+  whole: this leg expands the patterns with bazel query (`tests(...)` less its tests tagged
+  manual for a test unit, the patterns themselves for a build) and takes its share, the same
+  contiguous run of the sorted labels the first job gives a leg (the `leg` verb of
+  bazel/bazel-select.sh is that one split).
   When the first job did not succeed (`changes`' result is not success, and no artifact at all
   where it failed before its upload step), when no `changes` was handed in and the artifact did
   not download (.github/workflows/browser-image.yaml's step, which hands none and runs one leg, so
@@ -195,6 +196,15 @@ runs:
         read -r -a flags <<<"$FLAGS"
         extra=()
         [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
+        # The host go of a test that runs it (a go_test through testcheckout or cmdtest, a harness)
+        # writes its build cache, the GOCACHE setup-bazel's export-go-env exported and .bazelrc's
+        # ci configuration passes, and linux-sandbox mounts every path outside the test's own
+        # read-only: this one stays writable. The module cache stays read-only, and full
+        # (setup-bazel's go-modules).
+        if [ "$COMMAND" = test ] && [ -n "${GOCACHE:-}" ]; then
+          mkdir -p "$GOCACHE"
+          extra+=("--sandbox_writable_path=$GOCACHE")
+        fi
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
           mkdir -p "$cpu"
@@ -227,8 +237,11 @@ runs:
     # configuration) read back into test2json events under $RUNNER_TEMP/go-test-events/, beside
     # the record's cpu/, in the form `go test -json` writes, so `go_cpu_record.py coverage`
     # holds each package whose events show a test binary running to a row of the record. A label
-    # is a Go test where the BEP file's targetConfigured says its kind is go_test, and its import
-    # path is the path of its package under the module of the nearest go.mod.
+    # is a Go test where the BEP file's targetConfigured says its kind is go_test, or service_test
+    # with a go_test <name>_inner beside it: a go_test with services (bazel/go/defs.bzl), whose
+    # test.log holds the Go binary's output between svcinit's lines, which test2json reads as
+    # output of no test. Its import path is the path of its package under the module of the nearest
+    # go.mod.
     - name: Keep each Go test target's events beside the CPU record
       if: always() && inputs.go-cpu-exec != '' && inputs.list-only != 'true'
       shell: bash
@@ -236,30 +249,48 @@ runs:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
+        STARTUP_FLAGS: ${{ inputs.startup-flags }}
       run: |
         set -euo pipefail
         [ -f "$OUT/bep.json" ] || exit 0
         events="$RUNNER_TEMP/go-test-events"
         mkdir -p "$events"
-        jq -r 'select(.id.targetConfigured and .configured.targetKind == "go_test rule") | .id.targetConfigured.label' "$OUT/bep.json" |
-          sort -u | while IFS= read -r label; do
-            target=${label#"${label%%//*}"}
-            target=${target#//}
-            package=${target%%:*}
-            name=${target#*:}
-            log="$OUT/testlogs/$package/$name/test.log"
-            [ -f "$log" ] || continue
-            module=$package
-            while [ -n "$module" ] && [ ! -f "$GITHUB_WORKSPACE/$module/go.mod" ]; do
-              case "$module" in
-                */*) module=${module%/*} ;;
-                *) module= ;;
-              esac
-            done
-            [ -n "$module" ] || continue
-            path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
-            go tool test2json -p "$path${package#"$module"}" < "$log" > "$events/bazel-$UNIT-$LEG-${package//\//-}-$name.jsonl"
+        configured() {
+          jq -r --arg kind "$1" 'select(.id.targetConfigured and .configured.targetKind == $kind) | .id.targetConfigured.label' "$OUT/bep.json" | sort -u
+        }
+        labels=$(configured "go_test rule")
+        mapfile -t services < <(configured "service_test rule")
+        if [ "${#services[@]}" -gt 0 ]; then
+          # The go_test targets of the service_tests' packages, by the same Bazel server as the
+          # run (its startup flags): siblings() names only targets that are there, so a
+          # service_test with no <name>_inner is no error, only no Go test.
+          read -r -a startup <<<"$STARTUP_FLAGS"
+          inner=$(bazel "${startup[@]}" query --output=label "kind(\"go_test rule\", siblings(set($(printf '"%s" ' "${services[@]}"))))")
+          for label in "${services[@]}"; do
+            if grep -qxF -- "${label}_inner" <<<"$inner"; then
+              labels+=$'\n'$label
+            fi
           done
+        fi
+        while IFS= read -r label; do
+          [ -n "$label" ] || continue
+          target=${label#"${label%%//*}"}
+          target=${target#//}
+          package=${target%%:*}
+          name=${target#*:}
+          log="$OUT/testlogs/$package/$name/test.log"
+          [ -f "$log" ] || continue
+          module=$package
+          while [ -n "$module" ] && [ ! -f "$GITHUB_WORKSPACE/$module/go.mod" ]; do
+            case "$module" in
+              */*) module=${module%/*} ;;
+              *) module= ;;
+            esac
+          done
+          [ -n "$module" ] || continue
+          path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
+          go tool test2json -p "$path${package#"$module"}" < "$log" > "$events/bazel-$UNIT-$LEG-${package//\//-}-$name.jsonl"
+        done <<<"$labels"
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the

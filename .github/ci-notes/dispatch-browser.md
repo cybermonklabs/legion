@@ -764,7 +764,7 @@ container has in place of `docker logs`.
 
 One collection is grown before anything is written, so that no write the run makes grows a
 collection: packages/envoy/internal/tests3/one-collection.sh says why a write must not, and it
-is the one implementation of the rule, which the Go tests' SeaweedFS container (tests3.Start)
+is the one implementation of the rule, which the Go tests' SeaweedFS server (tests3.Start)
 runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) runs its
 `prepare` once the S3 port answers and before the first write, and its `check` after the
 readiness object; the step after the browser step runs `check` again over the whole run.

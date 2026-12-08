@@ -27,16 +27,16 @@ const (
 )
 
 // containerRigs are the packages of this module that may reach testcontainers in an untagged build:
-// the two whose containers are not NATS (internal/testpg runs pgvector, internal/tests3 SeaweedFS).
-// The NATS rig, internal/testnats, is not among them: its container half (image.go,
-// callout_image.go and their tests) is built only under natslive, so the untagged walk reads no
-// testcontainers import of it, and one there means that half lost its tag. Every other package is
-// a finding, whichever testcontainers package it imports: modules/nats is the obvious way to start
-// a NATS container, and testcontainers.Run(ctx, testnats.Image) is the one that needs no such
-// import.
+// the one whose container is not NATS, internal/testpg, which runs pgvector for a run outside Bazel
+// that names no server (testpg.URL). internal/tests3 runs SeaweedFS from the test's runfiles, and no
+// container. The NATS rig, internal/testnats, is not among them: its container half (image.go, kept
+// for the two image-subject health checks of infra/core) is built only under natslive, so the
+// untagged walk reads no testcontainers import of it, and one there means that half lost its tag.
+// Every other package is a finding, whichever testcontainers package it imports: modules/nats is
+// the obvious way to start a NATS container, and testcontainers.Run(ctx, testnats.HubImage) is the
+// one that needs no such import.
 var containerRigs = []string{
 	envoyModule + "/internal/testpg",
-	envoyModule + "/internal/tests3",
 }
 
 // containerModule is the import prefix every testcontainers package shares.
@@ -56,7 +56,8 @@ var dockerDriver = regexp.MustCompile(
 // an untagged build of the package or of its tests compiles, and a hand-driven docker in any file —
 // against the packages allowed to have them. It does not prove that no other package needs a
 // runtime: a package that imports an allowlisted rig passes and still starts that rig's container,
-// as cmd/listener's tests do through testpg.URL whenever DISPATCH_TEST_DATABASE_URL is unset.
+// as pgmigrate's tests do through testpg.URL when they run outside Bazel with no
+// DISPATCH_TEST_DATABASE_URL.
 // internal/smoke's containers are behind the smoke build tag and the NATS rig's own behind natslive,
 // so the untagged build reads neither import. The docker walk does not go by tag: it reads every
 // .go file, those included, and passes them because none drives docker by hand.
