@@ -54,7 +54,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	unreadable.podIssuer.FailKeys(http.StatusServiceUnavailable)
 	unreadableHold, refusedHold := newHoldRig(t), newHoldRig(t)
 	unreadableHold.issuer.FailKeys(http.StatusServiceUnavailable)
-	forger := neverPublished(t)
+	forger := neverPublished()
 
 	routes := api.KeySetRoutes()
 	if len(routes) == 0 {
@@ -327,7 +327,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				return ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, uuid.NewString(), time.Hour))
 			},
 			refused: func(t *testing.T, ts *testServer) answered {
-				return ts.tokenLoginCall(t, ts.tokenSignedBy(t, neverPublished(t), daemonAccount, uuid.NewString(), podAudience))
+				return ts.tokenLoginCall(t, ts.tokenSignedBy(t, neverPublished(), daemonAccount, uuid.NewString(), podAudience))
 			},
 			status: http.StatusUnauthorized, code: "TOKEN_INVALID",
 		},
@@ -340,7 +340,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 			},
 			refused: func(t *testing.T, ts *testServer) answered {
 				credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
-				return ts.enrolPodCall(t, launcherKey, credentialID, neverPublished(t))
+				return ts.enrolPodCall(t, launcherKey, credentialID, neverPublished())
 			},
 			status: http.StatusForbidden, code: "POD_IDENTITY_MISMATCH",
 		},
@@ -353,7 +353,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 			},
 			refused: func(t *testing.T, ts *testServer) answered {
 				podUID, pod := ts.enrolDaemonPod(t)
-				return ts.renewCall(t, pod, podUID, neverPublished(t))
+				return ts.renewCall(t, pod, podUID, neverPublished())
 			},
 			status: http.StatusForbidden, code: "POD_IDENTITY_MISMATCH",
 		},
@@ -366,7 +366,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 			},
 			refused: func(t *testing.T, ts *testServer) answered {
 				registrar := ts.cachedRegistrar(t)
-				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, neverPublished(t), ciphertest.ExchangeRolesAccount, "pod-uid-forged", podAudience))
+				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, neverPublished(), ciphertest.ExchangeRolesAccount, "pod-uid-forged", podAudience))
 			},
 			status: http.StatusUnauthorized, code: "POD_TOKEN_INVALID",
 		},
@@ -378,7 +378,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				return ts.exchangeCall(t, ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour))
 			},
 			refused: func(t *testing.T, ts *testServer) answered {
-				return ts.exchangeCall(t, ts.tokenSignedBy(t, neverPublished(t), ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience))
+				return ts.exchangeCall(t, ts.tokenSignedBy(t, neverPublished(), ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience))
 			},
 			oauthRoute: true, status: http.StatusBadRequest, code: "invalid_request",
 		},
@@ -391,7 +391,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 			},
 			refused: func(t *testing.T, _ *testServer) answered {
 				google := newGoogleRig(t)
-				return google.signInCall(t, neverPublished(t))
+				return google.signInCall(t, neverPublished())
 			},
 			oauthRoute: true, status: http.StatusBadRequest, code: "invalid_request",
 		},
@@ -446,7 +446,7 @@ func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testin
 		ts := newTestServer(t)
 		ts.keys.FailureSpacing = 2500 * time.Millisecond
 		answeredRefusal(t, "introspection with the listed caller's token signed by a key the issuer never published",
-			introspectCall(t, ts.URL, ts.tokenSignedBy(t, neverPublished(t), dispatchAccount, "", podAudience)),
+			introspectCall(t, ts.URL, ts.tokenSignedBy(t, neverPublished(), dispatchAccount, "", podAudience)),
 			http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 	})
 }
@@ -471,7 +471,7 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 		t.Run("refused", func(t *testing.T) {
 			g := newGoogleCallerServer(t)
 			answeredRefusal(t, "introspection with the listed Google caller's token signed by a key the issuer never published",
-				introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(t), listenerGoogleAccount)),
+				introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(), listenerGoogleAccount)),
 				http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 		})
 	})
@@ -491,7 +491,7 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 			google.PublishKey(t, "google-key")
 			ts, _ := googleEdgeServerOf(t, google, services)
 			answeredRefusal(t, "the Google edge listener's repositories with its token signed by a key the issuer never published",
-				bearerCall(t, ts.URL, http.MethodGet, path, googleIdentityToken(t, google, neverPublished(t), edgeGoogleAccount)),
+				bearerCall(t, ts.URL, http.MethodGet, path, googleIdentityToken(t, google, neverPublished(), edgeGoogleAccount)),
 				http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 		})
 	})
@@ -531,7 +531,7 @@ func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T)
 	})
 	t.Run("refused", func(t *testing.T) {
 		ts := newTestServer(t)
-		forger := neverPublished(t)
+		forger := neverPublished()
 		for i := range burst {
 			answeredRefusal(t, fmt.Sprintf("the daemon's token login %d of %d signed by a key the issuer never published", i+1, burst),
 				ts.tokenLoginCall(t, ts.tokenSignedBy(t, forger, daemonAccount, "", podAudience)), http.StatusUnauthorized, "TOKEN_INVALID")
@@ -559,8 +559,7 @@ var neverPublishedSigningKey = sync.OnceValue(func() *oidctest.Key {
 })
 
 // neverPublished is a signing key no issuer publishes.
-func neverPublished(t *testing.T) *oidctest.Key {
-	t.Helper()
+func neverPublished() *oidctest.Key {
 	return neverPublishedSigningKey()
 }
 

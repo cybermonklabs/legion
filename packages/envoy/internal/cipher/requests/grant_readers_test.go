@@ -474,20 +474,20 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		grantReader
 		calls []grantReaderCall
 	}{
-		{grantReader{"LiveGrants", mainLiveGrantsQuery, liveGrantsQuery, false, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
-		{grantReader{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery, false, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
-		{grantReader{"GrantsForApprover", mainGrantsForApproverQuery, grantsForApproverQuery, false, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
-		{grantReader{"Get", mainGetRequestQuery, getRequestQuery, false, false,
-			grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
-		{grantReader{"withhold read", mainWithholdReadQuery, withholdReadQuery, true, false,
-			grantReaderControl{"without_expiry_adds_expired_grants_names", expiry, ""}}, withholdReadCalls},
-		{grantReader{"withhold write", mainWithholdWriteQuery, withholdWriteQuery, false, true,
-			grantReaderControl{"without_expiry_revokes_expired_grants", expiry, ""}}, withholdWriteCalls},
-		{grantReader{"enrollmentHoldsForItsSession", mainHoldsForItsSessionProbe, holdsForItsSessionProbe, false, false,
-			grantReaderControl{"without_expiry_holds_for_expired_grants", expiry, ""}}, probeCalls},
+		{grantReader{name: "LiveGrants", main: mainLiveGrantsQuery, statement: liveGrantsQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
+		{grantReader{name: "ProxyGrantsOfEnrollment", main: mainProxyGrantsOfEnrollmentQuery, statement: proxyGrantsOfEnrollmentQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
+		{grantReader{name: "GrantsForApprover", main: mainGrantsForApproverQuery, statement: grantsForApproverQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
+		{grantReader{name: "Get", main: mainGetRequestQuery, statement: getRequestQuery, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
+		{grantReader{name: "withhold read", main: mainWithholdReadQuery, statement: withholdReadQuery, sortArrays: true, writes: false,
+			control: grantReaderControl{"without_expiry_adds_expired_grants_names", expiry, ""}}, withholdReadCalls},
+		{grantReader{name: "withhold write", main: mainWithholdWriteQuery, statement: withholdWriteQuery, sortArrays: false, writes: true,
+			control: grantReaderControl{"without_expiry_revokes_expired_grants", expiry, ""}}, withholdWriteCalls},
+		{grantReader{name: "enrollmentHoldsForItsSession", main: mainHoldsForItsSessionProbe, statement: holdsForItsSessionProbe, sortArrays: false, writes: false,
+			control: grantReaderControl{"without_expiry_holds_for_expired_grants", expiry, ""}}, probeCalls},
 	}
 	for _, r := range readers {
 		t.Run(strings.ReplaceAll(r.name, " ", "_"), func(t *testing.T) {

@@ -28,12 +28,7 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 	quick := http.DefaultTransport.(*http.Transport).Clone()
 	quick.TLSHandshakeTimeout = 50 * time.Millisecond
 	t.Cleanup(quick.CloseIdleConnections)
-	stderr := &logtest.Buffer{}
-	dir := t.TempDir()
-	rec := &tlstimeout.Recorder{
-		Client: "agent-secrets", Stderr: stderr, Bound: 100 * time.Millisecond,
-		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
-	}
+	rec, stderr := newTLSRecorder(t)
 	host := tlstimeouttest.Silent(t)
 	base := cipheraddr.New("https://" + host)
 	_, err := newClientWith(base, quick, rec).do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
@@ -114,13 +109,19 @@ func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 // probe has 100 ms.
 func swapTLSTimeouts(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	stderr := &logtest.Buffer{}
-	dir := t.TempDir()
+	rec, stderr := newTLSRecorder(t)
 	previous := tlsTimeouts
-	tlsTimeouts = &tlstimeout.Recorder{
-		Client: "agent-secrets", Stderr: stderr, Bound: 100 * time.Millisecond,
-		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
-	}
+	tlsTimeouts = rec
 	t.Cleanup(func() { tlsTimeouts = previous })
 	return stderr
+}
+
+func newTLSRecorder(t *testing.T) (*tlstimeout.Recorder, *logtest.Buffer) {
+	t.Helper()
+	stderr := &logtest.Buffer{}
+	dir := t.TempDir()
+	return &tlstimeout.Recorder{
+		Client: "agent-secrets", Stderr: stderr, Bound: 100 * time.Millisecond,
+		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
+	}, stderr
 }

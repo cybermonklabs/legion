@@ -111,7 +111,7 @@ const (
 	withCluster standIns = 1 << iota
 	withGitHub
 	withGoogle
-	withNeither standIns = 0
+	withNoIssuer standIns = 0
 )
 
 // startIssuer starts a stand-in issuer, publishes its signing key kid and reads its discovery
@@ -802,7 +802,7 @@ func (f *exchangeFixture) signInToken(t *testing.T, key *ecdsa.PrivateKey, perso
 // approver the login recorded and the token names no project.
 func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	machineToken := f.devBoxToken(t, key, person)
 	exchanged := f.exchanged(t, exchangeForm(machineToken, "urn:ietf:params:oauth:token-type:access_token", "ada-devbox"), key)
@@ -827,7 +827,7 @@ func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 // every session's relay subject. Control: the same login's trade naming ada-devbox is minted.
 func TestADevBoxTradeNamingAWildcardSessionIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	machineToken := f.devBoxToken(t, key, person)
 	for _, session := range []string{"*", ">", "ada-*"} {
@@ -915,7 +915,7 @@ func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, r
 // takes the credential's row first and ends its tokens as enroll.Service.RevokeCredential does.
 func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	credential := f.newCredential(t)
@@ -986,7 +986,7 @@ func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 // credential check, and no token is stored for it.
 func TestAMachineExchangeOfAnEndedCredentialIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	credential := f.newCredential(t)
 	machineToken := f.devBoxTokenOf(t, key, person, credential)
@@ -1407,7 +1407,7 @@ func TestIntrospectingALiveTokenWithACharacterAddedIsNotLive(t *testing.T) {
 // issued beside it is live and once that access token has expired.
 func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -1734,7 +1734,7 @@ func (f *exchangeFixture) introspectsProjects(t *testing.T, token string, scope 
 func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	trade := func(raw string) (int, map[string]any) {
@@ -1768,7 +1768,7 @@ func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
-	f := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request",
@@ -1781,7 +1781,7 @@ func TestAFullMembersEmptyListIsTaken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberFull
-	f := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
@@ -1793,7 +1793,7 @@ func TestAFullMembersEmptyListIsTaken(t *testing.T) {
 func TestAPersonWithNoDispatchRowIsTaken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
@@ -1812,7 +1812,7 @@ func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.down = true
-	f := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	for _, asked := range []string{"", "PRIV"} {
@@ -2022,7 +2022,7 @@ func TestANamedTradeMintsAsTodayWithNoProjectAccess(t *testing.T) {
 func TestEveryTradeChecksAgainBecauseThereIsNoRefreshToken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	form := func() url.Values {
@@ -2400,7 +2400,7 @@ func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
 	t.Parallel()
 	t.Run("a broker that serves Dispatch sign-ins", func(t *testing.T) {
 		t.Parallel()
-		served := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.DispatchSignIn = true })
+		served := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.DispatchSignIn = true })
 		key := newKey(t)
 		traded := served.exchanged(t, exchangeForm(served.signInToken(t, key, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
 		if got := served.introspected(t, traded); got.ProjectScope != oauthwire.ProjectScopeConsented || got.Scope != oauthwire.ScopePerson {
@@ -2409,7 +2409,7 @@ func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
 	})
 	t.Run("a broker that serves none", func(t *testing.T) {
 		t.Parallel()
-		off := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+		off := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 		key := newKey(t)
 		signIn := off.signInToken(t, key, person, []string{oauthwire.ScopePerson})
 		tokens := off.count(t, "oauth_access_tokens")
@@ -2501,7 +2501,7 @@ func TestAResultPlaceholderIsNoSubjectToken(t *testing.T) {
 // The named revert: read an unreadable dispatch_scopes as none, and the trade mints a person token.
 func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, withNeither, func(c *oauth.Config) { c.DispatchSignIn = true })
+	f := newExchangeFixture(t, withNoIssuer, func(c *oauth.Config) { c.DispatchSignIn = true })
 	key := newKey(t)
 	credential := f.newSignInCredential(t, []string{oauthwire.ScopePerson})
 	token := f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: oauthwire.ScopePerson})

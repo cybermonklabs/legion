@@ -129,7 +129,7 @@ func TestAnActorTokenBesideAPodsTokenIsIgnoredAsBefore(t *testing.T) {
 // registry.
 func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	store := oauthstore.New(f.pool)
 	if _, err := oauth.New(oauth.Config{
 		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,

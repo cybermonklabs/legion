@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -83,10 +84,5 @@ func startCipherEarlyBuilds() func() {
 }
 
 func selectedCipherTest(names ...string) bool {
-	for _, name := range names {
-		if cmdtest.SelectedTopLevel(name) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(names, cmdtest.SelectedTopLevel)
 }

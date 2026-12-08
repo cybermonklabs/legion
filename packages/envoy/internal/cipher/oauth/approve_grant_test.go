@@ -195,7 +195,7 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	})
 	t.Run("a dev box's machine token", func(t *testing.T) {
 		t.Parallel()
-		f := newSignInFixtureWith(t, withNeither, func(c *oauth.Config) { c.Approve = approveSettings() })
+		f := newSignInFixtureWith(t, withNoIssuer, func(c *oauth.Config) { c.Approve = approveSettings() })
 		key := newKey(t)
 		form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-box-3")
 		form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
@@ -241,7 +241,7 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 // first, so the refusal is not the one a dead or unknown token gets.
 func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, withNeither, func(c *oauth.Config) { c.Approve, c.DispatchSignIn = approveSettings(), true })
+	f := newSignInFixtureWith(t, withNoIssuer, func(c *oauth.Config) { c.Approve, c.DispatchSignIn = approveSettings(), true })
 	key := newKey(t)
 	signIn := f.signInToken(t, key, person, []string{oauthwire.ScopePerson})
 	traded := f.exchanged(t, exchangeForm(signIn, oauthwire.SubjectTokenTypeAccessToken, "ada-signin-1"), key)

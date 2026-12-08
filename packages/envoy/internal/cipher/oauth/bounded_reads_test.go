@@ -99,7 +99,7 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	f := newExchangeFixture(t, withNeither, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	d := newSilentDispatch(t)

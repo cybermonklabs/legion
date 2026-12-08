@@ -787,7 +787,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			writeLoginJSON(w, map[string]any{"error": "temporarily_unavailable"})
 		}, approved}, stdout: sessions, page: answerPage},
 		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, stderr: "refused", page: answerPage},
-		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true, timeout: 1500 * time.Millisecond},
+		{name: "the wait runs out", exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true, timeout: 1500 * time.Millisecond},
 		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, stderr: "expired undecided", page: answerPage},
 		{name: "revoked while waiting", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

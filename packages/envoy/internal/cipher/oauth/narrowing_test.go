@@ -434,7 +434,7 @@ func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
 // for approve, alone or beside read, is invalid_scope and mints nothing.
 func TestTheMachineLoginTradeMayAskForRead(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, withNeither, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withNoIssuer, func(*oauth.Config) {})
 	row := narrowingRows["machine-login"]
 	for _, scope := range []string{oauthwire.ScopeRead, oauthwire.ScopeRead + " " + oauthwire.Scope, oauthwire.Scope + " " + oauthwire.ScopeRead} {
 		t.Run(scope, func(t *testing.T) {
@@ -531,7 +531,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	})
 	t.Run("a person's trade naming a project with no check is refused naming the setting", func(t *testing.T) {
 		t.Parallel()
-		f := newNarrowingFixture(t, withNeither, func(*oauth.Config) {})
+		f := newNarrowingFixture(t, withNoIssuer, func(*oauth.Config) {})
 		_, status, body := both(t, f, func() narrowingTrade {
 			tr := narrowingRows["machine-login"].trade(t, f)
 			tr.form = withProjects(tr.form, "PRIV")

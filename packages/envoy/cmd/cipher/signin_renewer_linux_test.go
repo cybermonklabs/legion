@@ -237,12 +237,10 @@ func (r *renewalRig) useSecret(wait string) []string {
 // no signal to the command's process group reaches it.
 func (r *renewalRig) assertSessionLeader(pid int) {
 	r.t.Helper()
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	fields, err := sessionStatFields(pid)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	// The command name, the second field, is in parentheses and may hold spaces.
-	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
 	if len(fields) < 4 || fields[3] != strconv.Itoa(pid) {
 		r.t.Fatalf("renewer %d: /proc stat fields after the name %q; want its session (the fourth) to be its own pid", pid, fields)
 	}
@@ -251,13 +249,20 @@ func (r *renewalRig) assertSessionLeader(pid int) {
 // sessionLeader reports whether pid leads its own session without failing the test: a process
 // whose /proc entry vanished between the pid scan and this read is no running renewer.
 func (r *renewalRig) sessionLeader(pid int) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	fields, err := sessionStatFields(pid)
 	if err != nil {
 		return false
 	}
-	// The command name, the second field, is in parentheses and may hold spaces.
-	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
 	return len(fields) >= 4 && fields[3] == strconv.Itoa(pid)
+}
+
+func sessionStatFields(pid int) ([]string, error) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return nil, err
+	}
+	// The command name, the second field, is in parentheses and may hold spaces.
+	return strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:])), nil
 }
 
 // renewerSessionLeaders excludes the first-stage processes, which run the same command in the

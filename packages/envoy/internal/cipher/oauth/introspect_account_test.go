@@ -230,7 +230,7 @@ func writeWithoutTheAccountGuard(t *testing.T, pool *pgxpool.Pool, statement str
 // carried account.
 func TestAnExchangedTokenRecordsOnlyTheAccountItsOwnTradeNames(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, withNeither, func(*oauth.Config) {})
+	f := newSignInFixtureWith(t, withNoIssuer, func(*oauth.Config) {})
 	key := newKey(t)
 	credential := f.approvedCredential(t, "", "")
 	subjectToken := f.devBoxTokenOf(t, key, person, credential)

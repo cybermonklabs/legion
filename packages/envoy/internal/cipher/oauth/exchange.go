@@ -135,12 +135,15 @@ var subjectTokenAlgorithms = []jose.SignatureAlgorithm{
 
 // exchangeReadLimit and exchangeReadReserve bound each wait of a token exchange on Dispatch or on
 // an issuer before its transaction: the approver's member kind (approverKind), the projects check
-// (projectAccess) and the subject token's key set (keyFunc, exchangeKeysContext). Each wait ends
-// exchangeReadLimit after it starts, or exchangeReadReserve before the token route's bound
-// (wire.OAuthDeadline, 8 seconds), whichever comes first (projectaccess.ReadContext). A read of
-// Dispatch cut short is one Dispatch did not answer, decided by the answer the broker kept, and a
-// key-set read cut short is answered from the cached set, as each is during an outage; either way
-// the request goes on with time left.
+// (projectAccess) and the subject token's key set (keyFunc, exchangeKeysContext). Each Dispatch
+// wait ends exchangeReadLimit after it starts, or exchangeReadReserve before the request's
+// deadline, whichever comes first (projectaccess.ReadContext). Issuer-key waits use
+// exchangeKeysContext on the exchange's clock, ending exchangeReadLimit after they start or
+// exchangeReadReserve before the earlier route end or parent deadline (projectaccess.BoundEnd).
+// The token route's bound is wire.OAuthDeadline, 8 seconds. A read of Dispatch cut short is one
+// Dispatch did not answer, decided by the answer the broker kept, and a key-set read cut short
+// is answered from the cached set, as each is during an outage; either way the request goes on
+// with time left.
 //
 // The waits run in turn, with the hold gate's ask between them (heldRefusal), which ends at the
 // gate's own 3 seconds or half a second before the route's bound. A trade waits on the key set or

@@ -25,11 +25,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Like `Receive`, they end at the binary's own deadline less 30 s, the time the failing test's cleanups run in, and take no bound of their own, so a step that is only slow on a loaded machine fails nothing.
   Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
 
-- An Envoy API test that advances a fake clock through the token route gives the exchange the same clock with `ciphertest.WithExchangeClock`.
-  Bounded routes record their end with `projectaccess.WithBoundEnd`; `BoundEnd` keeps an earlier parent deadline.
-  A fake deadline context reports its parent's deadline, not its own end, so the key-set read uses the recorded route end.
-  Wait for both deadline arms, advance only to the key-set deadline, and check that the reply leaves the route bound armed.
-
 - The daemon module's `Eventually` and `Until` have no cap, and that has a cost:
   a wait whose fact never comes holds its test binary until 30 s before the deadline (in `daemon-go-race`, `-timeout 30m`, about 29.5 minutes), and every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails.
   Such a give-up line adds ", a moment that had passed before this wait began:
@@ -37,6 +32,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   that one names the wait that never held, and the lines of tests that failed after it in 0.00 s are its side effects.
   A loop that is not a wait-for keeps its body:
   one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
+
+- An Envoy API test that advances a fake clock through the token route gives the exchange the same clock with `ciphertest.WithExchangeClock`.
+  Bounded routes record their end with `projectaccess.WithBoundEnd`; `BoundEnd` keeps an earlier parent deadline.
+  A fake deadline context reports its parent's deadline, not its own end, so the key-set read uses the recorded route end.
+  Wait for both deadline arms, advance only to the key-set deadline, and check that the reply leaves the route bound armed.
 
 - A test that holds a guide to the facts it must state reads it through `packages/daemon/internal/testdoc`, out of its package's committed extract: a copy of the regions it checks, in the guide's own bytes, beside the test.
   `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.

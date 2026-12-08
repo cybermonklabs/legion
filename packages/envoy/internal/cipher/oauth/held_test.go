@@ -152,7 +152,7 @@ func expectNothingMinted(t *testing.T, f *exchangeFixture, what string, before i
 func TestHeldMachineLoginTokenExchangeIsRefused(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)
-	f := newExchangeFixture(t, withNeither, d.configure)
+	f := newExchangeFixture(t, withNoIssuer, d.configure)
 	adaKey, bobKey, endedKey := newKey(t), newKey(t), newKey(t)
 	adaToken := f.devBoxToken(t, adaKey, person)
 	bobToken := f.devBoxToken(t, bobKey, servedBob)

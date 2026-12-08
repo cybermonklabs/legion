@@ -141,9 +141,6 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 		t.Fatalf("the command's token logins = %+v; want exactly two 503 answers, then one 200", sentLogins)
 	}
 	for i, each := range sentLogins[:len(sentLogins)-1] {
-		if each.status != http.StatusServiceUnavailable {
-			t.Fatalf("token login %d was answered %d before the last, want 503 while the key set could not be read", i+1, each.status)
-		}
 		seconds, err := strconv.Atoi(each.retryAfter)
 		if err != nil || seconds != 5 {
 			t.Fatalf("token login %d advertised Retry-After %q (%v), want the key set's 5 s failure spacing", i+1, each.retryAfter, err)

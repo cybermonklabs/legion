@@ -1,6 +1,10 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/cmdtest"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+)
 
 // startCipherdEarlyBuilds starts the named build-cost, outage and multiprocess rows' builds.
 // Other isolated consumers still build on demand. The outage needs its tagged binaries at once;
@@ -49,10 +53,5 @@ func startCipherdEarlyBuilds() func() {
 }
 
 func selectedCipherdTest(names ...string) bool {
-	for _, name := range names {
-		if cmdtest.SelectedTopLevel(name) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(names, cmdtest.SelectedTopLevel)
 }

@@ -7,8 +7,9 @@
 //
 //	func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 //
-// TestMain may parse the test flags and use SelectedTopLevel to start only selected tests' builds
-// through StartBuild or StartBuildAtOnce. It waits for those builds before Main or Run returns.
+// TestMain may parse the test flags and use SelectedTopLevel to select builds. Start those builds
+// through StartBuild or StartBuildAtOnce inside Run's callback, and call every returned wait
+// function before that callback returns. Main and Run do not wait for early builds themselves.
 package cmdtest
 
 import (

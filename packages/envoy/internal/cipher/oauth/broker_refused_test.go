@@ -33,7 +33,7 @@ func TestARefusalWithABodyItCannotReadStillRefusesTheTrade(t *testing.T) {
 				refusedSaying(t, got, answer, http.StatusInternalServerError, "server_error", says)
 			})
 			t.Run(fmt.Sprintf("%d with a body %s refuses a person's trade naming no project", status, body), func(t *testing.T) {
-				f := fixture(t, withNeither)
+				f := fixture(t, withNoIssuer)
 				key := newKey(t)
 				got, answer := f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 				refusedSaying(t, got, answer, http.StatusInternalServerError, "server_error", says)
