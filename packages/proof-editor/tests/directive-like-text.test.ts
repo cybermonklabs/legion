@@ -150,3 +150,32 @@ test("the strict reader reads each writer's bytes back as the document written",
   });
   expect(wrong).toEqual([]);
 });
+
+/**
+ * A task item whose checkbox ends its line: the item's text goes on at its next line, which
+ * mdast-util-gfm-task-list-item makes the first line of the paragraph's position. Go's reader
+ * reads that line from its start, as any later line of the item, and refuses it where it reads as
+ * a directive; so did the strict reader at `main`, and so must it still.
+ */
+const LINES_UNDER_A_CHECKBOX = [
+  "- [ ]\n  :0{x}\n",
+  "- [ ] \n  :0{x}\n",
+  "- [ ]\n  :a{x}\n",
+  "- [x]\n  ::1 answers on port 80\n",
+  "1. [x]\n   :9{x}\n",
+];
+
+test("the strict reader refuses a directive-like line under a task item's checkbox, as Go's reader does", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const taken = LINES_UNDER_A_CHECKBOX.flatMap((markdown) => {
+    try {
+      engine.parseMarkdown(markdown);
+    } catch (error) {
+      return /(text|leaf) directives/.test(String(error))
+        ? []
+        : [`${JSON.stringify(markdown)}: ${error}`];
+    }
+    return [`${JSON.stringify(markdown)}: taken`];
+  });
+  expect(taken).toEqual([]);
+});
