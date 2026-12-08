@@ -689,7 +689,7 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	requireLegionBody(t, page.what(), page.answer(t), legionIssueBody{configured: true, read: read})
 	// Before the store, the listener holds its LISTEN, so the store's notification is heard, and
 	// the hub has run the recompute that connection and the event feed owe (settleLegionHub), so
-	// that notification makes the only mark still to come, as passLegionQuietWindow requires.
+	// no recompute of their marks reads the store before its notification is routed.
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	settleLegionHub(t, rig)
 
@@ -708,14 +708,43 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 // that notification makes are made (onNotify), and an advance of the hub's clock by viewQuiet makes
 // their recompute due at once: it fires the timer the hub armed for it, or the arm that follows
 // finds its moment reached (fakeHubClock). A mark made after the advance (another notification,
-// the event feed's apply, a reconnection) restarts the quiet window from the moment the clock was
-// moved to, which a clock standing still never reaches, so the recompute never runs. So a row calls
-// this only where its store's one notification makes the only mark still to come: its hub settled
-// (settleLegionHub) before the first store, and each earlier row's recompute has run. The wait for
-// the "notified" note covers a notification heard late. These rows prove nothing by the quiet
-// window, which TestABurstCoalescesIntoOneRecompute holds. hub names the hub in a failure.
+// the event feed's apply, a reconnection of the listener, or the retry of a failed read, which
+// waits deliveryLiveRetry) restarts the view's quiet window, or delays its due moment, past the
+// moment the clock was moved to, which a clock standing still never reaches by itself. So it then
+// moves the clock through each due moment until no view is dirty (passLegionDue), and the store's
+// recompute runs however many marks come after the advance. The wait for the "notified" note
+// covers a notification heard late. These rows prove nothing by the quiet window, which
+// TestABurstCoalescesIntoOneRecompute holds. hub names the hub in a failure.
 func passLegionQuietWindow(t *testing.T, rig *hubRig, hub string, from int, channel, payload string) {
 	t.Helper()
 	rig.waitFor(t, from, fmt.Sprintf("%s to route the notification on %s of %q", hub, channel, payload), notified(channel, payload))
 	rig.clock.Advance(viewQuiet)
+	passLegionDue(t, rig)
+}
+
+// passLegionDue runs, on a clock standing still, the recompute of every view of rig's running
+// generation that is dirty, through each moment one comes due: it settles the hub, which owes
+// nothing for a dirty view the clock has not made due (viewOwes), then moves the clock to the
+// earliest moment a dirty view is due (dueAt), and again, until no view is dirty. So a mark made
+// after the clock last moved, the retry of a failed read (deliveryLiveRetry) among them, has its
+// recompute run too. A clean view's expiry is owed no recompute and moves nothing. Its one bound,
+// as every wait of this file, is the test binary's deadline.
+func passLegionDue(t *testing.T, rig *hubRig) {
+	t.Helper()
+	for {
+		rig.settle(t)
+		now := rig.clock.Now()
+		rig.hub.mu.Lock()
+		var at time.Time
+		for _, view := range rig.hub.generation.views {
+			if due, _, ok := view.dueAt(); ok && view.dirty && (at.IsZero() || due.Before(at)) {
+				at = due
+			}
+		}
+		rig.hub.mu.Unlock()
+		if at.IsZero() {
+			return
+		}
+		rig.clock.Advance(at.Sub(now))
+	}
 }
