@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergewindowreplay",
+    srcs = ["mergewindowreplay.go"],
+    importpath = "github.com/sjawhar/envoy/mergewindowreplay",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+    ],
+)
+
+go_test(
+    name = "mergewindowreplay_test",
+    srcs = ["mergewindowreplay_test.go"],
+    data = [
+        # TestEveryVerdictKindHasAName reads mergewindow's source for its VerdictKind constants.
+        "//packages/envoy/internal/dispatch/mergewindow:go_files",  # keep
+    ],
+    embed = [":mergewindowreplay"],
+    deps = ["//packages/envoy/internal/dispatch/mergewindow"],
+)

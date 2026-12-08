@@ -1,0 +1,479 @@
+package mergewindowreplay
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+// now is the moment each record here is judged at.
+var now = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+// approvalCheck is the approval check the records' repository requires, by App 7: the repository
+// is in check mode, where approval is a recorded run of that check rather than a proven review.
+const approvalCheck = "acme-approval"
+
+func head(n int) string { return fmt.Sprintf("h%d", n) }
+
+// record is acme/widgets as a read that completed a minute before now found it, its merge queue
+// read with it and holding queue, front first: its rules require ci-ok and the approval check, and
+// ACME-1 to ACME-4 are at priorities 1 to 4.
+func record(queue []int, prs ...SnapshotPullRequest) SnapshotInput {
+	read := now.Add(-time.Minute)
+	in := SnapshotInput{
+		Repo: "acme/widgets", ReadAt: &read, DefaultBranch: "main", BaseSHA: "base",
+		RequiredChecks: []string{"ci-ok", approvalCheck}, ApprovalCheck: ApprovalCheck{Name: approvalCheck, AppID: 7},
+		QueueReadAt: &read, PullRequests: prs, Issues: map[string]IssueFacts{},
+	}
+	for k, n := range queue {
+		in.Queue = append(in.Queue, QueueEntry{Number: n, Head: head(n), Position: k + 1})
+	}
+	for p := 1; p <= 4; p++ {
+		in.Issues[fmt.Sprintf("ACME-%d", p)] = IssueFacts{Project: "ACME", Rank: "M", Priority: new(p)}
+	}
+	return in
+}
+
+// opened is pull request #n of ACME-n at head h<n> on branch b<n>, based on main in no stack, its
+// state read at its head.
+func opened(n int) SnapshotPullRequest {
+	return SnapshotPullRequest{
+		PullRequest: PullRequest{Number: n, Head: head(n), FactsHead: head(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main", StackKnown: true},
+		IssueKey:    fmt.Sprintf("ACME-%d", n),
+	}
+}
+
+// queued is #n in the merge queue at its head, as the queue's read found it.
+func queued(n int) SnapshotPullRequest {
+	p := opened(n)
+	p.Queued, p.QueueHead = true, head(n)
+	return p
+}
+
+// waiting is #n out of the queue and ready in check mode: the approval check passed at its head by
+// App 7, and ci-ok passed there.
+func waiting(n int) SnapshotPullRequest {
+	p := opened(n)
+	p.ApprovalCheck = &ApprovalCheckRun{Head: head(n), AppID: 7, ID: int64(n), Conclusion: "success", CompletedAt: now.Add(-10 * time.Minute)}
+	p.ChecksHead, p.PassedChecks = head(n), []string{"ci-ok"}
+	return p
+}
+
+// answerAll answers every question Questions lists of in under queueCap with verdict.
+func answerAll(in SnapshotInput, queueCap uint, verdict Verdict) Answers {
+	answers := Answers{}
+	for _, q := range Questions(in, queueCap, now) {
+		answers[ConflictKey{Base: in.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = Answer{Question: q, Verdict: verdict}
+	}
+	return answers
+}
+
+// judged is Judge's evaluation of in under queueCap with answers, failing the test where Judge
+// refuses it.
+func judged(t *testing.T, in SnapshotInput, queueCap uint, answers Answers) Evaluation {
+	t.Helper()
+	e, err := Judge(in, queueCap, answers, now)
+	if err != nil {
+		t.Fatalf("Judge refused the record: %v", err)
+	}
+	return e
+}
+
+// verdictOf is #n's verdict in e and the verdict of its head.
+func verdictOf(t *testing.T, e Evaluation, n int) (HeadVerdict, PullRequestVerdict) {
+	t.Helper()
+	for _, h := range e.Heads {
+		for _, v := range h.PullRequests {
+			if v.Number == n && v.Kind != MergeGroup {
+				return h, v
+			}
+		}
+	}
+	t.Fatalf("no verdict of #%d among %+v", n, e.Heads)
+	return HeadVerdict{}, PullRequestVerdict{}
+}
+
+// requireVerdict fails the test unless #n's verdict in e is kind with the unread facts unread, and
+// its head's title is title.
+func requireVerdict(t *testing.T, e Evaluation, n int, kind VerdictKind, title string, unread ...string) {
+	t.Helper()
+	h, v := verdictOf(t, e, n)
+	if v.Kind != kind || h.Title != title || !slices.Equal(v.Unread, unread) {
+		t.Fatalf("#%d is %s, unread %q, under the title %q; want %s, unread %q, under %q\nsummary:\n%s",
+			n, Name(v.Kind), v.Unread, h.Title, Name(kind), unread, title, h.Summary)
+	}
+}
+
+// A queued pull request is Queued however much is unread of another, and a waiting one with every
+// fact unread is Not judged, naming the first fact its readiness reads: its state at its head.
+func TestJudgeKeepsTheQueuedAndNamesAWaitingPullRequestsUnreadState(t *testing.T) {
+	t.Parallel()
+	unread := waiting(2)
+	unread.Unread = []string{UnreadState, UnreadReviews, UnreadChecks, UnreadStack, UnreadQueue, UnreadApprovalCheck}
+	in := record([]int{1}, queued(1), unread)
+	e := judged(t, in, 0, answerAll(in, 0, VerdictClean))
+	requireVerdict(t, e, 1, Queued, "In the merge queue: #1 lands")
+	requireVerdict(t, e, 2, NotJudged, "Not judged: the state of #2 at h2", "the state of #2 at h2")
+}
+
+// A record of a repository no complete read has reached (ReadAt nil) leaves a waiting pull
+// request Not judged, "GitHub not read yet", and never gives way: no record says when the window
+// began to watch the repository.
+func TestJudgeLeavesAWaitingPullRequestNotJudgedBeforeTheFirstRead(t *testing.T) {
+	t.Parallel()
+	in := record(nil, waiting(2))
+	in.ReadAt = nil
+	e := judged(t, in, 0, answerAll(in, 0, VerdictClean))
+	requireVerdict(t, e, 2, NotJudged, "Not judged: GitHub not read yet", "GitHub not read yet")
+}
+
+// Judge refuses a pull request that sets approval evidence, which counts only with a proof the
+// live evaluator derives, or a rank, which the snapshot derives, naming the first one and the
+// field, and answers no evaluation. A record carries approvals as reviews not read: a pull request
+// whose reviews were not read is Not judged on them, and one of lower rank whose change conflicts
+// with it is Not judged on its state.
+func TestJudgeRefusesApprovalEvidenceAndARank(t *testing.T) {
+	t.Parallel()
+	approval := Approval{Reviewer: "reviewer-a", Commit: head(2), ReviewID: 1, Proof: mergewindow.Readiness{Ready: true}}
+	for _, row := range []struct {
+		name, field string
+		set         func(*PullRequest)
+	}{
+		{"an approval with its proof", "Approvals", func(p *PullRequest) { p.Approvals = []Approval{approval} }},
+		{"an approval with no proof", "Approvals", func(p *PullRequest) { p.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: head(2)}} }},
+		{"a history read with no approval", "ApprovalReads", func(p *PullRequest) { p.ApprovalReads = []Approval{} }},
+		{"a first approved commit", "FirstApproved", func(p *PullRequest) { p.FirstApproved = head(2) }},
+		{"a rank", "Rank", func(p *PullRequest) { p.Rank = DeliveryRank{Known: true} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			second, third := waiting(2), waiting(3)
+			row.set(&second.PullRequest)
+			row.set(&third.PullRequest)
+			e, err := Judge(record(nil, waiting(1), second, third), 0, nil, now)
+			var refusal *Refusal
+			if !errors.As(err, &refusal) || *refusal != (Refusal{Number: 2, Field: row.field}) {
+				t.Fatalf("Judge answered the error %v, want the refusal of #2's %s", err, row.field)
+			}
+			if !reflect.DeepEqual(e, Evaluation{}) {
+				t.Fatalf("Judge refused the record and answered the evaluation %+v", e)
+			}
+			if !strings.Contains(err.Error(), "#2 sets "+row.field+": ") {
+				t.Fatalf("the refusal %q names no pull request and field", err)
+			}
+		})
+	}
+	t.Run("approvals carried as reviews not read", func(t *testing.T) {
+		in := record(nil, opened(1), opened(2))
+		in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
+		for k := range in.PullRequests {
+			in.PullRequests[k].Unread = []string{UnreadReviews}
+		}
+		e := judged(t, in, 0, answerAll(in, 0, VerdictConflict))
+		requireVerdict(t, e, 1, NotJudged, "Not judged: the reviews of #1", "the reviews of #1")
+		requireVerdict(t, e, 2, NotJudged, "Not judged: the reviews of #2", "the reviews of #2", "the state of #1")
+	})
+}
+
+// A question Questions lists and no answer answers leaves the pull request asking it Not judged,
+// and an answer gives the evaluator's own verdict: clean frees it, a conflict with the queued pull
+// request holds it, and a conflict with the base leaves it to GitHub. An error is no answer.
+func TestJudgeReadsTheAnswersOfTheConflictQuestions(t *testing.T) {
+	t.Parallel()
+	in := record([]int{1}, queued(1), waiting(2))
+	questions := Questions(in, 0, now)
+	if want := []Question{{Head: head(2), Protected: head(1)}}; !slices.Equal(questions, want) {
+		t.Fatalf("Questions = %+v, want %+v", questions, want)
+	}
+	key := ConflictKey{Base: in.BaseSHA, Head: head(2), Protected: head(1)}
+	notRead := "the conflict of #2 with #1"
+	for _, row := range []struct {
+		name    string
+		answer  *Answer
+		kind    VerdictKind
+		title   string
+		unread  []string
+		holders []Holder
+	}{
+		{"no answer", nil, NotJudged, "Not judged: " + notRead, []string{notRead}, nil},
+		{"clean", &Answer{Verdict: VerdictClean}, Free, freeTitle(2), nil, nil},
+		{"a conflict", &Answer{Verdict: VerdictConflict, Files: []string{"s.txt"}}, Held, "Held by #1", nil, []Holder{{Number: 1, Layer: 2, Files: []string{"s.txt"}}}},
+		{"a conflict with the base", &Answer{Verdict: VerdictChangeConflictsBase}, ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged in", nil, nil},
+		{"an error", &Answer{Verdict: VerdictError, Error: "git failed"}, NotJudged, "Not judged: " + notRead, []string{notRead}, nil},
+		{"a stack not up to date", &Answer{Verdict: VerdictError, Error: StackNotUpToDatePrefix + " h2 lacks its layer below"}, NotJudged,
+			"Not judged: the stack of #2, not up to date", []string{"the stack of #2, not up to date"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answers := Answers{}
+			if row.answer != nil {
+				answer := *row.answer
+				answer.Question = questions[0]
+				answers[key] = answer
+			}
+			e := judged(t, in, 0, answers)
+			requireVerdict(t, e, 2, row.kind, row.title, row.unread...)
+			if _, v := verdictOf(t, e, 2); !reflect.DeepEqual(v.Holders, row.holders) {
+				t.Fatalf("#2 is held by %+v, want %+v", v.Holders, row.holders)
+			}
+		})
+	}
+}
+
+// Questions lists the questions mergewindow.Needed asks of the record's snapshot under the queue
+// cap, and only those: here each layer of #4's landing run, the layer #3 below it on its own and #4
+// on top of #3, against the queued #1, and nothing of #3, which has no approval check and holds
+// nothing.
+func TestQuestionsAreTheQuestionsNeededAsks(t *testing.T) {
+	t.Parallel()
+	bottom, top := opened(3), waiting(4)
+	top.BaseRef = bottom.HeadRef
+	bottom.Stack = &StackPlace{Number: 9, Trunk: "main"}
+	top.Stack = bottom.Stack
+	in := record([]int{1}, queued(1), bottom, top)
+	got := Questions(in, 2, now)
+	want := []Question{{Head: head(3), Protected: head(1)}, {Below: head(3), Head: head(4), Protected: head(1)}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Questions = %+v, want %+v", got, want)
+	}
+	if needed := mergewindow.Needed(mergewindow.QueueCaps{in.Repo: 2}.Apply(mergewindow.BuildSnapshot(in, now))); !slices.Equal(got, needed) {
+		t.Fatalf("Questions = %+v, and Needed asks %+v", got, needed)
+	}
+}
+
+// Under a queue cap of 1, with the queue read and empty, two ready pull requests at heads of their
+// own that every other rule frees have one place: the higher-ranked #1 takes it and #2 waits for
+// the cap, on an empty queue capped at 1 with none waiting above it. With 0, no cap, both are free.
+func TestJudgeAppliesTheQueueCap(t *testing.T) {
+	t.Parallel()
+	in := record(nil, waiting(1), waiting(2))
+	for _, row := range []struct {
+		name     string
+		queueCap uint
+		second   VerdictKind
+		title    string
+		wait     CapWait
+	}{
+		{"a cap of 1", 1, WaitsForCap, "Waiting for the queue cap: #2 waits for a place in a queue capped at 1", CapWait{Length: 0, Cap: 1, Above: 0}},
+		{"no cap", 0, Free, freeTitle(2), CapWait{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := judged(t, in, row.queueCap, answerAll(in, row.queueCap, VerdictClean))
+			requireVerdict(t, e, 1, Free, freeTitle(1))
+			requireVerdict(t, e, 2, row.second, row.title)
+			if _, v := verdictOf(t, e, 2); v.Wait != row.wait || v.LowerLayer != 0 || v.Holders != nil {
+				t.Fatalf("#2 waits on %+v for layer #%d, held by %+v; want %+v, no layer and no holder", v.Wait, v.LowerLayer, v.Holders, row.wait)
+			}
+			admitted := map[int]VerdictKind{}
+			for _, a := range e.Admissions {
+				admitted[a.Number] = a.Kind
+			}
+			if want := map[int]VerdictKind{1: Free, 2: row.second}; !maps.Equal(admitted, want) {
+				t.Fatalf("the admission list is %+v, want the kinds %v", e.Admissions, want)
+			}
+		})
+	}
+}
+
+// freeTitle is the title of the head of #n where it is free.
+func freeTitle(n int) string {
+	return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
+}
+
+// Each verdict kind mergewindow declares is re-exported here and has a name of its own, so a kind
+// added there fails this test until this package names it.
+func TestEveryVerdictKindHasAName(t *testing.T) {
+	t.Parallel()
+	exported := map[string]VerdictKind{
+		"Free": Free, "Queued": Queued, "ConflictsWithBase": ConflictsWithBase, "MergeGroup": MergeGroup, "Held": Held,
+		"NotJudged": NotJudged, "GivesWay": GivesWay, "WaitsForCap": WaitsForCap, "WaitsForLayer": WaitsForLayer,
+	}
+	declared := verdictKindConstants(t)
+	named := map[string]string{}
+	for _, constant := range declared {
+		kind, ok := exported[constant]
+		if !ok {
+			t.Errorf("mergewindow declares the verdict kind %s, which this package neither re-exports nor names", constant)
+			continue
+		}
+		name := Name(kind)
+		if name == "" {
+			t.Errorf("the verdict kind %s has no name", constant)
+		}
+		if other, ok := named[name]; ok {
+			t.Errorf("the verdict kinds %s and %s share the name %q", other, constant, name)
+		}
+		named[name] = constant
+	}
+	for constant := range exported {
+		if !slices.Contains(declared, constant) {
+			t.Errorf("this package re-exports the verdict kind %s, which mergewindow does not declare", constant)
+		}
+	}
+	if name := Name(WaitsForLayer + 100); name != "" {
+		t.Errorf("a value that is no verdict kind has the name %q", name)
+	}
+}
+
+// verdictKindConstants is the name of each constant of type VerdictKind that mergewindow's non-test
+// source declares, read from that source, so a constant added there is read too.
+func verdictKindConstants(t *testing.T) []string {
+	t.Helper()
+	dir := filepath.Join("..", "internal", "dispatch", "mergewindow")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := token.NewFileSet()
+	var constants []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(files, filepath.Join(dir, entry.Name()), nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			group, ok := decl.(*ast.GenDecl)
+			if !ok || group.Tok != token.CONST {
+				continue
+			}
+			// A spec with neither a type nor a value repeats the type of the spec before it.
+			var typ ast.Expr
+			for _, spec := range group.Specs {
+				value := spec.(*ast.ValueSpec)
+				if value.Type != nil || len(value.Values) > 0 {
+					typ = value.Type
+				}
+				if ident, ok := typ.(*ast.Ident); !ok || ident.Name != "VerdictKind" {
+					continue
+				}
+				for _, name := range value.Names {
+					constants = append(constants, name.Name)
+				}
+			}
+		}
+	}
+	if len(constants) == 0 {
+		t.Fatalf("no constant of type VerdictKind in %s", dir)
+	}
+	return constants
+}
+
+// How Judge takes a field of a record: as recorded, or refused where it is set (Refusal).
+const (
+	carried = "carried as recorded"
+	refused = "refused when set"
+)
+
+// census is every field of each type a record holds, with how Judge takes it. A field production
+// adds or removes fails TestTheCensusNamesEveryFieldOfARecord, so no new field reaches the window
+// as a zero no one chose.
+var census = []struct {
+	of     reflect.Type
+	fields map[string]string
+}{
+	{reflect.TypeFor[SnapshotInput](), map[string]string{
+		"Repo": carried, "ReadAt": carried, "DefaultBranch": carried, "BaseSHA": carried, "RequiredChecks": carried,
+		"ApprovalCheck": carried, "MergeGroups": carried, "Queue": carried, "QueueReadAt": carried,
+		"PullRequests": carried, "Issues": carried,
+	}},
+	// PullRequest is the embedded PullRequest, whose fields have their own line.
+	{reflect.TypeFor[SnapshotPullRequest](), map[string]string{
+		"PullRequest": carried, "IssueKey": carried, "CheckedAt": carried, "LinkReadOwed": carried,
+	}},
+	{reflect.TypeFor[IssueFacts](), map[string]string{"Project": carried, "Rank": carried, "Priority": carried}},
+	// Approvals, ApprovalReads and FirstApproved need the evaluator's proof, and BuildSnapshot
+	// derives Rank (Judge).
+	{reflect.TypeFor[PullRequest](), map[string]string{
+		"Number": carried, "Head": carried, "FactsHead": carried, "HeadRef": carried, "BaseRef": carried,
+		"Draft": carried, "Queued": carried, "QueueHead": carried, "Approvals": refused, "FirstApproved": refused,
+		"ApprovalReads": refused, "ApprovalCheck": carried, "FailedChecks": carried, "PassedChecks": carried,
+		"RunningChecks": carried, "ChecksHead": carried, "Stack": carried, "StackKnown": carried, "Rank": refused,
+		"Unread": carried, "QueueStay": carried, "Conflicting": carried,
+	}},
+	{reflect.TypeFor[QueueEntry](), map[string]string{
+		"Number": carried, "Position": carried, "Head": carried, "Group": carried, "State": carried, "AgainstHeld": carried,
+	}},
+	{reflect.TypeFor[StackPlace](), map[string]string{"Number": carried, "Trunk": carried}},
+	{reflect.TypeFor[ApprovalCheck](), map[string]string{"Name": carried, "AppID": carried}},
+	{reflect.TypeFor[ApprovalCheckRun](), map[string]string{
+		"Head": carried, "AppID": carried, "ID": carried, "Conclusion": carried, "CompletedAt": carried,
+	}},
+	// Only Approvals and ApprovalReads hold an Approval, and Judge refuses both when set.
+	{reflect.TypeFor[Approval](), map[string]string{
+		"Reviewer": refused, "Commit": refused, "ReviewID": refused, "At": refused, "Proof": refused,
+	}},
+}
+
+// The census names each field of each type a record holds, and no other. Judge refuses a pull
+// request that sets a field the census says is refused, naming it, and takes one that sets any
+// other field of a pull request.
+func TestTheCensusNamesEveryFieldOfARecord(t *testing.T) {
+	t.Parallel()
+	for _, c := range census {
+		var fields []string
+		for k := range c.of.NumField() {
+			name := c.of.Field(k).Name
+			fields = append(fields, name)
+			if _, ok := c.fields[name]; !ok {
+				t.Errorf("%s has the field %s, which the census does not name: say how Judge takes it", c.of, name)
+			}
+		}
+		for name := range c.fields {
+			if !slices.Contains(fields, name) {
+				t.Errorf("the census names %s.%s, which %s does not have", c.of, name, c.of)
+			}
+		}
+		if c.of != reflect.TypeFor[PullRequest]() {
+			continue
+		}
+		for field, treatment := range c.fields {
+			in := record(nil, waiting(1))
+			value := reflect.ValueOf(&in.PullRequests[0].PullRequest).Elem().FieldByName(field)
+			value.Set(notZero(t, value.Type()))
+			_, err := Judge(in, 0, nil, now)
+			var refusal *Refusal
+			switch {
+			case treatment == refused && (!errors.As(err, &refusal) || refusal.Field != field):
+				t.Errorf("with %s set, Judge answered the error %v, want its refusal", field, err)
+			case treatment == carried && err != nil:
+				t.Errorf("with %s set, Judge refused the record: %v", field, err)
+			}
+		}
+	}
+}
+
+// notZero is a value of typ that is not its zero value.
+func notZero(t *testing.T, typ reflect.Type) reflect.Value {
+	t.Helper()
+	v := reflect.New(typ).Elem()
+	switch typ.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int64:
+		v.SetInt(1)
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(typ, 1, 1))
+	case reflect.Pointer:
+		v.Set(reflect.New(typ.Elem()))
+	case reflect.Struct:
+		v.Field(0).Set(notZero(t, typ.Field(0).Type))
+	default:
+		t.Fatalf("no value that is not zero of the kind %s", typ.Kind())
+	}
+	return v
+}
