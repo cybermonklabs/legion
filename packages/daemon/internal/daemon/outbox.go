@@ -3709,12 +3709,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// a delivery of an entry it was already queued a task of queues no second one
 		// (supervise.Claim.GivenEntry).
 		if payload.Entry > 0 && payload.Phase != "" {
-			if _, roleRun, err = r.roleEntry(ctx, row.Issue, payload.Role); err != nil {
+			var entry int64
+			if entry, roleRun, err = r.roleEntry(ctx, row.Issue, payload.Role); err != nil {
 				return err
 			}
-			if !entryHolds(payload.Entry, roleRun.Entry.Entry) {
+			if !entryHolds(payload.Entry, entry) {
 				r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
-					"phase", payload.Phase, "entry", payload.Entry, "current", roleRun.Entry.Entry, "role", payload.Role)
+					"phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
 				return nil
 			}
 		}

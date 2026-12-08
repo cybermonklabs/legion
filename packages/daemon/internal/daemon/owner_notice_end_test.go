@@ -379,7 +379,7 @@ type endCase struct {
 	clock     *heldClock
 }
 
-// newEndCase records the issues of shape, the open canonical first acceptance run (or runs 1 and
+// newEndCase records the issues of shape, the first acceptance run from the issue's seed (or runs 1 and
 // 2 for starts 2), and, where state is set, that issue's own architect's claim supervised in state.
 func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts int64) *endCase {
 	t.Helper()

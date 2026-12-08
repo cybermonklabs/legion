@@ -253,12 +253,12 @@ func populatedRecord(s *seeding) {
 	// putRecorded seeded each issue's plan and open run through recordtest.SeedAt, and SeedEntry
 	// gives each open run its entry and started moment.
 	for _, run := range []populatedRun{
-		{key: "LEGION-208", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
-		{key: "LEGION-211", generation: 2, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
-		{key: "LEGION-218", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
-		{key: "LEGION-219", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
-		{key: "LEGION-220", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
-		{key: "LEGION-240", generation: 1, task: "a", steps: populatedStepSteps("LEGION-240"), stands: phase.Step, entry: 1, started: at(22, 8, 36, 9)},
+		{key: "LEGION-208", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
+		{key: "LEGION-211", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
+		{key: "LEGION-218", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
+		{key: "LEGION-219", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
+		{key: "LEGION-220", task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
+		{key: "LEGION-240", task: "a", steps: populatedStepSteps("LEGION-240"), stands: phase.Step, entry: 1, started: at(22, 8, 36, 9)},
 	} {
 		run.open(s)
 	}
@@ -472,17 +472,16 @@ func populatedStepSteps(key string) []record.PlanStep {
 	}
 }
 
-// populatedRun is the open run of the task task of key at generation, standing at the place its
+// populatedRun is the open run of the task task of key, standing at the place its
 // line (steps, and the retro and the merge of a task that merges) holds for stands, as the start
 // that raised entry opened it at started (populatedRecord).
 type populatedRun struct {
-	key        string
-	generation uint64
-	task       string
-	steps      []record.PlanStep
-	stands     phase.Phase
-	entry      int64
-	started    time.Time
+	key     string
+	task    string
+	steps   []record.PlanStep
+	stands  phase.Phase
+	entry   int64
+	started time.Time
 }
 
 // open gives the open run of run's standing place its entry and started moment through

@@ -12,8 +12,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -160,14 +158,9 @@ func recordTree(t *testing.T, cfg config.Config, key string) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
 	}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := seedIssueAt(ctx, tx, record.NewStore(), record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
-			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", Rank: "A"}, phase.Implementing)
-		return err
-	}); err != nil {
-		t.Fatalf("record %s: %v", key, err)
-	}
+	putOutboxIssue(t, st.Pool(), record.NewStore(), record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "A"})
 }
 
 // startLogging boots cfg's daemon over rt, logging to a buffer the test reads.

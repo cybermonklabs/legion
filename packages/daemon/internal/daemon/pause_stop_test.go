@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1336,15 +1337,10 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.pauses.records.Phases(r.ctx, tx, pauseIssue)
+		row, _, err := roleRowNowTx(r.ctx, tx, r.pauses.records, pauseIssue, role)
 		if err != nil {
 			return err
 		}
-		runs, err := r.pauses.records.EntryRuns(r.ctx, tx, []string{pauseIssue})
-		if err != nil {
-			return err
-		}
-		row := record.RoleRowNow(rows, runs, pauseIssue, role)
 		row.Issue, row.Role, row.Claim = pauseIssue, role, mustClaimToken(r.t, pauseIssue, role)
 		if role == claim.RoleArchitect {
 			row.Entry = entry
@@ -1352,12 +1348,15 @@ func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 		if completed {
 			row.HandoffRecord, row.HandoffVersion = "implementer-completion", 1
 		}
-		return r.pauses.records.PutPhase(r.ctx, tx, row)
+		if err := r.pauses.records.PutPhase(r.ctx, tx, row); err != nil {
+			return err
+		}
+		if role != claim.RoleArchitect && entry > 0 {
+			_, err = recordtest.SeedEntry(r.ctx, tx, r.pauses.records, pauseIssue, role, record.RunEntry{Entry: entry}, time.Time{})
+		}
+		return err
 	}); err != nil {
 		r.t.Fatalf("write the phases row of %s's %s: %v", pauseIssue, role, err)
-	}
-	if role != claim.RoleArchitect && entry > 0 {
-		seedEntryRun(r.t, r.pool, pauseIssue, role, record.RunEntry{Entry: entry}, time.Time{})
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -39,6 +40,9 @@ import (
 // the release of the owner's plan. It is found by its name rather than its number, so the store of
 // the release before is the same whatever number a later merge gives it.
 const inFlightPlanMigration = "_issue_plans.up.sql"
+
+const stepRunsMigrationSuffix = "_step_runs.up.sql"
+const planStepAgentMigrationSuffix = "_plan_step_agent.up.sql"
 
 // inFlightIssue is one issue the release before left mid-walk: where it stands, and the session the
 // earlier release recorded for each of its claims.
@@ -72,8 +76,8 @@ var inFlightTitles = []string{"Planner drafts outline", "Implementer writes code
 // Each goes on from its phase: its first worker launch is a resume of the session the release
 // before recorded for the role of that phase, and no planner starts for an issue past planning. Each
 // claim keeps its session, and the counts of the issue in reviewing continue from the earlier
-// implementer's row on the backfilled default task. The run-row migration supplies that plan and
-// stamps each run with its task and worker (R21 and R17); it does not repeat completed work.
+// implementer's row on the backfilled default task. The step runs' migration supplies that plan and
+// stamps each run with its task, claim and role. It does not repeat completed work.
 // The control deletes the phase from an eighth issue seeded in testing: it starts at its first step.
 func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	t.Parallel()
@@ -104,9 +108,9 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 		t.Fatalf("%s's default task holds pass %d and rounds %d after one round that requested changes, want 2 and 2: the migration must preserve the earlier 1 and 1",
 			reviewing.key, pass, rounds)
 	}
-	// Every run names its generation, the task default, its claim and its role (R17), and every
-	// worker's phases row stands at its step of the task default, which the migration stamped on
-	// each row of no step (R21). Issues seeded in retro and merging run no step after the upgrade,
+	// Every run names its generation, the task default, its claim and its role, and every
+	// worker's phases row stands at its step of the task default, which the step runs' migration
+	// stamped on each row of no step. Issues seeded in retro and merging run no step after the upgrade,
 	// so a run of a step is no requirement of each issue.
 	var invalid, unstamped int
 	if err := r.st.Pool().QueryRow(ctx, `select
@@ -180,7 +184,7 @@ func (r *inFlightRig) goOn(issue *inFlightIssue) {
 // left it in. Its first launch of a worker is a resume of the session the release before recorded
 // for that phase's role (the architect's for accepting, whose first launch of a worker is the
 // implementer's retro), no planner was launched for an issue past planning, each claim the release
-// before recorded holds the same session, and R21 supplied exactly today's default task and steps.
+// before recorded holds the same session, and the step runs' migration supplied exactly today's default task and steps.
 // The error names the first thing that does not hold.
 func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 	r.t.Helper()
@@ -229,10 +233,10 @@ func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 		return fmt.Errorf("read the plan of %s: %w", issue.key, err)
 	}
 	if stored == nil || stored.Version.Source != record.PlanSourceDefault || stored.Version.Version != 0 ||
-		len(stored.Tasks) != 1 || stored.Tasks[0].Task != "default" || stored.Tasks[0].Branch != claim.IssueBranch(issue.key) {
+		len(stored.Tasks) != 1 || stored.Tasks[0].Task != planwords.DefaultTask || stored.Tasks[0].Branch != claim.IssueBranch(issue.key) {
 		return fmt.Errorf("%s, left in %s, lacks its backfilled default plan and original branch: %+v", issue.key, stood, stored)
 	}
-	steps := stored.Steps["default"]
+	steps := stored.Steps[planwords.DefaultTask]
 	if len(steps) != len(record.TodaysSteps) {
 		return fmt.Errorf("%s's backfilled default plan has %d steps, want %d", issue.key, len(steps), len(record.TodaysSteps))
 	}

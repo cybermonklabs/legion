@@ -61,7 +61,7 @@ func (start StartWork) kept() StartWork {
 // process either, and finishes its row once the claim has taken any re-admission the row carries
 // (Machine.TakeReadmission), which can end a hold of its failed launches (internal/daemon's
 // outbox).
-var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
+var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now
 // (stepStands), nil where it is or names none, and the read's error where the record could not be

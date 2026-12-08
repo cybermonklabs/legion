@@ -550,8 +550,9 @@ export interface PhaseOpRuntime {
    * before that key, of the issue's phase where the role works it; or `@-` alone where that
    * phase writes none, where the claim's run has left it and Dispatch holds none of it, or where
    * the implementer's record of a phase it left names no head. Throws naming the remedy when the
-   * phase the role works has no handoff record, Dispatch does not answer, a daemon that names no
-   * phase leaves the role at a phase it does not work, or, while the issue stands in implementing,
+   * issue still stands in the completion's phase and its claim's run has no handoff record,
+   * Dispatch does not answer, or a daemon that names no phase leaves the role at a phase it does
+   * not work. While the issue stands in implementing, it also throws when
    * the implementer's record names no head, the commit its workspace stands on is not pushed (save
    * at the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
    * that commit. */

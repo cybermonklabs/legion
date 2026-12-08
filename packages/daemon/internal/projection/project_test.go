@@ -56,10 +56,8 @@ type projectionStore struct {
 	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
 	// record.Store.BranchRefusals answers them.
 	branchRefusals []record.BranchRefusal
-	// runs is every run of the project's issues this store holds, open and ended, which its
-	// OpenRuns and EntryRuns read as the real store reads them; a run is built only by a read of the
-	// store, so a test that gives runs reads them from one (storedRuns).
-	runs []record.Run
+	// runs holds the real store's open-run and entry-run reads (storedRuns).
+	runs storedRunSet
 }
 
 func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.RankState, error) {
@@ -123,37 +121,17 @@ func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string]
 	return s.phases, nil
 }
 
-// OpenRuns is the open runs this store holds, of every run the test gave it.
-func (s projectionStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
-	var open []record.Run
-	for _, run := range s.runs {
-		if run.Mark == record.RunOpen {
-			open = append(open, run)
-		}
-	}
-	return open, nil
+type storedRunSet struct {
+	open, entries []record.Run
 }
 
-// EntryRuns is, of the runs this store holds of issues, each run whose start raised the highest
-// entry its role raised at its place, whatever its mark, as the real store answers them in one
-// statement (record.Postgres.EntryRuns): a run whose start raised no entry is none of them.
-func (s projectionStore) EntryRuns(_ context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
-	var raised []record.Run
-	for _, run := range s.runs {
-		if run.Entry.Entry == 0 || !slices.Contains(issues, run.Ref.Issue()) {
-			continue
-		}
-		at := slices.IndexFunc(raised, func(kept record.Run) bool {
-			return kept.Ref.Issue() == run.Ref.Issue() && kept.Role == run.Role && kept.Ref.Place() == run.Ref.Place()
-		})
-		switch {
-		case at < 0:
-			raised = append(raised, run)
-		case run.Entry.Entry > raised[at].Entry.Entry:
-			raised[at] = run
-		}
-	}
-	return raised, nil
+// OpenRuns and EntryRuns return the real store's reads from the fixture's transaction.
+func (s projectionStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return s.runs.open, nil
+}
+
+func (s projectionStore) EntryRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return s.runs.entries, nil
 }
 
 // PullRequestsOf is the pull request of each of issues this store holds, by issue, as the real

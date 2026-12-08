@@ -118,6 +118,15 @@ func claimEntries(ctx context.Context, db *store.Pool, issue string, role claim.
 	return entry, given, err
 }
 
+// seededPhase keeps a member at admitted until its architect starts. startRoles then places it
+// at at. A member whose fixture starts no architect stands at at already.
+func seededPhase(at phase.Phase, roles []claim.Role) phase.Phase {
+	if slices.Contains(roles, claim.RoleArchitect) {
+		return phase.Admitted
+	}
+	return at
+}
+
 // entryRefusal is why a claim, named name, whose role stands at entry and which was given given
 // does not stand where the daemon's start path leaves every claim it starts: at an entry of 1 or
 // more, given that entry. It is "" where the claim stands there. Both seeds fail a run in setup
@@ -215,13 +224,7 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 			issue.Parent = &parent
 		}
 		issues[i] = issue
-		// A member whose architect the fixture starts stands at admitted until that start, which
-		// startRoles seeds it at its phase after; every other member stands at its phase.
-		stands := member.phase
-		if slices.Contains(member.roles, claim.RoleArchitect) {
-			stands = phase.Admitted
-		}
-		if _, err := seedIssueAt(ctx, tx, r.records, issue, stands); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, seededPhase(member.phase, member.roles)); err != nil {
 			return nil, err
 		}
 		if member.phase != phase.Admitted {

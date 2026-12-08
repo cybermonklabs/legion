@@ -274,12 +274,10 @@ func StepRoleSQL(key, generation string) string {
 // cannot give it, since the agent of a key on a step of one role can run a step of another. It is
 // the empty string for a run no plan step named when that migration filled it.
 //
-// It is the one read of that role, and every reader of it embeds this text: the record's read of a
-// run (record.Run.Role), and through it the open run of a role (record.Postgres.OpenRunOfRole) and
-// the phase of a run (record.Postgres.RunPhase, StepStands), the step role of an issue
-// (StepRoleSQL), and the store's idle view of the claims that work the open runs of an issue
-// (store's runWorkers, IdleView.Runs) and of the claim a kept message is for (store's
-// heldMessageForNoClaimThisPodAnswers). It lives here because store and record import neither each
+// Every reader of that role embeds this text: the record's run reads (record.Run.Role), its
+// rowRunEntry entry read, the run phase and standing reads (RunPhase, stepStandsSQL), the step role
+// of an issue (StepRoleSQL), and the store's idle view of the claims that work an issue's open runs
+// (store's runWorkers, IdleView.Runs). It lives here because store and record cannot import each
 // other, and both import this package.
 func RunRoleSQL(row string) string {
 	return row + `.role`
@@ -585,7 +583,7 @@ type IdleView struct {
 }
 
 // WorkerOf is the claim of role's open run where it belongs to Project, else the role's own token.
-func (v *IdleView) WorkerOf(role claim.Role) (claim.Token, error) {
+func (v IdleView) WorkerOf(role claim.Role) (claim.Token, error) {
 	worker, works := v.Runs[role]
 	if of, named := worker.Project(); works && named && of == v.Project {
 		return worker, nil

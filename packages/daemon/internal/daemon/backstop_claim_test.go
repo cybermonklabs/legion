@@ -38,18 +38,7 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	// The implementer's actual run holds entry 1 and belongs to the numbered agent.
 	held := seedEntryRun(t, r.pool, pauseIssue, claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Now().UTC())
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		records := r.pauses.records
-		if _, _, err := records.EndRun(ctx, tx, held.Ref); err != nil {
-			return err
-		}
-		at, place := time.Now().UTC(), held.Ref.Place()
-		_, err := records.StartRun(ctx, tx, held.Ref.Task(), record.TaskPlace{Kind: place.Kind, Position: place.Place},
-			record.RunStart{Claim: numbered, StartedAt: at, Entry: held.Entry, Record: func(ref record.StepRef) record.StepRecord {
-				kept := held.Kept
-				kept.ID = workflow.StepID(pauseIssue, ref.Generation(), ref.Place(), ref.Starts())
-				kept.Agent, kept.StartedAt = string(numbered), &at
-				return kept
-			}})
+		_, err := restartRun(ctx, tx, r.pauses.records, held, numbered, held.Entry, time.Time{})
 		return err
 	}); err != nil {
 		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
@@ -108,18 +97,7 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 	}
 	held := seedEntryRun(t, pool, pauseIssue, claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Now().UTC())
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if _, _, err := records.EndRun(ctx, tx, held.Ref); err != nil {
-			return err
-		}
-		at, place := time.Now().UTC(), held.Ref.Place()
-		_, err := records.StartRun(ctx, tx, held.Ref.Task(), record.TaskPlace{Kind: place.Kind, Position: place.Place},
-			record.RunStart{Claim: numbered, StartedAt: at, Entry: held.Entry, Record: func(ref record.StepRef) record.StepRecord {
-				kept := held.Kept
-				kept.ID = workflow.StepID(pauseIssue, ref.Generation(), ref.Place(), ref.Starts())
-				kept.Agent, kept.StartedAt = string(numbered), &at
-				return kept
-			}})
+		_, err := restartRun(ctx, tx, record.NewStore(), held, numbered, held.Entry, time.Time{})
 		return err
 	}); err != nil {
 		t.Fatalf("name the implementer's step for the numbered agent: %v", err)

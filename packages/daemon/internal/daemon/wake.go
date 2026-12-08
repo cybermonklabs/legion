@@ -832,15 +832,14 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run
 // and entry and owes its phase, and a claim kept across a new run of its issue whose first task of
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
-// view reads them (record.FillIdleClaimsAt), the entry its role's phases row stands on, whether that
-// row records its completion, whether a merge forward of the issue's pull request holds its role
-// (at step, read of issue's running steps, the worker the hold reaches: record.MergeForwardHolds)
-// and whether
-// that pull request is merged while the issue stands in merging. It answers those
-// facts beside the verdict, for the line of a caller that arms nothing. c is the whole claim
-// (store.ClaimTx), since the run and the entry it serves are read from its pending delivery, the
-// run and the entry it last served and its update round, and the task it holds, of either kind,
-// is that pending delivery.
+// view reads them (record.FillIdleClaimsAt), the worker's run entry or the architect's own
+// phases-row entry, whether the role's row records its completion, whether a merge forward holds
+// its role (at step, read of issue's running steps, the worker the hold reaches:
+// record.MergeForwardHolds), and whether that pull request is merged while the issue stands in
+// merging. It answers those facts beside the verdict, for the line of a caller that arms nothing.
+// c is the whole claim (store.ClaimTx), since the run and the entry it serves are read from its
+// pending delivery, the run and the entry it last served and its update round, and the task it
+// holds, of either kind, is that pending delivery.
 //
 // Each writer of an open phase's backstop asks it before it arms one, and none of them reads the
 // run c serves before it asks, so all four hold the worker to one rule, its run included: a

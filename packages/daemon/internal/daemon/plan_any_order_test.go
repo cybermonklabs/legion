@@ -282,16 +282,15 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	return nil
 }
 
-// newReleaseBeforeRig is the store the release before leaves, every migration applied, seeded with
-// the walk's issue and the control in reviewing on the plan `implementer reviewer`
+// newReleaseBeforeRig is the store the release before plan step agents leaves, upgraded after the
+// seed of the walk's issue and the control in reviewing on the plan `implementer reviewer`
 // (seedPlanInReviewing), the control's plan rows deleted, with the daemon booted on it at the real
 // Dispatch of this package's tests, and each issue's recorded claims resumed in their sessions.
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	// Seed the actual owner-plan schema before named step agents, not raw old rows into an
-	// already-migrated store whose run-row backfill would then never see them.
-	st, dsn := storeBefore(t, "_plan_step_agent.up.sql")
+	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
+	st, dsn := storeBefore(t, planStepAgentMigrationSuffix)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

@@ -151,8 +151,8 @@ export type HandoffRecordFields = Pick<
 >;
 
 /** What a completion by `role` reports beside its summary, read from `issue`, the daemon's record
- * of the issue for the claim (`findHandoffReport`), as each harness's `legion` tool asks it. Its
- * `pullRequest` is the issue's pull request as the daemon's record holds it: where it is merged
+ * of the issue for the claim (`findHandoffReport`), as each harness's `legion` tool asks it.
+ * `issue.pullRequest` is the issue's pull request as the daemon's record holds it: where it is merged
  * at a head and `legion/<issue>` is not on origin at all, as once GitHub deleted it, a `@-` at
  * that head whose record names it is not refused as unpushed, one whose record names another head
  * is refused naming the rewrite at that head, and any other `@-` is refused naming that head. */
@@ -337,13 +337,12 @@ export async function findPushedBranchHead(input: {
 }
 
 /**
- * The phase a completion is of: the one the daemon names for the claim (`completionPhase`), which
- * its completion route reads that completion against. A daemon before the completion-phase entry
- * names none, and neither does one for a claim that runs no run at the issue's generation: the
- * phase is then the issue's where the role works it (`PHASE_WORKER`, and at `step` the record's
- * `stepRole`), the phase that daemon reads such a completion against, and any other completion is
- * refused naming the upgrade that daemon needs, and the one case a current daemon names none for,
- * since nothing here works out a phase the role has left.
+ * The phase a completion is of: the daemon's `completionPhase` for the claim.
+ * Its completion route reads that completion against this phase.
+ * An older daemon names none and needs an upgrade to identify a phase the issue left.
+ * A current daemon names none only for a claim with no run at the issue's generation.
+ * Without the field, the issue's phase applies only where the role works it (`PHASE_WORKER`,
+ * or `stepRole` at `step`). Every other completion is refused, explaining both cases.
  */
 function completionPhaseOf(input: HandoffReportInput): LegionPhase {
   if (input.completionPhase !== undefined) return input.completionPhase;

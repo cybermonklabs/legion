@@ -276,16 +276,7 @@ func (r *newsReconcileRig) runOn(issue string, role claim.Role, token claim.Toke
 			if run.Role != role {
 				continue
 			}
-			if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref); err != nil {
-				return err
-			}
-			at := time.Now().UTC()
-			_, err := r.records.StartRun(r.ctx, tx, run.Ref.Task(), record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()},
-				record.RunStart{Claim: token, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
-					kept := run.Kept
-					kept.ID, kept.Agent, kept.StartedAt = workflow.StepID(issue, ref.Generation(), ref.Place(), ref.Starts()), string(token), &at
-					return kept
-				}})
+			_, err := restartRun(r.ctx, tx, r.records, run, token, record.RunEntry{}, time.Time{})
 			return err
 		}
 		return fmt.Errorf("the %s of %s works no open run", role, issue)

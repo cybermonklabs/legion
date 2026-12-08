@@ -379,8 +379,8 @@ type startedRun struct {
 // where it is ended, each issue's plan given with its first run, of that run's line, and every run
 // started an hour before projectedAt, on a clone of the package's migrated template
 // (testpg.CloneStore): a run is built only by a read of the store, so the fake store of these
-// tests is handed what a real one read, its open runs and its ended ones.
-func storedRuns(t *testing.T, started ...startedRun) []record.Run {
+// tests is handed the real store's open-run and entry-run reads, including their order.
+func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 	t.Helper()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_projection_stored_runs")
@@ -388,6 +388,7 @@ func storedRuns(t *testing.T, started ...startedRun) []record.Run {
 	records := record.NewStore()
 	keys := make([]string, 0, len(started))
 	var runs []record.Run
+	var selected storedRunSet
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, run := range started {
 			if !slices.Contains(keys, run.key) {
@@ -427,8 +428,13 @@ func storedRuns(t *testing.T, started ...startedRun) []record.Run {
 				runs = append(runs, ended)
 			}
 		}
-		open, err := records.OpenRuns(ctx, tx, keys)
-		runs = append(runs, open...)
+		var err error
+		selected.open, err = records.OpenRuns(ctx, tx, keys)
+		if err != nil {
+			return err
+		}
+		runs = append(runs, selected.open...)
+		selected.entries, err = records.EntryRuns(ctx, tx, keys)
 		return err
 	}); err != nil {
 		t.Fatalf("start the runs %+v: %v", started, err)
@@ -446,7 +452,7 @@ func storedRuns(t *testing.T, started ...startedRun) []record.Run {
 				want.entry, want.ended)
 		}
 	}
-	return runs
+	return selected
 }
 
 // stepType is the type of role's work as a plan step names it (record.PlanStep.Type): a role of

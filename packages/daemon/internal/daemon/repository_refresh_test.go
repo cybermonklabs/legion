@@ -222,13 +222,8 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 	t.Parallel()
 	ctx := context.Background()
 	w, _, _, stream := repositoryRig(t, map[string]bool{})
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Done,
-			Generation: 1, Status: "done", Rank: "A", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "orbit/gadgets"}, phase.Done)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Done,
+		Generation: 1, Status: "done", Rank: "A", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "orbit/gadgets"})
 	if err := w.republishHeard(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -2455,19 +2450,13 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Run("job 6 reads the live records again at the commit of a tree's close", func(t *testing.T) {
 		// refreshLive: the close of zeta/tools' tree takes the repository out of the cache set at
 		// its commit, so the sweep stamps its cache and retires it after retain_hours.
-		ctx := context.Background()
 		w, _, _, _ := repositoryRigWith(t, &installations{})
 		if got := repositoryNames(w.cacheRepositories()); !slices.Equal(got, []string{"acme/widgets", "zeta/tools"}) {
 			t.Fatalf("the cache set at boot = %v, want both anchors' repositories", got)
 		}
 		closed := anchorOn(anchorTools, "zeta/tools")
-		closed.Status, closed.DispatchStatus = "done", "done"
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := seedIssueAt(ctx, tx, w.records, closed, phase.Done)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+		closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
+		putOutboxIssue(t, w.pool, w.records, closed)
 		testwait.Eventually(t, "zeta/tools out of the cache set once its tree closed", func() bool {
 			return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
 		})

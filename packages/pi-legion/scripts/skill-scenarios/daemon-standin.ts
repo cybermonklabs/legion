@@ -282,7 +282,7 @@ const TREE_ISSUES: ReadonlySet<string> = new Set([
 
 /** `GET /legion/v1/state`: the issues the daemon records, each admitted in its phase, in its tree,
  * on the repository and default branch the command line names; the claim's in PHASE (the phase
- * its role works, `workflow.RoleFor` through daemon-pane.go, or the ninth argument's).
+ * its role works, `rolePhases` through runDaemonPane, or the ninth argument's).
  * `capabilities` is the deployment's capability report, `strandedClaims` the claims nothing will
  * wake, `heldOutboxRows` the lifecycle rows held behind their issues' running ones, `consumers`
  * the lag of the daemon's durable consumers and `repositories` the repositories the live records
@@ -340,8 +340,8 @@ const STATE = stateParse.data;
  * (below), where the tool's `read_build` reads it. */
 const HEALTH = LegionHealthResponse.parse({ status: "ok", project });
 
-/** The role that works each phase a phase worker is owed in, the daemon's `phase.RoleFor` for
- * those phases; a phase no phase worker works is in no row. */
+/** The local phase-to-role table for phases in which a phase worker is owed work.
+ * A phase no phase worker works is in no row. */
 const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
   planning: "planner",
   implementing: "implementer",

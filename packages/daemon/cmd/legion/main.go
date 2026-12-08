@@ -1565,7 +1565,7 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 // skips and sends nothing to at all (admit's owedEntryRoles, which states each skip), whose
 // difference stands until something outside that pass moves it.
 //
-// The daemon's own "a role was behind the entry its phases row names" log line names the roles
+// The daemon's own "a role was behind the entry it stands on" log line names the roles
 // that pass sends the work to and no others, so a difference of that last kind on such an issue is
 // read here and nowhere else. A root is named for the arms the state serves instead
 // (entriesBehind), whatever its numbers say.

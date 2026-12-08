@@ -417,12 +417,7 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := seedIssueAt(ctx, tx, records, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"), phase.Done)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, pool, records, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"))
 	renames := ghrepo.MustRenames(ghrepo.MustRename("old/widgets", "New/Widgets"))
 	for _, tc := range []struct {
 		name string
