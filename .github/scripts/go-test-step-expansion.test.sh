@@ -151,6 +151,45 @@ check "a wrapper with no go command behind it is left in place" \
   "$(is "$(command_of '../../.github/scripts/race_memory.py --help')" "../../.github/scripts/race_memory.py --help")"
 check "a bare assignment is left in place" "$(is "$(command_of 'NAME=value')" "NAME=value")"
 
+# A step may hand its tests a variable it knows only at run time by writing `NAME="$NAME"` before its
+# go test. The reader reads text and runs no shell, so it drops such a value without expanding it,
+# and only in the one shape whose value cannot choose what go runs: one whole double-quoted
+# reference, `"$NAME"` or `"${NAME}"`, assigned to a name ci_filter_coverage.ENV_ALLOWED lists. Each
+# near-miss below stays in place, so the step reader refuses its line, and a reader that dropped any
+# double-quoted value fails them. A backtick substitutes a command's output with no `$`, so a value
+# holding one stays in place too, quoted or not.
+echo "case: a runtime-only reference is dropped only whole, double-quoted and assigned to an ENV_ALLOWED name"
+# read_line <line>: what the step reader makes of a step whose run: is the line: each go test it
+# reads, or `refused` when it rejects the line.
+read_line() { py 'step = ex.Step(workflow="(a test case)", job="(a job)", name="(a step)", workdir="packages/envoy",
+               script=sys.argv[1])
+try:
+    print(" | ".join(test.text for test in ex.commands_of(step)))
+except ex.Refused:
+    print("refused")' "$1"; }
+while IFS= read -r line; do
+  check "$line: the reference is dropped" "$(is "$(command_of "$line")" "go test -count=1 ./pkg")"
+  check "... and the step reader reads the go test behind it" "$(is "$(read_line "$line")" "go test -count=1 ./pkg")"
+done <<'EOF'
+LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" go test -count=1 ./pkg
+DISPATCH_TEST_DATABASE_URL="${PG_STAT_STATEMENTS_URL}" go test -count=1 ./pkg
+GODEBUG=checkfinalizers=1 LEGION_TEST_PG_DSN="${LEGION_TEST_PG_DSN}" go test -count=1 ./pkg
+EOF
+while IFS='|' read -r line why; do
+  check "$why stays in place: $line" "$(is "$(command_of "$line")" "$line")"
+  check "... and the step reader refuses the line" "$(is "$(read_line "$line")" "refused")"
+done <<'EOF'
+GOFLAGS="$GOFLAGS" go test -count=1 ./pkg|a reference assigned to a name outside ENV_ALLOWED
+LEGION_TEST_PG_DSN="$(dsn)" go test -count=1 ./pkg|a command substitution
+LEGION_TEST_PG_DSN="x$LEGION_TEST_PG_DSN" go test -count=1 ./pkg|a reference after a literal prefix
+LEGION_TEST_PG_DSN="$A$B" go test -count=1 ./pkg|two references
+LEGION_TEST_PG_DSN='$LEGION_TEST_PG_DSN' go test -count=1 ./pkg|a single-quoted reference
+LEGION_TEST_PG_DSN="${LEGION_TEST_PG_DSN:-d}" go test -count=1 ./pkg|a reference with a default
+LEGION_TEST_PG_DSN=`dsn` go test -count=1 ./pkg|a backtick substitution
+LEGION_TEST_PG_DSN="`dsn`" go test -count=1 ./pkg|a double-quoted backtick substitution
+GODEBUG=`flags` go test -count=1 ./pkg|a backtick substitution assigned to a name outside ENV_ALLOWED
+EOF
+
 echo "case: the step whose line this harness exists for is read as ci.yaml writes it"
 file=.github/workflows/ci-job-envoy-go-race-docs.yaml
 # Its go test is behind an xargs now: the step pipes go_legs.py's lines into `env NAME=value …

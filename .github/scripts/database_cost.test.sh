@@ -73,13 +73,16 @@
 #                      (M5j's second attempts are jobs pages alone), M5k's cuts, and M5an's
 #                      server logs, M5ao's job service readings, M5ap's WAL trials and M5aq's
 #                      create strategies, which no capture holds since the readers took no WAL
-#                      position before them.
+#                      position before them; M5ar's span file of 200 MiB, padded here and
+#                      removed after its row, M5as's cuts over three shared attempt directories,
+#                      which counted.py reads through the reader's own main with its reads
+#                      counted, and M5at's failed and cancelled jobs, from M5j's and M5l's runs.
 #   the main tips      main-tip/checkout-600918f7.txt, the checkout step cut from the skip
 #                      counter's log of run 47502597145 attempt 2 (its head merged into main tip
 #                      600918f7...), and main-tip/checkout-other-tip.txt, the same step made to
 #                      merge that head into another tip: each is the log of a `changes` job that
-#                      tools.py changes adds to a run, in the runs of the cuts (M5j, M5k) and of
-#                      kept (M5l), and the log collect reads of the changes job (M5t).
+#                      tools.py changes adds to a run, in the runs of the cuts (M5j, M5k, M5as)
+#                      and of kept (M5l), and the log collect reads of the changes job (M5t).
 #
 # M5u is label-texts.test.ts's own test ("build with RUNNER_TEMP set and no LABEL_TEXTS_EVENTS
 # ..."), which the pi-legion job's bun run holds; it is not run here.
@@ -754,6 +757,25 @@ def section(args):
     print("\n".join(out))
 
 
+def pad_spans(args):
+    """pad-spans <span file> <MiB>: that many MiB appended to the file of span lines with no start,
+    which read_spans drops, each line 1 KiB and like the file's first line, written a MiB at a time,
+    so this holds no more than a MiB of them."""
+    path, mib = Path(args[0]), int(args[1])
+    with open(path) as f:
+        base = json.loads(f.readline())
+    base.pop("start")
+    base.update(kind="create", key="pad", pad="")
+    head = json.dumps(base, separators=(",", ":"))
+    base["pad"] = "x" * (1024 - len(head) - 1)
+    line = json.dumps(base, separators=(",", ":")) + "\n"
+    assert len(line) == 1024, len(line)
+    block = (line * 1024).encode()
+    with open(path, "ab") as f:
+        for _ in range(mib):
+            f.write(block)
+
+
 COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "drop-package": drop_package,
             "drop-test": drop_test, "set-result": set_result, "add-test": add_test, "truncate": truncate,
             "rm-spans": rm_spans, "add-span": add_span, "span-sum": span_sum, "union-migrations": union_migrations,
@@ -762,7 +784,7 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
             "reading-delta": reading_delta, "span-run": span_run, "stock-figures": stock_figures, "drop-job": drop_job,
             "changes": changes, "job-result": job_result, "rerun": rerun, "set-head": set_head,
-            "kept-cases": kept_cases, "section": section}
+            "kept-cases": kept_cases, "section": section, "pad-spans": pad_spans}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -1491,6 +1513,44 @@ check "a create with no strategy and one of file_copy request two each, one of w
 check "... and so on the server each binary read" \
   "$(is "$(tools col "$work/m5aq.md" "Each binary's servers" "checkpoints requested" | tr '\n' '|')" "5|not read: a create of strategy 'wal-log'|")"
 
+# --------------------------------------------------------------------------- the readers' bounds
+
+# bounded <args...>: the reader under M5ar's bound, an address space of 160 MiB (ulimit -v 163840);
+# sets out, its stdout and stderr, and code.
+bounded() {
+  set +e
+  out=$(cd "$repo" && ulimit -v 163840 && python3 "$reader" "$@" 2>&1)
+  code=$?
+  set -e
+}
+
+echo "M5ar: report over a span file of 200 MiB of lines with no start, which read_spans drops, completes under a 160 MiB address space, which a read of the whole file exceeds"
+cat >"$work/m5ar.json" <<'EOF'
+{"run": 9000000024, "jobs": [{"id": 131, "name": "envoy-go-race / envoy-go-race (leg 5)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+  "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 20, "tests": [{"name": "TestA", "elapsed": 15}],
+    "spans": [{"kind": "create", "key": "storetest.clone", "test": "TestA", "at": 1, "seconds": 2, "attrs": {"database": "test", "from": "template", "db": "r1"}}]}]}]}
+EOF
+tools synth "$work/m5ar" "$work/m5ar.json" "$repo"
+REPORT_RUN=9000000024 report_of "$work/m5ar" "$work/users-store.txt" "$work/m5ar.md"
+m5ar_files=("$work/m5ar/go-test-events-131/database-cost/"*.jsonl)
+m5ar_spans=${m5ar_files[0]}
+tools pad-spans "$m5ar_spans" 200
+check "the binary's one span file now holds 200 MiB beside its own lines" \
+  "$(is "${#m5ar_files[@]} $(($(stat -c %s "$m5ar_spans") >> 20))" "1 200")"
+bounded report --into "$work/m5ar" --users "$work/users-store.txt" --run 9000000024 --repo "$repo"
+check "report over it completes under the bound" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+check "... and prints the document of the run without those lines, which give no span and no lack" \
+  "$(is "$out" "$(cat "$work/m5ar.md")")"
+set +e
+whole=$(ulimit -v 163840 && python3 -c 'import pathlib, sys
+pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").split("\n")' "$m5ar_spans" 2>&1)
+whole_code=$?
+set -e
+check "under the same bound, reading the whole file into memory at once runs out of it, so the bound holds a reader of spans to reading a line at a time" \
+  "$([ "$whole_code" != 0 ] && contains "$whole" MemoryError || echo false)"
+rm -rf "${work:?}/m5ar"
+
 # ---------------------------------------------------------------------------- the skip counter
 
 echo "M5p: #6868's control cases: real ones are executions of their own, events-ci and events-tee-fail report-only"
@@ -1781,6 +1841,70 @@ check "check --second passes the report" "$(is "$code" 0)"
 reader check --doc "$work/m5j-line-25.md" --users "$work/users-dispatch.txt" --into "$work/m5j-line" --repo "$repo" --second "$work/m5j-second-12"
 fails_naming "check against the second attempt whose run is 12 s apart names the line that differs" \
   "table \"Jobs over the bar\", row $job52: line s is '25.00' in the document and '15.00' from the artifacts"
+
+echo "M5at: a second attempt whose job failed or was cancelled gives the job no second time, and report says the job over the bar has no successful second run"
+# The second attempt's run of the 600 s job takes 650 s, so a second time that a failed or cancelled
+# run supplied would show as the job's time and as a line of 50 s.
+jq '.run = 9000000026 | .jobs = [.jobs[1] | .seconds = 650 | del(.binaries)]' "$work/m5j.json" >"$work/m5at-second.json"
+tools synth "$work/m5at-second-success" "$work/m5at-second.json" "$repo"
+# over_bar <doc> <column>: the cell of the 600 s job's row of the jobs over the bar.
+over_bar() { tools cell "$1" "Jobs over the bar" "$2" "$job52"; }
+REPORT_RUN=9000000007 report_of "$work/m5j-line" "$work/users-dispatch.txt" "$work/m5at-success.md" --second "$work/m5at-second-success"
+check "a successful 650 s run in the second attempt is the job's second run, its time, and with its 600 s run here its line of 50 s" \
+  "$(is "$(over_bar "$work/m5at-success.md" "second run s")|$(over_bar "$work/m5at-success.md" "time s")|$(over_bar "$work/m5at-success.md" "line s")" \
+    "650.00|650.00|50.00")"
+for result in failure cancelled; do
+  second="$work/m5at-second-$result"
+  rm -rf "$second"
+  cp -R "$work/m5at-second-success" "$second"
+  tools job-result "$second" "$job52" "{\"status\":\"completed\",\"conclusion\":\"$result\"}"
+  at_doc="$work/m5at-$result.md"
+  REPORT_RUN=9000000007 report_of "$work/m5j-line" "$work/users-dispatch.txt" "$at_doc" --second "$second"
+  why="the second attempt holds no successful run of it: its run there has status 'completed' and conclusion '$result'"
+  check "with the second attempt's run $result, the job's time is its 600 s run here and not the 650 s run there" \
+    "$(is "$(over_bar "$at_doc" "time s")" 600.00)"
+  check "... its second run and its line are not read, naming that run's status and conclusion" \
+    "$(is "$(over_bar "$at_doc" "second run s")|$(over_bar "$at_doc" "line s")" "not read: $why|not read: $why")"
+  check "... the run's lacks name the job over the bar whose line cannot be read" \
+    "$(is "$(tools col "$at_doc" Lacks lack | grep -cxF "$job52: the job is over the bar and $why: cannot read its line" || true)" 1)"
+  check "... and the document lists that run with its status and conclusion, as a fact of the run" \
+    "$(is "$(tools keys "$at_doc" "Jobs whose run is no measurement" 4)" "run 9000000026, attempt 1 / $job52 / completed / $result")"
+  reader check --doc "$at_doc" --users "$work/users-dispatch.txt" --into "$work/m5j-line" --repo "$repo" --second "$second"
+  fails_naming "... and check fails naming the job whose line it cannot read" \
+    "^check: $job52: the job is over the bar and $why: cannot read its line\$"
+done
+
+echo "M5at: a failed job of the run itself gives no time: it is listed with its status and conclusion, its figures are still read, and a successful second attempt's run is its time"
+cp -R "$work/m5j-line" "$work/m5at-failed"
+tools job-result "$work/m5at-failed" "$job52" '{"status":"completed","conclusion":"failure"}'
+REPORT_RUN=9000000007 report_of "$work/m5at-failed" "$work/users-dispatch.txt" "$work/m5at-failed.md"
+check "with no second attempt, its suite has no work path and no job is over the bar" \
+  "$(is "$(tools keys "$work/m5at-failed.md" Suites 1)|$(tools keys "$work/m5at-failed.md" "Jobs over the bar" 1)" "none|none")"
+check "... the document lists the job with its status and conclusion" \
+  "$(is "$(tools keys "$work/m5at-failed.md" "Jobs whose run is no measurement" 4)" "run 9000000007, attempt 1 / $job52 / completed / failure")"
+check "... and the diagnostic figures of its binary are still read" \
+  "$(is "$(tools col "$work/m5at-failed.md" "Each binary" "elapsed s" package packages/envoy/cmd/dispatch)" 500.03)"
+REPORT_RUN=9000000007 report_of "$work/m5at-failed" "$work/users-dispatch.txt" "$work/m5at-failed-second.md" --second "$work/m5at-second-success"
+no_this="not read: its run here has status 'completed' and conclusion 'failure', which is no measurement"
+check "with a successful 650 s second attempt, that run is the job's time, and its run here and its line are not read, naming its status and conclusion" \
+  "$(is "$(over_bar "$work/m5at-failed-second.md" "this run s")|$(over_bar "$work/m5at-failed-second.md" "second run s")|$(over_bar "$work/m5at-failed-second.md" "time s")|$(over_bar "$work/m5at-failed-second.md" "line s")" \
+    "$no_this|650.00|650.00|$no_this")"
+check "... and the run's lacks name it" \
+  "$(is "$(tools col "$work/m5at-failed-second.md" Lacks lack | grep -cxF "$job52: the job is over the bar and its run here has status 'completed' and conclusion 'failure', which is no measurement: cannot read its line" || true)" 1)"
+
+echo "M5at: check rejects a stale unsuccessful-job row when the artifacts contain no such job"
+cp "$doc" "$work/m5at-stale.md"
+cat >>"$work/m5at-stale.md" <<EOF
+
+### Jobs whose run is no measurement
+
+| attempt | job | status | conclusion |
+| --- | --- | --- | --- |
+| run 9000000007, attempt 1 | $job52 | completed | failure |
+EOF
+check_of "$work/m5at-stale.md" "$users" "$work/coherent"
+fails_naming "an unsuccessful-job row absent from the artifacts fails check" \
+  'Jobs whose run is no measurement'
 
 echo "M5j: a job that database work decides, measured at 500 s, whose remaining 25 s are carried takes no further cost"
 cat >"$work/m5j-held.json" <<'EOF'
@@ -2167,6 +2291,100 @@ cut_a "$work/cuts/h1-unread"
 refuses_naming "with two logs of one run naming two tips, report exits 2 naming the cut, that run and each log's tip" \
   "^database_cost.py report: cut A: the logs of $work/cuts/h1-unread/run-2 name more than one main tip: job-70.log $tip_a_sha, job-71.log $tip_b_sha\$"
 
+echo "M5as: cuts read each attempt directory once, however many name it and however each spells it, load only the jobs they select there, and measure what a load of every job measures"
+# counted.py runs the reader's own main with each read_attempt and each Run.load_job logged; with
+# COUNTED_ALL_JOBS set, each Run loads every job of its attempt, as the run a document is of does,
+# which is the control the selected loads are held to.
+cat >"$work/counted.py" <<'EOF'
+"""counted.py <reader> <log> <args...>: the reader's main over the args, with each read_attempt call
+appended to <log> as `attempt <canonical dir>` and each Run.load_job call as `job <canonical
+dir>\t<job name>`. With COUNTED_ALL_JOBS set, each Run loads every job of its attempt."""
+import importlib.util
+import os
+import sys
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("database_cost", sys.argv[1])
+reader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reader)
+log = open(sys.argv[2], "a", encoding="utf-8")
+read_attempt, load_job, init = reader.read_attempt, reader.Run.load_job, reader.Run.__init__
+
+
+def counted_attempt(directory, repo):
+    log.write(f"attempt {directory.resolve()}\n")
+    return read_attempt(directory, repo)
+
+
+def counted_job(run, job):
+    log.write(f"job {run.into.resolve()}\t{job.name}\n")
+    return load_job(run, job)
+
+
+def every_job(run, into, repo, users, selected=None):
+    init(run, into, repo, users)
+
+
+reader.read_attempt = counted_attempt
+reader.Run.load_job = counted_job
+if os.environ.get("COUNTED_ALL_JOBS"):
+    reader.Run.__init__ = every_job
+code = reader.main(sys.argv[3:])
+log.close()
+sys.exit(code)
+EOF
+# m5as_run <name> <leg 5's store wall> <leg 4's store wall>: one pull-request run of the name's head
+# on main tip 600918f7, with its changes job's log, holding leg 5 and leg 4 of envoy-go-race, which
+# the cuts below measure, and envoy-go's leg 1, which no cut selects.
+m5as_run() {
+  jq -n --argjson p5 "$2" --argjson p4 "$3" --arg head "$(head_of "m5as-$1")" '
+    def job($id; $name; $wall): {id: $id, name: $name, start: "2026-12-04T10:00:00Z", seconds: (300 + $wall),
+      binaries: [{package: "packages/envoy/internal/dispatch/store", at: 5, wall: $wall, tests: [{name: "TestS", elapsed: 1}]}]};
+    {run: 9000000025, head: $head, jobs: [job(71; "envoy-go-race / envoy-go-race (leg 5)"; $p5),
+                                          job(72; "envoy-go-race / envoy-go-race (leg 4)"; $p4),
+                                          job(73; "envoy-go / envoy-go (leg 1)"; 30)]}' >"$work/m5as-$1.json"
+  tools synth "$work/m5as/$1" "$work/m5as-$1.json" "$repo"
+  tools changes "$work/m5as/$1" 70 "$tip_a"
+}
+m5as_run s0 100 60
+m5as_run s1 80 50
+m5as_run s2 80 55
+job72="envoy-go-race / envoy-go-race (leg 4)"
+# s1 is in all three cuts, B spelling it through s2; s2 is in B and C, which select two jobs there.
+m5as_cuts=(--cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/m5as/s0" --after "$work/m5as/s1"
+           --cut B packages/envoy/internal/dispatch/store "$job71" --before "$work/m5as/s2/../s1" --after "$work/m5as/s2"
+           --cut C packages/envoy/internal/dispatch/store "$job72" --before "$work/m5as/s1" --after "$work/m5as/s2")
+# m5as_report <name> [NAME=value...]: report of the cuts through counted.py, under those variables,
+# into $work/m5as-<name>.md, its log $work/m5as-<name>.log; sets code.
+m5as_report() {
+  set +e
+  (cd "$repo" && env "${@:2}" PYTHONDONTWRITEBYTECODE=1 python3 "$work/counted.py" "$reader" "$work/m5as-$1.log" \
+    report --into "$work/cuts/h0/run-1" --users "$work/users-m5k.txt" --run 9000000011 --repo "$repo" "${m5as_cuts[@]}") \
+    >"$work/m5as-$1.md" 2>"$work/m5as-$1.err"
+  code=$?
+  set -e
+}
+m5as_real=$(cd "$work/m5as" && pwd -P)
+# m5as_loads <log name> <run>: the jobs the run's Run loaded, sorted, each followed by `|`.
+m5as_loads() { { grep -F "job $m5as_real/$2"$'\t' "$work/m5as-$1.log" || true; } | cut -f2 | LC_ALL=C sort | tr '\n' '|'; }
+m5as_report selected
+check "report measures the three cuts" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 "$work/m5as-selected.err" | sed 's/^/    /'
+for run_n in s0 s1 s2; do
+  check "$run_n is read once" "$(is "$(grep -cxF "attempt $m5as_real/$run_n" "$work/m5as-selected.log" || true)" 1)"
+done
+check "s0, in cut A alone, loads leg 5 alone" "$(is "$(m5as_loads selected s0)" "$job71|")"
+check "s1 and s2 load the two jobs their cuts select, and neither the changes job nor envoy-go's leg 1" \
+  "$(is "$(m5as_loads selected s1)/$(m5as_loads selected s2)" "$job72|$job71|/$job72|$job71|")"
+check "cut A saves 20 s, and B and C, whose after sides take as long, save nothing" \
+  "$(is "$(tools col "$work/m5as-selected.md" Cuts verdict | tr '\n' '|')" "kept: saves 20.00 s|saves nothing|saves nothing|")"
+m5as_report whole COUNTED_ALL_JOBS=1
+check "report measures the same cuts with every job of each run loaded" "$(is "$code" 0)"
+check "... which loads s1's changes job and envoy-go's leg 1 too" \
+  "$(is "$(m5as_loads whole s1)" "changes|envoy-go / envoy-go (leg 1)|$job72|$job71|")"
+check "... and gives each cut the times, tips and verdicts the selected loads give" \
+  "$(is "$(tools keys "$work/m5as-whole.md" Cuts 13)" "$(tools keys "$work/m5as-selected.md" Cuts 13)")"
+
 echo "M5ap: a WAL trial lists each side's job and binary logs, and check holds each run to them; a cut over runs from before the readings is measured as before"
 # wal_side <name> <service before> <binary before> <binary after> <service after>: as side, two
 # attempts of one pull-request run of the side's head on main tip 600918f7, whose store binary read
@@ -2400,6 +2618,21 @@ reader kept --before "$work/m5l-handoff/before/run-1" --after "$work/m5l-handoff
 fails_naming "one before/after pair alone cannot establish that different truncated or extra-length UUIDs are generated" \
   "^kept: ran before and not after: $refused/abc00406\$" \
   "^kept: ran before and not after: $refused/abc00406-0000-4000-8000-0000000004060\$"
+
+echo "M5at: kept refuses an attempt whose measured job failed or was cancelled, by the job's name or its suite, before it reads a test of it"
+api_leg1="envoy-go-race-api / envoy-go-race-api (leg 1)"
+while read -r side attempt result run_id job; do
+  into="$work/m5at-kept-$side-$attempt"
+  rm -rf "$into"
+  cp -R "$work/m5l-generated" "$into"
+  tools job-result "$into/$side/run-$attempt" "$api_leg1" "{\"status\":\"completed\",\"conclusion\":\"$result\"}"
+  reader kept --before "$into/before" --after "$into/after" --package packages/envoy/internal/dispatch/api --job "$job" --repo "$repo"
+  refuses_naming "kept --job $job refuses the $side side's attempt $attempt, whose job's conclusion is $result, naming the attempt, the job, its status and its conclusion" \
+    "^database_cost.py kept: $into/$side/run-$attempt: run $run_id attempt $attempt: job envoy-go-race-api / envoy-go-race-api \(leg 1\) \(id 91\) has status 'completed' and conclusion '$result'\. A measured job must have status 'completed' and conclusion 'success'\.\$"
+done <<EOF
+after 2 failure 9000000101 $api_leg1
+before 1 cancelled 9000000100 envoy-go-race-api
+EOF
 
 echo "M5ab: test_assertions.go's harness"
 set +e

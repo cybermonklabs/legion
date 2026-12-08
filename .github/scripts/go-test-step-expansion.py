@@ -111,8 +111,9 @@ How it reads a step:
   * a line that sets variables before its command (`GODEBUG=checkfinalizers=1 go test …`) or runs
     it under one of the wrappers GO_WRAPPERS names (`race_memory.py go test …`) is the go command
     behind them: neither changes which test functions run. A value holding `$` is refused unless
-    it is one double-quoted variable reference assigned to a name ci_filter_coverage.ENV_ALLOWED
-    lists as unable to change which tests run; that value is dropped, never expanded or executed.
+    it is one double-quoted variable reference (`"$NAME"` or `"${NAME}"`) assigned to a name
+    ci_filter_coverage.ENV_ALLOWED lists as unable to change which tests run; that value is dropped,
+    never expanded or executed. A value holding a backtick, a command substitution, is refused.
     A wrapper GO_WRAPPERS does not name is refused;
   * the CI gotestsum form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl"
     --format standard-quiet|standard-verbose --raw-command -- go test -json …`, is read as
@@ -216,8 +217,10 @@ TAGGED_TESTS = ".github/scripts/go-tagged-tests.sh"
 
 
 # A variable a step sets before its command, as the steps write it: GODEBUG=checkfinalizers=1.
-# A value holding `$` needs the separate runtime-only reference rule in go_command.
-ENV_PREFIX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[^$]*$")
+# Its value holds no `$` and no backtick, the two ways the shell substitutes a value into it. A
+# value holding `$` needs the separate runtime-only reference rule in go_command, and one holding a
+# backtick, a command substitution, is never dropped.
+ENV_PREFIX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[^$`]*$")
 # The wrappers a step runs a go command under. Each bounds how the test binary runs and changes
 # which tests it runs in no way, so the command behind it is read as though it stood alone; one
 # this tuple does not name is refused rather than guessed at. Matched by the end of the word,
@@ -527,8 +530,9 @@ def go_command(line: str) -> tuple[list[str], str]:
     all this script reads, so all three are dropped. The CI gotestsum form likewise reads as its go
     test. A value holding `$` is dropped only when it is one double-quoted variable reference
     assigned to an ENV_ALLOWED name; the name cannot change test selection, and the value is
-    never evaluated. Other values holding `$`, an unknown wrapper and a pool line that queues
-    nothing (a `wait`) are left for the caller, which passes over the wait and refuses the rest.
+    never evaluated. A value holding a backtick is never dropped. Other values holding `$`, an
+    unknown wrapper and a pool line that queues nothing (a `wait`) are left for the caller, which
+    passes over the wait and refuses the rest.
     The text is cut word by word off the line itself, so the quoting of the arguments is the
     line's own.
     """
