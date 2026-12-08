@@ -30,7 +30,8 @@ addition to the list edits.
             reading the tests, not by the check: a new read through `..` or a new go command a
             test starts is declared by the change that makes it, in that block.
   EXCLUDED  filters the check leaves to another, each a file of .github/ci-gates holding its
-            patterns: worker_image gates worker-image.yaml's image build, whose every input
+            patterns: worker_image gates worker-image.yaml's image build, and browser_image and
+            pgvector_textsearch_image gate ci-image-build.yaml's, whose every input
             .github/scripts/check-image-trigger-paths.sh proves its filter covers. (envoy_smoke's
             image inputs are that check's too, but its job's go commands and other step reads are
             a gate here.)
@@ -762,23 +763,56 @@ def go_notices_runs():
 RELEASE_BUILD_LEGION = ".github/scripts/release-build-legion.sh"
 
 
-# lint prepares the boundary task's modules before mise runs with GOPROXY=off. Its go list
-# loads the lint-packages.txt patterns without tests, as golangci-lint does, and the command
-# that prints them. The proof also imports two real packages outside that closure; its
+# lint prepares the modules of ci:lint-go's two tasks before mise runs them with GOPROXY=off. Its
+# go list loads the lint-packages.txt patterns without tests, as golangci-lint does, and the
+# command that prints them. The proof also imports two real packages outside that closure; its
 # contextEnv loads those with GOWORK=off. The module step's shell is outside rule 4's simple
-# form, so its whole text is pinned, with build-mode Runs for those three loads.
-BOUNDARY_MODULES_STEP = "Prepare the Dispatch boundary check's module dependencies"
+# form, so its whole text is pinned, with build-mode Runs for those three loads. Its loop runs
+# release-build-legion.sh's list mode for each legion target, the go list the release-path check
+# runs, whose Runs are that script's (legion_release_paths_runs).
+LINT_GO_MODULES_STEP = "Prepare the Go-filtered lint tasks' module dependencies"
 BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
 BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
 DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
 DISPATCH_MODULES_MODE_STEP = "Choose the Dispatch module check mode"
-BOUNDARY_MODULES_SCRIPT = r'''
+# lint's step that runs ci:lint-go, check:golangci-boundaries and check:legion-release-paths,
+# under the go_notices filter after the module step: the reads of the tasks themselves cite it.
+LINT_GO_STEP = "Run the Go-filtered lint tasks"
+LINT_GO_MODULES_SCRIPT = r'''
 patterns=$(go -C packages/envoy run ./cmd/dispatch-modules patterns)
 [ -n "$patterns" ] || { echo "::error::dispatch-modules patterns printed no package to prepare"; exit 1; }
 # shellcheck disable=SC2086 # patterns prints a whitespace-separated package list
 go -C packages/envoy list -deps ./cmd/dispatch-modules $patterns > /dev/null
 GOWORK=off go -C packages/envoy list -deps ./internal/cipher/oauthwire ./internal/explaintest > /dev/null
+targets=$(.github/scripts/release-push.sh legion-targets)
+for target in $targets; do
+  .github/scripts/release-build-legion.sh list "$target" -deps > /dev/null
+done
 '''.strip()
+RELEASE_PATHS_CHECK = ".github/scripts/check-legion-release-paths.sh"
+
+
+def legion_release_paths_runs():
+    """The go list lint's release-path check, check:legion-release-paths of ci:lint-go, runs for
+    each legion target, and the module step runs before it to fetch what that list loads: the line
+    is release-build-legion.sh's list mode, which both run with -deps over ./cmd/legion, with the
+    environment that script's build gives the target."""
+    started_by = f"{at('lint', LINT_GO_MODULES_STEP)} and {at('lint', LINT_GO_STEP)}'s {RELEASE_PATHS_CHECK}"
+    out = []
+    for target in targets(GO_TARGETS, "legion"):
+        goos, goarch = target.split("/")
+        out.append(script_run(RELEASE_BUILD_LEGION, 'for_target "$target" go -C packages/daemon list "$@" ./cmd/legion',
+                              started_by, DAEMON, ["./cmd/legion"], mode="build",
+                              env={"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}))
+    return out
+
+
+# lint lists, on every run and after the go-notices restore, the modules of ci:lint-after-restore's
+# Go build: check:nats-image builds natsversion's natsfloor, and check:ci-citations' go run needs
+# no module. go list is outside rule 4's simple form, so the step is pinned whole, with one
+# build-mode Run for that load.
+NATS_MODULES_STEP = "Prepare the after-restore lint tasks' module dependencies"
+NATS_MODULES_SCRIPT = "go -C packages/envoy list -deps ./natsversion/cmd/natsfloor > /dev/null"
 
 
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
@@ -2467,10 +2501,11 @@ def by_name_job(path: Path) -> str:
 # bound on the wall clock, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
 # reads each statement's database time from pg_stat_statements and stops where the server does not
 # preload it, and the four are checks whose server is a Postgres of the image CI pins started with
-# shared_preload_libraries=pg_stat_statements and max_connections=200 (INFRA-5791's verification). A
-# server loads that module only at its start, and every Postgres service starts on the one command
-# line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
-# preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
+# shared_preload_libraries=pg_stat_statements,pg_textsearch and max_connections=200 (INFRA-5791's
+# verification; the image's own preload of pg_textsearch is replaced by that argument, so it names
+# both). A server loads that module only at its start, and every Postgres service starts on the one
+# command line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7),
+# which does not preload pg_stat_statements, so the job's service cannot be that server. So that step runs these tests in a
 # go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that
 # PG_STAT_STATEMENTS_STEP starts so, and any other row of their package it holds on the service.
 # They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
@@ -3232,7 +3267,7 @@ def browser_gate(filter, job):
          "the Dockerfile that image is built from: its bytes are the browsers, their host "
          "packages and the PostgreSQL the lanes of dispatch-browser.yaml's shard and alone jobs "
          "start"),
-        (".github/workflows/browser-image.yaml",
+        (".github/workflows/ci-image-build.yaml",
          "the build that publishes that image: its labels, platforms and action pins decide the "
          "bytes of the image dispatch-browser.yaml's shard and alone jobs pin"),
         ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),

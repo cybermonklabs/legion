@@ -6843,12 +6843,17 @@ check "and one to only .github/scripts/go-cpu-runner.py" \
 check "and one to only .github/actions/go-test-events-check/ selects envoy_go alone" \
   "$(contains "$selected" '^.github/actions/go-test-events-check/action.yml: envoy_go$')"
 
-# The boundary task is ungated, and its preparation's go commands carry go_notices' Go closure.
-# The module step reads the package list and builds dispatch-modules; the mode step reads the
-# changes to the configuration and list, through its own script and fetch helper. The baseline
-# sits beside the command's source. Module notes and mise's pins are inputs of the ungated task
-# alone, so a change to one must not cross-build the notices and release commands.
-echo "case: the Dispatch module preparation and mode inputs select go_notices, and task-only inputs do not"
+# ci:lint-go's two tasks, the boundary task and the release-path check, run under go_notices after
+# the module step, so their inputs and their preparation's select go_notices, and the preparation's
+# go commands carry the filter's Go closure. The module step reads the package list, builds
+# dispatch-modules and runs release-build-legion.sh's list for each legion target; the mode step
+# reads the changes to the configuration and list, through its own script and fetch helper. The
+# boundary task reads the module notes, the baseline beside the command's source, and the root
+# mise.toml and mise.lock, which hold the tasks and golangci-lint's pin and asset; the release-path
+# check reads its own script and release.yaml. ci:lint-after-restore runs on every lint run, so its
+# NATS floor test selects nothing here, and a file no step under the filter reads must not
+# cross-build the notices and release commands.
+echo "case: Go-filtered lint task and preparation inputs select go_notices, but the web entry and the NATS floor test do not"
 selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
 import sys, yaml, workflow_paths as wp
 from pathlib import Path
@@ -6869,15 +6874,20 @@ CHANGES = (
     ("claimed-outside-roots", ["packages/envoy/internal/cistore/marks.go"]),
     ("gomod", ["packages/envoy/go.mod"]),
     ("pin", ["mise.toml"]),
+    ("lock", ["mise.lock"]),
     ("mode", [".github/scripts/dispatch-modules-mode.sh"]),
     ("fetch", [".github/scripts/fetch-depth-if-shallow.sh"]),
+    ("release-check", [".github/scripts/check-legion-release-paths.sh"]),
+    ("release-workflow", [".github/workflows/release.yaml"]),
+    ("release-build", [".github/scripts/release-build-legion.sh"]),
+    ("nats-test", ["scripts/e2e/lib/nats-image.test.ts"]),
     ("web", ["packages/dispatch/web/src/main.tsx"]),
 )
 for name, paths in CHANGES:
     print(f"{name}: {any(go_notices.covers(path) for path in paths)}")
 PY
 ) || selected=""
-check "a change to only a module note does not select go_notices" "$(contains "$selected" '^note: False$')"
+check "a change to only a module note selects go_notices" "$(contains "$selected" '^note: True$')"
 check "and one to only packages/envoy/.golangci-boundaries.yml" "$(contains "$selected" '^config: True$')"
 check "and one to only internal/dispatch/tables/lint-packages.txt" "$(contains "$selected" '^list: True$')"
 check "and one to only cmd/dispatch-modules/baseline.txt" "$(contains "$selected" '^baseline: True$')"
@@ -6888,9 +6898,18 @@ check "and one to only a Go file under cmd/dispatch*, a fixed root, that no note
 check "and one to only internal/cistore/marks.go, which dispatch-checks claims outside the fixed roots" \
   "$(contains "$selected" '^claimed-outside-roots: True$')"
 check "and one to only packages/envoy/go.mod" "$(contains "$selected" '^gomod: True$')"
-check "a change to only mise.toml, the tool pins and tasks, does not" "$(contains "$selected" '^pin: False$')"
+check "and one to only mise.toml, the tool pins and tasks" "$(contains "$selected" '^pin: True$')"
+check "and one to only mise.lock, the pins' checksummed release assets" "$(contains "$selected" '^lock: True$')"
 check "and one to only .github/scripts/dispatch-modules-mode.sh" "$(contains "$selected" '^mode: True$')"
 check "and one to only .github/scripts/fetch-depth-if-shallow.sh, which that script runs" "$(contains "$selected" '^fetch: True$')"
+check "and one to only .github/scripts/check-legion-release-paths.sh, ci:lint-go's release-path check" \
+  "$(contains "$selected" '^release-check: True$')"
+check "and one to only .github/workflows/release.yaml, whose LEGION_VERSION_ARGS that check holds" \
+  "$(contains "$selected" '^release-workflow: True$')"
+check "and one to only .github/scripts/release-build-legion.sh, whose list mode the check and the module step run" \
+  "$(contains "$selected" '^release-build: True$')"
+check "a change to only scripts/e2e/lib/nats-image.test.ts, a task of ci:lint-after-restore, does not" \
+  "$(contains "$selected" '^nats-test: False$')"
 check "a change to only packages/dispatch/web/src/main.tsx does not" "$(contains "$selected" '^web: False$')"
 
 # Rule 13 reads the root manifest as check-bun-workspace-manifests.sh reads it, at every shape:

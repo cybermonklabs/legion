@@ -46,7 +46,8 @@
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion";
 # .github/scripts/check-legion-release-paths.sh runs list, env and modules in ci.yaml's lint job,
-# and .github/scripts/go-release-notices.sh runs link in that job's notices step and in
+# whose step "Prepare the Go-filtered lint tasks' module dependencies" runs list before it, and
+# .github/scripts/go-release-notices.sh runs link in that job's notices step and in
 # ci-caches.yaml's notices job.
 set -euo pipefail
 
