@@ -77,8 +77,10 @@ const slowestReaderBytesASecond = syncFrameTargetBytes * 4
 
 // peerWriteTimeout is the deadline on one write to a browser's socket (Server.PeerWriteTimeout):
 // each frame ygo's writer takes off the socket's queue (writeToConn, peer.go) and the close frame
-// a disconnect sends (sendCloseFrame). A write that passes it closes the connection, which the
-// browser reads as 1006, with no close frame to say why.
+// a disconnect sends (sendCloseFrame). A write that passes it stops ygo writing to the socket: ygo
+// drops what is queued for it and goes on reading what the browser sent until the browser's close
+// frame, the end of the stream or 5 s later (failedWriteReadWait, server.go), and then closes the
+// connection, which a browser still connected reads as 1006, with no close frame to say why.
 //
 // It is the time the slowest reader the budget admits needs to drain the whole budget:
 //
@@ -94,10 +96,10 @@ const slowestReaderBytesASecond = syncFrameTargetBytes * 4
 //
 // It buys a silent socket no memory: what one socket can make the server hold is
 // peerWriteQueueBytes' bound whatever the deadline, and the deadline is only how long a socket
-// that has stopped taking bytes is held before ygo gives up on it, where its room has not first
-// offered it the budget's worth of frames, which closes it. ygo's lingerClose (peer.go) reads and
-// drops for up to this long what a browser that left the closing handshake unanswered still
-// sends, but only on a connection that has CloseWrite, and closes any other at once. The
-// connection Dispatch hands ygo is an awarenessLimitConn (awareness_limit.go), which embeds
-// net.Conn and has no CloseWrite, so such a socket is closed at once.
+// that has stopped taking bytes is held before ygo stops writing to it and drops its queue, where
+// its room has not first offered it the budget's worth of frames, which closes it. ygo's
+// lingerClose (peer.go) reads and drops for up to this long what a browser that left the closing
+// handshake unanswered still sends, but only on a connection that has CloseWrite, and closes any
+// other at once. The connection Dispatch hands ygo is an awarenessLimitConn (awareness_limit.go),
+// which embeds net.Conn and has no CloseWrite, so such a socket is closed at once.
 const peerWriteTimeout = peerWriteQueueBytes / slowestReaderBytesASecond * time.Second

@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.16`, in place of `v1.55.1-legion.7`,
+  which it holds whole. A write to a document socket that fails no longer closes the socket at
+  once: ygo stops writing to it and goes on reading and applying what the page sent until the
+  page's close frame, the end of the stream, or 5 s after the failure. So a page's last edit, sent
+  just before the page closes, now reaches the room even when a write to the page fails first, and
+  a socket that stays connected after a write passes its 280 s deadline leaves its room up to 5 s
+  later. ygo no longer counts an attribute of a text or an XML text, such as one a Yjs peer sets
+  with `setAttribute`, as a text position: length, inserts, deletes, formatting, `ApplyDelta`,
+  observer deltas, relative positions, the rollback of a refused update, and undo and redo step
+  over it as Yjs does, so a Yjs peer no longer reads a character ygo inserts next to an attribute
+  as that attribute's new value. An observer delta now keeps a format change that ends at an
+  unchanged format marker. The release also adds `YText.EachTextItem` and the server options
+  `OnPeerJoin`, `OnPeerLeave` and `ManualIdleSweep`, which Dispatch does not use. No other module
+  version changes: the new release requires the same modules as the old one.
+time: 2026-12-08T09:50:25Z
+custom:
+    Issue: ygo-legion16
