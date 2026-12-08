@@ -1,81 +1,73 @@
 import { describe, expect, test } from "bun:test";
-import { DISPATCH_AS_OF_ABSENT_HEADER, DISPATCH_AS_OF_HEADER } from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
+import { loadCapture, outputOf, READER_CASES, replay } from "../../test/kind-at-cut/recordings";
 import { bearerCredential } from "../bearer";
 import { ReadCut } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
 import { readPictures } from "../dispatch-picture-tools";
 
-// At a cut Dispatch leaves out the kind of an issue's document whose kind no record then gives,
-// and names it in `Dispatch-As-Of-Absent` (`documentsAtTheCut`,
-// packages/envoy/internal/dispatch/api/document_as_of.go). A picture line names a kind left out
-// in words, never as `undefined`.
+const makeDirectory = temporaryDirectories("kind-at-cut-reader");
+const producer = loadCapture("producer");
+const base = loadCapture("base");
 
-/** The cut the read sends, and the cut each answer names, as Dispatch names it. */
-const CUT = "2026-11-10T12:00:00Z";
-const ANSWERED_CUT = "2026-11-10T12:00:00.000000Z";
-
-/** plan.md at the cut: its kind left out, its version 1 the file's bytes. */
-const plan = {
-  id: "plan-1",
-  slug: "plan-md",
-  name: "plan.md",
-  primary: false,
-  versions: [{ number: 1, mime: "text/plain", size: 30, sha256: "1".repeat(64) }],
-};
-
-/** data.txt, a file whose kind the answer gives. */
-const data = {
-  id: "data-1",
-  slug: "data-txt",
-  name: "data.txt",
-  kind: "file",
-  primary: false,
-  versions: [{ number: 1, mime: "text/plain", size: 5, sha256: "3".repeat(64) }],
-};
-
-/** A JSON 200 answered at the cut, naming the members it left out. */
-function json(body: unknown, absent: readonly string[] = []): Response {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    [DISPATCH_AS_OF_HEADER]: ANSWERED_CUT,
-  };
-  if (absent.length > 0) headers[DISPATCH_AS_OF_ABSENT_HEADER] = absent.join(",");
-  return new Response(JSON.stringify(body), { status: 200, headers });
-}
-
-/** A Dispatch that answers DSP-1's two documents at the cut, and nothing else. */
-const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
-  const { pathname } = new URL(new Request(input, init).url);
-  switch (pathname) {
-    case "/api/v1/issues/DSP-1/artifacts/plan-md":
-      return json(plan, ["/kind"]);
-    case "/api/v1/issues/DSP-1/artifacts/data-txt":
-      return json(data);
-  }
-  return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
-}) as typeof fetch;
-
+// Every answer below is a whole response from a stamped real server. Missing captures fail with
+// the regeneration command. The ordinary file control is uploaded through that server's route.
 describe("a document whose kind Dispatch left out at the cut", () => {
-  test("a picture line names its kind left out at the cut in words, and a file's kind as before", async () => {
+  for (const shape of ["bytes", "picture"] as const) {
+    test(`a ${shape} picture line names its kind left out in words, and a file's kind as before`, async () => {
+      const scenario = producer.scenarios[shape];
+      const recorded = replay(producer);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        recorded.fetch
+      );
+      const address = (slug: string) => `dispatch://${scenario.issue}/artifact/${slug}@v1`;
+      const read = await readPictures(
+        client,
+        [address(scenario.slug), address("data-txt")],
+        undefined,
+        new ReadCut(producer.cut)
+      );
+
+      expect(read.lines).toEqual([
+        "Pictures:",
+        `- not shown: ${address(scenario.slug)} (plan.md's kind is left out at ${producer.cut}, so it is not shown as a picture)`,
+        `- not shown: ${address("data-txt")} (data.txt is a file, not a picture)`,
+      ]);
+      expect(read.images).toEqual([]);
+      expect(recorded.requests.some((route) => route.includes("/versions/"))).toBe(false);
+    });
+  }
+
+  test("the current server's picture cases print the base CLI's actual picture-result lines", async () => {
+    const scenario = base.scenarios.picture;
+    const recorded = replay(base, "picture-issue");
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
-      stubDispatch
+      recorded.fetch
     );
-    const address = (slug: string) => `dispatch://DSP-1/artifact/${slug}@v1`;
-
-    const read = await readPictures(
-      client,
-      [address("plan-md"), address("data-txt")],
-      undefined,
-      new ReadCut(CUT)
+    const addresses = [scenario.slug, "data-txt"].map(
+      (slug) => `dispatch://${scenario.issue}/artifact/${slug}@v1`
     );
-
-    expect(read.lines).toEqual([
-      "Pictures:",
-      `- not shown: ${address("plan-md")} (plan.md's kind is left out at ${CUT}, so it is not shown as a picture)`,
-      `- not shown: ${address("data-txt")} (data.txt is a file, not a picture)`,
-    ]);
+    const read = await readPictures(client, addresses, undefined, new ReadCut(base.cut));
+    expect(base.runs["picture-issue"]?.picture_lines.length).toBe(3);
+    expect(read.lines).toEqual(base.runs["picture-issue"]?.picture_lines);
     expect(read.images).toEqual([]);
   });
+});
+
+describe("the current server's answers keep the base reader's output", () => {
+  for (const name of READER_CASES) {
+    test(`${name}: stdout, stderr and exit match the real base dispatch.js`, async () => {
+      const result = await runCapturedCli(base, name, makeDirectory());
+      const expected = base.runs[name];
+      if (expected === undefined) throw new Error(`Missing base invocation ${name}`);
+      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
+        outputOf(expected)
+      );
+    });
+  }
 });

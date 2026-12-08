@@ -143,9 +143,9 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 // getIssue once called them, written with WriteJSON's own encoding into the one type the read
 // answers (issueDetail). listedArtifacts, which writeArtifactList calls with
 // issueArtifactsStatement for the issue's list route, and queryOwnerAsks send the same
-// queueArtifactDetails and queueAskDetails the read queues, so the comparison checks how readIssue
-// puts its two batches and its answer together, not those detail statements themselves. The read
-// it is compared with sends no `Dispatch-Trees` header, so neither path carries a display tree.
+// queueArtifactDetails and queueAskReadDetails the read queues, so the comparison checks how
+// readIssue puts its two batches and its answer together, not those detail statements themselves.
+// The read it is compared with sends no `Dispatch-Trees` header, so neither path carries a display tree.
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	t.Helper()
 	served := directServer(deps)

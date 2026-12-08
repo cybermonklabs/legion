@@ -66,6 +66,9 @@ const (
 	reasonArtifactKind = "An upload of Markdown under a role document's name makes a file or an image that document, and its stored versions keep their rows. " +
 		"Here no record at the cut gives whether the bytes were a file or an image, or whether such an upload had made the artifact a document by then: " +
 		"no event records the kind it was created as, or a later version stores neither text nor bytes."
+	// E, for the rewrite of an ask.
+	reasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
+		"So no record gives the rewrite of the ask at the cut."
 	// P
 	reasonParts = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
 	// D
@@ -102,14 +105,14 @@ const (
 // which api's documentsAtTheCut names (artifactFields), with the approval that an approval gate's
 // line copies from such a document (approvalGateFields), the place of an anchored block, and of
 // the blocks that the text route gives, the anchored counts and the ids of a table's rows and
-// cells, which the block routes leave out too (blockFields), and whether a result of a check that
-// reads the program's current deploy counts (not_counted, reasonCurrentDeploy). The list's
-// snippet tree of a search result is here for an ask hit alone, whose wording at the cut no record
-// may give (searchFields): a past-time search draws every other snippet tree from the headline of
-// the text at the cut. A route that the plan lists with no field has an empty list. A past-time
-// answer names a member in the Dispatch-As-Of-Absent header only when it leaves that member out,
-// and it names only members this table holds for its route (WriteHeaders, which tests check with
-// ValidAbsent).
+// cells, which the block routes leave out too (blockFields), whether a result of a check that
+// reads the program's current deploy counts (not_counted, reasonCurrentDeploy), and the rewrite
+// of each ask (askFields, reasonRewrite). The list's snippet tree of a search result is here for
+// an ask hit alone, whose wording at the cut no record may give (searchFields): a past-time
+// search draws every other snippet tree from the headline of the text at the cut. A route that
+// the plan lists with no field has an empty list. A past-time answer names a member in the
+// Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
+// this table holds for its route (WriteHeaders, which tests check with ValidAbsent).
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
@@ -136,6 +139,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/open_asks/*/waiting_on_person", reasonProjectDefault},
 		{"/open_asks/*/approval/documents", reasonMigrationFill},
 		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
+		{"/open_asks/*/rewrite", reasonRewrite},
 	}, artifactFields("/artifacts/*"), approvalGateFields("/approval_gate/*"), askWordingFields("/open_asks/*")),
 	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
 	// counts an issue's open asks and resolve answers keys: neither gives an ask's wording.
@@ -294,7 +298,8 @@ func postFields(prefix string, attempt []string) []AbsentField {
 
 // askFields are the fields of an ask at prefix. The block id of the ask's anchor is absent where
 // the backfill of anchor blocks wrote it with no event that dates it
-// (AskAnchorBlocksNotGivenStatement).
+// (AskAnchorBlocksNotGivenStatement). The rewrite of the ask is absent at every cut
+// (reasonRewrite).
 func askFields(prefix string) []AbsentField {
 	return append([]AbsentField{
 		{prefix + "/referenced_by_count", reasonGraph},
@@ -304,6 +309,7 @@ func askFields(prefix string) []AbsentField {
 		{prefix + "/waiting_on_person", reasonProjectDefault},
 		{prefix + "/approval/documents", reasonMigrationFill},
 		{prefix + "/anchor/block_id", reasonAnchorBlockID},
+		{prefix + "/rewrite", reasonRewrite},
 	}, askWordingFields(prefix)...)
 }
 

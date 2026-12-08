@@ -184,10 +184,6 @@ function presentOnly<T extends Record<string, unknown>>(
   return kept as T;
 }
 
-/** The place of the issue's plan in an issue read's `artifacts`: the read leaves out its kind at a
- *  cut, as where an upload may have made it of a file since, and names it by that place. */
-const PLAN_AT = issueBody(ISSUE).artifacts.findIndex((artifact) => artifact.slug === "plan-md");
-
 /** The fields an issue read leaves out at a cut (the plan's list "Absent fields, by route"). */
 const ISSUE_ABSENT = [
   "/route_status",
@@ -200,7 +196,6 @@ const ISSUE_ABSENT = [
   "/referenced_by_count",
   "/components/ids",
   "/components/unknown",
-  `/artifacts/${PLAN_AT}/kind`,
   "/open_asks/*/question",
   "/open_asks/*/options",
   "/open_asks/*/multiple",
@@ -209,9 +204,8 @@ const ISSUE_ABSENT = [
 
 /** `GET /api/v1/issues/{key}`: a session holds the claim and the route, the issue names one
  *  component, and it carries one open ask anchored on the spec. At a cut the route's state, the
- *  holder's liveness, the component split, the ask's wording (as where a restore changed it with
- *  no event) and the kind of the issue's plan (as where an upload may have made it of a file
- *  since) are left out. */
+ *  holder's liveness, the component split, and the ask's wording (as where a restore changed it
+ *  with no event) are left out. */
 function issueRead(when: When): Answered {
   const openAsk = presentOnly(
     {
@@ -242,9 +236,6 @@ function issueRead(when: When): Answered {
       { mode: "explicit", ids: ["cli"], unknown: [], reason: null, inherited_from: null },
       when,
       ["ids", "unknown"]
-    ),
-    artifacts: issueBody(ISSUE).artifacts.map((artifact, index) =>
-      index === PLAN_AT ? presentOnly(artifact, when, ["kind"]) : artifact
     ),
     open_asks: [openAsk],
   };

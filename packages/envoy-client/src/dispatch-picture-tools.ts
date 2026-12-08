@@ -27,8 +27,10 @@ import {
 } from "./dispatch-http";
 import { parseDispatchRef } from "./dispatch-owner";
 import {
+  type AgentArtifactRef,
   type DatedText,
   isPictureType,
+  type LocalPicture,
   oversizePictureText,
   PICTURE_SHOWN_MAX_BYTES,
   PICTURE_UPLOAD_MAX_BYTES,
@@ -44,16 +46,6 @@ import {
 import { messageFor } from "./errors";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
-
-/** A picture file `images` names, checked and ready to upload. */
-export interface LocalPicture {
-  /** As the call wrote it, which is how every refusal names it. */
-  readonly path: string;
-  /** Its file name: the upload's name and the picture's caption. */
-  readonly name: string;
-  /** The file, typed as its bytes say. */
-  readonly file: Blob;
-}
 
 /**
  * The `images` files, in argument order. Each must be a PNG, JPEG, GIF or WebP by its bytes, never
@@ -172,13 +164,6 @@ export async function textWithPictures(
     lines.push(pictureLine(picture.name, address));
   }
   return withPictureLines(text, lines);
-}
-
-/** An upload an agent's conversation on the Agents page owns, as its reference names it. */
-export interface AgentArtifactRef {
-  readonly session: string;
-  readonly slug: string;
-  readonly version?: number;
 }
 
 // The session id as `SESSION_ID_PATTERN` admits it, the rule the server and the dashboard read.

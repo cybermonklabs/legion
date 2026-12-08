@@ -58,8 +58,7 @@ export async function readUploadedFile(
   read: AsOfRead = {}
 ): Promise<DispatchToolResult> {
   const versions = artifact.versions ?? [];
-  const newest = newestVersion(versions);
-  const latest = newest?.number ?? 0;
+  const latest = newestVersion(versions)?.number ?? 0;
   const number = requested ?? latest;
   const of = number === latest ? "" : ` of ${latest}`;
   const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
