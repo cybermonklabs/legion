@@ -661,7 +661,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			if kind := bus.ClassifyKeptCopy(item); kind != bus.KeptCopyDispatchDelivery {
 				t.Fatalf("the copy is kind %d, want a copy of Dispatch's delivery of a post", kind)
 			}
-			kept, err := keepRoleMessage(harness.config, tc.role, item)
+			kept, err := keepRoleMessage(harness.config, tc.role, item, bus.Keep{})
 			if err != nil {
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
@@ -679,11 +679,12 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			// for a walk with no live holder), by a clock at after now.
 			walk := func(cfg listenerDeliveryHandlerConfig, forHolder string, at time.Duration) error {
 				t.Helper()
-				head, err := readKeptLaneHead(ctx, harness.client, tc.role)
+				lane := keptLane{role: tc.role}
+				head, err := readKeptLaneHead(ctx, harness.client, lane)
 				if err != nil || !head.left {
 					t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", tc.role, head, err)
 				}
-				_, err = walkKeptRole(ctx, cfg, tc.role, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) })
+				_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) })
 				return err
 			}
 
