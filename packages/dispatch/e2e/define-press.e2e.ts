@@ -1,6 +1,8 @@
 /** @stack real the document editor over `/ws/doc` in its four places, and Define's popover over
  *  the server's definition route and the stand-in model */
 
+import type { ArtifactText } from "@legion/contracts";
+
 import { setLiveSessions } from "./agents";
 import {
   createComment,
@@ -464,9 +466,9 @@ for (const place of PLACES) {
     await page.keyboard.press(place.key.press);
     await expectDefinedSelection(page, ARROWED);
 
-    // The drag comes last of the mouse's gestures: in a view only read, a double-click made just
-    // after a drag, its Define and Escape at times leaves the dragged words selected, which is no
-    // part of what Define reads at its key.
+    // The drag comes last of the mouse's gestures: in a view only read, a double-click right
+    // after a drag, with Define and Escape between the two or without, at times keeps the dragged
+    // words selected. The matched double-click rows below hold that sequence on their own.
     const dragged = await wordsBox(editor, DRAGGED);
     await page.mouse.move(dragged.start.x, dragged.start.y);
     await page.mouse.down();
@@ -662,6 +664,166 @@ for (const place of READ_PLACES) {
     expect({ markdown: after.markdown, version: after.version }).toEqual({
       markdown: before.markdown,
       version: before.version,
+    });
+  });
+}
+
+// The matched double-click rows. In a view only read, a double-click right after a drag at times
+// keeps the dragged words selected, with Define and Escape between the two gestures or without.
+// Each place has two rows, each on a view of its own opened fresh and pressed at the same points
+// over the same words from the same focus. The row with Define drags over `DRAGGED`, defines
+// those words, closes Define with Escape and double-clicks `DOUBLE_CLICKED` as its first gesture
+// after Escape, and holds the double-click to selecting that word and Define to naming it. The
+// row without Define drags and double-clicks alone: a comparator, held only to selecting the
+// words of one of its gestures, whose selection the run records beside the other row's. No
+// click, wait for the selection bar or second try stands between the gestures. The rows read the
+// browser's and ProseMirror's selections after the double-click, and the row with Define after
+// its last key too, by plain reads at those points alone: a wrapper round the editor's or the
+// selection's functions slows the page's handling of the gestures, which can hide what the
+// sequence does.
+
+/** Which of a place's two matched rows a reading of the selections is from. */
+type Trial = "with Define" | "without Define";
+
+/** Where a matched row reads the selections. */
+type ReadPoint = "after the double-click" | "after the final key";
+
+/** A stretch of ProseMirror's positions. */
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** The selections at one point of a matched row: the words the browser's selection holds, white
+ *  space folded as `selectedWords` folds it, ProseMirror's selection in the view
+ *  `keepDocumentView` keeps, and where `DRAGGED` and `DOUBLE_CLICKED` stand in ProseMirror's
+ *  positions. */
+interface Selections {
+  readonly browser: string;
+  readonly doubleClicked: Span;
+  readonly dragged: Span;
+  readonly proseMirror: Span;
+}
+
+/** A matched row's view of its place, opened fresh: the spec's artifact, its stored text before
+ *  any gesture, and the points the gestures press at. */
+interface MatchedView {
+  readonly artifactId: string;
+  readonly before: ArtifactText;
+  readonly clicked: Point;
+  readonly dragged: { readonly end: Point; readonly start: Point };
+}
+
+/** Opens `place` fresh on a seeded issue, keeps its editor's view, and reads the stored text and
+ *  both words' points before the first gesture, so both rows press at the same points and no read
+ *  stands between the gestures. The double-click's point is measured first and held, once the
+ *  dragged words have scrolled into view, to landing in its word and outside the dragged ones. */
+async function openMatchedView(page: Page, place: Place): Promise<MatchedView> {
+  const seeded = await seed();
+  await findWordsOnEveryPage(page);
+  const editor = await place.open(page, seeded);
+  await keepDocumentView(page, editor);
+  const before = await getArtifactText(seeded.artifactId);
+  const clicked = await wordsBox(editor, DOUBLE_CLICKED);
+  const dragged = await wordsBox(editor, DRAGGED);
+  const lands = {
+    inDragged: await landsIn(editor, clicked.middle, DRAGGED),
+    onWord: await landsIn(editor, clicked.middle, DOUBLE_CLICKED),
+  };
+  expect(lands, "where the double-click lands, the dragged words in view").toEqual({
+    inDragged: false,
+    onWord: true,
+  });
+  return { artifactId: seeded.artifactId, before, clicked: clicked.middle, dragged };
+}
+
+/** Drags over the words between `words.start` and `words.end` as the row of real gestures does:
+ *  down at the start, eight steps to the end, and up. */
+async function dragOver(page: Page, words: MatchedView["dragged"]): Promise<void> {
+  await page.mouse.move(words.start.x, words.start.y);
+  await page.mouse.down();
+  await page.mouse.move(words.end.x, words.end.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+/** Reads the selections in one task of the page, by plain reads alone. */
+function readSelections(page: Page): Promise<Selections> {
+  return page.evaluate(
+    ({ doubleClicked, dragged }) => {
+      const view = window.__unreadCaretView;
+      const root = window.__unreadCaretEditor;
+      const find = window.__definePressWords;
+      if (view === undefined || root === undefined || find === undefined) {
+        throw new Error("the page keeps no view, no editor or no word finder");
+      }
+      const browser = window.getSelection()?.toString().replace(/\s+/g, " ").trim() ?? "";
+      const { from, to } = view.state.selection;
+      const span = (words: string) => {
+        const range = find(root, words);
+        return {
+          from: view.posAtDOM(range.startContainer, range.startOffset),
+          to: view.posAtDOM(range.endContainer, range.endOffset),
+        };
+      };
+      return {
+        browser,
+        doubleClicked: span(doubleClicked),
+        dragged: span(dragged),
+        proseMirror: { from, to },
+      };
+    },
+    { doubleClicked: DOUBLE_CLICKED, dragged: DRAGGED }
+  );
+}
+
+/** Records `selections` on the row's report, and on one line of the run's log that starts
+ *  `MATCHED`, so the run shows the comparator's selection, which no assertion holds. */
+function recordSelections(trial: Trial, place: Place, point: ReadPoint, selections: Selections) {
+  const description = JSON.stringify({ place: place.name, point, selections, trial });
+  test.info().annotations.push({ description, type: "selection" });
+  console.log(`MATCHED ${description}`);
+}
+
+for (const place of READ_PLACES) {
+  test(`a double-click after a drag, Define and Escape selects the double-clicked word in ${place.name}`, async ({
+    page,
+  }) => {
+    const opened = await openMatchedView(page, place);
+    await dragOver(page, opened.dragged);
+    await page.keyboard.press(D_KEY.press);
+    await expect(popover(page)).toHaveAttribute("aria-label", named(DRAGGED));
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await page.mouse.dblclick(opened.clicked.x, opened.clicked.y);
+    const doubleClicked = await readSelections(page);
+    recordSelections("with Define", place, "after the double-click", doubleClicked);
+    await page.keyboard.press(D_KEY.press);
+    await expect(popover(page)).toBeVisible();
+    recordSelections("with Define", place, "after the final key", await readSelections(page));
+    expect(doubleClicked.browser, "the words the double-click selected").toBe(DOUBLE_CLICKED);
+    await expect(popover(page)).toHaveAttribute("aria-label", named(DOUBLE_CLICKED));
+    const after = await getArtifactText(opened.artifactId);
+    expect({ markdown: after.markdown, version: after.version }).toEqual({
+      markdown: opened.before.markdown,
+      version: opened.before.version,
+    });
+  });
+
+  test(`a double-click after a drag with no Define, in ${place.name}, recorded beside it`, async ({
+    page,
+  }) => {
+    const opened = await openMatchedView(page, place);
+    await dragOver(page, opened.dragged);
+    await page.mouse.dblclick(opened.clicked.x, opened.clicked.y);
+    const doubleClicked = await readSelections(page);
+    recordSelections("without Define", place, "after the double-click", doubleClicked);
+    // The comparator holds the double-click only to leaving the words of one of the gestures
+    // selected, which tells a gesture that missed from either outcome the run records.
+    expect([DRAGGED, DOUBLE_CLICKED], "a gesture's words").toContain(doubleClicked.browser);
+    const after = await getArtifactText(opened.artifactId);
+    expect({ markdown: after.markdown, version: after.version }).toEqual({
+      markdown: opened.before.markdown,
+      version: opened.before.version,
     });
   });
 }
