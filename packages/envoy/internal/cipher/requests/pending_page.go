@@ -174,6 +174,8 @@ func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, s
 		}
 		key = scan.last
 	}
+	// Only a completed probe logs its cuts. An error must not consume the reader's
+	// warning limit with a partial count.
 	if visibility != nil && visibility.cut > 0 && !errors.Is(ctx.Err(), context.Canceled) {
 		m.logFallbackCut(login, visibility.cut, visibility.fallback.Err())
 	}

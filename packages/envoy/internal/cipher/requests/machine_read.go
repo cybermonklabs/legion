@@ -2222,7 +2222,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 // pendingRows shares record decoding and visibility with bounded pages. A scan
 // tracks every SQL candidate, even one whose signed body cannot be verified.
 // Strict scans fail a visibility read rather than turn it into a false page end.
-// Probe scans share the member-kind verdict and per-row visibility budgets across batches.
+// Probe scans share the member-kind verdict and per-row visibility clocks across batches.
 func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
 	approver := login
 	byState := states != (PendingStates{})

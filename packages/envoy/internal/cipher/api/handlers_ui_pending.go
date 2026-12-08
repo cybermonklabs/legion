@@ -30,14 +30,14 @@ type pendingResponse = wire.PendingResponse
 // listPending answers GET /v1/pending. A request that sends limit is one explicit page
 // (requests.Machine.PendingPageForApprover): a limit of zero, an empty one or one past 100 reads
 // 100, and the answer always carries next_after, "" once the list ends. A request that sends no
-// limit uses PendingProbeForApprover to detect overflow at 101 visible records:
-// an empty continuation means the probe's first page is the complete list, answered 200
-// with no next_after; any other means more than 100 records match, answered 409
-// PENDING_PAGING_REQUIRED with none of them, so the caller pages rather than take 100 for the whole list.
-// The probe keeps PendingForApprover's member-kind and per-row visibility rules,
-// starting its visibility clocks after the first SQL batch closes and keeping them
-// running through later SQL batches. An unanswered row is left out, while a failed
-// visibility read fails an explicit page.
+// limit uses PendingProbeForApprover's first page to detect overflow at 101 visible records.
+// An empty continuation means that page is the complete list: answer 200 without next_after.
+// Any other means more than 100 match: answer 409 PENDING_PAGING_REQUIRED with none of them.
+// The caller pages rather than take 100 for the whole list.
+// The probe keeps PendingForApprover's member-kind and per-row visibility rules.
+// Its clocks start after the first SQL batch closes.
+// Those clocks keep running through later SQL batches. An unanswered row is left out.
+// A failed visibility read still fails an explicit page.
 // A read of the records that failed because its caller went away first (context.Canceled) is 503
 // REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it
 // says nothing of the store. Any other failed read, one that passed the request bound
