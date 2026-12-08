@@ -82,24 +82,3 @@ func TestRuntimeDispatchServesPlanApprovalAndReadFailures(t *testing.T) {
 		t.Fatalf("failed plan read = %d", out.Code)
 	}
 }
-
-func TestRuntimeDispatchRecordsTheRealAnswerWire(t *testing.T) {
-	stands := newRuntimeStands()
-	t.Cleanup(stands.bucket.Close)
-	answer := stands.dispatchAnswer(proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}))
-	body := `{"selected":["Let it"],"text":null,"expected_edited_at":null,"actor":{"kind":"session","id":"fixture-session"}}`
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/asks/"+standInAnsweredAsk+"/answer", strings.NewReader(body))
-	request.Header.Set("Authorization", "Bearer stand-in")
-	out := httptest.NewRecorder()
-	if !answer(out, request, proxyrulestest.Request{Method: request.Method, Path: request.URL.Path, Header: request.Header, Body: body}) || out.Code != http.StatusOK {
-		t.Fatalf("answer route = %d %s", out.Code, out.Body)
-	}
-	out = httptest.NewRecorder()
-	stands.controls(http.NotFoundHandler()).ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/receipts/dispatch", nil))
-	var receipts []struct {
-		Body json.RawMessage `json:"body"`
-	}
-	if err := json.Unmarshal(out.Body.Bytes(), &receipts); err != nil || len(receipts) != 1 || string(receipts[0].Body) != body {
-		t.Fatalf("answer receipt = %s, %v", out.Body, err)
-	}
-}

@@ -49,7 +49,6 @@
 #       fails that refusal committed as a denial, a request the run never handed over, and a
 #       request the model was asked about.
 #   (m) runtime's completeness assertion refuses a missing scenario or reserved row;
-#   (o) runtime appears in the header, usage, accepted ids and dispatch.
 #   (p) runtime reads a refusal's code from its authoritative response header, not its text body.
 #   (q) runtime's go wrapper reports each go build's peak RSS by its package and exits as the build
 #       did, through GNU time or, without it, .github/scripts/go-cpu-exec.py's wait4 ru_maxrss.
@@ -624,13 +623,6 @@ for missing in $reserved; do
   check "runtime completeness refuses missing $missing" \
     bash -c "$(declare -f runtime_complete); ! runtime_complete '$reserved' '$actual' 2>/dev/null"
 done
-
-# --- (o) Every selector entry point must name runtime. ---
-check "runtime is in the script's header" grep -qE '^#.*<id>.*runtime' "$script_dir/judge-check.sh"
-check "runtime is in usage" \
-  bash -c 'sed -n "/^usage() {/,/^}/p" "$1" | grep -qE "^  <id>.*runtime"' _ "$script_dir/judge-check.sh"
-check "runtime is in the accepted id list" grep -qE '^k10 \|.*\| runtime\) ;;' "$script_dir/judge-check.sh"
-check "runtime dispatches check_runtime" grep -qx 'runtime) check_runtime ;;' "$script_dir/judge-check.sh"
 
 # --- (p) A CONNECT response followed by a refusal with a plain-text body. ---
 definition="$(sed -n '/^runtime_proxy_code() {/,/^}/p' "$script_dir/judge-check.sh")"

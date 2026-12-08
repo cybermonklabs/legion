@@ -705,7 +705,6 @@ bash scripts/judge-check.test.sh
 ```
 
 `judge-check.test.sh` tests the reachable-scenario and reserved-row completeness guard without starting a stack.
-It also checks all four selector entry points.
 
 ## proxy-chain-check.sh
 
