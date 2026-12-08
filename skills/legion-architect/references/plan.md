@@ -30,8 +30,10 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   Use attributes where the schema declares them for `plan_task`, or a `Skills:` line and a `Docs:` line in the task text where it does not.
   The implementer, tester and reviewer read what those fields name.
 
-- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
-  It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
+- Numbered agents of the same role use their own claims and sessions.
+  Each agent keeps its session after the issue leaves the workflow.
+  Cross-role reuse is not executed: a step whose stored agent belongs to another role uses its own role's claim.
+  Write your choice of a fresh or earlier agent all the same: retro rates the plan's steps and agents against it.
 
 ## The roles and their order
 

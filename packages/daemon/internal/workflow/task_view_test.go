@@ -17,9 +17,8 @@ import (
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key` with the name of the step's agent beside it, the tasks it needs, and
-// where it stands. The agents are named as given: this release names one agent of each role of an
-// issue (record.NameAgents), and a plan of several tasks of one role needs one agent for each,
-// whose name the test gives.
+// where it stands. seedTasks writes each step's Agent exactly as the test gives it.
+// It calls record.PutPlan directly, so record.NameAgents names none of these agents.
 type planTask struct {
 	id     string
 	steps  []string

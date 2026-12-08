@@ -257,11 +257,14 @@ which records that one agent works the steps of that key.
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
 To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
 no step of the type implementation in that task holds, since an agent passes no work that it
-wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
-key and the name of its agent, but still runs each step in the
-agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
-the name of its first step's role, so a later version that needs a name another agent or key
-holds is refused. A `+` with no space around it joins two steps that run together, each still a
+wrote: that rule is the owner's to keep, and Legion does not check it.
+This release stores each key and the name of its agent.
+A step uses its stored agent's claim and session when that agent belongs to its role, including numbered agents.
+Cross-role reuse is not executed: a step whose stored agent belongs to another role uses its own role's claim.
+A key keeps the name it held in an earlier version.
+Any other agent takes the name of its first step's role, or `<role>-<n>` with the first free number from 2.
+A collision of agent names does not cause `PLAN_REFUSED`.
+A `+` with no space around it joins two steps that run together, each still a
 step at its own place: the tester and the reviewer, in either order (`tester+reviewer`), are the
 one join Legion takes, and it refuses a join of any other step, and a join in which two steps name
 one key. The owner writes
@@ -274,7 +277,7 @@ yet, and the child's first step takes the newest plan its owner gave. Legion run
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
-take, a key's 32 bytes and a name another agent or key holds. The answer holds the
+take and a key's 32 bytes. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and

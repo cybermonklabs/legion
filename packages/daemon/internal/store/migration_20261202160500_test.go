@@ -23,10 +23,11 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
-// kinds, and a branch row. Nineteen migrations stand above this one by stamp.
+// kinds, and a branch row. Twenty-one migrations stand above this one by stamp.
 // The following is a version-order schema inventory, not a way-back execution sequence:
 // 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
+// 20261203062644_plan_step_together, 20261203085337_phase_step_key,
+// 20261203095600_join_reports, 20261203110224_claim_session_agent,
 // 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
 // 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
 // 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
@@ -35,7 +36,8 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending and
 // 20261207001429_production_check_of_each_merge.
 // The index of pod releases has no way back and stays. The store is migrated through the outbox
-// kinds and no migration above them, so none of phase_step_key, claim_session_agent,
+// kinds and no migration above them, so none of plan_step_together, phase_step_key, join_reports,
+// claim_session_agent,
 // step_suspension_and_delivery_agent, pod_resume_claim, release_suspends_claims, task_held,
 // step_wait, waited_starts, delivery_branch, tree_run, stacked_merge_snapshots, cap_prompt,
 // claim_starting_since, release_cyber_policy_holds, claim_launch_failure_times and
