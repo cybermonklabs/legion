@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "carry",
+    srcs = [
+        "carry.go",
+        "settle.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/carry",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/transform",
+        "//tools/moves/internal/tsbridge",
+        "//tools/moves/internal/vcs",
+    ],
+)
+
+go_test(
+    name = "carry_test",
+    srcs = [
+        "audit_test.go",
+        "carry_test.go",
+        "fixture_test.go",
+        "goextract_test.go",
+        "hook_test.go",
+        "refuse_test.go",
+        "scoped_symbols_test.go",
+        "settle_test.go",
+        "split_test.go",
+        "typescript_test.go",
+    ],
+    embed = [":carry"],
+    # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
+    # the carry writes, and go list -export of the standard library), which write the build cache
+    # that GOCACHE names: outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).
+    # Its TypeScript test starts a bridge in Bun, which installs the bridge's TypeScript with
+    # `bun install --frozen-lockfile` from npm's registry.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/splittest",
+        "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
+    ],
+)
