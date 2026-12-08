@@ -138,8 +138,9 @@ type dispatchBrokerRig struct {
 	// tokens is what the broker's introspection answered for each broker token the proxy saw, by
 	// its digest, read while that token was live.
 	tokens map[string]rigToken
-	// documentsOfP is the id of every document and file of P's issues, which names reads a
-	// request of /api/v1/artifacts/{id} by; K4 fills it once the run with P's tokens is over.
+	// documentsOfP holds the IDs of P's issue documents and files, so names can classify reads
+	// of /api/v1/artifacts/{id} and /api/v2/artifacts/{id}.
+	// K4 fills it once the run with P's tokens is over.
 	documentsOfP map[string]bool
 	// direct is the HTTP client of the rig's own setup, outside the proxy.
 	direct *http.Client
@@ -1832,8 +1833,11 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its sixteen writes and every read, Whoami among them, on the
-// daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
+// internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the
+// daemon's issue of P.
+// SetStatusMarked uses a fresh UUID, key round 0 and the sequence from a fresh IssueRow read.
+// HandOver uses another fresh IssueRow read after the marked write.
+// The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
 // UploadArtifactOver writes the document again over that token, as the close_wait_publish row
@@ -2033,7 +2037,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the four records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the five records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
