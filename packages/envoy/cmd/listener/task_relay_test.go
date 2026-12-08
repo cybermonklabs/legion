@@ -31,7 +31,8 @@ import (
 // relay's next look at the bucket spends a tenth of a second rather than thirty. The watcher's
 // scheduled whole read keeps the listener's minute (taskRelayReadInterval) but in the rows that
 // need that read itself, the row about the read and the row about the listener's grant, so no
-// other row meets a read it did not make.
+// other row meets a read it did not make. Those two run the relays' configuration clock, which the
+// watcher arms its waits on (taskRelay.open), on a clocktest.Fake, and move it to the read.
 const (
 	taskTestInterval = 100 * time.Millisecond
 	taskTestOpenWait = time.Second
@@ -48,14 +49,7 @@ type taskRig struct {
 // durable binding, so it relays the sessions that register through it.
 func newTaskRig(t *testing.T) *taskRig {
 	t.Helper()
-	return newTaskRigReading(t, taskRelayReadInterval)
-}
-
-// newTaskRigReading is newTaskRig with its task relay's watcher reading the bucket whole again
-// readInterval after each read that completed.
-func newTaskRigReading(t *testing.T, readInterval time.Duration) *taskRig {
-	t.Helper()
-	rig := newTaskRigOn(t, testnats.URL(t), "test-machine", readInterval)
+	rig := newTaskRigOn(t, testnats.URL(t), "test-machine", taskRelayReadInterval)
 	rig.relays.setOwned(true)
 	return rig
 }
@@ -368,6 +362,30 @@ func awaitTaskPassed(t *testing.T, rig *taskRig, revision uint64) {
 	}
 }
 
+// awaitRoleClaimApplied waits until rig's role claim watcher has applied role's claim record as the
+// bucket holds it now. The watcher's Apply stores the claim in the registry's role claim view and
+// hands role to each OnRoleHolderChange function, the task relay's enqueue among them, before it
+// returns (store's roleCache.Apply), and the watcher raises what it has applied only once Apply has
+// returned, which WaitCaughtUp with a bound of 0 reads with no wait, as awaitTaskPassed reads the
+// task relay's watcher. The watcher is reached as roleClaimCopy reaches it.
+func awaitRoleClaimApplied(t *testing.T, rig *taskRig, role string) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	registry := rig.harness.registry
+	claim, err := registry.RoleClaim(ctx, role)
+	if err != nil || claim.Revision == 0 {
+		t.Fatalf("read role %s's claim: revision %d, %v; want the claim's record", role, claim.Revision, err)
+	}
+	_, _, watcher := roleClaimCopy(t, registry)
+	testwait.Until(t, fmt.Sprintf("the role claim watcher to apply role %s's claim at revision %d", role, claim.Revision), func() (string, bool) {
+		progress, err := watcher.WaitCaughtUp(ctx, 0)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("applied through revision %d", progress.Applied), progress.Applied >= claim.Revision
+	})
+}
+
 // putRelayed writes task number as key's value, key a claim whose role session holds, requires the
 // write to be session's next task frame, and returns its revision. It is the marker that proves
 // session's absences with no quiet window. run relays one key at a time (relayKey) and publishes
@@ -388,21 +406,28 @@ func putRelayed(t *testing.T, session *taskStandIn, kv jetstream.KeyValue, key, 
 // session claims the role it is relayed the claim's current value, once, naming its revision and
 // the bucket's epoch. What the session was relayed is read up to a marker each time (putRelayed):
 // a value of another claim whose role it holds, written once the relay is done with the first
-// value, and then the claim's next value.
+// value, and then the claim's next value, written once both of the claim's deliveries to the role
+// view have been relayed.
 func TestTaskRelayRelaysTheCurrentValueWhenTheRoleIsClaimed(t *testing.T) {
 	t.Parallel()
-	rig := newTaskRig(t)
-	js, kv := createTaskBucket(t, rig.url)
 	const sessionID = "ses_task_claimed"
 	// own is a claim whose role the session holds from its start, whose value is the first marker.
 	claim, own := "legion-infra-infra-2811-1-implementer", "legion-infra-infra-2811-2-implementer"
+	// The value is written before the listener starts. The relay opens the bucket only once the
+	// listener gives consumer delivery (consumerGrantHeld), which its start learns, so its first
+	// read of the bucket finds the value, the one key the bucket holds until the first marker.
+	url := testnats.URL(t)
+	js, kv := createTaskBucket(t, url)
 	revision := putTask(t, kv, claim, 3)
+	rig := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
+	rig.relays.setOwned(true)
 	session := startTaskStandIn(t, rig.url, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	claimTaskRole(t, rig.sessionConsumerRig, sessionID, own)
 	epoch := taskEpoch(t, js)
-	// The relay holds the value, and nobody holds the role yet: it relays nothing, up to the
-	// marker written once the relay is done with the value.
+	// The relay holds the value from its first read, and nobody holds the role yet: it relays
+	// nothing, up to the marker written once the relay is done with the value.
+	awaitTaskRead(t, rig, 1)
 	awaitTaskPassed(t, rig, revision)
 	putRelayed(t, session, kv, own, epoch, 1)
 
@@ -410,8 +435,15 @@ func TestTaskRelayRelaysTheCurrentValueWhenTheRoleIsClaimed(t *testing.T) {
 
 	session.next(t).require(t, claim, legiontasks.OpPut, epoch, revision, encodedTask(t, 3))
 	// The claim reaches the role view twice, as this listener's own write and as the watch's copy
-	// of it, and the value is relayed once, up to the claim's next value: every relay that read
-	// this one began before the next was written.
+	// of it, each handing the relay the key (taskRelay.enqueue), and the value is relayed once, up
+	// to the claim's next value. The own write reached the view before the claim route answered
+	// (store.Registry.SetRoleWithPrevious), the watch's copy once the role claim watcher has applied
+	// the claim (awaitRoleClaimApplied), and every relay of the key either made pending has
+	// published its frame once awaitTaskPassed returns. So the next value, written after that, is
+	// relayed after each of them, and is the next frame only if the current value was relayed once;
+	// and no delivery of the claim is left to relay the claim's value again after it.
+	awaitRoleClaimApplied(t, rig, claim)
+	awaitTaskPassed(t, rig, revision)
 	putRelayed(t, session, kv, claim, epoch, 4)
 	session.none(t)
 }
@@ -696,16 +728,25 @@ func relayedRecord(rig *taskRig, key string) (op string, held, relayed bool) {
 // claim's role. The bucket keeps one revision a key, on file, with no TTL, so the delete marker
 // stays until the bucket's writer purges it once it is old, and a purge sends the watch nothing,
 // so the relay still holds the delete's record and what it relayed of it. Its watcher's scheduled
-// whole read of the bucket (taskRelayReadInterval, here a fifth of a second) finds no record of
-// the key, and both leave the relay's memory, while the record of a key the bucket still holds
-// stays.
+// whole read of the bucket (taskRelayReadInterval, here a fifth of a second on a clocktest.Fake the
+// row moves to the read once it has purged the marker) finds no record of the key, and both leave
+// the relay's memory, while the record of a key the bucket still holds stays.
 //
 // Without the scheduled read (kvwatch.WithScheduledRead), the delete's record would stay until a
 // rewatch, and the test would fail.
 func TestTaskRelayForgetsAPurgedDeleteAtItsScheduledRead(t *testing.T) {
 	t.Parallel()
-	rig := newTaskRigReading(t, 200*time.Millisecond)
-	js, kv := createTaskBucket(t, rig.url)
+	// The scheduled read's interval: short of the watcher's stream probe (two seconds), the first
+	// of its other waits, so the move to the read fires no other wait of the watcher's.
+	const readInterval = 200 * time.Millisecond
+	// The relays' configuration clock, which the task relay's interval and its watcher's waits run
+	// on (taskRelay.run, taskRelay.open): it moves only when the row moves it. The bucket is created
+	// before the listener starts, so the relay opens it at its first look, which no tick makes.
+	fake := clocktest.New(time.Now())
+	url := testnats.URL(t)
+	js, kv := createTaskBucket(t, url)
+	rig := newTaskRigAs(t, url, "test-machine", readInterval, nil, fake)
+	rig.relays.setOwned(true)
 	const sessionID = "ses_task_purged"
 	finished, held := "legion-infra-infra-2811-1-tester", "legion-infra-infra-2811-2-tester"
 	session := startTaskStandIn(t, rig.url, sessionID)
@@ -733,6 +774,13 @@ func TestTaskRelayForgetsAPurgedDeleteAtItsScheduledRead(t *testing.T) {
 		t.Fatalf("purge the delete marker of %s: %v", finished, err)
 	}
 
+	// The watcher's first read, made as the relay opened the bucket, completed at the fake's
+	// moment, which the row has not moved, and armed the scheduled read one interval past it
+	// (kvwatch.WithScheduledRead). The row moves the fake there now the marker is purged, so the
+	// read the move fires is made after the purge.
+	due := fake.Now().Add(readInterval)
+	fake.AwaitArmedAt(t, "the task relay's scheduled read, armed once its first read of the bucket completed", due)
+	fake.Advance(readInterval)
 	testwait.Until(t, "the scheduled read to drop the purged key's record", func() (string, bool) {
 		_, holds, relayed := relayedRecord(rig, finished)
 		return fmt.Sprintf("held %v, relayed %v", holds, relayed), !holds && !relayed
@@ -1046,10 +1094,12 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 // server asks it for a flow-control reply ($JS.FC.KV_legion_tasks.>) once more than 1 MiB of its
 // deliveries is pending, half of its first window of 2 MiB, past which it delivers nothing until
 // the reply comes (nats-server's consumer.go). The watcher reads the bucket whole again a fifth of
-// a second after each read that completed, and the row waits for a second read to complete: a
-// read after the first is made on a new consumer, and its watch deletes the consumer of the read
-// before it ($JS.API.CONSUMER.DELETE.KV_legion_tasks.>) before it hands the relay anything the new
-// one delivered (kvwatch's watch). The server refuses a subject the grant lacks and reports the
+// a second after each read that completed, on the relays' configuration clock, here a
+// clocktest.Fake the row moves to that read once the first read's completion has armed it, and the
+// row waits for that second read to complete: a read after the first is made on a new consumer,
+// and its watch deletes the consumer of the read before it
+// ($JS.API.CONSUMER.DELETE.KV_legion_tasks.>) before it hands the relay anything the new one
+// delivered (kvwatch's watch). The server refuses a subject the grant lacks and reports the
 // refusal to the connection that sent it, a permissions violation the bus logs at ERROR ("envoy
 // nats async error"). For the flow-control reply and the consumer delete that line is all there
 // is: nats.go sends the reply as a publish nothing answers, and kvwatch drops the error of the
@@ -1061,6 +1111,9 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 	const machineID, sessionID = "test-machine", "ses_task_granted"
 	// The burst: 40 keys of 64 KiB each.
 	const burstKeys, burstValueBytes = 40, 64 << 10
+	// The scheduled read's interval: short of the watcher's stream probe (two seconds), the first
+	// of its other waits, so the move to the read fires no other wait of the watcher's.
+	const readInterval = 200 * time.Millisecond
 	claim := "legion-infra-infra-2811-1-implementer"
 	listenerSeed, listenerKey := testnats.User(t)
 	writerSeed, writerKey := testnats.User(t)
@@ -1115,7 +1168,12 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 			t.Logf("the bus log of the listener's connections:\n%s", busLogs.String())
 		}
 	})
-	rig := newTaskRigAs(t, url, machineID, 200*time.Millisecond, nil, nil,
+	// The relays' configuration clock, which the task relay's interval and its watcher's waits run
+	// on (taskRelay.run, taskRelay.open): it moves only when the row moves it. The writer created
+	// the bucket before the listener starts, so the relay opens it at its first look, which no tick
+	// makes.
+	fake := clocktest.New(time.Now())
+	rig := newTaskRigAs(t, url, machineID, readInterval, nil, fake,
 		bus.WithEnvironment(testnats.SeedOnly(listenerSeed)), bus.WithLogger(slog.New(slog.NewJSONHandler(busLogs, nil))))
 	rig.relays.setOwned(true)
 	session := startTaskStandInOn(t, connect("session", sessionSeed), sessionID)
@@ -1133,6 +1191,12 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 			}
 		}
 	}
+	// The watcher's first read, made as the relay opened the bucket, completed at the fake's
+	// moment, which the row has not moved, and armed the scheduled read one interval past it
+	// (kvwatch.WithScheduledRead): the move there makes the second read.
+	due := fake.Now().Add(readInterval)
+	fake.AwaitArmedAt(t, "the task relay's scheduled read, armed once its first read of the bucket completed", due)
+	fake.Advance(readInterval)
 	testwait.Until(t, "the task relay's second complete read of the bucket", func() (int, bool) {
 		refusedNothing()
 		reads := len(linesIn(rig.harness.logs.String(), taskRelayName+" cache warm-up", map[string]any{"outcome": "completed"}))

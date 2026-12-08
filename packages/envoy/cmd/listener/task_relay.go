@@ -136,8 +136,8 @@ type taskRelay struct {
 	logger   *logging.Logger
 	// interval is taskRelayInterval, readInterval taskRelayReadInterval, and openWait the
 	// JetStream wait of each lookup of the bucket (bus.RequestTimeout); a test shortens them. Set
-	// before run starts and read-only after. interval runs on the relays' configuration clock
-	// (run).
+	// before run starts and read-only after. interval and readInterval run on the relays'
+	// configuration clock (run, open).
 	interval     time.Duration
 	readInterval time.Duration
 	openWait     time.Duration
@@ -283,7 +283,10 @@ func (r *taskRelay) repair(reconnected bool) {
 
 // open opens the bucket on conn, never creating it, makes its watcher, registers the role change
 // hook and starts the watch, whose first read delivers every key the bucket holds, and which
-// reads the bucket whole again readInterval after each read that completed.
+// reads the bucket whole again readInterval after each read that completed. The watcher arms that
+// wait, and every other wait of its own (kvwatch.WithAfterFunc), on the relays' configuration
+// clock (listenerDeliveryHandlerConfig.clk), as run arms the interval: the real clock in main.go,
+// and a clocktest.Fake in a test, which fires the scheduled read by moving the fake to it.
 func (r *taskRelay) open(conn *nats.Conn) error {
 	js, err := conn.JetStream(nats.MaxWait(r.openWait))
 	if err != nil {
@@ -293,7 +296,9 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	if err != nil {
 		return err
 	}
-	w := kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(r.logger.Slog()), kvwatch.WithScheduledRead(r.readInterval))
+	clk := r.relays.cfg.clk()
+	w := kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(r.logger.Slog()), kvwatch.WithScheduledRead(r.readInterval),
+		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return clk.AfterFunc(d, f) }))
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
