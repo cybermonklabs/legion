@@ -1,0 +1,100 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestAStandbyTakesAFreeHoldWithNoNotification",
+    "TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds",
+]
+
+go_library(
+    name = "textversions",
+    srcs = [
+        "bodies.go",
+        "fill.go",
+        "pause.go",
+        "reread.go",
+        "restore.go",
+        "rules.go",
+        "run.go",
+        "specvectors.go",
+        "textversions.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/textversions",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "textversions_test",
+    srcs = [
+        "ask_scope_payload_test.go",
+        "bodies_test.go",
+        "corrections_test.go",
+        "fill_test.go",
+        "hold_test.go",
+        "inventory_test.go",
+        "main_test.go",
+        "parallel_rule_test.go",
+        "pause_test.go",
+        "reach_test.go",
+        "reread_bench_test.go",
+        "reread_plan_test.go",
+        "reread_test.go",
+        "specvectors_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    embed = [":textversions"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "textversions_alone_test",
+    of = "textversions_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
+)

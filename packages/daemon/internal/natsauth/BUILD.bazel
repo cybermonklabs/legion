@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "natsauth",
+    srcs = [
+        "natsauth.go",
+        "service.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/natsauth",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/tlsalert",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsurl",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+go_test(
+    name = "natsauth_test",
+    srcs = [
+        "authabort_test.go",
+        "childenv_test.go",
+        "connection_name_test.go",
+        "daemonseed_test.go",
+        "events_test.go",
+        "export_test.go",
+        "natsauth_test.go",
+        "printed_test.go",
+        "service_test.go",
+        "silentcut_test.go",
+        "unreachable_test.go",
+    ],
+    embed = [":natsauth"],
+    # Its tests start NATS containers through the runner's Docker (testnats, testnkeys).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testnkeys",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/testnatscallout",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)

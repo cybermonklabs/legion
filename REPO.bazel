@@ -1,0 +1,20 @@
+# The directories Bazel does not read as part of this repository. None holds a file git tracks:
+# a file Bazel does not read reaches no target, so a change to it would start no job, though a
+# step or a test may read it (spec-check guard reads every file under scripts, and text-checks'
+# api_repository_walk_test every tracked *.go, *.ts and *.tsx file). The Go modules no job tests
+# (scripts/nats-census, docs/research's temporal-evaluation-2026-11/prototype and specgraph's
+# testdata/citations/repo) are therefore read: their files are source files of the package that
+# holds them, and the gazelle:exclude directives of //:BUILD.bazel keep Gazelle from writing Go
+# rules for them.
+ignore_directories([
+    # Version control: no package lives there, and a walk of //... would read every object.
+    ".git",
+    ".jj",
+    # bun install's output, on a developer's machine; the Bun targets read the install that
+    # bazel/bun/repositories.bzl makes.
+    "**/node_modules",
+    # What the airlock model's lake build writes beside its sources (formal-models' `models run
+    # airlock`, and //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
+    # leaves the package's files as they were.
+    "packages/envoy/internal/cipher/proxyrules/lean/.lake",
+])
