@@ -5,6 +5,15 @@ No daemon test reads a NATS server a CI job or a pod started.
 A test that wants a client of its own takes it from `testnats.Connect(t, url)`, which names it after the test and closes it when the test ends.
 A test that dials the shared server itself leaves a connection nobody named.
 
+A test whose wall-clock bound must not include JetStream's disk writes takes Envoy's `internal/testnats.StartOnMemoryFilesystem`.
+It uses nonempty `TEST_TMPDIR`, or `/dev/shm` only when that variable is unset or empty, and checks that root with `statfs` before creating anything.
+A root that is not tmpfs or ramfs fails the test, naming the root and its filesystem type; a root the check cannot read or a platform whose filesystem type the helper cannot check fails too.
+It never falls back from a configured root or uses a disk store.
+Its test log records the selected root, the filesystem type from that check and the running server's actual `StoreDir`.
+For plain `go test`, leave `TEST_TMPDIR` unset or give the run a memory-backed directory of its own.
+No helper changes the process environment while parallel tests run.
+The bus and listener timing targets use the private tmpfs mount described in [`running-tests-with-bazel.md`](running-tests-with-bazel.md#every-bazel-test-runs-under-linux-sandbox-and-the-host-go-reads-a-full-module-cache).
+
 A test that needs a nats-server release other than the one the module links runs it in the process too, never in a container.
 When the test reads only the version a server reports (a refusal of an old server, a version gate), it takes a relay that writes that version into every `INFO` the server sends (`testnats.StartAnnouncing(t, "2.10.29")`;
 Envoy's `testnats.Announcing` option), and the server behind it is the linked v2.15.1, which is the control.

@@ -852,8 +852,11 @@ repository's `go.sum` files lack from `testdata/hooked/v<version>/go.sum`, so ea
 under `block-network`. `forced-order-inputs.sh` writes `selections.txt`, both lists and each
 `go.sum` from runs of this script itself, with the network: run it whenever a hooked version, a
 patch, a harness target or the workspace's modules change, and commit what it writes; never edit
-the lists by hand. `forced_order_offline_<version>_test` (`forced-order-offline.test.sh`) builds
-every line of that version with `-build-only` from the tree and the committed `go.sum` alone,
+the lists by hand.
+The three `forced_order_offline_<version>_test` targets (`forced-order-offline.test.sh`) run only
+in `ci.yaml`'s `envoy-go-checks/envoy-go-checks` unit, not in `envoy-go-race`'s forced-order unit.
+Each uses a private empty module cache and builds every line of its version with `-build-only`
+from the tree and the committed `go.sum` alone,
 with the checksum database at a closed port, so a list that lacks a file or a line fails there,
 naming the module; its negative controls take one line or file out and fail the same way.
 `forced_order_inputs_test` (`forced-order-inputs.test.sh`) runs the generator on a scratch
@@ -869,14 +872,15 @@ for its package, as under a plain `go test`. The target's `TEST_SRCDIR`, `TEST_W
 `TEST_TMPDIR` and `TEST_UNDECLARED_OUTPUTS_DIR` (where the servers' timing records go) and its
 services' URLs reach the tests unchanged.
 
-`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks fourteen cases:
+`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks refusals, output and selected-test execution:
 six refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
 `-C`, a module that replaces nats-server, and a workspace that replaces a module with a
 directory), verbose test output with no gotestsum summary, two
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline, and the `-run` mode: a selection that runs and
-prints the server's version, a selection that names no test (failing, naming the package), and
+prints the server's version, a selection that names no test (failing, naming the package),
+three subtest cases (no match, all selected children skipped, and a selected child passed), and
 a missing module archive (failing, naming the module, with no network reached).
 `ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
 so on the version the workspace links, and with `-server 2.15.3`, each on

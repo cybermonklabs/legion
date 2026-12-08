@@ -1304,11 +1304,13 @@ exports_files(
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "postgres_service_steps.py",
         "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
         "runner-shutdown.sh",
+        "shell_commands.py",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",
@@ -1342,6 +1344,7 @@ exports_files(
         "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
+        "//bazel/postgres:__pkg__",
     ],
 )
 

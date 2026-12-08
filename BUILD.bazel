@@ -420,6 +420,13 @@ exports_files(
     ],
 )
 
+# The selector fixture reads the infra workflow's real unit declarations and step gates.
+# keep
+exports_files(
+    [".github/workflows/ci-job-envoy-infra-go.yaml"],
+    visibility = ["//bazel:__pkg__"],
+)
+
 # Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
 # target), the image targets' context files (.dockerignore, which shapes the root context, and
 # .omp-pin, which the worker image copies), and actionlint's configuration
@@ -608,7 +615,6 @@ filegroup(
         "//bazel/go:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
-        "//bazel/postgres/testcontrols:all_files",
         "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",
         "//docs/site:all_files",
@@ -793,7 +799,6 @@ filegroup(
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
         "//packages/envoy/internal/alonetest:all_files",
-        "//packages/envoy/internal/blocknetworkscratch:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
@@ -1047,11 +1052,13 @@ filegroup(
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
+        "//packages/envoy/internal/testnetns:all_files",
         "//packages/envoy/internal/testpg:all_files",
         "//packages/envoy/internal/testpg/roundtrips:all_files",
         "//packages/envoy/internal/testpg/testdb:all_files",
         "//packages/envoy/internal/testport:all_files",
         "//packages/envoy/internal/tests3:all_files",
+        "//packages/envoy/internal/tests3/cmd/capturereadiness:all_files",
         "//packages/envoy/internal/testsocks5:all_files",
         "//packages/envoy/internal/testtmp:all_files",
         "//packages/envoy/internal/testwait:all_files",

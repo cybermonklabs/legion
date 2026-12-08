@@ -1,0 +1,3 @@
+# bazel query --output=label 'kind("go_binary rule", //...)'
+# Written by hand: the real program the formal-models job builds and runs, not a comparison test.
+//tools/models/cmd/models:models

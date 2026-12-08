@@ -9,8 +9,8 @@ derivation or the record its job or step rests on. A value's own arithmetic stay
 `internal/dispatch/api` is one package, and it set this lane's time: 1,476.4 s of a 1,578.6 s step.
 Measured on this lane's own runner, in the throwaway run
 [45669988563](https://github.com/cybermonklabs/legion/actions/runs/45669988563) (branch
-ci/envoy-race-split-measure, deleted after it) on `ubuntu-24.04-arm` with this job's Postgres
-service and its command, `-json` for each test's own time and `/proc/stat` every 5 s (job
+ci/envoy-race-split-measure, deleted after it) on `ubuntu-24.04-arm` with the then-shared Postgres
+service and that run's command, `-json` for each test's own time and `/proc/stat` every 5 s (job
 139402324284):
 
 - **The step is not CPU-bound**, so a bigger runner would buy little: the four vCPUs were 47.1%

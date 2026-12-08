@@ -86,6 +86,8 @@ jobs:
       # test, which starts its servers itself, and part_test its part on a server of its own (the
       # go_test macro's services): here they prove the arm64 tree, and daemon-go's legs run them
       # on x86-64.
+      # server_stop_test replays both servers' completed lifecycles from one real captured run.
+      # Fresh server_test logs remain in bazel-bep-test-test-1 for the same reader after CI ends.
       BAZEL_UNIT: test/test
       BAZEL_TARGETS: >-
         //.github/scripts:all
@@ -93,6 +95,7 @@ jobs:
         //bazel/go:defs_test
         //bazel/postgres:server_test
         //bazel/postgres:part_test
+        //bazel/postgres:server_stop_test
         -//.github/scripts:ci_citations_test
         -//.github/scripts:check_private_names_port_test
         -//.github/scripts:release_push_fold_check

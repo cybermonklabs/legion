@@ -234,10 +234,12 @@ relay that announces its version (`StartAnnouncing`), or a harness target of
 `packages/envoy/scripts` that builds the package against it (`forced-order.sh`). So they need
 neither Docker nor a running nats-server, but for the two health checks of the NATS image itself
 in `packages/envoy/infra/core` and the smoke and host stacks; the tests that need a
-Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's). That
-Postgres is CI's: the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL
-18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names) shows; a
-plan test can fail on another major. The suites that run the real Oh My Pi or Claude Code skip
+Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's). Under
+Bazel that Postgres is the target's own: `//bazel/postgres:server`, the checksum-pinned PostgreSQL
+18.7 with pgvector of `bazel/postgres`, which the target starts through its `services`, unless
+`bazel/go/services-kept.txt` keeps the target on its CI job's server, as
+[docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+says; a plan test can fail on another major. The suites that run the real Oh My Pi or Claude Code skip
 unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and the Bun ones print
 no line saying so; the Oh My Pi suites of `packages/pi-envoy` and `packages/pi-legion` that need
 NATS read a running nats-server with JetStream from `LEGION_TEST_NATS_URL`. In a Legion issue pod,

@@ -116,6 +116,7 @@ jobs:
       cancel-in-progress: false
     services:
       postgres:
+        # service for: //tools/models/cmd/models:models
         # An empty image disables the service. This is the pinned pgvector copy in ci-images.yaml.
         image: ${{ matrix.model.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11' || '' }}
         env:

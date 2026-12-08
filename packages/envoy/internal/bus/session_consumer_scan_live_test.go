@@ -92,7 +92,7 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, WithEnvironment(liveServerEnvironment))
 	if err == nil {
 		consumers.Close()
-		t.Fatal("ConnectSessionConsumers to nats:2.10 connected, want a refusal naming its version")
+		t.Fatal("ConnectSessionConsumers to a server announcing v2.10.29 connected, want a refusal naming its version")
 	}
 	if !strings.Contains(err.Error(), "2.10.29") || !strings.Contains(err.Error(), natsversion.FixedReleases) {
 		t.Fatalf("the refusal = %q, want it to name 2.10.29 and %q", err, natsversion.FixedReleases)
@@ -100,7 +100,7 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 	_, taken := testnats.StartConfig(t, "jetstream {}\n", liveServerArgs, true)
 	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, WithEnvironment(liveServerEnvironment))
 	if err != nil {
-		t.Fatalf("ConnectSessionConsumers to the hub's image: %v, want a connection", err)
+		t.Fatalf("ConnectSessionConsumers to the linked server: %v, want a connection", err)
 	}
 	control.Close()
 }

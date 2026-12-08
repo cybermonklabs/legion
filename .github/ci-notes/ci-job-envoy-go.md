@@ -35,14 +35,15 @@ pair in step:
   ([What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
-## Why the unit leg samples its Postgres connections
+## Connection samples of retained job services
 
-“Unit test envoy Go package” runs each leg's targets in one `bazel test`, with several test binaries using the same Postgres service at once.
-Some binaries also run tests in parallel, with a database and connection pools for each test.
-“Sample the service's connections while the unit tests run” counts the Postgres service's client connections every 2 s.
-“Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.
-Postgres's own background processes are not counted, and each sample counts one connection of the sampler's own.
-The loop runs in the background past its own step, until the runner ends the job.
+A connection sampler measures only a retained job-service container.
+Its samples say nothing about the connections of target-owned PostgreSQL servers.
+When an exact measured waiting client needs a job server, the workflow retains that server's
+settings read-back, connection ceiling, probes and sampler with the declaration.
+When its last client moves, those steps and their unused inputs go with the service.
+The source of truth is `bazel/go/services-kept.txt` and each declaration's `# service for:` labels,
+checked by the real services inventory in lint; package imports alone do not establish clients.
 
 ## What the backend count counts
 
@@ -81,7 +82,7 @@ The sum is about 228 s, not a measured whole-binary duration.
 Eight minutes is twice the roughly 228 s allowance, rounded up, and `--test_timeout=480` enforces that test allowance.
 
 One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
-Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
+The job keeps its existing 27-minute ceiling for setup, the Bazel step, target-service startup and the CPU record.
 
 ## What the natslive step runs
 
@@ -89,6 +90,7 @@ No step of this job starts a NATS container: every NATS server of Envoy's tests 
 process (internal/testnats).
 "Test the natslive rows on the linked server" runs the natslive-tagged tests of internal/bus,
 natsgrant and cmd/listener on the nats-server the module links, v2.15.1, the VM hub's.
+The linked-server unit also runs the four untagged locality tests selected by `//packages/envoy/internal/bus:bus_remote_test`.
 "Test the natslive rows on the other nats-server releases" runs the rows that need another
 release, each in a harness target of packages/envoy/scripts that builds its package against
 that release with packages/envoy/scripts/forced-order.sh's -run mode, in the process all the

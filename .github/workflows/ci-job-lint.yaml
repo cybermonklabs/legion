@@ -611,9 +611,13 @@ jobs:
           bazel run --config=ci //:gazelle -- -mode=diff ||
             { echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; exit 1; }
 
-      - name: Check every test file is in a Bazel test target
+      # Its always-run source-input manifest is //.github/ci/jobs:lint_inventory_inputs, not a
+      # selector or gated unit. The fixture harness does not replace this real-graph run.
+      - name: Check every test file and every test service against the Bazel graph
         timeout-minutes: 2
-        run: bazel/test-inventory.sh
+        run: |
+          bash bazel/test-inventory.sh
+          bash bazel/services-inventory.sh
 
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and

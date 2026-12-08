@@ -154,7 +154,7 @@ go_test(
     services = ["postgres"],
     # starts-process names each TestPGDisk test whose passing run starts its own cluster
     # (newPGDiskRig, through legion-testpg's pg_ctl start), which services-start.jsonl must then
-    # hold; launcher_norace_test inherits them and runs none of those tests.
+    # hold; launcher_norace_test runs none of those tests and declares its own no-service tags.
     tags = [
         "starts-process:postgres:TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne",
         "starts-process:postgres:TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyCluster",
@@ -218,7 +218,7 @@ go_test(
     }),
 )
 
-# The one test the race build cannot run (//go:build !race), for daemon-go's plain legs.
+# The source walk the race build cannot run (//go:build !race), in text-checks with no server.
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -227,6 +227,8 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

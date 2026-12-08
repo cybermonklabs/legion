@@ -71,10 +71,10 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 images:
-  # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2): the
-  # `services:` Postgres of CI's jobs, the server LEGION_TEST_PG_DSN names for the daemon's tests in
-  # CI and on a development box (docs/testing.md, "The server LEGION_TEST_PG_DSN names"), and
-  # Envoy's testpg.Image.
+  # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2): retained
+  # job services, development servers, browser-owned containers and Envoy's outside-Bazel
+  # testpg.Image fallback. A target-owned Go server uses bazel/postgres's pinned archives instead
+  # (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11

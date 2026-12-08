@@ -263,6 +263,8 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 # The sources of this package and of every package of this repository it imports, which the

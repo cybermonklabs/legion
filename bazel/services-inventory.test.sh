@@ -20,6 +20,9 @@
 #   bazel query --output=label 'kind("go_test rule", rdeps(//..., set(//packages/daemon/internal/testnats:testnats //packages/envoy/internal/testnats:testnats)))'
 #   bazel query --output=label 'attr(generator_function, harness_test, //packages/envoy/scripts:all) intersect attr(args, "forced-order", //packages/envoy/scripts:all)'
 #   bazel query --output=streamed_jsonproto --proto:output_rule_attrs=tags,env,services,test,so_reuseport_aware --noproto:rule_inputs_and_outputs --noproto:locations '<the four above> + kind("service_test rule", //...) + kind("itest_service rule", //bazel/...)'
+# The program has since added env_inherit to that attribute list, so head/'s rules.jsonl gives the
+# command it asks now on its first line, over the records as captured; its header says why the
+# answer checks the same.
 # The pinned server binaries are not in that tree, so the program asks no runfiles-binary query
 # there. Once plan task pg-binary lands, that class's answer is captured with
 #   bazel query --output=label 'let bin = rdeps(//..., set(//bazel/postgres:postgres //bazel/postgres:postgres16 //bazel/postgres:pgbouncer //bazel/seaweedfs:weed)) in kind("go_test rule", $bin) + kind("service_test rule", $bin)'
@@ -33,6 +36,9 @@
 # lines stay. Its selections.txt holds the args of both version harnesses, which its rules.jsonl
 # gives them as the query of plan task nats-versions' tree answers them. A row edits a copy of it
 # to plant its fault.
+# The moved fixture also keeps formal-models' conditional Postgres route for its actual
+# go_binary client. Rule 6's three independent program-client controls change only its binary
+# kind, its same-job execution or its executing step's URL; other class controls stay unchanged.
 #
 # No case reaches the network or runs Bazel.
 #
@@ -157,17 +163,21 @@ exceptions_file() { printf '%s\n' "$root/bazel/go/services-r10-exceptions.txt"; 
 # The content hash of the approved test-isolation spec version, which the program's APPROVED holds
 # and moved/'s exceptions file names on each line.
 approved=sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d
-# no_service <label> [<env JSON object>]: a Postgres and NATS member tagged no-test-services, a
-# go_test_part as bazel/go/defs.bzl writes it: its env gives each Postgres URL and each NATS URL a
-# job runs empty unless the second argument names its env.
+# no_service <label> [<env JSON object>] [<env_inherit JSON list>]: a Postgres and NATS member
+# tagged no-test-services, a go_test_part as bazel/go/defs.bzl writes it: its env gives each
+# Postgres URL and each NATS URL a job runs empty unless the second argument (empty or absent for
+# that default) names its env, and it has an env_inherit attribute only where the third argument
+# names its list.
 no_service() {
   local env=${2:-'{"GOPROXY": "off", "BROKER_TEST_DATABASE_URL": "", "DISPATCH_PG_STAT_DATABASE_URL": "", "DISPATCH_TEST_DATABASE_URL": "", "LEGION_TEST_NATS_MONITOR_URL": "", "LEGION_TEST_NATS_URL": "", "LEGION_TEST_PG_DSN": ""}'}
+  local inherit=${3:-[]}
   echo "$1" >> "$root.queries/postgres.txt"
   echo "$1" >> "$root.queries/nats.txt"
-  # shellcheck disable=SC2016 # a jq program: $label and $env are jq's
-  jq -cn --arg label "$1" --argjson env "$env" '{type: "RULE", rule: {name: $label, ruleClass: "go_test", attribute: [
+  # shellcheck disable=SC2016 # a jq program: $label, $env and $inherit are jq's
+  jq -cn --arg label "$1" --argjson env "$env" --argjson inherit "$inherit" '{type: "RULE", rule: {name: $label, ruleClass: "go_test", attribute: ([
     {name: "env", type: "STRING_DICT", stringDictValue: ($env | to_entries | map({key, value})), explicitlySpecified: true},
-    {name: "tags", type: "STRING_LIST", stringListValue: ["exclusive", "no-sandbox", "no-test-services", "requires-network"], explicitlySpecified: true, nodep: false}]}}' \
+    {name: "tags", type: "STRING_LIST", stringListValue: ["exclusive", "no-sandbox", "no-test-services", "requires-network"], explicitlySpecified: true, nodep: false}]
+    + (if $inherit == [] then [] else [{name: "env_inherit", type: "STRING_LIST", stringListValue: $inherit, explicitlySpecified: true, nodep: false}] end))}}' \
     >> "$root.queries/rules.jsonl"
 }
 alone=//packages/envoy/loadtest:loadtest_alone_test
@@ -275,6 +285,15 @@ checkout moved r8-no-env
 no_service "$alone" '{"GOPROXY": "off"}'
 run
 check "an env that names no URL names each of the six" "$(is "$(grep -c "$alone is tagged no-test-services, but its env does not give" <<<"$out")" 6)"
+
+echo "case: rule 8, a no-service member whose env gives each URL empty, but whose env_inherit names one"
+checkout moved r8-inherit
+no_service "$alone" '' '["GOPROXY", "LEGION_TEST_PG_DSN"]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the member and the inherited variable" \
+  "$(has "$out" "::error::$alone is tagged no-test-services, but its env_inherit names LEGION_TEST_PG_DSN, the URL of a job's server")"
+check "and nothing else: GOPROXY is no URL, and the empty env is no fault" "$(is "$(errors)" 2)"
 
 echo "case: rule 1, a Postgres member that is neither wrapped nor kept"
 checkout moved r1-unwrapped
@@ -490,6 +509,82 @@ check "exits 1" "$(is "$status" 1)"
 check "names the label" \
   "$(has "$out" "::error file=.github/workflows/ci-job-pi-envoy.yaml,line=16::job pi-envoy of .github/workflows/ci-job-pi-envoy.yaml starts the nats service for //packages/envoy/internal/dispatch/api:api_pg_stat_test, a line of bazel/go/services-kept.txt")"
 
+echo "case: rule 6, the conditional model service serves its real go_binary program"
+checkout moved r6-program
+run
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 6 program condition a, the client label is no binary"
+checkout moved r6-program-not-binary
+drop binaries.txt //tools/models/cmd/models:models
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the job and client" \
+  "$(has "$out" 'job formal-models-legs' 'for //tools/models/cmd/models:models, which is no test target of this tree and no go_binary')"
+
+echo "case: rule 6 program condition b, no step of this job runs the program"
+checkout moved r6-program-not-run
+sed -i 's#^          "\$RUNNER_TEMP/models" run#          echo "\$RUNNER_TEMP/models" run#' "$root/.github/workflows/ci-job-formal-models.yaml"
+cat >> "$root/.github/workflows/ci-job-formal-models.yaml" <<'YAML'
+          # "$RUNNER_TEMP/models" run "$MODEL" --depth ci
+          # bazel run //tools/models/cmd/models:models
+YAML
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the job/client and ignores comments, echo and the other job's real execution" \
+  "$(has "$out" 'job formal-models-legs' 'for //tools/models/cmd/models:models, a go_binary, but no step of this job runs the program')"
+
+echo "case: rule 6 program condition b, the executing step holds the program's line only in shell this check does not follow"
+# Only that step's shell changes, around its program line: a function nothing calls, in each of
+# bash's two forms; a condition that is false; an exit before the line; a `&&` behind a command
+# that fails; and a here-document that holds the line as text. The binary, its build and the
+# step's URL are the passing row's, so each row fails on the shell alone.
+while IFS='|' read -r name before after shape; do
+  checkout moved "r6-program-$name"
+  sed -i 's#^\(          "\$RUNNER_TEMP/models" run.*\)#'"$before"'\1'"$after"'#' "$root/.github/workflows/ci-job-formal-models.yaml"
+  run
+  check "$name: exits 1" "$(is "$status" 1)"
+  check "$name: names the job/client and the step's $shape" \
+    "$(has "$out" 'job formal-models-legs' "for //tools/models/cmd/models:models, a go_binary, but step 2 (Run the formal models) holds $shape, which this check does not follow, so no command of that step proves that the program runs")"
+done <<'ROWS'
+uncalled-function|          run_models() {\n|\n          }\n          :|a shell function definition
+uncalled-function-keyword|          function run_models {\n|\n          }\n          :|a shell function definition
+false-condition|          if false; then\n|\n          fi|`if`
+early-exit|          exit 0\n||`exit`
+short-circuit|          false \&\& ||`&&`
+here-document|          cat <<'EOF'\n|\n          EOF|a here-document
+ROWS
+
+echo "case: rule 6 program condition b, a build behind a short-circuit builds no binary this check can name"
+# The executing step is the passing row's; only the build step's command sits behind `false &&`,
+# so the binary it runs has no package this check can establish.
+checkout moved r6-program-build-short-circuit
+sed -i 's#^        run: go -C tools build#        run: false \&\& go -C tools build#' "$root/.github/workflows/ci-job-formal-models.yaml"
+run
+check "exits 1 and names job/client" \
+  "$(is "$status/$(has "$out" 'job formal-models-legs' 'for //tools/models/cmd/models:models, a go_binary, but no step of this job runs the program')" 1/true)"
+
+echo "case: rule 6 program condition c, the executing step gets no URL"
+checkout moved r6-program-no-url
+sed -i '/^          DISPATCH_TEST_DATABASE_URL:/d' "$root/.github/workflows/ci-job-formal-models.yaml"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names job/client and the executing step, not the build step or other job with a URL" \
+  "$(has "$out" 'job formal-models-legs' 'for //tools/models/cmd/models:models, a go_binary, but step 2 (Run the formal models) runs the program but its environment gets no URL of the postgres service')"
+
+echo "case: rule 6, the same binary basename built from an unrelated package proves nothing"
+checkout moved r6-program-other-package
+sed -i 's#run: go -C tools build -o "\$RUNNER_TEMP/models" ./models/cmd/models#run: go -C tools build -o "\$RUNNER_TEMP/models" ./unrelated/cmd/models#' "$root/.github/workflows/ci-job-formal-models.yaml"
+run
+check "exits 1 and names job/client" \
+  "$(is "$status/$(has "$out" 'job formal-models-legs' 'for //tools/models/cmd/models:models, a go_binary, but no step of this job runs the program')" 1/true)"
+
+echo "case: rule 6, a program's exact Bazel label is execution too"
+checkout moved r6-program-label
+sed -i 's#^          "\$RUNNER_TEMP/models" run.*#          bazel run //tools/models/cmd/models:models -- run "$MODEL" --depth ci#' "$root/.github/workflows/ci-job-formal-models.yaml"
+run
+check "exits 0" "$(is "$status" 0)"
+
 echo "case: rule 7, a kept line that names a wrapped target"
 for label in //packages/daemon/internal/store:store_test //packages/daemon/internal/store:store_test_inner; do
   checkout moved "r7-wrapped-${label##*:}"
@@ -552,6 +647,15 @@ check "exits 1" "$(is "$status" 1)"
 check "names the line" \
   "$(has "$out" "::error file=bazel/go/services-kept.txt,line=4::bazel/go/services-kept.txt:4 names //packages/envoy/internal/kvwatch:kvwatch_test, which is no Postgres member")"
 
+echo "case: rule 7, a kept label on a second line"
+checkout moved r7-again
+kept_line //packages/envoy/internal/dispatch/legionfacts:legionfacts_test postgres "half-limit plain 843s/300s" >> "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the second line and the first" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=4::bazel/go/services-kept.txt:4 names //packages/envoy/internal/dispatch/legionfacts:legionfacts_test again, after line 3")"
+check "and only it" "$(is "$(errors)" 2)"
+
 echo "case: rule 7, a # line of the kept file passes"
 checkout moved r7-comment
 kept_line "# //packages/daemon/internal/pause:pause_test" postgres "a bar of no form" >> "$(kept_file)"
@@ -578,6 +682,22 @@ checkout moved r7-route
 sed -i '3s#docker-subject#nats-process#' "$(exceptions_file)"
 run
 check "names the line" "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::bazel/go/services-r10-exceptions.txt:3 \"//packages/envoy/internal/smoke:smoke_test nats-process")"
+
+echo "case: rule 7, an exception line whose fields a tab or a doubled space separates"
+checkout moved r7-exception-tab
+sed -i "3s# #$tab#g" "$(exceptions_file)"
+run
+check "a tab: exits 1" "$(is "$status" 1)"
+check "a tab: names the line" \
+  "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::bazel/go/services-r10-exceptions.txt:3 \"//packages/envoy/internal/smoke:smoke_test${tab}docker-subject${tab}$approved\" is not '<label> docker-subject $approved', three fields separated by single spaces")"
+check "a tab: and only it" "$(is "$(errors)" 2)"
+checkout moved r7-exception-spaces
+sed -i '3s# #  #' "$(exceptions_file)"
+run
+check "a doubled space: exits 1" "$(is "$status" 1)"
+check "a doubled space: names the line" \
+  "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::bazel/go/services-r10-exceptions.txt:3 \"//packages/envoy/internal/smoke:smoke_test  docker-subject $approved\" is not '<label> docker-subject $approved', three fields separated by single spaces")"
+check "a doubled space: and only it" "$(is "$(errors)" 2)"
 
 echo "case: rule 7, an excepted target on the kept file takes a service URL from the job"
 checkout moved r7-excepted-kept

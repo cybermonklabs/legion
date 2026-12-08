@@ -577,5 +577,6 @@ go_test_part(
         "-test.run",
         anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
     ],
+    services = ["postgres"],
     tags = ["exclusive"],
 )

@@ -106,17 +106,20 @@ bun_script_test(
 # test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
 # builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
 # reading the job's Go caches (--config=ci passes GOCACHE and GOMODCACHE) and fetching what they
-# lack through the job's GOPROXY (env_inherit, _STALL_ENV_INHERIT); the Dispatch stack reads the
-# job's Postgres service through
-# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
-# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
-# step passes with --test_env) and builds neither.
+# lack through the job's GOPROXY (env_inherit, _STALL_ENV_INHERIT). The Dispatch stack
+# (test/dispatch-stack.ts, which test/ci-results-stack.ts starts too) reads the job's Postgres
+# service through DISPATCH_TEST_DATABASE_URL, which each suite that starts it inherits from the
+# job (_STALL_DISPATCH_ENV_INHERIT); a suite that starts no Dispatch stack inherits no database
+# URL. In the job, test/envoy-stack.ts starts the natsd and listener the job links before Bazel
+# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
 }
 
 _STALL_ENV_INHERIT = ["GOPROXY"]
+
+_STALL_DISPATCH_ENV_INHERIT = _STALL_ENV_INHERIT + ["DISPATCH_TEST_DATABASE_URL"]
 
 _STALL_TAGS = [
     "no-sandbox",
@@ -166,7 +169,7 @@ bun_test(
         "//packages/envoy:ci_results_stack_go_srcs",
     ],
     env = _STALL_ENV,
-    env_inherit = _STALL_ENV_INHERIT,
+    env_inherit = _STALL_DISPATCH_ENV_INHERIT,
     script = None,
     tags = _STALL_TAGS,
 )
@@ -212,7 +215,7 @@ bun_test(
         "//packages/envoy:ci_report_go_srcs",
     ],
     env = _STALL_ENV,
-    env_inherit = _STALL_ENV_INHERIT,
+    env_inherit = _STALL_DISPATCH_ENV_INHERIT,
     script = None,
     tags = _STALL_TAGS,
 )
@@ -246,7 +249,7 @@ bun_test(
             "//:go_work",
         ],
         env = _STALL_ENV,
-        env_inherit = _STALL_ENV_INHERIT,
+        env_inherit = _STALL_DISPATCH_ENV_INHERIT,
         script = None,
         tags = _STALL_TAGS,
     )

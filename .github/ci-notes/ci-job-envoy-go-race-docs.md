@@ -9,8 +9,8 @@ derivation or the record its job or step rests on. A value's own arithmetic stay
 `internal/dispatch/docs` is one package, and it is this lane's whole step: 1,430.0 s in the
 throwaway run [45669988563](https://github.com/cybermonklabs/legion/actions/runs/45669988563)
 (branch ci/envoy-race-split-measure, deleted after it), job 139402324250, on `ubuntu-24.04-arm`
-with this job's Postgres service, its memory sampler, its cleanup detector and its command, with
-`/proc/stat` every 5 s:
+with the then-shared Postgres service, that run's memory sampler, cleanup detector and command,
+and `/proc/stat` every 5 s:
 
 - **The step is not CPU-bound**: the four vCPUs were 52.8% busy, the 5-second intervals a median
   of 50.9% and a 90th percentile of 91.1%, 35 of 285 above 90%. `MemAvailable` never fell below

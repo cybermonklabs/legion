@@ -40,10 +40,10 @@ func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *test
 	t.Cleanup(consumers.Close)
 	version := client.Connection().ConnectedServerVersion()
 	if version == "" {
-		t.Fatal("the connection reports no server version: this control needs the pinned nats:2.10 image's own, which natsversion refuses")
+		t.Fatal("the connection reports no server version: this control needs the linked nats-server v2.10.29, which natsversion refuses")
 	}
 	if err := natsversion.Refusal(version); err == nil {
-		t.Fatalf("the pinned nats:2.10 image reports %s, which natsversion takes; this control needs a server it refuses", version)
+		t.Fatalf("the linked nats-server v2.10.29 reports %s, which natsversion takes; this control needs a server it refuses", version)
 	}
 	pull, _ := releasedAndRegisteredAgain(t, owner, consumers)
 	got := next(t, pull)

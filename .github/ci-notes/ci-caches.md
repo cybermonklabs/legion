@@ -89,10 +89,10 @@ visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full la
 lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
-.github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
+.github/workflows/ci-job-dispatch-two-builds.yaml, whose twobuild tests and browser setup build
 out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
-(not its dispatch-memory-cistore, which runs no host go and restores no Go family) and
-dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
+(not its dispatch-memory-cistore, which runs no host go and restores no Go family), and
+dispatch-multiprocess, whose tests read its modules and objects),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
@@ -290,14 +290,14 @@ module cache made writable first.
 
 go-envoy-race holds the race build of every package of the envoy race jobs (`envoy-go-race`,
 `envoy-go-race-api` and `envoy-go-race-docs`), the modules they need, and the plain build of the
-connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
-(`go run ./internal/dispatch/store/cmd/connections`). The envoy-race job fills it on
-ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
-filled; every leg of the three jobs restores it.
+connection-sizing program (`go run ./internal/dispatch/store/cmd/connections`).
+The envoy-race fill runs on ubuntu-24.04-arm on every push to main, and the race jobs restore
+the family. A sizing step exists only where a retained job service still has a client;
+target-owned PostgreSQL services do not use that job-container check.
 
-The lane's tests are Bazel runs under `--config=race`, whose objects Bazel's own caches hold,
-so the host go of the lane reads two parts of this entry. Every leg's sizing step reads the
-sizing program's objects and the modules. The `forced-order` unit of `envoy-go-race`
+The lane's tests are Bazel runs under `--config=race`, whose objects Bazel's own caches hold.
+The host go reads the module cache for tests that build commands.
+The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, the packages it shares with the
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
@@ -732,9 +732,12 @@ on ubuntu-24.04 the test binaries of release-envoy-infra.yaml's plain `go test .
 not run. envoy-infra-build's race step ("Vet and race-test envoy-infra", `ci-job-envoy-infra-go.yaml`)
 and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`:
 rules_go compiles their `go_test` targets into Bazel's own caches, not into the host go's build
-cache this entry holds, and no host go of either job builds with -race or builds a natslive test.
-So the fill makes neither build: of envoy-infra-build's steps only its two vet targets, which run
-the host go, read the entry, and of envoy-infra-go's the host go builds its live tests make.
+cache this entry holds. The one host go build of a natslive test is envoy-infra-go's harness step
+("Live tests of envoy-infra on nats-server 2.15.3"): forced-order.sh builds core's and seed's
+natslive rows with -race against a hooked copy of nats-server 2.15.3 that the step makes itself,
+which no fill can build ahead. So the fill makes none of those builds: of envoy-infra-build's
+steps only its two vet targets, which run the host go, read the entry, and of envoy-infra-go's
+the host go builds its live tests make (cmdtest's builds of the commands they run).
 The darwin vet is in the fill because envoy-infra-build's `:go_vet_darwin` target runs it on the
 host go, and built cold it takes minutes of that job's 32.
 

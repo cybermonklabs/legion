@@ -31,7 +31,7 @@ Nothing drops it, where a process that builds Dispatch's Open template drops eac
 A test drops its own copy in its own cleanup (`testdb.AdminPool.DatabaseOn`) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
 The broker harness owns one admin pool of up to four connections per test binary for `BROKER_TEST_DATABASE_URL` because that login and database outlive the binary.
 Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a temporary login or admin database open after its test.
-CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one broker template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.
+Under Bazel a test target starts a server of its own (`//bazel/postgres:server`, through its `services`), which ends with the target, and a target that `bazel/go/services-kept.txt` keeps reads its CI job's server, which ends with the job; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one broker template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.
 `drop database broker_template_<digest>_<login key>` makes the next run build it again, and the `broker_test_<hex>` copies a killed test binary left are dropped the same way when no run is going.
 `testdb.Database` is still there for a test that wants an empty database:
 `internal/record`'s own tests apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated clone would not let them do.
@@ -104,7 +104,7 @@ No process can still finish such a build: a process whose step failed gave it up
 So the drop ends no build that could still finish.
 After it builds, it sweeps: it drops each other `dispatch_shared_v1_` template of its own login that no running process holds, and writes `storetest: swept <name>, which no running test process holds` for each.
 So a server that outlives runs, such as the container of `packages/envoy/scripts/dev-postgres.sh` or a pod's test server, keeps the templates in use and the newest one.
-In CI the server of a job ends with the job.
+Under Bazel a target's own server ends with the target, and a kept target's server, its CI job's, ends with the job.
 After its tests, where every drop ended, `Run` writes `storetest: shared templates on <host:port> after this binary's tests: <names>`, with each `dispatch_shared_v1_` database on the server.
 
 A process can lose its connection, and with it the hold, while it runs, and a sweep can then drop the template.

@@ -401,6 +401,7 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
+    services = ["postgres"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
@@ -416,6 +417,8 @@ go_test_part(
         anchored(PLAN_ROUTE_CENSUS),
     ],
     data = ["//:tree"],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

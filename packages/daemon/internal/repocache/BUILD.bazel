@@ -38,10 +38,6 @@ go_test(
         "server_test.go",
     ],
     embed = [":repocache"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/clock/clocktest",

@@ -99,7 +99,7 @@ jobs:
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The nats service below; .bazelrc's ci configuration passes it to the tests.
+      # The nats service below; bun_test inherits its URL through its target's env_inherit.
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
       BAZEL_UNIT: pi-legion/pi-legion
       BAZEL_TARGETS: >-
@@ -112,6 +112,7 @@ jobs:
     # runs.
     services:
       nats:
+        # service for: //packages/pi-legion:bun_test
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]

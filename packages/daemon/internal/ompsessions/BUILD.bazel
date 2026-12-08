@@ -86,6 +86,7 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
+    services = ["postgres"],
     tags = [
         "block-network",
         "starts-process:pgbouncer:TestTheClientHoldsUnderEveryLeftSetting",

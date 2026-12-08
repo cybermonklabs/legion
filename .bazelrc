@@ -78,19 +78,16 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
 # events go tool test2json makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
-# The environment the tests read to decide whether a missing tool fails or skips the test, and
-# the databases a job starts for its tests. A bare --test_env passes a variable only where the job
-# sets it. No NATS server's URL is among them: a Go test runs its NATS servers in its own process,
-# and the Bun suites that read a job's NATS server inherit its URL from the job's environment
-# (env_inherit in packages/pi-envoy/BUILD.bazel and packages/pi-legion/BUILD.bazel).
+# The environment the tests read to decide whether a missing tool fails or skips the test. A bare
+# --test_env passes a variable only where the job sets it. No server's URL is among them: a Go
+# test starts its Postgres and NATS servers itself (bazel/go/defs.bzl's services, its NATS in its
+# own process), and a test that is no Go test and reads a job's server takes that server's URL by
+# env_inherit on its own target (bazel/services-inventory.sh's rule 6 says which).
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
 test:ci --test_env=LEGION_TEST_CLAUDE
 test:ci --test_env=LEGION_TEST_UV
-test:ci --test_env=LEGION_TEST_PG_DSN
-test:ci --test_env=DISPATCH_TEST_DATABASE_URL
-test:ci --test_env=BROKER_TEST_DATABASE_URL
 # The host go of a test that runs it (a go_test in the checkout through testcheckout or cmdtest, a
 # harness, a vet) finds its module cache and its build cache where the job put them
 # (.github/actions/setup-bazel's export-go-env), and a GOPATH a job sets. Inside the sandbox the

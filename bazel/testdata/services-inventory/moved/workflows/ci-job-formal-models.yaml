@@ -1,0 +1,32 @@
+# Written by hand from ci-job-formal-models.yaml: the conditional service and the actual program
+# built from tools/models/cmd/models, then executed with that service's URL. Selection is another
+# job; its build and environment cannot establish execution or a URL in formal-models-legs.
+name: formal-models
+on:
+  workflow_call:
+jobs:
+  formal-models:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+      - env:
+          LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        run: '"$RUNNER_TEMP/models" validate'
+  formal-models-legs:
+    runs-on: ubuntu-24.04-arm
+    services:
+      postgres:
+        # service for: //tools/models/cmd/models:models
+        image: ${{ matrix.model.postgres && 'postgres:18' || '' }}
+        ports: ["5432:5432"]
+    steps:
+      - name: Build the models command
+        env:
+          LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+      - name: Run the formal models
+        env:
+          DISPATCH_TEST_DATABASE_URL: ${{ matrix.model.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/go-test-events"
+          "$RUNNER_TEMP/models" run "$MODEL" --depth ci

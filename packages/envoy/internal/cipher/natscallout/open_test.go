@@ -112,16 +112,9 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 // //packages/envoy/scripts:forced_order_natscallout_v2_15_3_test.
 func TestAnEmptyAllowListIsRefused(t *testing.T) {
 	t.Parallel()
-	requireAnEmptyPublishListRefused(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
-		return testnats.StartWithCallout(t, keys, static...)
-	})
-}
-
-func requireAnEmptyPublishListRefused(t *testing.T, start func(testnats.CalloutKeys, ...testnats.StaticUser) string) {
-	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	readerSeed, readerKey := testnats.User(t)
-	url := start(keys, testnats.StaticUser{NKey: readerKey, Publish: []string{"_INBOX.>"}, Subscribe: []string{"secret.>"}})
+	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: readerKey, Publish: []string{"_INBOX.>"}, Subscribe: []string{"secret.>"}})
 	reader, err := testnats.ConnectSeed(t, url, readerSeed)
 	require.NoError(t, err)
 	defer reader.Close()

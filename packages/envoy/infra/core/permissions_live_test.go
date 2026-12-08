@@ -632,17 +632,11 @@ func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscripti
 	}
 }
 
-// serverLog returns everything the server has logged so far.
-func serverLog(t *testing.T, server natsServer) string {
-	t.Helper()
-	return server.Log()
-}
-
 // violations returns each permissions violation the server has logged so far, as the matched
 // text, its kind and its subject.
 func violations(t *testing.T, server natsServer) [][]string {
 	t.Helper()
-	return serverViolation.FindAllStringSubmatch(serverLog(t, server), -1)
+	return serverViolation.FindAllStringSubmatch(server.Log(), -1)
 }
 
 // violationsOnceLogged waits up to 10 s for the server to log a violation naming subject, then
@@ -656,7 +650,7 @@ func violationsOnceLogged(t *testing.T, server natsServer, subject string) [][]s
 			return logged
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the server logged no violation naming %s within 10s:\n%s", subject, serverLog(t, server))
+			t.Fatalf("the server logged no violation naming %s within 10s:\n%s", subject, server.Log())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

@@ -1,9 +1,16 @@
 # The server `LEGION_TEST_PG_DSN` names
 
-The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names.
-CI's daemon-go jobs give them the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6 with pgvector), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`, and 18 is Cloud SQL's major too.
-On a development box, start that image with the three lines the daemon's skip message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`):
-a daemon test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its `docker run` line names the image by digest.
+The daemon's Go tests use the server `LEGION_TEST_PG_DSN` names.
+Under Bazel, a PostgreSQL member owns `//bazel/postgres:server` through its target's `services`, unless its exact label, service and measured bar are in `bazel/go/services-kept.txt`.
+The target-owned server comes from the checksum-pinned PostgreSQL 18.7 archive with pgvector in `bazel/postgres`, not a job image.
+A waiting Go target reads its job's server until the pilot's bar permits its move.
+Job services remain only for annotated real clients; non-Go test clients inherit exactly the URL variables they read on their own Bazel targets.
+`bazel/services-inventory.sh` checks the ownership and retained-client rules against the real graph in lint, not just fixture queries.
+
+Outside Bazel, a development server can use the pgvector image row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6 with pgvector).
+Start it with the three lines the daemon's skip message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`):
+a plain-Go daemon test skips with that message where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its `docker run` line pins the image by digest.
+Envoy's outside-Bazel `testpg.URL` container fallback is still supported when no server URL is supplied.
 
 In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18
 ([A test database in the pod](../kubernetes.md#a-test-database-in-the-pod)).

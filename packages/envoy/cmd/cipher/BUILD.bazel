@@ -540,6 +540,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    services = ["postgres"],
     tags = ["exclusive"],
 )
 
@@ -551,6 +552,7 @@ go_test_part(
         "-test.run",
         anchored(BACKEND_COUNT),
     ],
+    services = ["postgres"],
 )
 
 # The commands the tests build with the host go (this package and cmd/cipherd, through

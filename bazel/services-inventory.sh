@@ -53,27 +53,35 @@
 # 5. Each itest_service under //bazel/... has so_reuseport_aware False: svcinit then chooses the
 #    port itself, and PostgreSQL binds none with SO_REUSEPORT.
 # 6. .bazelrc passes neither NATS URL to the tests. When the kept file names no target, it passes
-#    none of the three Postgres URLs either. A job of .github/workflows/ci-job-*.yaml or ci.yaml
-#    keeps a postgres or nats service only for the targets it names in the service, each on a line
-#    `# service for: <label>` indented under the service's key. Each such label is a line of the
-#    kept file (a postgres service only: a kept target runs its NATS in the process) or a test
-#    target that is no Go test (a Bun suite, Stage 1's //scripts:stage1_skeleton_test).
+#    none of the three Postgres URLs either. A job of .github/workflows/ci-job-*.yaml, ci.yaml or
+#    its docs-site.yaml callee keeps a postgres or nats service only for the targets it names in
+#    the service, each on a line `# service for: <label>` indented under the service's key.
+#    Each such label is a line of the
+#    kept file (a postgres service only: a kept target runs its NATS in the process), a test
+#    target that is no Go test (a Bun suite, Stage 1's //scripts:stage1_skeleton_test), or a
+#    go_binary which a step of that same job runs with that service's URL in its environment.
+#    The program class requires a binary target, execution by its exact label or the output of
+#    a Go build of its real package, and the URL on that executing step; another job, an
+#    unrelated binary, a comment or an echoed command proves none of these conditions, and
+#    neither does a step that defines a shell function, since this check follows no call.
 # 7. Each line of the kept file that does not start with # is three fields separated by tabs,
 #    <label>\t<service>\t<bar>, the format that the planned CI shard jobs read: the label names a
-#    Postgres member that is not wrapped; the service is postgres (port 5432) or postgres-5433 (the
-#    second server), postgres-5433 exactly when the target's env names DISPATCH_PG_STAT_DATABASE_URL;
-#    the bar is `half-limit <config> <median>s/<limit>s` or `suite <job> <path>s`. Each line of the
-#    exceptions file that does not start with # is `<label> docker-subject <APPROVED>`, APPROVED
-#    below being exactly the content hash of the approved test-isolation spec version that names
-#    the route, and its target takes no service URL from the job, so it is no line of the kept
-#    file. Where the shard jobs' service declaration file (DECLARATION below) is in the tree, each
-#    kept target holds it in its data and no owner does.
+#    Postgres member that is not wrapped, on no other line; the service is postgres (port 5432) or
+#    postgres-5433 (the second server), postgres-5433 exactly when the target's env names
+#    DISPATCH_PG_STAT_DATABASE_URL; the bar is `half-limit <config> <median>s/<limit>s` or
+#    `suite <job> <path>s`. Each line of the exceptions file that does not start with # is
+#    `<label> docker-subject <APPROVED>`, three fields separated by single spaces, as
+#    tools/servicespilot reads it, APPROVED below being exactly the content hash of the approved
+#    test-isolation spec version that names the route, and its target takes no service URL from
+#    the job, so it is no line of the kept file. Where the shard jobs' service declaration file
+#    (DECLARATION below) is in the tree, each kept target holds it in its data and no owner does.
 # 8. A member whose selected tests need no running server carries the tag no-test-services
 #    (NO_SERVICES below; bazel/go/defs.bzl), and it is in the no-service class beside the classes
 #    its dependencies give it. It owns no server and keeps none of the job's: rules 1 and 4 leave it
-#    out, no service_test wraps it, it is no line of the kept file, and its env gives each Postgres
-#    URL variable and each NATS URL a job runs empty, so no job's URL that .bazelrc or the job passes
-#    reaches its tests.
+#    out, no service_test wraps it, it is no line of the kept file, its env gives each Postgres
+#    URL variable and each NATS URL a job runs empty, and its env_inherit names none of them (a
+#    variable Bazel inherits overrides one the env gives), so no job's URL that .bazelrc or the job
+#    passes reaches its tests.
 # A missing kept file or exceptions file reads as empty.
 #
 # Usage: bazel/services-inventory.sh [--members]
@@ -85,6 +93,7 @@
 set -euo pipefail
 shopt -s nullglob
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "${SERVICES_INVENTORY_ROOT:-$(dirname "${BASH_SOURCE[0]}")/..}"
 
 bazel=${BAZEL:-bazel}
@@ -208,7 +217,7 @@ LC_ALL=C sort -u "$scratch/postgres" "$scratch/nats" "$scratch/version-harness" 
 # The attributes the rules read, of each member, each service_test and each itest_service under
 # //bazel/..., one target a line of streamed_jsonproto. args is read only for SELECTIONS, data only
 # for the declaration file.
-attributes=tags,env,services,test,so_reuseport_aware
+attributes=tags,env,env_inherit,services,test,so_reuseport_aware
 [ ! -f "$SELECTIONS" ] || attributes+=,args
 declaration_label=
 if [ -f "$DECLARATION" ]; then
@@ -228,6 +237,7 @@ jq -r '
     (.attribute[]? | (
       if .name == "tags" then (.stringListValue // [])[] | [$label, "tag", .]
       elif .name == "env" then (.stringDictValue // [])[] | [$label, "env", "\(.key)=\(.value // "")"]
+      elif .name == "env_inherit" then (.stringListValue // [])[] | [$label, "inherit", .]
       elif .name == "data" then (.stringListValue // [])[] | [$label, "data", canonical]
       elif .name == "services" then (.stringListValue // [])[] | [$label, "service", canonical]
       elif .name == "test" and .stringValue then [$label, "test", (.stringValue | canonical)]
@@ -236,12 +246,13 @@ jq -r '
       else empty end))
   | @tsv' "$scratch/rules.jsonl" > "$scratch/rules.tsv"
 
-declare -A kind=() tags=() envs=() data=() services=() test_of=() reuseport=() args=()
+declare -A kind=() tags=() envs=() inherits=() data=() services=() test_of=() reuseport=() args=()
 while IFS=$'\t' read -r label field value; do
   case $field in
     kind) kind[$label]=$value ;;
     tag) tags[$label]+=" $value " ;;
     env) envs[$label]+=" $value " ;;
+    inherit) inherits[$label]+=" $value " ;;
     data) data[$label]+=" $value " ;;
     service) services[$label]+=" $value " ;;
     test) test_of[$label]=$value ;;
@@ -406,6 +417,8 @@ while IFS= read -r member; do
   for variable in $PG_URLS $PG_STAT_URL $NATS_URLS; do
     [[ ${envs[$member]:-} == *" $variable= "* ]] ||
       fail '' "$member is tagged $NO_SERVICES, but its env does not give $variable empty: a job's server URL that .bazelrc passes would reach its tests; give it through bazel/go/defs.bzl's go_test, which empties each (rule 8)"
+    [[ ${inherits[$member]:-} != *" $variable "* ]] ||
+      fail '' "$member is tagged $NO_SERVICES, but its env_inherit names $variable, the URL of a job's server: a variable Bazel inherits overrides what its env gives, so the job's URL would reach its tests; drop it from env_inherit (rule 8)"
   done
 done < <(printf '%s\n' "${!no_service[@]}" | LC_ALL=C sort)
 
@@ -437,6 +450,7 @@ fi
 # each label one of its `# service for:` lines names (for <file> <line> <job> <service> <label>).
 workflows=(.github/workflows/ci-job-*.yaml)
 [ ! -f .github/workflows/ci.yaml ] || workflows+=(.github/workflows/ci.yaml)
+[ ! -f .github/workflows/docs-site.yaml ] || workflows+=(.github/workflows/docs-site.yaml)
 : > "$scratch/services"
 if [ "${#workflows[@]}" -gt 0 ]; then
   awk '
@@ -500,6 +514,33 @@ is_go_test() {
   esac
 }
 
+# Non-test labels have exactly one additional eligible kind: go_binary. The execution and URL
+# predicate extends the existing workflow/service reader and its shell-command parser.
+declare -A binary=()
+need_binaries=false
+while IFS=$'\t' read -r record _ _ _ _ label; do
+  if [ "$record" = for ] && [ -n "$label" ] && [ -z "${kept[$label]:-}" ] && [ -z "${test_kind[$label]:-}" ]; then
+    need_binaries=true
+  fi
+done < "$scratch/services"
+if $need_binaries; then
+  query label 'kind("go_binary rule", //...)' > "$scratch/binaries.out"
+  while IFS= read -r label; do binary[$label]=1; done < <(labels "$scratch/binaries.out")
+fi
+program_client_failure() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir/../.github/scripts" python3 - "$@" <<'PY'
+import sys
+from pathlib import Path
+
+import yaml
+from postgres_service_steps import program_client_failure
+from workflow_paths import UniqueKeyLoader
+
+root = yaml.compose(Path(sys.argv[1]).read_text(), Loader=UniqueKeyLoader)
+print(program_client_failure(root, *sys.argv[2:]))
+PY
+}
+
 declare -A named=()
 while IFS=$'\t' read -r record file number job service label; do
   [ "$record" = for ] || continue
@@ -515,8 +556,14 @@ while IFS=$'\t' read -r record file number job service label; do
     case ${service,,} in
       *nats*) fail "$location" "job $job of $file starts the $service service for $label, a line of $KEPT: a kept target runs its NATS server in its own process and keeps only the job's Postgres (rule 6)" ;;
     esac
+  elif [ -n "${binary[$label]:-}" ]; then
+    if ! reason=$(program_client_failure "$file" "$job" "$service" "$label"); then
+      fail "$location" "job $job of $file starts the $service service for $label, but its program execution and URL cannot be read (rule 6)"
+    elif [ -n "$reason" ]; then
+      fail "$location" "job $job of $file starts the $service service for $label, a go_binary, but $reason (rule 6)"
+    fi
   elif [ -z "${test_kind[$label]:-}" ]; then
-    fail "$location" "job $job of $file starts the $service service for $label, which is no test target of this tree: name a line of $KEPT or a test target that is no Go test (rule 6)"
+    fail "$location" "job $job of $file starts the $service service for $label, which is no test target of this tree and no go_binary: name a line of $KEPT, a test target that is no Go test, or a go_binary this job runs with the service's URL (rule 6)"
   elif is_go_test "$label"; then
     fail "$location" "job $job of $file starts the $service service for $label, a Go test that is no line of $KEPT: a Go test starts its own servers, so name it no more, and remove the service when it serves no other target (rule 6)"
   fi
@@ -528,12 +575,13 @@ while IFS=$'\t' read -r record file number job service; do
     *) continue ;;
   esac
   [ -z "${named["$file $job $service"]:-}" ] || continue
-  fail " file=$file,line=$number" "job $job of $file starts the $service service for no target it names: name each target it serves on a line '# service for: <label>' under the service's key, a line of $KEPT or a test target that is no Go test, or remove the service (rule 6)"
+  fail " file=$file,line=$number" "job $job of $file starts the $service service for no target it names: name each target it serves on a line '# service for: <label>' under the service's key, a line of $KEPT, a test target that is no Go test, or a go_binary this job runs with the service's URL, or remove the service (rule 6)"
 done < "$scratch/services"
 
-# Rule 7: the kept file.
+# Rule 7: the kept file. kept_at[<label>] is the first well-formed line that names the label.
 if [ -f "$KEPT" ]; then
   number=0
+  declare -A kept_at=()
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
     [[ $line != \#* ]] || continue
@@ -547,6 +595,11 @@ if [ -f "$KEPT" ]; then
       fail "$location" "$KEPT:$number \"$line\" is not three fields separated by tabs, <label>\\t<service>\\t<bar> (rule 7)"
       continue
     fi
+    if [ -n "${kept_at[$label]:-}" ]; then
+      fail "$location" "$KEPT:$number names $label again, after line ${kept_at[$label]}: a kept target has one line, with one service and one bar (rule 7)"
+      continue
+    fi
+    kept_at[$label]=$number
     if [ "$service" != postgres ] && [ "$service" != postgres-5433 ]; then
       fail "$location" "$KEPT:$number gives $label the service $service, which is neither postgres nor postgres-5433 (rule 7)"
     fi
@@ -576,9 +629,11 @@ if [ -f "$EXCEPTIONS" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
     [[ $line != \#* ]] || continue
-    read -r label route version extra <<< "$line" || true
-    if [[ $label != //* ]] || [ "$route" != docker-subject ] || [ "$version" != "$APPROVED" ] || [ -n "$extra" ]; then
-      fail " file=$EXCEPTIONS,line=$number" "$EXCEPTIONS:$number \"$line\" is not '<label> docker-subject $APPROVED': an exception holds only where the approved test-isolation spec version, which that hash names, names its route (rule 7)"
+    # Three fields separated by single spaces, as tools/servicespilot splits the line, so a tab or
+    # a doubled space is refused.
+    label=${line%% *}
+    if [[ $label != //* ]] || [[ $label == *[[:space:]]* ]] || [ "$line" != "$label docker-subject $APPROVED" ]; then
+      fail " file=$EXCEPTIONS,line=$number" "$EXCEPTIONS:$number \"$line\" is not '<label> docker-subject $APPROVED', three fields separated by single spaces: an exception holds only where the approved test-isolation spec version, which that hash names, names its route (rule 7)"
     fi
   done < "$EXCEPTIONS"
 fi

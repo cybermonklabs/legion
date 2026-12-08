@@ -112,27 +112,6 @@ http_archive(
     urls = ["https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz"],
 )
 
-# Temporary, for c-pg-in-target's negative controls (bazel/postgres/testcontrols, which a later
-# commit deletes with this block): the PostgreSQL 18.7 archive of each CPU type that
-# bazel/postgres/extensions.bzl pins, by its URL, sha256 and prefix, unpacked as published and
-# without the pgvector that extension merges into it. The controls' workflow
-# (.github/workflows/scratch-pg-controls.yaml) holds the runner's to the extension's own values.
-http_archive(
-    name = "postgresql_without_vector_aarch64",
-    build_file_content = 'filegroup(name = "tree", srcs = glob(["bin/**", "lib/**", "share/**"], exclude = ["share/doc/**"]), visibility = ["//visibility:public"])\nexports_files(["bin/initdb", "bin/pg_isready", "bin/postgres"], visibility = ["//visibility:public"])\n',
-    sha256 = "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
-    strip_prefix = "postgresql-18.7.0-aarch64-unknown-linux-gnu",
-    urls = ["https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-aarch64-unknown-linux-gnu.tar.gz"],
-)
-
-http_archive(
-    name = "postgresql_without_vector_x86_64",
-    build_file_content = 'filegroup(name = "tree", srcs = glob(["bin/**", "lib/**", "share/**"], exclude = ["share/doc/**"]), visibility = ["//visibility:public"])\nexports_files(["bin/initdb", "bin/pg_isready", "bin/postgres"], visibility = ["//visibility:public"])\n',
-    sha256 = "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
-    strip_prefix = "postgresql-18.7.0-x86_64-unknown-linux-gnu",
-    urls = ["https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz"],
-)
-
 # SeaweedFS 3.97's weed, the S3-compatible server the file store's tests run (bazel/seaweedfs), one
 # archive for each CPU type, each checked by the sha256 GitHub shows for the release's asset (the
 # release publishes only .md5 files). The binary is static: the release builds it with

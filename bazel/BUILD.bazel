@@ -14,6 +14,16 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The always-run lint inventory step reads these scripts directly; its input manifest is
+# //.github/ci/jobs:lint_inventory_inputs, not a selection unit.
+exports_files(
+    [
+        "services-inventory.sh",
+        "test-inventory.sh",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Job test: bazel-select.sh's answer for each event and each case that runs a job whole, over
 # bazel-diff's answers (captured in the pod) and event payloads, with a stand-in Bazel that
 # answers bazel query over the test targets testdata/select/tests.txt
@@ -30,6 +40,7 @@ harness_test(
         "affected.sh",
         "bazel-select.sh",
         "bazel_patterns.py",
+        "//:.github/workflows/ci-job-envoy-infra-go.yaml",
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
@@ -55,8 +66,9 @@ exports_files(
 # shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
-# files with a stand-in Bazel that answers its one query from
-# testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
+# files with a stand-in Bazel answering from testdata/coverage-list/bep/query.jsonl and the real
+# wrapped-Go/wrapped-harness graph and BEP subsets under testdata/coverage-list/services, plus
+# --from-graph and --compare over those records and the checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",
@@ -90,7 +102,10 @@ harness_test(
     src = "services-inventory.test.sh",
     data = [
         "services-inventory.sh",
+        "//.github/scripts:postgres_service_steps.py",
+        "//.github/scripts:shell_commands.py",
         "//.github/scripts:test-lib.sh",
+        "//.github/scripts:workflow_paths.py",
     ] + glob(["testdata/services-inventory/**"]),
 )
 
