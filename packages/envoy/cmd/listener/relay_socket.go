@@ -248,7 +248,8 @@ type relaySockets struct {
 	// clock is what the watch's check ticker runs on (watch), and nothing else: clock.Real(),
 	// which only a test changes, so a row makes each check by moving its fake. Every network
 	// deadline stays on the real clock (a data frame's write, a ping's and the close's, the
-	// close's grace and the reader's pong wait), and so do the token's expiry timer and now.
+	// close's grace and the reader's pong wait), as does the token's expiry timer. The now
+	// reading is independent: a test moves it with the verifier's clock.
 	clock clock.Clock
 	// checkContext gives each check's ask of the broker its context (verdict): one that ends
 	// relaySocketCheckWait from now (relaySocketCheckContext), which only a test changes.

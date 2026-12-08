@@ -431,7 +431,9 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // stop that waits on the held write, the ping behind it or the socket's clock never comes, and the
 // row fails at the give-up of the wait it stops. Every wait ends at its fact, bounded only by the
 // test's give-up. subscribe's NATS flush keeps relaySocketFlushWait (5 s) before the subscription
-// is established. That deadline can fail the setup but cannot prove the later close, drop or stop.
+// is established. The upgrade's DPoP proof is accepted through ciphertoken.ProofClockSkew plus
+// ciphertoken.ProofLifespan (61 s) after its issue time. These bounds can fail setup but cannot
+// prove the later close, drop or stop.
 // Every other real bound on the row's path is past the run (the read deadline,
 // three check intervals of testwait.PastTheRun; each data write's and ping's deadline; the token's
 // life; the upgrade's and the dial's handshake) or at the give-up (each ask of the broker,
@@ -487,6 +489,8 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			// Read once, here: each call registers a cleanup, which the watch's goroutine must not
 			// do once the row has ended.
 			giveUp := testwait.Context(t)
+			flushCtx, releaseFlush := clock.WithShownDeadline(giveUp)
+			t.Cleanup(releaseFlush)
 			brokerTransport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
 			t.Cleanup(brokerTransport.CloseIdleConnections)
 			rig := newRelaySocketRig(t, withSocketClock(fake), withControlWrites(rec), withHeldWrites(held), withCloseGrace(closeGrace),
@@ -506,11 +510,11 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			counted := dialed()
 			subscribed := counted.read.Load()
 			held.hold(t)
-			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(giveUp); err != nil {
+			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(flushCtx); err != nil {
 				t.Fatalf("flush the frame: %v", err)
 			}
 			held.waitHeld(t, "the socket's write of the frame to wait at the gate")
-			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(giveUp); err != nil {
+			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(flushCtx); err != nil {
 				t.Fatalf("flush the queued frame: %v", err)
 			}
 			testwait.Until(t, "the socket to hold a frame behind the one it is writing", func() (int, bool) {

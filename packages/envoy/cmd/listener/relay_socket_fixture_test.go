@@ -600,7 +600,7 @@ func (c *relaySocketClient) closeCode(within time.Duration) (int, string) {
 	return 0, ""
 }
 
-// open fails the test when the socket closes within the window.
+// stillOpen fails the test when the socket closes within the window.
 func (c *relaySocketClient) stillOpen(window time.Duration, what string) {
 	c.t.Helper()
 	select {
@@ -630,7 +630,7 @@ func (f relayFrameRead) data(t *testing.T) []byte {
 }
 
 // openSocket is the socket the rig's replica holds open for session once its upgrade is attached,
-// failing the test when none is within 5 s.
+// failing the test when none is within listenerWaitBound(t).
 func (rig *relaySocketRig) openSocket(t *testing.T, session string) *relaySocket {
 	t.Helper()
 	var found *relaySocket
@@ -651,7 +651,7 @@ func (rig *relaySocketRig) openSocket(t *testing.T, session string) *relaySocket
 }
 
 // awaitSubscription is the subscription the socket holds once its client's sub is taken, failing
-// the test when it holds none within 5 s.
+// the test when it holds none within listenerWaitBound(t).
 func (socket *relaySocket) awaitSubscription(t *testing.T) *natsgo.Subscription {
 	t.Helper()
 	var held *natsgo.Subscription
@@ -980,6 +980,7 @@ func flood(t *testing.T, url, session string, n int) {
 func publishFlood(t *testing.T, url, session string, n int) *natsgo.Conn {
 	t.Helper()
 	publisher := testnats.Connect(t, url)
+	t.Cleanup(publisher.Close)
 	data := bytes.Repeat([]byte("x"), 512<<10)
 	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
@@ -991,7 +992,7 @@ func publishFlood(t *testing.T, url, session string, n int) *natsgo.Conn {
 }
 
 // awaitBlockedWrite returns once socket holds a frame behind the one it is writing to its
-// client, failing the test when it never does within 10 s.
+// client, failing the test when it never does within listenerWaitBound(t).
 func awaitBlockedWrite(t *testing.T, socket *relaySocket) {
 	t.Helper()
 	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
