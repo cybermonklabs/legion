@@ -539,9 +539,16 @@ SH
 chmod 755 "$single/bin/curl"
 RUNNER_TEMP="$single" CI_TOOLS_MANIFEST="$single_manifest" GITHUB_PATH="$single/path" \
   PATH="$single/bin:$PATH" "$rig" source-fault-start gitleaks --observe
+# record picks its inventory tuple by `uname -m`, and the inventory places the gitleaks decline on
+# x86_64 alone (the inventory case above holds that tuple), so on another machine record stops at
+# the tuple and reads no receipt. So single_record alone runs with a stand-in on its PATH that
+# answers `uname -m` with x86_64 and exits 99 on any other call.
+mkdir -p "$single/machine"
+printf '%s\n' '#!/bin/sh' '[ "$#" = 1 ] && [ "$1" = -m ] || exit 99' "printf '%s\\n' x86_64" > "$single/machine/uname"
+chmod +x "$single/machine/uname"
 single_record() {
   status=0
-  out=$(RUNNER_TEMP="$single" CI_TOOLS_MANIFEST="$single_manifest" "$rig" record \
+  out=$(PATH="$single/machine:$PATH" RUNNER_TEMP="$single" CI_TOOLS_MANIFEST="$single_manifest" "$rig" record \
     --outcome success --row no_second_source:gitleaks --caller .github/scripts/release-push.sh \
     --installed "$single/installed" --expect-source github-release 2>&1) || status=$?
 }
@@ -969,10 +976,16 @@ for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:
                         for path in (case / "cache").rglob("*"):
-                            if path.is_file() and path.stat().st_size == file_limit:
-                                if path.read_bytes() == body[:file_limit]:
-                                    request.update(partial_file=str(path), partial_bytes=file_limit)
-                                    break
+                            # mise can rename or remove a temporary file between this listing
+                            # and the reads below; a file gone by then holds no prefix to match.
+                            try:
+                                written = (path.is_file() and path.stat().st_size == file_limit
+                                           and path.read_bytes() == body[:file_limit])
+                            except FileNotFoundError:
+                                continue
+                            if written:
+                                request.update(partial_file=str(path), partial_bytes=file_limit)
+                                break
                         if "partial_bytes" in request:
                             break
                         time.sleep(0.01)

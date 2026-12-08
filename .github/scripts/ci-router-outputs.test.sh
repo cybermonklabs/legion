@@ -1029,9 +1029,13 @@ got=$(steps --event pull_request --verdicts false --verdict test=true --verdict 
 check "release_push_test matched: its step alone runs" "$(is "$(running "$got")" "Test release scripts")"
 got=$(steps --event pull_request --verdicts false --verdict test=true --verdict ci_tools_test=true)
 check "ci_tools_test matched: its step alone runs" "$(is "$(running "$got")" "Test the tool fetch helper")"
+# The tool copy filler's harness needs mise and ORAS first, so its filter gates the two steps that
+# put them on PATH as well as the harness itself.
 got=$(steps --event pull_request --verdicts false --verdict test=true --verdict mirror_ci_tools_test=true)
-check "mirror_ci_tools_test matched: its step alone runs, not ci_tools_test's, whose name its own holds" \
-  "$(is "$(running "$got")" "Test the tool copy filler")"
+check "mirror_ci_tools_test matched: its three steps run, not ci_tools_test's, whose name its own holds" \
+  "$(is "$(running "$got")" "Install mise and the tools for the tool harnesses
+Put ORAS on PATH for the tool copy filler's harness
+Test the tool copy filler")"
 
 echo "case: every gated step runs on a run that selects every job and when changes did not succeed"
 got=$(steps --event workflow_dispatch --ref refs/heads/main --verdicts false)
