@@ -184,6 +184,8 @@ go_test(
         "session_claims_index_test.go",
         "session_held_test.go",
         "settled_heads_test.go",
+        "sign_off_payload_test.go",
+        "sign_off_pending_test.go",
         "slot_rule_signals_test.go",
         "slot_rule_test.go",
         "slots_reading_test.go",

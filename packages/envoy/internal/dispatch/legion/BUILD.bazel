@@ -58,6 +58,7 @@ go_test(
         "setting_write_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
+        "state_token_test.go",
         "tree_test.go",
         "waiting_line_test.go",
         "whole_read_test.go",
