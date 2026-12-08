@@ -304,7 +304,7 @@ func ServeHubProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the hub's address %q: %v", address, err)
 	}
-	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host)
+	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host, false)
 	if err != nil {
 		t.Fatalf("read the hub's configuration: %v", err)
 	}

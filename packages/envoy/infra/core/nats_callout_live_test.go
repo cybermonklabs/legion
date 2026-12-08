@@ -3,7 +3,6 @@
 package core_test
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -20,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests in this file run the rendered callout block on the hub's image (testnats.HubImage, the
-// nats-server the hub runs), with an auth service of their own answering the server's requests as
-// dispatch://INFRA-840's will: it admits a client presenting sessionToken into the global account,
-// $G, with one session's grant, and refuses every other.
+// The tests in this file run the rendered callout block on the nats-server this binary links,
+// with an auth service of their own answering the server's requests: it admits a client
+// presenting sessionToken into the global account, $G, with one session's grant, and refuses every
+// other.
 
 const (
 	// sessionToken is the one token the test's auth service admits.
@@ -103,13 +102,15 @@ func (r *calloutRig) render(t *testing.T, callout bool) string {
 // hubArgs is the hub's command line after its configuration: JetStream on.
 var hubArgs = []string{"-js"}
 
-// startOn runs the hub's image on config, with the rig's auth service, which holds each answer
+// startOn runs the hub's server on config, with the rig's auth service, which holds each answer
 // for answerDelay before it gives it, and returns the client URL once the service's user is
-// connected. The container starts on config itself, callout and all, with no restart
-// (testnats.StartImageReady says why).
-func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration) string {
+// connected. StartConfig waits for the service's user (testnats.AwaitSeed), whom auth_users lists
+// even in the configuration that takes the static user out of it, so no callout holds that probe.
+// A probe with no credential, or that static user, would wait on a service that is not running
+// yet. options go to StartConfig (testnats.KeepShortFirstPing).
+func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration, options ...testnats.StartOption) string {
 	t.Helper()
-	_, uri := testnats.StartImageReady(t, testnats.HubImage, config, hubArgs)
+	_, uri := testnats.StartConfig(t, config, hubArgs, false, append([]testnats.StartOption{testnats.AwaitSeed(r.serviceSeed)}, options...)...)
 	r.serve(t, uri, answerDelay)
 	return uri
 }
@@ -246,19 +247,18 @@ func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
 	}
 }
 
-// The rendered callout block on the hub's image: the hub keeps its global account, so turning the
+// The rendered callout block on the hub's server: the hub keeps its global account, so turning the
 // callout on needs no move, and the server sends to the auth service exactly the clients that are
 // not its static users.
 func TestAuthCalloutOnTheHubServer(t *testing.T) {
-	// The callout is turned on over the same JetStream store: the first container is stopped and a
-	// fresh one starts on the store with the callout configured, on a fresh address, as an
-	// operator's rollout replaces the hub's task (testnats.ImageStore).
+	// The callout is turned on over the same JetStream store: the server is stopped and started
+	// again on the store with the callout configured (testnats.Server.Restart), as an operator's
+	// rollout replaces the hub's task.
 	t.Run("a stream written before the callout reads whole after it", func(t *testing.T) {
 		rig := newCalloutRig(t, false)
-		store := testnats.ImageStore(t)
-		ctr, uri := testnats.StartImageReady(t, testnats.HubImage, rig.render(t, false), hubArgs, store...)
-		// Every first connect of this rig goes through connectWhenUp, which retries; the second
-		// container's connects below follow the auth service's own, which does the same (serve).
+		server, uri := testnats.StartConfig(t, rig.render(t, false), hubArgs, false, testnats.AwaitSeed(rig.staticSeed))
+		// Every first connect of this rig goes through connectWhenUp, which retries; the restarted
+		// server's connects below follow the auth service's own, which does the same (serve).
 		conn := connectWhenUp(t, uri, rig.staticSeed)
 		js, err := conn.JetStream()
 		require.NoError(t, err)
@@ -269,10 +269,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 			require.NoError(t, err)
 		}
 		conn.Close()
-		stop := 10 * time.Second
-		require.NoError(t, ctr.Stop(context.Background(), &stop))
-
-		_, uri = testnats.StartImageReady(t, testnats.HubImage, rig.render(t, true), hubArgs, store...)
+		server.Restart(t, rig.render(t, true))
 		rig.serve(t, uri, 0)
 		conn, err = testnats.ConnectSeed(t, uri, rig.staticSeed)
 		require.NoError(t, err)

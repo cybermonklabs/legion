@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests in this file start nats-server containers through testnats, so they run only under the
-// natslive tag: a plain `go test ./...`, as a release job runs it, needs no Docker. The
-// envoy-infra-go job runs them with `go test -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/`.
+// The tests in this file run nats-server in the test process and keep the natslive tag beside the
+// live tests that build listener and Dispatch binaries. Each run labels its subtests with the
+// linked server version (testnats.ServerVersion).
 
 // liveUsers is an authorization in the placeholder's shape with fresh keys, whose seeds the
 // real-server tests connect with; the fallback is grantable apart from everything else.
@@ -92,63 +92,61 @@ func requireViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want s
 	require.EqualError(t, err, "nats: permissions violation: Permissions Violation for "+want)
 }
 
-// The rendered block, as a server's whole configuration, on both the plain image and the hub's.
+// The rendered block, as a server's whole configuration, on the linked nats-server release.
 func TestRenderedAuthorizationOnRealServers(t *testing.T) {
-	for _, image := range testnats.Images {
-		t.Run(image.Name, func(t *testing.T) {
-			t.Run("without a fallback", func(t *testing.T) {
-				users := newLiveUsers(t, false)
-				_, uri := testnats.StartImageConfig(t, image.Ref, users.render(t), []string{"-js"}, false)
+	t.Run(testnats.ServerVersion(), func(t *testing.T) {
+		t.Run("without a fallback", func(t *testing.T) {
+			users := newLiveUsers(t, false)
+			_, uri := testnats.StartConfig(t, users.render(t), []string{"-js"}, false)
 
-				t.Run("a client with its user's seed connects", func(t *testing.T) {
-					conn, _ := connect(t, uri, users.listenerSeed)
-					require.NoError(t, conn.Flush())
-				})
-				t.Run("a client with no credential is refused", func(t *testing.T) {
-					_, err := testnats.ConnectSeed(t, uri, "")
-					require.ErrorIs(t, err, natsgo.ErrAuthorization)
-				})
-				t.Run("a publish outside the user's grant is a permissions violation", func(t *testing.T) {
-					conn, errs := connect(t, uri, users.listenerSeed)
-					require.NoError(t, conn.Publish("envoy.example.allowed", nil))
-					require.NoError(t, conn.Publish("outside.example", nil))
-					requireViolation(t, conn, errs, `Publish to "outside.example"`)
-					require.NoError(t, conn.Publish("envoy.example.private", nil))
-					requireViolation(t, conn, errs, `Publish to "envoy.example.private"`)
-				})
-				t.Run("the subscribe grant holds the non-ASCII subject as written", func(t *testing.T) {
-					conn, errs := connect(t, uri, users.listenerSeed)
-					_, err := conn.SubscribeSync("notifications.café.x")
-					require.NoError(t, err)
-					_, err = conn.SubscribeSync("notifications.cafe.x")
-					require.NoError(t, err)
-					requireViolation(t, conn, errs, `Subscription to "notifications.cafe.x"`)
-				})
-				t.Run("the queue-scoped entry admits only its queue group", func(t *testing.T) {
-					conn, errs := connect(t, uri, users.daemonSeed)
-					_, err := conn.QueueSubscribeSync("legion.work", "workers")
-					require.NoError(t, err)
-					_, err = conn.SubscribeSync("legion.work")
-					require.NoError(t, err)
-					requireViolation(t, conn, errs, `Subscription to "legion.work"`)
-				})
+			t.Run("a client with its user's seed connects", func(t *testing.T) {
+				conn, _ := connect(t, uri, users.listenerSeed)
+				require.NoError(t, conn.Flush())
 			})
-			t.Run("with a fallback, a client with no credential has the fallback's grant", func(t *testing.T) {
-				users := newLiveUsers(t, true)
-				_, uri := testnats.StartImageConfig(t, image.Ref, users.render(t), []string{"-js"}, true)
-				conn, errs := connect(t, uri, "")
-				require.NoError(t, conn.Publish("fallback.allowed", nil))
-				require.NoError(t, conn.Publish("envoy.example.listener-only", nil))
-				requireViolation(t, conn, errs, `Publish to "envoy.example.listener-only"`)
+			t.Run("a client with no credential is refused", func(t *testing.T) {
+				_, err := testnats.ConnectSeed(t, uri, "")
+				require.ErrorIs(t, err, natsgo.ErrAuthorization)
+			})
+			t.Run("a publish outside the user's grant is a permissions violation", func(t *testing.T) {
+				conn, errs := connect(t, uri, users.listenerSeed)
+				require.NoError(t, conn.Publish("envoy.example.allowed", nil))
+				require.NoError(t, conn.Publish("outside.example", nil))
+				requireViolation(t, conn, errs, `Publish to "outside.example"`)
+				require.NoError(t, conn.Publish("envoy.example.private", nil))
+				requireViolation(t, conn, errs, `Publish to "envoy.example.private"`)
+			})
+			t.Run("the subscribe grant holds the non-ASCII subject as written", func(t *testing.T) {
+				conn, errs := connect(t, uri, users.listenerSeed)
+				_, err := conn.SubscribeSync("notifications.café.x")
+				require.NoError(t, err)
+				_, err = conn.SubscribeSync("notifications.cafe.x")
+				require.NoError(t, err)
+				requireViolation(t, conn, errs, `Subscription to "notifications.cafe.x"`)
+			})
+			t.Run("the queue-scoped entry admits only its queue group", func(t *testing.T) {
+				conn, errs := connect(t, uri, users.daemonSeed)
+				_, err := conn.QueueSubscribeSync("legion.work", "workers")
+				require.NoError(t, err)
+				_, err = conn.SubscribeSync("legion.work")
+				require.NoError(t, err)
+				requireViolation(t, conn, errs, `Subscription to "legion.work"`)
 			})
 		})
-	}
+		t.Run("with a fallback, a client with no credential has the fallback's grant", func(t *testing.T) {
+			users := newLiveUsers(t, true)
+			_, uri := testnats.StartConfig(t, users.render(t), []string{"-js"}, true)
+			conn, errs := connect(t, uri, "")
+			require.NoError(t, conn.Publish("fallback.allowed", nil))
+			require.NoError(t, conn.Publish("envoy.example.listener-only", nil))
+			requireViolation(t, conn, errs, `Publish to "envoy.example.listener-only"`)
+		})
+	})
 }
 
-// A subscribe deny, on both images: the plain form Validate accepts refuses a queue subscription
-// and a plain one to a subject it covers, and neither receives a message published there, while an
-// allowed subscription does. The queue-scoped form, which nats-server before 2.15 enforces more
-// loosely than it reads, never reaches a server: Render refuses it.
+// A subscribe deny, on the linked server: the plain form Validate accepts refuses a queue
+// subscription and a plain one to a subject it covers, and neither receives a message published
+// there, while an allowed subscription does. The queue-scoped form, which nats-server before 2.15
+// enforces more loosely than it reads, never reaches a server: Render refuses it.
 func TestSubscribeDenyOnRealServers(t *testing.T) {
 	subscriberSeed, subscriber := testnats.User(t)
 	publisherSeed, publisher := testnats.User(t)
@@ -173,30 +171,28 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 
 	config, err := authorization("secret.>").Render(header)
 	require.NoError(t, err)
-	for _, image := range testnats.Images {
-		t.Run(image.Name, func(t *testing.T) {
-			_, uri := testnats.StartImageConfig(t, image.Ref, config, []string{"-js"}, false)
-			conn, errs := connect(t, uri, subscriberSeed)
-			allowed, err := conn.SubscribeSync("public.x")
-			require.NoError(t, err)
-			queued, err := conn.QueueSubscribeSync("secret.x", "q2")
-			require.NoError(t, err)
-			requireViolation(t, conn, errs, `Subscription to "secret.x" using queue "q2"`)
-			plain, err := conn.SubscribeSync("secret.x")
-			require.NoError(t, err)
-			requireViolation(t, conn, errs, `Subscription to "secret.x"`)
+	t.Run(testnats.ServerVersion(), func(t *testing.T) {
+		_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
+		conn, errs := connect(t, uri, subscriberSeed)
+		allowed, err := conn.SubscribeSync("public.x")
+		require.NoError(t, err)
+		queued, err := conn.QueueSubscribeSync("secret.x", "q2")
+		require.NoError(t, err)
+		requireViolation(t, conn, errs, `Subscription to "secret.x" using queue "q2"`)
+		plain, err := conn.SubscribeSync("secret.x")
+		require.NoError(t, err)
+		requireViolation(t, conn, errs, `Subscription to "secret.x"`)
 
-			pub, _ := connect(t, uri, publisherSeed)
-			require.NoError(t, pub.Publish("secret.x", []byte("denied")))
-			require.NoError(t, pub.Publish("public.x", []byte("allowed")))
-			require.NoError(t, pub.Flush())
-			msg, err := allowed.NextMsg(5 * time.Second)
-			require.NoError(t, err, "the allowed subscription receives what the publisher sent")
-			require.Equal(t, "allowed", string(msg.Data))
-			for _, sub := range []*natsgo.Subscription{queued, plain} {
-				_, err := sub.NextMsg(500 * time.Millisecond)
-				require.ErrorIs(t, err, natsgo.ErrTimeout, "a denied subscription to %q receives nothing", sub.Subject)
-			}
-		})
-	}
+		pub, _ := connect(t, uri, publisherSeed)
+		require.NoError(t, pub.Publish("secret.x", []byte("denied")))
+		require.NoError(t, pub.Publish("public.x", []byte("allowed")))
+		require.NoError(t, pub.Flush())
+		msg, err := allowed.NextMsg(5 * time.Second)
+		require.NoError(t, err, "the allowed subscription receives what the publisher sent")
+		require.Equal(t, "allowed", string(msg.Data))
+		for _, sub := range []*natsgo.Subscription{queued, plain} {
+			_, err := sub.NextMsg(500 * time.Millisecond)
+			require.ErrorIs(t, err, natsgo.ErrTimeout, "a denied subscription to %q receives nothing", sub.Subject)
+		}
+	})
 }

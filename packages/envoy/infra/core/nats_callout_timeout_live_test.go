@@ -53,7 +53,9 @@ func renderedTimeout(t *testing.T, text string) int {
 // and at the stated budget. The first row is the guard against a longer timeout: a block that
 // rendered `timeout: 3` or more would put that answer at 2.5 s or later, past the first PING, and
 // the row fails. The control that the rig would admit a client at all is an answer at 0.5 s, which
-// e7c174fa1b admitted while it refused the 3.5 s one.
+// e7c174fa1b admitted while it refused the 3.5 s one. The in-process rig turns the short first PING
+// off on a server with a callout, so this test keeps it on (testnats.KeepShortFirstPing) to preserve
+// the race it checks.
 func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 	rig := newCalloutRig(t, false)
 	text := rig.render(t, true)
@@ -66,7 +68,7 @@ func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 		{"at the stated budget", calloutAnswerBudget},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := rig.startOn(t, text, row.delay)
+			uri := rig.startOn(t, text, row.delay, testnats.KeepShortFirstPing())
 			before := rig.requests.Load()
 			start := time.Now()
 			conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken), natsgo.Timeout(time.Duration(timeout+5)*time.Second))

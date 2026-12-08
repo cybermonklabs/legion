@@ -53,9 +53,21 @@ var hubServerArgs = []string{"-js", "--store_dir", "/data", "-m", "8222"}
 // Subscription) and the subject it names.
 var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
-// natsServer is a NATS test container, read for what its server logged.
-type natsServer interface {
-	Logs(context.Context) (io.ReadCloser, error)
+// natsServer reads everything a test's NATS server has logged, whether it runs in this process
+// or in a container.
+type natsServer func(*testing.T) string
+
+// containerLog adapts a container's Logs method without changing its server or its grant.
+func containerLog(logs func(context.Context) (io.ReadCloser, error)) natsServer {
+	return func(t *testing.T) string {
+		t.Helper()
+		reader, err := logs(context.Background())
+		require.NoError(t, err)
+		defer reader.Close()
+		text, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		return string(text)
+	}
 }
 
 func TestHostPermissionsOnRealServers(t *testing.T) {
@@ -462,7 +474,7 @@ func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (
 	}, NoAuthUser: "example-sessions"}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, true)
-	return seed, server, uri
+	return seed, containerLog(server.Logs), uri
 }
 
 // buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
@@ -486,7 +498,7 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions) (strin
 	}}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	return seed, server, uri
+	return seed, containerLog(server.Logs), uri
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment
@@ -647,12 +659,7 @@ func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscripti
 // serverLog returns everything the server has logged so far.
 func serverLog(t *testing.T, server natsServer) string {
 	t.Helper()
-	logs, err := server.Logs(context.Background())
-	require.NoError(t, err)
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
-	require.NoError(t, err)
-	return string(text)
+	return server(t)
 }
 
 // violations returns each permissions violation the server has logged so far, as the matched
