@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "modelreplay",
+    srcs = [
+        "cache.go",
+        "itf.go",
+        "quint.go",
+    ],
+    # The Quint pins readQuintPins reads, for every test that replays a model.
+    data = ["//:.github/ci-tools.yaml"],  # keep
+    importpath = "github.com/sjawhar/envoy/modelreplay",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "modelreplay_test",
+    srcs = [
+        "cache_key_test.go",
+        "cache_lock_test.go",
+        "cache_publish_test.go",
+        "cache_review_test.go",
+        "cache_sources_test.go",
+        "cache_test.go",
+        "cache_tools_test.go",
+        "itf_test.go",
+        "quint_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":modelreplay"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)
