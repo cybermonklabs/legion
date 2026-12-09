@@ -9345,14 +9345,14 @@ This is the last way out: no backstop is armed for the release's roles, and wher
 Stop the project's daemon, and read the release's mark:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 -c "select r.project, r.committed, p.id as released from issue_releases r left join pod_releases p on p.issue_release_id = r.id where r.issue = '<KEY>'"
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -c "select r.project, r.committed, p.id as released from issue_releases r left join pod_releases p on p.issue_release_id = r.id where r.issue = '<KEY>'"
 ```
 
 Continue only where `committed` is `t`.
 Then run, with `<project>` set to the `project` that row names, which is the project as the claims table spells it:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 delete from outbox where kind = 'issue_release' and issue = '<KEY>'
   and exists (select 1 from issue_releases where project = '<project>' and issue = '<KEY>' and committed);

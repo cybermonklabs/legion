@@ -880,8 +880,8 @@ the package whose own check reads it. They are .txt files, which the module's `'
 not match.
 
 The non-migration rollback procedures are executable SQL artifacts under
-`packages/daemon/internal/store`: `check_look_way_back.sql`, `followed_topic_way_back.sql`,
-`plan_needs_way_back.sql` and `step_variant_way_back.sql`.
+`packages/daemon/internal/store`: `check_look_way_back.sql` and `followed_topic_way_back.sql`,
+as well as `plan_needs_way_back.sql` and `step_variant_way_back.sql`.
 The store's database tests read those artifacts directly; operator procedure pages link to and
 run the same files, so no text-check copy comparison reads those pages.
 

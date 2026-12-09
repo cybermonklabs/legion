@@ -21,7 +21,7 @@ What it decides on such a row is its own: for example, a person's approval of an
 
 The way back is the last paragraph of the header of `20261127204213_design_gate_verdict.up.sql` (`migrations.WayBack`).
 It acts on the rows of one project's issues alone, so replace `<PROJECT>` in it with the key of the project whose daemon rolls back: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
-Run it with that project's daemon stopped, before its earlier image is pinned, in one `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1` session.
+Run it with that project's daemon stopped, before its earlier image is pinned, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session.
 It is one transaction, and a second run changes nothing.
 The way back does these steps in this order:
 
