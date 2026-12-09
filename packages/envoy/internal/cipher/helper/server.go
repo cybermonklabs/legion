@@ -2000,8 +2000,7 @@ func (s *Server) goRevoke(ctx context.Context, id string) {
 }
 
 // SweepLoop runs SweepDormant until ctx ends. every is the tick, on the server's clock (Clock);
-// cmd/cipher-helper passes a minute. The next tick is armed only once the sweep and the save it
-// ends with have returned (clock.Ticker), as keepSignIns's is.
+// cmd/cipher-helper passes a minute.
 func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
 	ticks := clock.NewTicker(s.clock(), every, false)
 	defer ticks.Stop()
