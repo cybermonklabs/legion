@@ -22,10 +22,10 @@ import {
   listComments,
   rotateLiveSockets,
 } from "./api";
+import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
-import { harnessPorts } from "./harness-ports";
 import {
   apiPinCookie,
   binaryB,
@@ -49,7 +49,6 @@ import {
   connect,
   isLiveSocketUrl,
   type LiveSocketHandshakes,
-  probeLiveSocketUpgrade,
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
@@ -450,51 +449,14 @@ for (const pageProcess of dispatchProcesses) {
         }
       }
 
-      // A build-aware page receives a Delivery snapshot. For the historical buildless page,
-      // CDP sees the proxy's eager HTTP 101 and its subsequent close, not the backend's refusal.
-      // Probe that same path and query directly on the selected backend with the page's cookie.
+      // A build-aware page receives a Delivery snapshot. A historical buildless page on Dispatch A
+      // is refused before its live socket upgrades and receives no live frames
+      // (`expectBuildlessPageRefused`).
       const namesItsBuild = assetsContain(webDistOf(pageProcess), LIVE_SOCKET_WEB_BUILD_PARAM);
       await page.goto(`/delivery?${deliveryWindow}`);
       await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
       if (server === "a" && !namesItsBuild) {
-        await expect
-          .poll(
-            () => handshakes?.attempts.some((attempt) => attempt.status === 101 && attempt.closed),
-            { message: "the proxy accepted and then closed the historical page's live socket" }
-          )
-          .toBe(true);
-        expect(
-          handshakes.attempts.every(
-            (attempt) => !new URL(attempt.url).searchParams.has(LIVE_SOCKET_WEB_BUILD_PARAM)
-          )
-        ).toBe(true);
-        expect(
-          handshakes.attempts.every(
-            (attempt) => attempt.status === undefined || attempt.status === 101
-          )
-        ).toBe(true);
-
-        const attempted = handshakes.attempts[0];
-        if (attempted === undefined) throw new Error("the historical page attempted no /ws/live");
-        const attemptedUrl = new URL(attempted.url);
-        const backend = new URL(
-          `${attemptedUrl.pathname}${attemptedUrl.search}`,
-          `http://127.0.0.1:${harnessPorts().dispatchA.port}`
-        );
-        const cookies = await context.cookies(baseUrl);
-        const origin = new URL(baseUrl);
-        const refusal = await probeLiveSocketUpgrade(backend, {
-          Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
-          Host: origin.host,
-          Origin: origin.origin,
-        });
-        expect(refusal.status, "Dispatch A refused the page's actual buildless upgrade URL").toBe(
-          400
-        );
-        expect(JSON.parse(refusal.body) as { code: string }).toMatchObject({
-          code: "WEB_BUILD_REQUIRED",
-        });
-        expect(live.received, "the historical page received no live frames").toEqual([]);
+        await expectBuildlessPageRefused(context, handshakes, live.received);
       } else {
         await expect
           .poll(() =>
