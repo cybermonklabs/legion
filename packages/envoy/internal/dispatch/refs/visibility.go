@@ -135,12 +135,8 @@ func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
 }
 
-// declaredNodeKinds stages each package-level declaration before init assigns the completed map
-// to nodeRegistry.
 var declaredNodeKinds = make(map[string]nodeKind)
 
-// declareNodeKind records one kind and its constructed visibility entry and returns true.
-// Each loader's file calls it from a package-level blank variable; a duplicate kind panics.
 func declareNodeKind(kind string, entry nodeKind) bool {
 	if _, held := declaredNodeKinds[kind]; held {
 		panic("refs: the node kind " + kind + " is registered more than once")
@@ -161,8 +157,7 @@ func declareNodeKind(kind string, entry nodeKind) bool {
 // Each kind is declared beside its loader with var _ = declareNodeKind(...); the two kinds
 // without loaders are declared below. The declarations fill declaredNodeKinds, and init assigns
 // the completed map here after every package-level variable has been initialized. Keeping this
-// variable without an initializer lets the loaders refer back to the registry without an
-// initialization cycle and preserves registered's pre-init panic.
+// variable nil until init preserves registered's pre-init panic.
 var nodeRegistry map[string]nodeKind
 
 // nodeKinds is every node kind nodeRegistry resolves, sorted, as the reads that filter
