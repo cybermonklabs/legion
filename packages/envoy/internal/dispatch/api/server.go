@@ -702,8 +702,8 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
-// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row of the
-// INFRA-979 tree), takes an Idempotency-Key, and a repeat under one is answered from the key
+// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row marked
+// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
