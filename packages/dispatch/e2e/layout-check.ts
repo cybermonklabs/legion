@@ -386,7 +386,7 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
  *  `after` that names any other state - one further back, one later, one the route does not
  *  hold, or any at all on the route's first state - would run that `act` on a page the state it
  *  names never drew. */
-export function refuseMisplacedContinuation(route: Pick<LayoutRoute, "name" | "states">): void {
+function refuseMisplacedContinuation(route: Pick<LayoutRoute, "name" | "states">): void {
   const states = route.states ?? [];
   for (const [index, state] of states.entries()) {
     if (state.after === undefined) continue;
@@ -407,7 +407,7 @@ export function refuseMisplacedContinuation(route: Pick<LayoutRoute, "name" | "s
  *  loads before it: a width's plain reading, `resized` where a `reuseWide` route reads that width
  *  by resizing the page it read at the width before; or a state, by its index in its route's list
  *  and whether it continues the state before it. */
-export type ReadingStep =
+type ReadingStep =
   | { readonly resized: boolean }
   | { readonly index: number; readonly state: Pick<LayoutState, "after"> };
 
@@ -422,7 +422,7 @@ export type ReadingStep =
  *  document it shows (`trackDocumentRequests` of `e2e/review-routes.ts`), so the reading still
  *  reads the page loaded fresh. A place that loads none takes no reload: a reload there would
  *  read a page the state before it, or the state's own act, never drew. */
-export function expectedDocumentLoads(step: ReadingStep): {
+function expectedDocumentLoads(step: ReadingStep): {
   readonly fresh: boolean;
   readonly rule: string;
 } {
@@ -451,11 +451,7 @@ export function expectedDocumentLoads(step: ReadingStep): {
  *  `checkLayout` began. No document where `expectedDocumentLoads` gives a fresh load, or any
  *  where it gives none, is one failure, which names the route, the state or the plain reading,
  *  the width, the count seen, and the rule. */
-export function judgeDocumentLoads(
-  place: ReadingPlace,
-  step: ReadingStep,
-  seen: number
-): LayoutFailure[] {
+function judgeDocumentLoads(place: ReadingPlace, step: ReadingStep, seen: number): LayoutFailure[] {
   const { fresh, rule } = expectedDocumentLoads(step);
   if (fresh ? seen > 0 : seen === 0) return [];
   const reading = place.state === undefined ? "the plain reading" : `state ${place.state}`;
