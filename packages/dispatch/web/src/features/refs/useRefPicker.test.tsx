@@ -765,7 +765,7 @@ test("the picker filters as the reader types, moves with the arrows and takes th
   );
 });
 
-test("the active option scrolls only when its id changes, not when typing keeps the same row active", async () => {
+test("typing that keeps the active option's id and position does not scroll it again", async () => {
   const user = userEvent.setup();
   const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
   try {
@@ -795,6 +795,53 @@ test("the active option scrolls only when its id changes, not when typing keeps 
     await user.keyboard("{ArrowUp}");
     expect(placed).toHaveBeenCalledTimes(2);
     expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
+  } finally {
+    placed.mockRestore();
+  }
+});
+
+test("a kept active option scrolls again when a refreshed party list moves its position", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  try {
+    const page = renderHost();
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+    await user.keyboard("{ArrowDown}");
+
+    const active = screen.getByRole("option", { selected: true });
+    expect(active).toHaveTextContent("Worker");
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    placed.mockClear();
+
+    // A newly seen agent sorts ahead of both existing sessions; the selected session stays.
+    page.listAgents.mockResolvedValue([
+      planner,
+      worker,
+      {
+        ...worker,
+        last_seen: planner.last_seen + 1_000,
+        session_id: "observer-session",
+        title: "Observer",
+      },
+    ]);
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    await waitFor(() =>
+      expect(drawnRows().slice(0, 3)).toEqual([
+        "Agents: Observer",
+        "Agents: Planner",
+        "Agents: Worker",
+      ])
+    );
+
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(2);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {
     placed.mockRestore();
   }

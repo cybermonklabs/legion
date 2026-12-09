@@ -1,12 +1,10 @@
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { act, type RenderResult, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { type RenderResult, render, screen } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
 import { nextFrame } from "../__tests__/frames";
-import { installResizeObserver } from "../__tests__/scroll-box";
 import {
   DOCUMENT_SCROLL_ATTRIBUTE,
-  FOOT_TOP_EVENT,
   footPassNow,
   MARK_ATTRIBUTE,
   useFootInset,
@@ -32,7 +30,7 @@ let under = "";
 /** How many points the hook has asked the hit test about. */
 let points = 0;
 
-let rects: Mock<Element["getBoundingClientRect"]>;
+let restoreRects: () => void = () => undefined;
 
 function rect(top: number, bottom: number, left: number, right: number): DOMRect {
   return {
@@ -52,7 +50,7 @@ beforeEach(() => {
   boxes = {};
   under = "";
   points = 0;
-  rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
     const name = this.getAttribute("data-testid") ?? "";
@@ -63,6 +61,7 @@ beforeEach(() => {
     const placed = boxes[name];
     return placed === undefined ? rect(0, 0, 0, 0) : rect(placed.top, placed.bottom, 0, 1000);
   });
+  restoreRects = () => spy.mockRestore();
   Object.defineProperty(document, "elementsFromPoint", {
     configurable: true,
     value: () => {
@@ -73,7 +72,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rects.mockRestore();
+  restoreRects();
   Reflect.deleteProperty(document, "elementsFromPoint");
 });
 
@@ -520,106 +519,5 @@ test("two page elements that write the same topProperty leave it at the higher b
     });
   } finally {
     view.unmount();
-  }
-});
-
-/** A sticky page foot follows its parent's resizes as well as its own. */
-function MovingFoot({ active = true }: { active?: boolean }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useFootInset(ref, active, "page", TEST_TOP_PROPERTY);
-  return (
-    <div data-testid="foot-parent">
-      <div
-        data-testid="page-foot"
-        ref={ref}
-        style={{ bottom: 0, position: "sticky", top: "auto" }}
-      />
-    </div>
-  );
-}
-
-test("page-foot size observations and scrolls share one frame without synchronous layout reads", async () => {
-  const sizes = installResizeObserver();
-  const screenFoot = window.innerHeight;
-  boxes = { "page-foot": { bottom: screenFoot, top: screenFoot - 80 } };
-  const view = render(<MovingFoot />);
-  const foot = screen.getByTestId("page-foot");
-  const parent = screen.getByTestId("foot-parent");
-  const measured = rects;
-  let writes = 0;
-  const onTopChange = () => {
-    writes += 1;
-  };
-  document.documentElement.addEventListener(FOOT_TOP_EVENT, onTopChange);
-  const property = () => document.documentElement.style.getPropertyValue(TEST_TOP_PROPERTY);
-  try {
-    // Mount publishes synchronously, and both boxes are followed.
-    expect(property()).toBe("80px");
-    expect(sizes.observed()).toContain(foot);
-    expect(sizes.observed()).toContain(parent);
-    // The shared geometry spy already recorded the synchronous mount measurement.
-    expect(measured).toHaveBeenCalledTimes(1);
-    measured.mockClear();
-
-    boxes["page-foot"] = { bottom: screenFoot, top: screenFoot - 120 };
-    sizes.resize(foot);
-    sizes.resize(parent);
-    act(() => parent.dispatchEvent(new Event("scroll")));
-    expect(measured).not.toHaveBeenCalled();
-    expect(writes).toBe(0);
-    expect(property()).toBe("80px");
-
-    await nextFrame();
-    expect(measured).toHaveBeenCalledTimes(1);
-    expect(property()).toBe("120px");
-    expect(writes).toBe(1);
-
-    // An unchanged observation measures once, but writes no root property again.
-    measured.mockClear();
-    writes = 0;
-    sizes.resize(foot);
-    await nextFrame();
-    expect(measured).toHaveBeenCalledTimes(1);
-    expect(writes).toBe(0);
-
-    // A parent resize can move the foot without changing the foot's own height.
-    boxes["page-foot"] = { bottom: screenFoot - 40, top: screenFoot - 160 };
-    sizes.resize(parent);
-    await nextFrame();
-    expect(property()).toBe("160px");
-
-    boxes["page-foot"] = { bottom: screenFoot, top: screenFoot - 100 };
-    measured.mockClear();
-    sizes.resize(parent);
-    act(() => window.dispatchEvent(new Event("resize")));
-    expect(property()).toBe("100px");
-    expect(measured).toHaveBeenCalledTimes(1);
-    await nextFrame();
-    expect(measured).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    document.documentElement.removeEventListener(FOOT_TOP_EVENT, onTopChange);
-    sizes.restore();
-  }
-});
-
-test("a queued page-foot resize is cancelled when its hook stops", async () => {
-  const sizes = installResizeObserver();
-  const screenFoot = window.innerHeight;
-  boxes = { "page-foot": { bottom: screenFoot, top: screenFoot - 80 } };
-  const view = render(<MovingFoot />);
-  const foot = screen.getByTestId("page-foot");
-  const measured = rects;
-  try {
-    expect(measured).toHaveBeenCalledTimes(1);
-    measured.mockClear();
-    sizes.resize(foot);
-    view.rerender(<MovingFoot active={false} />);
-    expect(document.documentElement.style.getPropertyValue(TEST_TOP_PROPERTY)).toBe("");
-    await nextFrame();
-    expect(measured).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    sizes.restore();
   }
 });

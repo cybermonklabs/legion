@@ -342,13 +342,21 @@ export function RefPickerList({
 }): ReactNode {
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
-  // Keep a newly active row in view before paint, through the call that records the move.
-  // Query updates and other renders of the same active row must not measure or move the page.
+  const activeIndex =
+    picker.activeId === undefined
+      ? -1
+      : picker.rows.findIndex((row) => row.id === picker.activeId);
+  // The active row is kept in view through the call that records the move (`placeInView`,
+  // `features/doc/readers-place.ts`): a composer draws this list in the page's own flow, so a
+  // row near the list's edge can move the page or the Inbox's reading column, which a landing
+  // correction watches.
+  // Keep selection changes and reordered rows visible before paint, but skip unrelated renders.
   useLayoutEffect(() => {
+    if (activeIndex === -1) return;
     if (picker.activeId !== undefined && activeOption.current !== null) {
       placeInView(activeOption.current, { block: "nearest" });
     }
-  }, [picker.activeId]);
+  }, [picker.activeId, activeIndex]);
   // A row's detail is cut to one line, and its `title` gives the whole detail back. A surface
   // with no tooltips (the issue page) carries no `title` (`useTooltips`), so there the detail is
   // drawn whole (`RefRowDetail`), and a session's row draws its full id as a line (below).
