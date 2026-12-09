@@ -6496,6 +6496,81 @@
     }
   },
   {
+    "name": "code-span-letter-before-an-underline-and-delimiter-row",
+    "markdown": "x `a|b\n---Q\n-|-\nc`\n\nnext\n\n# h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "a|b\n---Q\n-|-\nc"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "next"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 1,
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "h"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQECeCCGAQMKaW5saW5lQ29kZQJ7fYQBBA5hfGIKLS0tUQotfC0KY4YBEgppbmxpbmVDb2RlBG51bGwoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFQYEAAEWBG5leHQoAAEVB2Jsb2NrSWQBdwhiLTAwMDAwMocBFQMHaGVhZGluZwcAARwGBAABHQFoKAABHAJpZAF3ACgAARwFbGV2ZWwBfQEoAAEcB2Jsb2NrSWQBdwhiLTAwMDAwMwA=",
+    "rendered_by_milkdown": "x `a|b ---Q -|-\nc`\n\nnext\n\n# h\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x a|b ---Q -|- c"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "next"
+        }
+      ]
+    }
+  },
+  {
     "name": "code-span-line-ends",
     "markdown": "x `a\n b` y\n\nx `a\n\tb` y\n\nx `a\n  ` y\n\nx ` \nfoo\n ` y\n\nA tab a container's marker takes part of, before a code span's later line:\n\n> x ``\n>\t ``\n\nNext.\n\n> x ``\n>\t    ``\n\nNext.\n\n- x ``\n\t  ``\n\nNext.\n\n> x `` a\n>\t``\n\nNext.\n\n> x ``\n>\t``\n\nNext.\n\n> x ``\n> \t ``\n\nNext.\n\n- x `` a\n\t``\n\nNext.\n\n> x `` a\n>\t b``\n\nNext.\n\nLater lines reaching a list item's or a definition's columns:\n\n- x ``\n    a``\n\nNext.\n\n- - x ``\n      a``\n\nNext.\n\n- > x ``\n    a``\n\nNext.\n\nx[^n]\n\n[^n]: x ``\n        a``\n\nNext.\n\n- x ``\n   a``\n\nNext.\n\n> - x ``\n>     a``\n",
     "pm_json": {
