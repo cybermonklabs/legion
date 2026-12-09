@@ -35,7 +35,7 @@ A test that needs nats.go to redial soon gives `WithReconnectWait` the package's
 Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
 No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
-A row whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery`, waits it out through `testwait`, and no verdict reads how long it took.
+The rows whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery` and `TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound`, wait it out through `testwait`, and no verdict reads how long it took.
 A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
 With a test give-up, `answered` samples the time left once for its request wait and start guard, so a request or start step begun later can run past that original give-up.
 It also supplies an acknowledgement fake whose moment stands still, wrapped by `movedAtTheGiveUp` (`bus.MovedAtTheGiveUp`).
