@@ -493,7 +493,7 @@ func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {
-				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: slices.Clone(cumulative[i])}
+				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: cumulative[i]}
 			}
 		}
 	}
