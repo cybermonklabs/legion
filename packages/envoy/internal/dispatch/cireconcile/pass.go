@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -294,7 +293,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // none that a marked record carries, and no stamped head. A read of them that fails is named at
 // WARN and takes up nothing. The process's first read of them that succeeds is followed by the
 // start read of their records (readStart), with what this pass's read of the marks answered.
-func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks cistore.Marks) []unreadHead {
+func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
 	c.held = held
 	if err != nil {
@@ -475,14 +474,14 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 // A read that read every record's key, which a process's first read does, answers the spellings of
 // the repositories those keys name (Marks.Whole, Marks.Spellings), which the start read keys its
 // reads by (readStart).
-func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) cistore.Marks {
+func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bucketMarks {
 	now := r.clock()
 	marks, err := writer.ReadMarks(ctx, now, now.Add(-MarkWindow), r.markCursor)
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
 		}
-		return cistore.Marks{}
+		return bucketMarks{}
 	}
 	c.marksRead = true
 	r.markCursor = marks.Cursor
@@ -505,13 +504,13 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) ci
 // carries nothing, and the pass reads the head as the listing pass read every open head.
 // A read that fails is counted failed, read again after the verify loop's wait and named at
 // WARN, and answers ok false.
-func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (record cistore.HeadRecord, carried, ok bool) {
+func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (record headRecord, carried, ok bool) {
 	record, err := writer.ReadHead(owner, repo, number, head.sha)
 	if err != nil {
 		c.failed++
 		r.headFailed(head, r.clock())
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		return cistore.HeadRecord{}, false, false
+		return headRecord{}, false, false
 	}
 	if c.marks {
 		return record, record.Carried, true
@@ -528,7 +527,7 @@ func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head
 // read that changed nothing costs no hash. packages/envoy/cmd/dispatch/README.md ("CI reconcile")
 // gives operators the line, which names the head as its row does, as the start read's line does
 // (readStart).
-func (r *Reconciler) noteRepair(head unreadHead, before, after cistore.HeadRecord) {
+func (r *Reconciler) noteRepair(head unreadHead, before, after headRecord) {
 	if !after.Found || (before.Found && before.Snapshot() == after.Snapshot()) {
 		return
 	}

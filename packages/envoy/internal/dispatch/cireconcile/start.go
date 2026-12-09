@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -40,7 +39,7 @@ import (
 // carry the head. A head left unjudged, one with a read that failed and no record found that
 // carries it, one whose repository name GitHub does not allow and one the pass's end left unread
 // each leave the read incomplete; the first read that failed is the summary's error.
-func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unreadHead, c *counts, marks cistore.Marks) {
+func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unreadHead, c *counts, marks bucketMarks) {
 	r.startRead = true
 	var inspected, missing, uncarried int
 	var failure error

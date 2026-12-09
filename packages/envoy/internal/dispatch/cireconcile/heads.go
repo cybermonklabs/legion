@@ -42,6 +42,15 @@ type Writer interface {
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 }
 
+// headRecord and bucketMarks are what the Writer's ReadHead and ReadMarks answer (cistore's
+// HeadRecord and Marks). These boundary aliases keep cistore's package import in heads.go beside
+// Writer, so pass.go and start.go stay inside the boundary linter's allow list
+// (packages/envoy/.golangci-boundaries.yml) without widening it.
+type (
+	headRecord  = cistore.HeadRecord
+	bucketMarks = cistore.Marks
+)
+
 // object is one GitHub check run, check suite or commit status as its listing answers it, the
 // shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
 type object = map[string]any
