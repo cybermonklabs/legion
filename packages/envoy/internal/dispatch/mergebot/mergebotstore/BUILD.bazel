@@ -8,6 +8,7 @@ go_library(
         "outcome_claims.go",
         "queue_entry_start.go",
         "run_causes.go",
+        "staging.go",
         "store.go",
         "tested_bases.go",
     ],

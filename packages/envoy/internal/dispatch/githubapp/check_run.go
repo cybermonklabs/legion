@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -18,9 +19,10 @@ import (
 // name that holds " / " a called job, or a job or a leg whose own name or matrix values hold it,
 // so the name alone does not say which job ran, whether it is a leg or whether it was called.
 type CheckRun struct {
-	ID      int64
-	Name    string
-	HeadSHA string
+	ID         int64
+	Name       string
+	HeadSHA    string
+	ExternalID string
 }
 
 // CheckRun reads one check run of owner/repo by its id (`GET /repos/{owner}/{repo}/check-runs/{id}`,
@@ -57,6 +59,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 // it by.
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
+	Status                                                string
 }
 
 // checkRunOutput is a check run's output as GitHub takes it.
@@ -100,6 +103,16 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
 		map[string]any{"output": checkRunOutput{Title: title, Summary: summary}})
 	return err
+}
+
+// CompleteCheckRun completes a previously posted check run.
+func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string, id int64, conclusion, title, summary string) error {
+	return errors.ErrUnsupported
+}
+
+// CheckRunsAt lists check runs with name at the exact commit sha.
+func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name string) ([]CheckRun, error) {
+	return nil, errors.ErrUnsupported
 }
 
 // writeRepositoryJSON sends payload as JSON to path with method under the token's installation

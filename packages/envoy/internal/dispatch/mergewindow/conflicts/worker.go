@@ -188,6 +188,8 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
+	mux.HandleFunc("POST /v1/staging", h.stage)
+	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
 	h.mux = mux
 	return h
 }

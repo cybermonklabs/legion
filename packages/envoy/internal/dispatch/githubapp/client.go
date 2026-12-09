@@ -1924,6 +1924,11 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 	return listing, nil
 }
 
+// CommitTree reads the root tree of a commit.
+func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string) (string, error) {
+	return "", errors.ErrUnsupported
+}
+
 // DirFiles reads every file of a Dir listing (one blob read each, base64),
 // keyed by file name. The bounds are the notes package's: a listing over
 // notes.MaxFiles files or notes.MaxSetSize bytes in sum is

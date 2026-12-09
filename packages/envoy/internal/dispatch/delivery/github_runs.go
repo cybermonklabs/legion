@@ -79,6 +79,7 @@ type FetchedRun struct {
 	Status              string
 	Repository          string
 	ReferencedWorkflows []ReferencedWorkflow
+	DisplayTitle        string
 }
 
 // ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names

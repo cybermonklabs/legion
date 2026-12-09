@@ -596,6 +596,8 @@ go_library(
         "route_api_v2_me_threads+get.go",
         "route_api_v2_merge-bot_groups+get.go",
         "route_api_v2_merge-bot_shadow+get.go",
+        "route_api_v2_merge-bot_staging+get.go",
+        "route_api_v2_merge-bot_tree-checks+get.go",
         "route_api_v2_messages_{id}+delete.go",
         "route_api_v2_messages_{id}+get.go",
         "route_api_v2_messages_{id}+patch.go",

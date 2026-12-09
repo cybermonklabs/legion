@@ -24,6 +24,8 @@ import (
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
+	ModeStage = "stage"
+	ModeLand  = "land"
 )
 
 // The kinds of an Outcome.
@@ -64,6 +66,7 @@ type Member struct {
 	Number int
 	Head   string
 	Rank   mergewindow.DeliveryRank
+	Lower  int // the member this pull request is stacked on, 0 for none
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -116,6 +119,8 @@ const (
 	// LeftOutFactNotRead is a pull request one of whose facts, LeftOut.Fact, the window's last read
 	// left unread.
 	LeftOutFactNotRead LeftOutReason = "fact_not_read"
+	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
+	LeftOutLeftStaging LeftOutReason = "left_staging"
 )
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
@@ -217,6 +222,8 @@ type Store interface {
 	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
 	// DayGroups answers that UTC day's groups in judgement/recheck order.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
+	// DayStagings answers the stagings that started on that UTC day, oldest first.
+	DayStagings(ctx context.Context, repo string, day time.Time) ([]Staging, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
 	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
@@ -229,4 +236,96 @@ type Store interface {
 	RecordRunCause(ctx context.Context, cause RunCause) (bool, error)
 	// RunCausesBetween reads repo's causes in [from, to), oldest first.
 	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]RunCause, error)
+}
+
+// StagingVerdict is how a staging ended; an empty verdict is still in flight.
+type StagingVerdict string
+
+const (
+	StagingPassed          StagingVerdict = "passed"
+	StagingLands           StagingVerdict = "lands"
+	StagingLeaves          StagingVerdict = "leaves"
+	StagingSplits          StagingVerdict = "splits"
+	StagingCancelledThrice StagingVerdict = "cancelled_three_times"
+	StagingConflict        StagingVerdict = "conflict"
+	StagingBuildChanged    StagingVerdict = "build_changed"
+)
+
+// Reasons a member leaves a staging.
+const (
+	LeftOwnFailure      = "own_failure"
+	LeftCancelledThrice = "cancelled_three_times"
+	LeftConflict        = "conflict"
+)
+
+// Reasons for a staging push.
+const (
+	PushFirst         = "first"
+	PushOutsideCancel = "outside_cancel"
+	PushRunsAgain     = "runs_again"
+	PushRetry         = "retry"
+)
+
+// Staging keeps the built chain, pushes, recovery and verdict of one selected group.
+type Staging struct {
+	Repo          string
+	ID            uuid.UUID // UUIDv7, the staging component of each ref
+	Group         uuid.UUID
+	HalfOf        uuid.UUID // uuid.Nil for none
+	BaseSHA       string
+	Members       []Member
+	SHA, Tree     string         // empty until built
+	Commits       []string       // one per member, in order
+	Pushes        []StagingPush  // ascending by N
+	Cancels       map[string]int // observed cancels by work
+	Retried       []string       // targets retried once
+	Verdict       StagingVerdict
+	Halves        [][]int        // split halves by member number
+	FirstFailure  FailureContext // written once, unchanged across retries
+	StartedAt     time.Time      // database time
+	EndedAt       time.Time      // database time; zero while in flight
+	RefsDeletedAt time.Time
+}
+
+// StagingPush is a persisted intent, written before the worker pushes its ref.
+type StagingPush struct {
+	N          int
+	Ref        string // automation/merge-bot/<ID>/<N>
+	Reason     string
+	IntendedAt time.Time // database time
+	SentAt     time.Time // database time; zero before the worker answers
+	Run        int64     // zero until found
+	Retry      []RetryPair
+}
+
+// RetryPair is a failed target confirmed flaky at its complete input key, with its members.
+type RetryPair struct {
+	Target  string
+	Key     string
+	Members []int
+}
+
+// StagingLeft is one member departure to be reported on its issue.
+type StagingLeft struct {
+	Repo     string
+	Staging  uuid.UUID
+	Number   int
+	Head     string
+	IssueKey string // empty for a pull request with no issue
+	Reason   string
+	Run      int64  // zero for a conflict
+	Test     string // failed target, cancelled works or conflicting files
+}
+
+// ExecutedTarget is a test target's status and spawns in an executed-target file.
+type ExecutedTarget struct {
+	Label  string
+	Status string
+	Spawns []ExecutedSpawn
+}
+
+// ExecutedSpawn is one TestRunner spawn at its complete input key.
+type ExecutedSpawn struct {
+	Key      string
+	CacheHit bool
 }
