@@ -1588,8 +1588,8 @@ type streamUpdate struct {
 // the caller's read, and none is sent onto a stream that read finds change declines, such as one
 // a newer build wrote while this update went unanswered. It goes bucketAppliedInterval after that
 // read, as sentAgain pauses between two sends. Any other refusal is the update's own error. A
-// send in flight when ctx ends is abandoned, its answer dropped (Bounded), and the step ends
-// naming ctx's cause.
+// send in flight when ctx ends is abandoned, its answer dropped (Bounded), or ends unanswered with
+// ctx, from which its wait is made (resentWriteWait); either way the step ends naming ctx's cause.
 //
 // The read after the update is a read of a stream's state, sent again while the server leaves it
 // unanswered, each send up to its read limit, for as long as ctx lasts (readAgain): an update
@@ -1612,7 +1612,9 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return js.UpdateStream(&update, wait)
 		})
 		switch {
-		case !answered:
+		// The send's wait is made from ctx, so the send ends with ctx, and Bounded can read
+		// that unanswered end before ctx's own: either is the step's wait ending.
+		case !answered, unanswered(err) && ctx.Err() != nil:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
 		case overlapRefused(err):
 			overlaps++
