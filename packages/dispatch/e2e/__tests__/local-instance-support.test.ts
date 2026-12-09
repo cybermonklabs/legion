@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { closeSync, constants, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { shellQuote as envoyClientShellQuote } from "@legion/envoy-client/shell-quote";
 import {
   type FakeDispatchServer,
   startFakeDispatch,
@@ -405,8 +406,10 @@ describe("databaseUrlRefusal", () => {
   });
 });
 
-/** The quoting cases dev-postgres.sh's `quote` is held to as well, so the two copies of the rule
- *  cannot drift apart. */
+/** The quoting cases dev-postgres.sh's `quote` is held to as well. Each TypeScript copy of the
+ *  rule runs every case: this package's, which the harness and Playwright load, and
+ *  @legion/envoy-client's, which the acceptance tests import. So no copy can drift from the
+ *  others. */
 const quoteCases = (await Bun.file(
   new URL("../../../envoy/scripts/fixtures/shell-quote.json", import.meta.url)
 ).json()) as { word: string; quoted: string }[];
@@ -416,20 +419,25 @@ describe("shellQuote", () => {
     expect(quoteCases.length).toBeGreaterThan(0);
   });
 
-  test.each(quoteCases)(
-    "quotes $word as $quoted, which reads back whole in bash",
-    async (row) => {
-      expect(shellQuote(row.word)).toBe(row.quoted);
-      const { code, named, stderr, stdout } = await runBounded({
-        argv: ["bash", "-c", `printf %s ${shellQuote(row.word)}`],
-        bound: "short",
-        from: import.meta.url,
-      });
-      if (code !== 0) throw new Error(`${named} exited ${code}: ${stderr}`);
-      expect(stdout).toBe(row.word);
-    },
-    rowLimit("short")
-  );
+  describe.each([
+    ["scripts/shell-quote", shellQuote],
+    ["@legion/envoy-client/shell-quote", envoyClientShellQuote],
+  ] as const)("from %s", (_from, quote) => {
+    test.each(quoteCases)(
+      "quotes $word as $quoted, which reads back whole in bash",
+      async (row) => {
+        expect(quote(row.word)).toBe(row.quoted);
+        const { code, named, stderr, stdout } = await runBounded({
+          argv: ["bash", "-c", `printf %s ${quote(row.word)}`],
+          bound: "short",
+          from: import.meta.url,
+        });
+        if (code !== 0) throw new Error(`${named} exited ${code}: ${stderr}`);
+        expect(stdout).toBe(row.word);
+      },
+      rowLimit("short")
+    );
+  });
 });
 
 // `agentViewRefusal` opens a real live socket, and this package's test preload replaces
