@@ -30,51 +30,102 @@ const (
 	stepdownRefused = "notifications.example.stepdown"
 )
 
-// stepDownWait bounds one leader step-down request. Only the current leader of the stream's or the
-// consumer's group answers it with the step-down, and it answers at once, with no proposal to wait
-// for (nats-server v2.15.1, jsStreamLeaderStepDownRequest and jsConsumerLeaderStepDownRequest). A
+// stepDownWait bounds one preferred leader step-down request. Only the current leader of the
+// stream's or consumer's group acts on it, and success follows StepDown, not the election
+// (nats-server v2.15.1, jsStreamLeaderStepDownRequest and jsConsumerLeaderStepDownRequest). A
 // member that counts the meta group or the stream's or consumer's group as having no leader
-// answers error 503/10008, which fails the row, so each send waits for a settled group first; a
-// member that knows the group has a leader and is not that leader answers nothing. So a request
-// sent across a leader change can draw no answer at all, and it is sent again.
+// answers error 503/10008, which fails the row, so each send first waits for a named leader and
+// an online, current replica. A member that knows the group has a leader and is not that leader
+// answers nothing. A request sent across a leader change can draw no answer and is sent again.
 const stepDownWait = 5 * time.Second
 
-// consumerInfoWait bounds one read of the consumer's info while the test waits for its leader to
-// move. A member that still counts the gone leader answers nothing for that read
-// (jsConsumerInfoRequest), so the read draws no answer, and the wait sends it again. The bound is
-// short because it guards against one read that hangs and is no span the row needs: a read to a
-// settled group is answered within a few milliseconds, and each read that draws no answer costs
-// the row the whole bound. testnats keeps its longer bound for its own reads (readWait).
+// consumerInfoWait bounds one stream or consumer info read in stepsDown's shared election loop.
+// A member that still counts the gone leader can answer nothing (jsConsumerInfoRequest), so the
+// loop reads again. This short bound guards one read, not the whole election: a settled group
+// answers within a few milliseconds, and each unanswered read costs the whole bound. testnats
+// keeps its longer bound for its own reads (readWait).
 const consumerInfoWait = 250 * time.Millisecond
 
-// stepsDown sends subject, a leader step-down, as client until one send is answered, each send to
-// the group whose leader leader reads just before it, and returns the member that led when the
-// answered send went out. Each send carries no body, as the deployment's step-down command sends
-// it, so the leader hands its group to any current peer. A send that draws no answer within
-// stepDownWait crossed a leader change, and is sent again to the leader read again. A send the
-// server refused, a publish of subject or the subscribe of the client's inbox that its grant does
-// not hold, fails the row at once and names the refusal; an answer that carries an error, or no
-// success, fails the row and names the answer.
-func stepsDown(t *testing.T, client *operatorConn, subject string, leader func() string) string {
+// stepsDown sends subject as client and waits for a completed election on a different member.
+// Unlike the deployment command's empty body, the fixture prefers an online, current replica;
+// the subject-based permission checks stay unchanged. In nats-server v2.15.1, Current reflects
+// the leader's replication view (raft.Peers), not the follower's local catch-up state, which can
+// make processAppendEntry ignore a transfer. A completed same-member election is recorded and
+// sent again; success without a newer LeaderSince only waits. Readiness, sends and elections
+// share one give-up and its history. A timeout or the exact already-leader or not-leader answer
+// reads the group again before another send. Permission refusals and every other error fail.
+func stepsDown(t *testing.T, client *operatorConn, subject string, info func() (*nats.ClusterInfo, error)) {
 	t.Helper()
 	refusals := []string{
 		`Permissions Violation for Publish to "` + subject + `"`,
 		`Permissions Violation for Subscription to "` + natsgrant.StepDownInbox,
 	}
+	type electionState struct {
+		LastRead string
+		History  []string
+	}
+	var state electionState
 	sends := 0
-	var led string
-	testwait.Until(t, subject+": an answer to one of its sends", func() (string, bool) {
-		sends++
-		led = leader()
-		msg, err := client.Request(subject, nil, stepDownWait)
-		if errors.Is(err, nats.ErrTimeout) {
-			for _, refusal := range refusals {
-				if client.errs.seen(refusal) {
-					t.Fatalf("%s was refused: %s", subject, client.errs)
-				}
+	var oldLeader string
+	var electionSentAt time.Time
+	waitingForElection := false
+	testwait.Until(t, subject+": a completed election on a different member", func() (electionState, bool) {
+		group, err := info()
+		switch {
+		case err != nil:
+			state.LastRead = fmt.Sprintf("the read failed: %v", err)
+			return state, false
+		case group == nil:
+			state.LastRead = "the server reported no cluster for it"
+			return state, false
+		}
+		state.LastRead = fmt.Sprintf("leader %q, LeaderSince %v", group.Leader, group.LeaderSince)
+		if waitingForElection {
+			if group.Leader == "" || group.LeaderSince == nil || !group.LeaderSince.After(electionSentAt) {
+				state.LastRead += "; waiting for the answered send's completed election"
+				return state, false
 			}
+			elected := fmt.Sprintf("send at %s while %s led completed an election: leader %s, LeaderSince %s",
+				electionSentAt.Format(time.RFC3339Nano), oldLeader, group.Leader, group.LeaderSince.UTC().Format(time.RFC3339Nano))
+			state.History = append(state.History, elected)
+			if group.Leader != oldLeader {
+				t.Logf("%s: %s; the leader moved to a different member", subject, elected)
+				return state, true
+			}
+			t.Logf("%s: %s; the same member won, so wait for a current preferred replica and send again", subject, elected)
+			waitingForElection = false
+			return state, false
+		}
+		if group.Leader == "" {
+			return state, false
+		}
+		var preferred string
+		for _, peer := range group.Replicas {
+			if !peer.Offline && peer.Current && peer.Name != "" && peer.Name != group.Leader {
+				preferred = peer.Name
+				break
+			}
+		}
+		if preferred == "" {
+			state.LastRead += "; waiting for an online, current replica on another member"
+			return state, false
+		}
+		body := encoded(t, map[string]any{"placement": map[string]string{"preferred": preferred}})
+		sends++
+		led := group.Leader
+		sentAt := time.Now().UTC()
+		msg, err := client.Request(subject, body, stepDownWait)
+		state.History = append(state.History, fmt.Sprintf("send %d at %s while %s led, preferred %s",
+			sends, sentAt.Format(time.RFC3339Nano), led, preferred))
+		for _, refusal := range refusals {
+			if client.errs.seen(refusal) {
+				t.Fatalf("%s was refused: %s", subject, client.errs)
+			}
+		}
+		if errors.Is(err, nats.ErrTimeout) {
+			state.History = append(state.History, fmt.Sprintf("send %d drew no answer within %s", sends, stepDownWait))
 			t.Logf("%s, sent while %s led, drew no answer within %s; sending it again", subject, led, stepDownWait)
-			return fmt.Sprintf("%d sends drew no answer, the last sent while %s led", sends, led), false
+			return state, false
 		}
 		require.NoError(t, err, "%s", subject)
 		var answer struct {
@@ -82,11 +133,22 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, leader func()
 			Success bool `json:"success"`
 		}
 		require.NoError(t, json.Unmarshal(msg.Data, &answer), "%s answered %q", subject, msg.Data)
-		require.Nil(t, answer.Error, "%s, sent while %s led, was answered with an error: %s", subject, led, msg.Data)
+		if answer.Error != nil {
+			topologyChanged := (answer.Error.ErrCode == 10005 && answer.Error.Description == fmt.Sprintf("preferred server %q is already leader", preferred)) ||
+				(answer.Error.ErrCode == 10041 && answer.Error.Description == "raft: not leader")
+			if topologyChanged {
+				state.History = append(state.History, fmt.Sprintf("send %d met a topology change: %d %s",
+					sends, answer.Error.ErrCode, answer.Error.Description))
+				return state, false
+			}
+			t.Fatalf("%s, sent while %s led, was answered with an error: %s", subject, led, msg.Data)
+		}
 		require.True(t, answer.Success, "%s, sent while %s led, was answered with no success: %s", subject, led, msg.Data)
-		return "", true
+		state.History = append(state.History, fmt.Sprintf("send %d answered with success; waiting for its completed election", sends))
+		oldLeader, electionSentAt = led, sentAt
+		waitingForElection = true
+		return state, false
 	})
-	return led
 }
 
 // TestAStepDownServiceMovesTheNotificationLeadersOnACluster: on three members of a cluster behind
@@ -102,12 +164,13 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, leader func()
 // (natscred.Service), with its inbox prefix set to natsgrant.JSReadInbox, is admitted as
 // jsread/<account> (/connz of its own member), and its stream's leader step-down gets no answer
 // and is refused by the server, by name, before any step-down is sent. The step-down connection's
-// rows: the stream's leader step-down and the consumer's leader step-down, each sent alone with no
-// body as the deployment's command sends it, are each answered with success and no error, and the
-// stream's leader and the consumer's leader each move off the member that led when the answered
-// step-down went out; a publish to a notifications.> subject is refused by the server, by name;
-// and a request for the stream's info gets no answer and is refused, by name. The control is the
-// same cluster with the stepdown entry left out of BROKER_NATS_SERVICES: its replica closed and a
+// rows: the stream's leader step-down and the consumer's leader step-down each prefer an online,
+// current replica in the request body, unlike the deployment command's empty body. Subject-based
+// permission checks stay unchanged. Each row requires an answered success and a later completed
+// election on a different member; a completed same-member election is sent again. A publish to a
+// notifications.> subject is refused by the server, by name; requests for the stream's and
+// consumer's info get no answer and are refused, by name. The control is the same cluster with the
+// stepdown entry left out of BROKER_NATS_SERVICES: its replica closed and a
 // second one started that lists the jsread entry alone, which refuses the step-down connection
 // service_not_listed and still admits the account's user service as jsread/<account>.
 //
@@ -123,7 +186,8 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, leader func()
 // and the stream info row, whose answer reaches no inbox), the user service answered from the
 // stepdown entry (the second connection's row, whose /connz names stepdown/<account>), and an
 // entry picked by the token's account alone, whatever user the connection sent (the step-down
-// connection's /connz, which names jsread/<account>, the account's first entry).
+// connection's /connz, which names jsread/<account>, the account's first entry). A server that
+// answers success without stepping down fails the movement wait with its election history.
 func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	t.Parallel()
 	listed, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount + " stepdown/-/*=" + stepdownAccount)
@@ -177,27 +241,22 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	})
 
 	t.Run("the stream's leader step-down moves its leader", func(t *testing.T) {
-		led := stepsDown(t, client, "$JS.API.STREAM.LEADER.STEPDOWN."+bus.Stream, func() string {
-			return testnats.AwaitSettledStream(t, js, bus.Stream).Cluster.Leader
+		stepsDown(t, client, "$JS.API.STREAM.LEADER.STEPDOWN."+bus.Stream, func() (*nats.ClusterInfo, error) {
+			info, err := js.StreamInfo(bus.Stream, nats.MaxWait(consumerInfoWait))
+			if err != nil {
+				return nil, err
+			}
+			return info.Cluster, nil
 		})
-		moved := testnats.AwaitStreamLeader(t, js, bus.Stream, led)
-		t.Logf("the stream's leader moved from %s to %s", led, moved.Cluster.Leader)
 	})
 	t.Run("the consumer's leader step-down moves its leader", func(t *testing.T) {
-		led := stepsDown(t, client, "$JS.API.CONSUMER.LEADER.STEPDOWN."+bus.Stream+"."+stepdownDurable, func() string {
-			return testnats.AwaitConsumerCopies(t, js, bus.Stream, stepdownDurable, 3).Cluster.Leader
-		})
-		moved := testwait.Until(t, fmt.Sprintf("consumer %s to have a leader other than %s that takes writes", stepdownDurable, led), func() (string, bool) {
+		stepsDown(t, client, "$JS.API.CONSUMER.LEADER.STEPDOWN."+bus.Stream+"."+stepdownDurable, func() (*nats.ClusterInfo, error) {
 			info, err := js.ConsumerInfo(bus.Stream, stepdownDurable, nats.MaxWait(consumerInfoWait))
-			switch {
-			case err != nil:
-				return fmt.Sprintf("the read failed: %v", err), false
-			case info.Cluster == nil:
-				return "the server reported no cluster for it", false
+			if err != nil {
+				return nil, err
 			}
-			return info.Cluster.Leader, info.Cluster.Leader != "" && info.Cluster.Leader != led && info.Cluster.LeaderSince != nil
+			return info.Cluster, nil
 		})
-		t.Logf("the consumer's leader moved from %s to %s", led, moved)
 	})
 
 	t.Run("refused: a publish to a notifications subject", func(t *testing.T) {
@@ -208,6 +267,9 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	})
 	t.Run("refused: the stream's info", func(t *testing.T) {
 		client.refused(t, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	})
+	t.Run("refused: the consumer's info", func(t *testing.T) {
+		client.refused(t, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+stepdownDurable, nil)
 	})
 
 	t.Run("control: the stepdown entry left out of BROKER_NATS_SERVICES", func(t *testing.T) {
