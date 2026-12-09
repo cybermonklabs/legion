@@ -3482,11 +3482,18 @@ The same result writer holds two-command runner A after its acknowledged unlock,
 A's builder backend still alive without the runner class before its connection closes.
 An always-run upload keeps each leg's safe evidence, `core`'s under
 `broker-maintenance-evidence-<attempt>` and each other leg's with its leg name appended.
-Each job's named terminal-event check reads `.github/actions/bazel-test`'s converted
-test2json events and requires its parents to pass in `github.com/sjawhar/envoy/cmd/cipherd`.
-A missing or skipped runtime entry point fails that check.
-Distinct unit names give each job its own `bazel-bep-broker-multiprocess-<unit>-1` artifact
-and `go-test-events/bazel-<unit>-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl` file.
+Each job's named-parent check reads the `cipherd_test` `test.log` that `.github/actions/bazel-test`
+copies for every result, executed or reused from Bazel's cache, to
+`$RUNNER_TEMP/bazel-test/broker-multiprocess-<unit>-1/testlogs/packages/envoy/cmd/cipherd/cipherd_test/test.log`.
+A reused result's log is the one its cache entry kept, from a run of the same inputs.
+The check pipes that log through `go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd`
+into its `jq` predicate under `pipefail` and writes no file, so a reused log never joins
+`go-test-events`, which holds only the results this run executed.
+It requires each of its parents to pass in `github.com/sjawhar/envoy/cmd/cipherd`.
+A missing or empty log, a failed conversion, and a missing, skipped or failed runtime entry point
+each fail that check; the Bazel step stays the job's test-result gate.
+Distinct unit names give each job its own `bazel-bep-broker-multiprocess-<unit>-1` artifact and
+copied-log directory.
 The test steps forward `BASELINE_SHA`, `AUDIT_BINARIES`, `AUDIT_DRIVER`,
 `AUDIT_PREVIOUS_BROKER`, `AUDIT_CONTROLS`, `AUDIT_EVIDENCE` and
 `AUDIT_PG_SERVICE_CONTAINER` through `--test_env`;

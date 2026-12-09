@@ -148,9 +148,10 @@ jobs:
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every core parent test to pass
         run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-core-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+          set -o pipefail
+          log="$RUNNER_TEMP/bazel-test/broker-multiprocess-core-1/testlogs/packages/envoy/cmd/cipherd/cipherd_test/test.log"
+          [[ -s "$log" ]] || { echo "the tagged run kept no test.log at $log"; exit 1; }
+          go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd < "$log" | jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))'
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -272,9 +273,10 @@ jobs:
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every backfill parent test to pass
         run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-backfill-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeBackfill"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+          set -o pipefail
+          log="$RUNNER_TEMP/bazel-test/broker-multiprocess-backfill-1/testlogs/packages/envoy/cmd/cipherd/cipherd_test/test.log"
+          [[ -s "$log" ]] || { echo "the tagged run kept no test.log at $log"; exit 1; }
+          go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd < "$log" | jq -se '. as $events | ["TestAuditRuntimeBackfill"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))'
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -394,9 +396,10 @@ jobs:
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every export parent test to pass
         run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-export-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeExport"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+          set -o pipefail
+          log="$RUNNER_TEMP/bazel-test/broker-multiprocess-export-1/testlogs/packages/envoy/cmd/cipherd/cipherd_test/test.log"
+          [[ -s "$log" ]] || { echo "the tagged run kept no test.log at $log"; exit 1; }
+          go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd < "$log" | jq -se '. as $events | ["TestAuditRuntimeExport"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))'
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -516,9 +519,10 @@ jobs:
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every export-large parent test to pass
         run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-export-large-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeExportLarge"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+          set -o pipefail
+          log="$RUNNER_TEMP/bazel-test/broker-multiprocess-export-large-1/testlogs/packages/envoy/cmd/cipherd/cipherd_test/test.log"
+          [[ -s "$log" ]] || { echo "the tagged run kept no test.log at $log"; exit 1; }
+          go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd < "$log" | jq -se '. as $events | ["TestAuditRuntimeExportLarge"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))'
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -638,9 +642,10 @@ jobs:
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every reader-resources parent test to pass
         run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-reader-resources-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeReaderResources"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+          set -o pipefail
+          log="$RUNNER_TEMP/bazel-test/broker-multiprocess-reader-resources-1/testlogs/packages/envoy/cmd/cipherd/cipherd_test/test.log"
+          [[ -s "$log" ]] || { echo "the tagged run kept no test.log at $log"; exit 1; }
+          go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd < "$log" | jq -se '. as $events | ["TestAuditRuntimeReaderResources"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))'
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
