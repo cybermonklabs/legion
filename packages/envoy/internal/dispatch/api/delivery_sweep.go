@@ -253,7 +253,8 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 // the comment's owner first, or whose read of that rule failed (mentionHeldForOrder), is handed,
 // under the claim the send took, to this process's mention sender, whose lane for the mention
 // sends it once the outbox has sent that event. A definition's side question has no attempt and
-// takes no claim: it is sent as its Define sends it, under the definition's key (resumeSideQuestion).
+// takes no claim: it is sent as its Define sends it, under the definition's key
+// (resumeSideQuestion).
 func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) error {
 	if owed.definitionID != "" {
 		return s.resumeSideQuestion(ctx, owed.definitionID)
