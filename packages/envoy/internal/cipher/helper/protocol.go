@@ -258,11 +258,10 @@ func UnitPath(getenv func(string) string) string {
 // LegacyStatePath is where the helper's session records used to live: beside socket, the socket
 // THIS helper is configured to listen on, which is the one `install` wrote into its unit where
 // a machine names one (AGENT_SECRETS_HELPER_SOCK) and DefaultSocket otherwise. That directory
-// is the user's runtime dir, which is tmpfs and goes at a reboot — exactly the event a named
-// session's records must survive (dispatch://INFRA-1167) — so StatePath replaces it and
-// MigrateStateFile moves what it finds there. Reading the configured socket rather than the
-// default is what makes a helper installed with a socket of its own migrate its OWN old
-// records, and no other helper's.
+// is the user's runtime dir, which is tmpfs and goes at a reboot, while a named session's
+// records must survive one. StatePath replaces it and MigrateStateFile moves what it finds
+// there. Reading the configured socket rather than the default makes a helper installed with a
+// socket of its own migrate its own old records, and no other helper's.
 func LegacyStatePath(socket string) string {
 	return filepath.Join(filepath.Dir(socket), "sessions.json")
 }
@@ -354,32 +353,29 @@ func MigrateStateFile(from, to string) error {
 // BrokerCallWait is how long a client waits for the answer of a broker-call op: login,
 // enroll-session-key or unenroll-session-key, the three ops whose answer is the outcome of a
 // broker call the helper makes while the client waits. It is the timeout a client gives Call, so
-// the dial is inside it. 30 s is what `agent-secrets enroll` and `agent-secrets unenroll` already
-// waited in every release that has them.
+// the dial is inside it. Released `agent-secrets enroll` and `agent-secrets unenroll` clients
+// wait 30 s, so the helper must answer within that span.
 const BrokerCallWait = 30 * time.Second
 
 // DefaultBrokerCallBound is how long the helper lets one broker-call op run before it answers:
-// 20 s, set from BrokerCallWait so that the answer reaches every client inside that wait. A
-// client's dial answers at once (CallContext). The op then runs for at most the bound, and the
-// helper writes its answer within 5 s of the bound (DefaultExchangeBound), the allowance every op
-// has for its read and its write: the op's requests end with its context at the bound, and the
-// helper answers at the bound plus DefaultBrokerCallSlack (1 s) whatever the op is doing. 20 s +
-// 5 s is 25 s, under 30 s. A released agent-secrets that asks enroll-session-key and
-// unenroll-session-key (every release from legion-envoy-v10.0.0) also waits 30 s for them
-// (BrokerCallWait), so it gets this helper's answer and not an empty reply. Its machine login
-// waits 10 s, so a broker slower than about 8 s can still outlast it. A healthy broker answers in
-// a fraction of a second (DefaultFirstConfirmBound); the slow answers that were measured took 5 s
-// and 8 s.
+// 20 s, leaving room inside BrokerCallWait for the dial and the reply. Once the request is read,
+// brokerCall gives its connection 25 s: the op's bound plus DefaultExchangeBound's 5 s allowance.
+// The op's requests end with its context at the bound, and the helper answers at the bound plus
+// DefaultBrokerCallSlack (1 s) whatever the op is doing. Released agent-secrets clients from
+// legion-envoy-v10.0.0 wait 30 s for enroll-session-key and unenroll-session-key (BrokerCallWait).
+// The caller's context includes the dial, so a delayed dial consumes that same wait and can leave
+// less time for the answer. Released machine-login clients wait 10 s, so a
+// broker slower than about 8 s can still outlast them.
 const DefaultBrokerCallBound = BrokerCallWait - 10*time.Second
 
 // DefaultExchangeBound is how long a connection's exchange may take beside any wait its op has,
-// on the server's clock, when the Server names no other (Server.ExchangeBound): 5 s, the deadline
-// the helper has always set. From the moment its handler starts, it bounds the read of the
-// request, and for an op that waits on nothing the op and the write of its answer too; after a
-// register's wait_seconds it bounds the write of that answer, and a broker-call op's connection
-// takes the deadline brokerCall sets once its request is read. A client that has sent no whole
-// line within it is hung up on with no answer, so a connection that sends nothing holds a
-// handler, and the helper's stop (Serve), no longer than this.
+// on the server's clock, when Server.ExchangeBound names no other span. From the moment its
+// handler starts, it bounds the read of the request, and for an op that waits on nothing the op
+// and the write of its answer too. After a register's wait_seconds it bounds the write of that
+// answer. A broker-call op's connection takes the deadline brokerCall sets once its request is
+// read. A client that has sent no whole line within it is hung up on with no answer, so a
+// connection that sends nothing holds a handler, and the helper's stop (Server.Serve), no longer
+// than this.
 const DefaultExchangeBound = 5 * time.Second
 
 // DefaultBrokerCallSlack is how long after an op's bound brokerCall's timer answers it.
@@ -405,7 +401,7 @@ const InstallRestartTimeout = DefaultBrokerCallBound + 10*time.Second
 // at the bound has a drain no install will end: the install that sent it died between the drain
 // and the restart, or its restart reached no process of this helper's (a test rig's systemctl, a
 // unit that runs another helper). Draining on, it would refuse every registration on the machine
-// until something restarts it, as one did for 36 minutes on 2026-11-16 (dispatch://INFRA-3950).
+// until something restarts it.
 const DefaultDrainBound = 2 * InstallRestartTimeout
 
 // ErrNoReply is in every Call error that comes after the helper was sent the whole request: the
@@ -439,12 +435,10 @@ func Call(sock string, req Request, timeout time.Duration) (Response, error) {
 // CallContext is Call bounded by ctx in place of a timeout: the dial, the write and the read each
 // end once ctx ends, and a write or a read that ctx ended fails as a passed deadline does ("i/o
 // timeout"). It reads no deadline from ctx, so a context that ends without reporting one, as a
-// clocktest.Fake's deadline context does, ends the call the same way. The dial has no bound of its
-// own: a dial of the helper's unix socket answers at once whatever is there (a path with no file,
-// a socket no one listens on and a listener whose backlog is full refuse it, and a listener with
-// room accepts it), so only a caller held up inside the dial itself spends time there, and a fixed
-// bound there would fail a call its caller gave more time to. ErrNoReply is in its errors as it is
-// in Call's.
+// clocktest.Fake's deadline context does, ends the call the same way. The dial has no private
+// bound: the caller's context bounds time spent delayed inside the dial, as well as the write and
+// read afterwards. ErrNoReply is in its errors as
+// it is in Call's.
 func CallContext(ctx context.Context, sock string, req Request) (Response, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", sock)

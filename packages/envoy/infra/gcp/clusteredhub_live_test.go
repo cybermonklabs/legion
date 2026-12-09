@@ -49,7 +49,7 @@ import (
 // does not install fails the test. The chart is the vendored archive, so no test reaches the chart
 // repository.
 //
-// The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
+// The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
 // provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
 // (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
 // promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
@@ -1200,7 +1200,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 			require.False(t, old[port], "%s binds port %d of the failed attempt", s.name, port)
 		}
 	}
-	within(t, 60*time.Second, "the three servers of the new attempt form one mesh", func() error {
+	within(t, "the three servers of the new attempt form one mesh", func() error {
 		for _, s := range servers {
 			remotes, err := s.routeRemotes()
 			if err != nil {

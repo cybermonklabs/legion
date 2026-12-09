@@ -81,12 +81,11 @@
 // recorded of with the reader of CI-results runs (delivery.CIResults), at most
 // CIResultsReadsPerPass of them, under the same bound, pace and limits.
 //
-// One pass is bound at the interval its loop runs it on (Reconciler.PassTimeout), so it always
-// ends before the pass after it is due and always logs its one line; a test process ends it at its
-// own give-up instead (Reconciler.PassDeadline). The pass is a read of Postgres, the CI bucket and
-// GitHub, and a write of the CI bucket and of the heads it stamps; it holds no lease of its own.
-// Lease names the one a caller's loop runs it under, so one process's pass is what the App's
-// budget pays for in a period however many processes run.
+// A deployment bounds one pass at its loop's interval (Reconciler.PassTimeout).
+// A test process can end it at its own give-up instead (Reconciler.PassDeadline).
+// The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
+// It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
+// process's pass is what the App's budget pays for in a period however many processes run.
 package cireconcile
 
 import (
@@ -180,11 +179,10 @@ type Reconciler struct {
 	// to the shared ledger after it, for up to githubapp's LimitRecordTimeout (5 s), so a pass's last
 	// write can end that much past PassTimeout.
 	PassTimeout time.Duration
-	// PassDeadline is the end a test gives each pass in place of PassTimeout (clock.Deadline): the
-	// moment its waits give up, or no end under -timeout 0, so a pass a loaded machine holds up past
-	// the short interval a process-level test runs the loop at still reads its heads whole. It ends
-	// the pass alone: PassTimeout stays the loop's period. The zero value, a deployment's, bounds
-	// the pass at PassTimeout.
+	// PassDeadline replaces PassTimeout as the pass's bound in a test process.
+	// A test supplies its give-up moment, or no end under -timeout 0, so a slow pass can finish
+	// despite a short loop interval. PassTimeout stays the loop's period.
+	// The zero value keeps the production bound at PassTimeout.
 	PassDeadline clock.Deadline
 	// Instance answers this process's row in the registry of live server processes, the id
 	// processes.Register gave it, and "" while the process holds none yet. It is what each pass

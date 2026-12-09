@@ -214,8 +214,8 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 
 // TestMachineAndGrantCommandsRefusedInsideASession: a process inside a registered session's
 // process tree gets no launcher proof from the helper, so `machine list`, `machine revoke` and
-// `grant list` run from inside one say so and exit 1. `grant revoke` is no longer here: a session
-// ends a grant it was given from inside the session (TestGrantRevokeInsideASessionEndsItsOwnGrant).
+// `grant list` run from inside one say so and exit 1. `grant revoke` acts as the session instead:
+// it ends a grant of that session's enrollment (TestGrantRevokeInsideASessionEndsItsOwnGrant).
 func TestMachineAndGrantCommandsRefusedInsideASession(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -359,8 +359,6 @@ func stopOnInputClose(t *testing.T, what string, cmd *exec.Cmd, stdin io.Closer,
 	})
 }
 
-// run runs one CLI command inside the session and returns its outcome, waiting for the helper to
-// write the result line for it.
 func (s *grantSession) run(args ...string) grantSessionResult {
 	s.t.Helper()
 	line, err := json.Marshal(args)
@@ -399,9 +397,6 @@ func (s *grantSession) requestAutoSecret() string {
 	return *granted.GrantID
 }
 
-// TestGrantRevokeInsideASessionEndsItsOwnGrant is this change's case: a session ends a
-// grant it was given, with `grant revoke`, from inside the session — where before it answered
-// IN_SESSION and the grant lived to its expiry.
 func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

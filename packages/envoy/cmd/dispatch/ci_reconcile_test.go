@@ -49,12 +49,8 @@ const (
 // and the one head's record, which an ordinary completed check run, the review App's `tester`
 // verdict and the head's check suite all write. The stand-in serves no listing of open pull
 // requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
-// head before the process starts, so the record read is a write of this process. A pass is bound
-// at its loop's interval, and one its bound cuts short leaves the head failed rather than read
-// whole, so the process ends each pass where the waits below give up
-// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE), and under -timeout 0, where they never give up, at
-// no end: a pass a loaded machine holds up past the one-second interval still writes the line
-// they wait for.
+// head before the process starts, so the record read is a write of this process.
+// Under -timeout 0, the pass has no deadline of its own.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

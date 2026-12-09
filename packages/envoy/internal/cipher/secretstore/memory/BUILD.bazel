@@ -34,6 +34,7 @@ go_test(
         "lock_other_test.go",
         "memory_test.go",
         "shown_test.go",
+        "write_failure_unix_test.go",
         "write_unix_test.go",
         "writer_test.go",
     ],

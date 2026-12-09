@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // failingSecretRead is the broker's secrets reader with one source's read failing, which is the
@@ -88,27 +88,6 @@ func answersInstallationsWith(stand *gitHubStand, status int, body string) {
 	})
 }
 
-// refusesEveryConnection makes the stand-in refuse each connection made to it from here on: it
-// takes the connection from its HTTP server and resets it (SO_LINGER of zero, then close) before
-// any answer, so its caller reads no byte of GitHub's. The stand-in keeps its address bound until
-// the test ends, which closing it would not: the port a closed stand-in frees is any listener's to
-// take, and a stand-in that a test running beside this one starts can take it and answer this
-// fixture's minter, which still points there.
-func refusesEveryConnection(stand *gitHubStand) {
-	stand.service.AnswerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
-		conn, _, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			// net/http's own way to drop a connection with no answer.
-			panic(http.ErrAbortHandler)
-		}
-		if tcp, ok := conn.(*net.TCPConn); ok {
-			_ = tcp.SetLinger(0)
-		}
-		_ = conn.Close()
-		return true
-	})
-}
-
 // TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses: trouble of any kind leaves
 // Create on the path of a request no check ran for — the request is written pending and its
 // approver is asked — and the refusal the trouble earns is then read at the release. No token
@@ -145,8 +124,8 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 	}{
 		{
 			name: "GitHub cannot be reached at all",
-			trouble: func(_ *testing.T, f *profileFixture) {
-				refusesEveryConnection(f.stand)
+			trouble: func(t *testing.T, f *profileFixture) {
+				f.Minters[policy.TypeGitHubApp] = secrets.GitHubApp{Base: "http://" + testport.Refused(t)}.Mint
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
 			want:   requests.ErrMintFailed,

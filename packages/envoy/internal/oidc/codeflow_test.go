@@ -125,6 +125,20 @@ func TestCodeFlowInDomainModeReadsTheWorkspaceClaims(t *testing.T) {
 	})
 }
 
+func TestCodeFlowReadsVerifiedNameClaim(t *testing.T) {
+	issuer, flow := newCodeFlowForDomain(t, flowDomain)
+	claims := googleClaims(true)
+	claims["name"] = "Sam Example"
+	session := exchange(t, issuer, flow, claims)
+	if session.Claims.Name != "Sam Example" {
+		t.Fatalf("verified name claim was not returned: %#v", session.Claims)
+	}
+	claims["name"] = 12
+	if got := exchange(t, issuer, flow, claims).Claims.Name; got != "" {
+		t.Fatalf("non-string name = %q, want absent", got)
+	}
+}
+
 // A refresh in domain mode reads the claims as Google holds them now, so the hourly confirmation
 // applies the domain rule to the refreshed token.
 func TestCodeFlowRefreshInDomainModeReadsTheCurrentWorkspaceClaims(t *testing.T) {

@@ -123,10 +123,6 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
-// testHookDeadline reads the test-only deadline setting name into target, leaving target as it is,
-// production's zero value, when the setting is unset. The form is clock.ParseDeadline's, what a
-// test writes with clock.Deadline's String: an RFC 3339 moment, or "none" for no end. Such a
-// setting is refused without DISPATCH_TEST_HOOKS=1, and so is a value of any other form.
 func testHookDeadline(env settingValues, name string, testHooksEnabled bool, target *clock.Deadline) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
