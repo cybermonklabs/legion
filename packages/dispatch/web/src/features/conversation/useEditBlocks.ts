@@ -134,7 +134,11 @@ export function useEditBlocks({
     // from it stand.
     if (held.current?.id === editId && held.current.body === editBody) return;
     followedBlocks.current = undefined;
-    return read(editId, opening);
+    // Save waits on a read while none holds this comment, so that read is the person's and waits
+    // for no budget of background starts, the read of a newer body the host gives meanwhile
+    // included. Once one holds it, a read of a body that changed under the open edit is a
+    // background read.
+    return read(editId, opening || held.current?.id !== editId);
   }, [editBody, editId]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a save that waits beside the comment and a Retry are the triggers; the comment is read as it stands

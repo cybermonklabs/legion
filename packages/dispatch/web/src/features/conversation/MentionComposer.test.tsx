@@ -39,15 +39,16 @@ import {
 } from "../../__tests__/search-fixture";
 import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
 import {
   ApiError,
   commentBodyRequest,
   REQUEST_DEADLINE_MS,
   requestTimeoutMessage,
 } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { inboxQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { watchReadGestures } from "../../api/read-purpose";
+import { readInBackground, watchReadGestures } from "../../api/read-purpose";
 import type {
   Agent,
   AskRead,
@@ -2408,6 +2409,137 @@ test("an edit opened on a body that differs from the comment's only between its 
     }).toEqual({ saves: 0, take: true });
   } finally {
     view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
+// The read of a comment's body as its edit opens is the person's, whose Save waits on it. A host
+// can give the open editor a newer body of the same comment while that read is out, as Threads
+// does once a refresh of its list lands: the editor lets that read go, since it was of a body the
+// field no longer shows, and reads the comment again. No read holds the edit yet, so Save waits
+// on this read too, and it goes as the person's past a budget of background starts that hands
+// out none, as where the browser's storage refused the budget. The answer of the read let go,
+// landing last, changes neither the field nor the read Save is held to, and the page's own
+// background read waits throughout.
+test("read ownership: an editor whose host gives a newer body while its first read is out reads the comment again as the person's while admission stays shut", async () => {
+  const user = userEvent.setup();
+  // Each read that reached the network, by its path and what it named itself for
+  // (`Dispatch-Web-Read`). A read of the comment's body answers only once the row says.
+  const bodyPath = "/api/v2/comments/comment-1/body";
+  const statePath = "/api/v1/me/state";
+  const sent: { path: string; read: string | null }[] = [];
+  const bodyAnswers: ((answer: Response) => void)[] = [];
+  answerRequests(
+    http.get(bodyPath, ({ request }) => {
+      sent.push({ path: bodyPath, read: request.headers.get("Dispatch-Web-Read") });
+      const answer = Promise.withResolvers<Response>();
+      bodyAnswers.push(answer.resolve);
+      return answer.promise;
+    }),
+    http.get(statePath, ({ request }) => {
+      sent.push({ path: statePath, read: request.headers.get("Dispatch-Web-Read") });
+      return Response.json({});
+    })
+  );
+  const bodyReads = () => sent.filter(({ path }) => path === bodyPath);
+  // A spy that lets each read of the body go on to the page's own client, so that the row can
+  // take each answer inside `act`.
+  const getCommentBody = spyOn(api, "getCommentBody");
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(createdComment);
+  /** Answers the editor's body read number `index` with `body` under `etag`, and settles once
+   *  that read has, the editor having taken its answer before then. */
+  const answerBodyRead = async (index: number, body: string, etag: string): Promise<void> => {
+    bodyAnswers[index]?.(
+      Response.json(bodyRead(body, undefined, etag).answer, { headers: { ETag: etag } })
+    );
+    const made = getCommentBody.mock.results[index];
+    if (made?.type !== "return") throw new Error(`the editor made no body read ${index}`);
+    await made.value.then(
+      () => undefined,
+      () => undefined
+    );
+  };
+  const { queryClient, rerender, view } = renderComposer({
+    edit: { body: "Original", id: "comment-1" },
+  });
+  let admit: { mockRestore(): void } | undefined;
+  try {
+    await waitFor(() => expect(bodyReads()).toHaveLength(1));
+    // From here the budget hands out no start: a background read waits until it is called off.
+    let starts = 0;
+    admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+      starts += 1;
+      const { promise, reject } = Promise.withResolvers<Admission>();
+      if (signal?.aborted === true) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    });
+    act(() => {
+      readInBackground(queryClient, () => {
+        void queryClient.prefetchQuery(userStateQuery());
+      });
+    });
+    await waitFor(() =>
+      expect(starts, "the page's own read asked for no start").toBeGreaterThan(0)
+    );
+
+    // The host's list is read again with the comment as another save left it, and the same
+    // editor is given that newer body.
+    rerender({ edit: { body: "Newer words", id: "comment-1" } });
+    await waitFor(() =>
+      expect(bodyReads(), "the read of the newer body never reached the network").toHaveLength(2)
+    );
+    const saveBeforeAnswer = screen.queryByRole("button", { name: "Save" }) !== null;
+    await act(async () => {
+      await answerBodyRead(1, "Newer words", '"4"');
+    });
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    const answered = {
+      field: field.value,
+      save: screen.queryByRole("button", { name: "Save" }) !== null,
+    };
+    await act(async () => {
+      await answerBodyRead(0, "Original", '"3"');
+    });
+    expect({
+      afterLetGo: field.value,
+      answered,
+      reads: bodyReads(),
+      saveBeforeAnswer,
+    }).toEqual({
+      afterLetGo: "Newer words",
+      answered: { field: "Newer words", save: true },
+      reads: [
+        { path: bodyPath, read: "interactive" },
+        { path: bodyPath, read: "interactive" },
+      ],
+      saveBeforeAnswer: false,
+    });
+
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("My edit");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saveCommentBody).toHaveBeenCalledTimes(1));
+    expect({
+      automatic: queryClient.getQueryState(userStateQuery().queryKey)?.fetchStatus,
+      automaticSent: sent.filter(({ path }) => path === statePath),
+      saved: saveCommentBody.mock.calls[0]?.[0],
+    }).toEqual({
+      automatic: "fetching",
+      automaticSent: [],
+      saved: commentBodyRequest("comment-1", { body: "My edit" }, '"4"'),
+    });
+  } finally {
+    await act(async () => {
+      for (const answer of bodyAnswers) {
+        answer(Response.json(bodyRead("Original").answer, { headers: { ETag: '"3"' } }));
+      }
+      view.unmount();
+      queryClient.clear();
+    });
+    admit?.mockRestore();
     getCommentBody.mockRestore();
     saveCommentBody.mockRestore();
   }
