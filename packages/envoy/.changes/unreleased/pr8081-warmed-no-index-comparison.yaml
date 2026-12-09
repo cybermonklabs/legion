@@ -1,0 +1,14 @@
+kind: Fixed
+custom:
+  Issue: pr8081
+body: |-
+  The no-index block comparison of changed broker reads with their merge-base statements now
+  measures each base and head pair in each plan mode on a dedicated connection. Base and head
+  run once each unjudged, then base, head, head and base are measured, and the test fails as
+  an unstable measurement when the two base or the two head counts differ. A statement's first
+  run on a backend can read catalog blocks that no later run there reads, so a single run
+  measured the backend's history rather than the statement. Each run is logged with its
+  backend process ID, fingerprint and bindings.
+  The removed lateral barrier and a reuse copy whose names join no index serves, checked first
+  to give the same answer, must both fail under this measurement in every plan mode. The
+  fewer-than-50-block tests keep their single measurement, which counts the first run.
