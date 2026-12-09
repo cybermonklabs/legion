@@ -1002,6 +1002,41 @@ test("a press armed at the workspace's root, as Shift+S arms it, hands the right
   }
 });
 
+// The same key from a control of the open column, which stands beside the pane area in the
+// workspace's root: the narrowing disables the column's Open to the side, and React commits that
+// after a press that nothing holds has ended. The workspace holds the press for a focus anywhere
+// in its root, not only in the right pane, so the focus the disabled control loses goes to the
+// left pane the reader was last in, as the browser row's Shift+S hands it.
+test("a press armed at the workspace's root, as Shift+S arms it, hands the focus of the open column's Open to the side it disabled to the left pane once the pane area it narrowed commits a frame and a task later", async () => {
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  const split = await column().findByRole("button", { name: "Open Planner to the side" });
+  expect(split).toBeEnabled();
+  // Focused by the page's own calls, the left pane first, as the browser row focuses them.
+  act(() => viewOf(PLANNER).focus());
+  act(() => split.focus());
+  expect(split).toHaveFocus();
+  const area = screen.getByTestId("agent-pane-area");
+  const region = area.parentElement;
+  if (region === null) throw new Error("the pane area has no workspace root around it");
+  try {
+    // The commit waits for this act scope to end, after a frame and two tasks.
+    await act(async () => {
+      armHandOff(split, region);
+      areaWidth = 803;
+      resize.resize(area);
+      await frameAndTasks();
+    });
+    expect(split).toBeDisabled();
+    await waitFor(() => expect(mountedSessions()).toEqual([PLANNER]));
+    expect(viewOf(PLANNER)).toHaveFocus();
+  } finally {
+    disarm();
+  }
+});
+
 test("reload restores the open order and pane share while keyboard reorder does not change the address", async () => {
   const user = userEvent.setup();
   mockDispatch();

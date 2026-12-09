@@ -120,21 +120,34 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       narrowingHold.current();
       return;
     }
+    // The width this effect last measured. A measure that finds the same width commits nothing.
+    let measured: number | null = null;
     const measure = () => {
       const width = box.getBoundingClientRect().width;
+      const changed = width !== measured;
+      measured = width;
       const focused = document.activeElement;
+      const narrow = compact || !fitsTwoPanes(width);
       if (
-        (compact || !fitsTwoPanes(width)) &&
+        narrow &&
         paneElement(box, "right") !== null &&
         focused !== null &&
         box.contains(focused) &&
         !paneElement(box, "left")?.contains(focused)
       ) {
         pendingPaneFocus.narrowing = focused;
-        // A press of the reader's that narrowed the area, Shift+S in this tab, is still live here,
-        // but React commits this width in a task of its scheduler, which can come after that press
-        // has ended (`afterComponents` in `focus-place.ts`). The live press, if any, is held until
-        // the workspace's next commit, which reads it (`focusOnNarrowing`).
+      }
+      // A press of the reader's that narrowed the area, Shift+S in this tab, is still live here,
+      // but React commits this width in a task of its scheduler, which can come after that press
+      // has ended (`afterComponents` in `focus-place.ts`). That commit can take the focus from
+      // anywhere in the workspace's root, where the shell arms that press (`app.tsx`): it takes
+      // the right pane away, and disables the controls that need two panes' room, such as the
+      // open column's Open to the side, which stands beside the pane area. So while the focus is
+      // in that root, the live press, if any, is held until the workspace's next commit, where the
+      // focus fallback and the narrowing's own hand-off read it (`useWorkspaceFocusFallback`,
+      // `focusOnNarrowing`). Only a new width is held: a measure that finds the same width (a
+      // change of the area's height alone) brings no commit to let the press go.
+      if (narrow && changed && box.parentElement?.contains(focused)) {
         narrowingHold.current();
         narrowingHold.current = holdHandOff();
       }
