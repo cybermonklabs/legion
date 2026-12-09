@@ -1,8 +1,8 @@
 // The walk loads the launcher and every package it imports from source and builds a call graph
 // over the whole program, twice: without the race detector the test took 24 s at a 1.95 GB peak on
 // a development host and 66 s at 2.34 GB in a pod, and the detector multiplies both. So the race
-// build leaves this file out, and daemon-go's plain step for what the race build cannot run runs
-// its test by name (.github/scripts/ci_job_reads.py).
+// build leaves this file out, and daemon-go's plain part for what the race build cannot run runs
+// its test by name.
 
 //go:build !race
 
@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/startwalk"
 )
@@ -116,7 +118,7 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 		// another package the launcher calls.
 		plant(t, overlay, "../leakguard/install.go", "procgroup.Err(procgroup.Run(cmd, start))",
 			"procgroup.Err(cmd.Run())")
-		planted, err := filepath.Abs("planted_starts.go")
+		planted, err := filepath.Abs(filepath.Join(testcheckout.Dir(t), "planted_starts.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
