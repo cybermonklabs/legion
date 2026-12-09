@@ -43,12 +43,12 @@
  * the item the deferred write folds into.
  */
 
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { cellAround } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { yUndoPluginKey, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import type * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
@@ -609,10 +609,22 @@ test("a table with short rows under a heading, typed into and then pasted into i
       ).toEqual([table.loaded]);
       alice.dom.focus();
       placeCaret(alice, endOfText(alice.state.doc, HEADING));
-      typeText(alice, HEADING_WORDS);
-      placeCaret(alice, endOfText(alice.state.doc, table.caret));
-      withDomGlobals(DOM_GLOBALS, () => pasteHtml(alice, clipboard.html, clipboard.text));
+      // Yjs folds the reader's edits made within 500 ms of each other into one Undo step. The
+      // clock pinned here keeps the words and the paste inside that window whatever the runner's
+      // speed, so that the one step this row undoes and redoes holds both.
+      setSystemTime(Date.now());
+      try {
+        typeText(alice, HEADING_WORDS);
+        placeCaret(alice, endOfText(alice.state.doc, table.caret));
+        withDomGlobals(DOM_GLOBALS, () => pasteHtml(alice, clipboard.html, clipboard.text));
+      } finally {
+        setSystemTime();
+      }
       sync();
+      expect(
+        yUndoPluginKey.getState(alice.state)?.undoManager.undoStack,
+        "the words and the paste in one Undo step"
+      ).toHaveLength(1);
       const written = [`heading:${HEADING}${HEADING_WORDS}`, table.pasted];
       expect(blocks(alice, aliceDoc), "the words and the paste").toEqual(written);
       expect(pressKey(alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
