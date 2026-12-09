@@ -6,7 +6,8 @@
   the head answers what the baseline answers with no delay, in full, brief, JSON, `--at` and the v2 checks route;
   with a control delay on each commit-pulls request the baseline times out and the head answers whole;
   three released clients read the head as they read the baseline;
-  a failed GitHub discovery of a result's pull requests reads not known for `read_failed` at the head, never `other_commit` and never a pass of a narrowed comparison;
+  a failed GitHub discovery of a result's pull requests reads not known for `read_failed` at the head, never `other_commit` and never a pass of a narrowed comparison, and names no linked repository whose discoveries all answered;
+  the head's packed client prints such a check's pass with the cause first and the heads Dispatch knows, where the released 21.104.0 prints its tally alone;
   one read asks GitHub each dependency key once;
   and every credential class a process reaches without a broker or an OIDC issuer is answered at the head as at the baseline
 
@@ -33,6 +34,7 @@ It proves `comparisonReader` (`packages/envoy/internal/dispatch/api/results_comp
 the head's answer to an issue with ten open pull requests in three repositories, whose six history checks hold 630 results at 516 commits, equals the baseline's undelayed answer, every `before_merge` check names each of the ten heads as a subject, and nothing is cut.
 It also proves what the head answers where GitHub fails it:
 a failed discovery of a result's pull requests leaves the check not known, and a failure the baseline already answers as not known stays that way.
+Cell 5h proves the words the head's client prints for that answer beside a released client's.
 The once-per-key gate proves that one read asks GitHub for each dependency key once, by the fake GitHub's own counts.
 
 The delay of cells 3, 4 and 6 is 130 ms on each commit-pulls request, which the fake GitHub holds.
@@ -71,8 +73,9 @@ The run prints each one's commit and SHA-256.
 
 The clients are the packaged `dispatch` command, each run from its own package's `bin/dispatch` and never from `bin/dispatch.ts`:
 `head`, this checkout packed as the release packs it ([`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) `pi-envoy`);
-and `latest`, `21.93.0` and `21.56.0`, the released `@sjawhar/pi-envoy` of the npm registry, each tarball held to its `dist.integrity`.
-`latest` is whatever the registry names when the run starts, 21.93.0 is the client most reads of the route came from, and 21.56.0 is the oldest client that read it.
+and `latest`, `21.93.0`, `21.56.0` and `21.104.0`, the released `@sjawhar/pi-envoy` of the npm registry, each tarball held to its `dist.integrity`.
+`latest` is whatever the registry names when the run starts, 21.93.0 is the client most reads of the route came from, and 21.56.0 is the oldest client that read it; cell 4 reads those three.
+21.104.0 is the client cell 5h reads beside the head's.
 The run prints each version it took.
 Each run of a client gets a home of its own, the run's session, the proxy's URL and the agent token, and nothing else of the caller's (`runDispatchCommand`, [`lib/dispatch-results-rig.ts`](./lib/dispatch-results-rig.md#libdispatch-results-rigts)).
 
@@ -132,7 +135,7 @@ and object keys are sorted.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
 The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
-A cell held to another cell's read (cells 2, 3 and 4) writes each difference to its `diff.txt`, path by path; cells 5d, 5e, 5f and 6 name theirs in the cell's problems alone.
+A cell held to another cell's read (cells 2, 3 and 4) writes each difference to its `diff.txt`, path by path; cells 5d, 5e, 5f, 5h and 6 name theirs in the cell's problems alone.
 
 Beside the oracle, each healthy default read is held to the manifest itself (`defaultAnswerProblems`):
 every check in the document's order, each `before_merge` check comparing with the ten open heads and the 196 merged ones and naming exactly the ten as subjects by repository, number and commit, each stated pass, each result standing where the manifest says, and the retraction.
@@ -163,7 +166,10 @@ The driver's `cells` list is the order they run in.
 - 5, faults, base beside head, each read in `--json` (`c5*-base`, `c5*-head`).
   Dispatch retries a timeout, a 502 and a 504 alone, so a 502 is three requests and one fetch, and a 500 or a 403 is one request.
   Each base cell is recorded, and each head cell keeps a file of its differences from the base (`base-difference-<n>.txt`).
-  Where the head reads a failed discovery as not known (`failedDiscoveryProblems`): each result at the failed commit reads `unknown` for `read_failed`, every other result of a check holding one that the oracle places at no basis reads the same, a result the oracle places at a basis stays there, each `before_merge` check reads its pass `unknown` for `read_failed`, from `yes` and from `no` alike, each subject the read still names keeps the oracle's answer, and every other check answers as the oracle does
+  Where the head reads a failed discovery as not known (`failedDiscoveryProblems`): each result at the failed commit reads `unknown` for `read_failed`, every other result of a check holding one that the oracle places at no basis reads the same, a result the oracle places at a basis stays there, each `before_merge` check reads its pass `unknown` for `read_failed`, from `yes` and from `no` alike, each subject the read still names keeps the oracle's answer, and every other check answers as the oracle does.
+  A result of a `before_merge` check that reads `unknown` for `read_failed` names a repository (`commit_stands.repo`, which a client prints as the repository whose read did not answer) only where it is of a linked repository whose discovery the cell fails, and then names that one, so a result of a linked repository whose discoveries all answered, or of the own repository, names none.
+  The driver derives the repositories each cell fails from its fault and the manifest (`failedDiscoveryRuleOf`): (a), (b) and (c) fail commits of the own repository alone.
+  (b2) fails the own repository's alone too: the fake answers each repository under the installation its seed names, mints each installation a token of its own and holds a request by the installation of the token it carries, and the manifest gives each of the three repositories an installation of its own, so the gate on the own repository's installation holds no request of a linked one
 
   (a) the commit-pulls of the commit whose discovery names the unannounced #404 answers 502 until the retries are spent: the base reads `other_commit` and leaves the checks as they were, `h-selectors` among them reading a pass over nine heads; the head reads as above, after three requests.
   (b) the same commit answers 500: the same, after one request.
@@ -177,6 +183,15 @@ The driver's `cells` list is the order they run in.
 
   the head keeps the three merged bases and the last merge's final head as a subject with its pass, and reads the check's pass `unknown` for `read_failed`, never a pass of the merged-only comparison; the base's answer is recorded beside it
 
+- 5h, the words of a pass not known (`c5h-head`) — the head with (b)'s fault, set again before the second read, and two reads of `--brief` on its one cold stack: the head's packed client, then the released 21.104.0
+
+  each read exits 0 inside the client's bound with a complete answer, and no key is fetched twice in it.
+  Each `before_merge` check of the head client's answer that reads its pass `unknown` for `read_failed` and names heads (`readFailedWordsProblems`), `h-selectors` among them, prints in the head's text `A pass stands: not known, as a read Dispatch made did not answer, so a head may be missing; <k> of the <n> heads Dispatch knows read yes.`, and in the released text `A pass stands: not known, as <k> of <n> heads read yes.` with the same counts and neither `so a head may be missing` nor `heads Dispatch knows read yes`.
+  `h-selectors` reads 9 of the 9 heads Dispatch knows, every open head but the unannounced #404.
+  The head's text names no linked repository whose discoveries all answered as one whose read did not answer (no `a read Dispatch made of acme/many-heads-linked-a did not answer`, and none of linked-b), since (b) fails the own repository's discovery alone.
+  The cell's notes name the pass line each client printed for `h-selectors`, and `read-1.stdout` and `read-2.stdout` hold both texts whole.
+  The released client is a fixed version because the cell needs one that predates these words and prints the tally: 21.104.0 is the first release that prints `<k> of <n> heads read yes` for such a check (21.103.0 prints no tally, and 21.93.0 prints `A pass stands: not known` alone), and it predates the head's words, so the cell reads the same on every run however the registry's `latest` moves
+
 - 6, two default reads at once — the head with the delay, and the baseline with no delay
 
   both head reads exit 0 under 60 s, and each answer and each printed text equals the oracle's; any difference fails the cell.
@@ -188,7 +203,7 @@ The driver's `cells` list is the order they run in.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 
-  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), and a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference)
+  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
 Cell 6's GitHub counts are recorded and not gated.

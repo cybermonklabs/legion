@@ -373,6 +373,10 @@ export function mergedOnlyFaultProblems(answer: JsonValue, manifest: Manifest): 
 export interface FailedDiscoveryRule {
   /** The commits whose discovery failed. */
   readonly commits: ReadonlySet<string>;
+  /** The repositories whose discoveries the cell's faults fail. */
+  readonly repos: ReadonlySet<string>;
+  /** The repository of each recorded result of a linked repository, by the result's id. */
+  readonly linkedResults: ReadonlyMap<string, string>;
   /** The checks whose subjects the cell's faults may move (a CI-proved check whose runs a held
    *  installation refused), whose subjects are not held to the oracle's. */
   readonly freeSubjects: readonly string[];
@@ -383,12 +387,15 @@ export interface FailedDiscoveryRule {
 
 /** What the repaired read must answer where a discovery of a result's commit failed, beside the
  *  undelayed baseline's answer `oracle`: each result at such a commit reads `unknown` for
- *  `read_failed` (every commit a cell fails is the own repository's); every other result of
- *  a check holding one that the oracle places at no basis reads the same; a result the oracle
- *  places at a basis stays there; each `before_merge` check reads its pass `unknown` for
- *  `read_failed`, whatever it read before, since the failed discovery could extend the heads it
- *  needs; each subject the read still names keeps the oracle's answer for it; and every other
- *  check answers as the oracle does. */
+ *  `read_failed`; every other result of a check holding one that the oracle places at no basis
+ *  reads the same; a result the oracle places at a basis stays there; each `before_merge` check
+ *  reads its pass `unknown` for `read_failed`, whatever it read before, since the failed discovery
+ *  could extend the heads it needs; each subject the read still names keeps the oracle's answer
+ *  for it; and every other check answers as the oracle does. A result of a `before_merge` check
+ *  that reads `unknown` for `read_failed` names a repository (`commit_stands.repo`, which a client
+ *  prints as the repository whose read did not answer) only where it is of a linked repository
+ *  whose discovery the cell fails (`rule.repos`), and then names that repository: a result of a
+ *  linked repository whose discoveries all answered, or of the own repository, names none. */
 export function failedDiscoveryProblems(
   answer: JsonValue,
   oracle: JsonValue,
@@ -443,6 +450,16 @@ export function failedDiscoveryProblems(
       const was = oracleResults.get(textOf(result.id));
       const stands = standsOf(result);
       const at = `${id}: the result at ${commit.slice(0, 12)}`;
+      if (stands === "unknown:read_failed") {
+        const named = textOf(objectOf(result.commit_stands).repo);
+        const linked = rule.linkedResults.get(textOf(result.id));
+        const want = linked !== undefined && rule.repos.has(linked) ? linked : "";
+        if (named !== want) {
+          problems.push(
+            `${at} stands unknown:read_failed naming ${named || "no repository"}, want ${want || "no repository"}, since the failed discoveries are of ${[...rule.repos].join(", ")}`
+          );
+        }
+      }
       if (rule.commits.has(commit)) {
         if (stands !== "unknown:read_failed")
           problems.push(`${at} stands ${stands}, want unknown:read_failed`);
@@ -477,6 +494,111 @@ export function unreadAttributionProblems(answer: JsonValue): string[] {
       (check) =>
         `${textOf(check.block_id)}: a pass stands ${passOf(check)}, want unknown:read_failed`
     );
+}
+
+// --- the words a client prints for a pass not known -------------------------------------------
+
+/** The words the head's client prints for a check with heads whose pass is not known for
+ *  `read_failed` (`passStandsText`, check-results.ts): the cause, then the heads Dispatch knows. */
+export const headReadFailedWords =
+  /A pass stands: not known, as a read Dispatch made did not answer, so a head may be missing; (\d+) of the (\d+) heads Dispatch knows read yes\./;
+/** The words a released client that predates them prints for the same answer: the tally alone. */
+const releasedTallyWords = /A pass stands: not known, as (\d+) of (\d+) heads read yes\./;
+/** The phrases of the head's words that no released client's words hold. */
+const headOnlyPhrases = ["so a head may be missing", "heads Dispatch knows read yes"] as const;
+
+/** The block a check prints in the text of `dispatch results`: its head line, `- <id> (`, and
+ *  every line under it up to the blank line before the next check, or "" where none is. */
+function checkBlockOf(text: string, id: string): string {
+  return text.split("\n\n").find((block) => block.startsWith(`- ${id} (`)) ?? "";
+}
+
+/** The line of a check's block that says whether a pass of it stands, or "" where none does. */
+export function passLineOf(text: string, id: string): string {
+  return (
+    checkBlockOf(text, id)
+      .split("\n")
+      .find((line) => line.includes("A pass stands:"))
+      ?.trim() ?? ""
+  );
+}
+
+/** How `readFailedWordsProblems` reads one cell's two texts. */
+export interface ReadFailedWordsRule {
+  /** The check that must read unknown for `read_failed` with heads. */
+  readonly check: string;
+  /** The heads Dispatch knows of that check, each of which reads yes. */
+  readonly heads: number;
+  /** The linked repositories whose discoveries all answered. */
+  readonly answered: readonly string[];
+}
+
+/** What the two clients print, in the text of one `dispatch results` read each, for the answer of
+ *  a read whose failed discovery leaves each `before_merge` check's pass not known: `answer` is the
+ *  head client's read's, and every `before_merge` check in it that reads `unknown` for
+ *  `read_failed` with heads is judged. The head's client names the cause first and counts the
+ *  heads Dispatch knows; the released client prints its tally alone, with the same counts, and
+ *  none of the head's words; `rule.check` reads `rule.heads` of the `rule.heads` heads; and the
+ *  head's text names no repository of `rule.answered` as one whose read did not answer. */
+export function readFailedWordsProblems(
+  answer: JsonValue,
+  headText: string,
+  releasedText: string,
+  rule: ReadFailedWordsRule
+): string[] {
+  const problems: string[] = [];
+  const checks = checksOfAnswer(answer).filter(
+    (check) =>
+      check.when === "before_merge" &&
+      passOf(check) === "unknown:read_failed" &&
+      subjectsOf(check).length > 0
+  );
+  if (!checks.some((check) => check.block_id === rule.check)) {
+    problems.push(`${rule.check} does not read unknown:read_failed with heads`);
+  }
+  for (const check of checks) {
+    const id = textOf(check.block_id);
+    const head = checkBlockOf(headText, id);
+    const released = checkBlockOf(releasedText, id);
+    const words = head.match(headReadFailedWords);
+    const tally = released.match(releasedTallyWords);
+    if (words === null) {
+      problems.push(
+        `${id}: the head's client prints "${passLineOf(headText, id)}", want the cause and the heads Dispatch knows`
+      );
+    } else if (
+      id === rule.check &&
+      (words[1] !== `${rule.heads}` || words[2] !== `${rule.heads}`)
+    ) {
+      problems.push(
+        `${id}: the head's client counts ${words[1]} of the ${words[2]} heads Dispatch knows, want ${rule.heads} of the ${rule.heads}`
+      );
+    }
+    if (releasedTallyWords.test(head))
+      problems.push(`${id}: the head's client prints the bare tally`);
+    if (tally === null) {
+      problems.push(
+        `${id}: the released client prints "${passLineOf(releasedText, id)}", want its tally`
+      );
+    }
+    for (const phrase of headOnlyPhrases) {
+      if (released.includes(phrase)) problems.push(`${id}: the released client prints "${phrase}"`);
+    }
+    if (words !== null && tally !== null && (words[1] !== tally[1] || words[2] !== tally[2])) {
+      problems.push(
+        `${id}: the head's client counts ${words[1]} of ${words[2]} heads, the released client ${tally[1]} of ${tally[2]}`
+      );
+    }
+  }
+  for (const repo of rule.answered) {
+    const named = `a read Dispatch made of ${repo} did not answer`;
+    if (headText.includes(named)) {
+      problems.push(
+        `the head's client prints "${named}", while every discovery of ${repo} answered`
+      );
+    }
+  }
+  return problems;
 }
 
 // --- GitHub requests --------------------------------------------------------------------------

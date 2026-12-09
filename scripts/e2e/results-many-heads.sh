@@ -16,8 +16,8 @@
 #
 # The clients are the packaged `dispatch` command, each run from its own package's bin/dispatch:
 # this checkout packed as the release packs it (scripts/e2e/lib/pack-plugin.sh pi-envoy), and the
-# released @sjawhar/pi-envoy `latest`, 21.93.0 and 21.56.0, each the npm registry's tarball held to
-# its dist.integrity. The run prints each version it took.
+# released @sjawhar/pi-envoy `latest`, 21.93.0 and 21.56.0 (cell 4) and 21.104.0 (cell 5h), each
+# the npm registry's tarball held to its dist.integrity. The run prints each version it took.
 #
 # Every cell starts cold: a database copied from the seeded one (CREATE DATABASE ... TEMPLATE), and
 # a new NATS of the run's own (internal/testnats/cmd/natsd), the e2e harness's fake Envoy listener

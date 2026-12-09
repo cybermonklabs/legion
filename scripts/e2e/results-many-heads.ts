@@ -9,7 +9,8 @@
 //   bun results-many-heads.ts cells
 //       prints each cell's id and the server it runs on (base or head), one per line, in order
 //   bun results-many-heads.ts released
-//       prints the label of each released client cell 4 runs, one per line
+//       prints the label of each released client a cell runs (cell 4's, then cell 5h's), one per
+//       line
 //   RESULTS_MANY_HEADS_AGENT_TOKEN=<token> RESULTS_MANY_HEADS_DATABASE_URL=<dsn> \
 //     RESULTS_MANY_HEADS_WORK=<dir> RESULTS_MANY_HEADS_EVIDENCE=<dir> \
 //     bun results-many-heads.ts seed <stack.json>
@@ -54,7 +55,9 @@ import {
   checksOfAnswer,
   credentialProblems,
   defaultAnswerProblems,
+  type FailedDiscoveryRule,
   failedDiscoveryProblems,
+  headReadFailedWords,
   type JsonObject,
   type JsonValue,
   jsonDiff,
@@ -67,7 +70,10 @@ import {
   objectsOf,
   oncePerKeyProblems,
   parsedJson,
+  passLineOf,
   passOf,
+  type ReadFailedWordsRule,
+  readFailedWordsProblems,
   standsOf,
   textDiff,
   textOf,
@@ -100,6 +106,12 @@ const clientBoundMs = 60_000;
  *  came from, and the oldest client that read it. results-many-heads.sh downloads each label the
  *  `released` mode prints. */
 const releasedClients = ["latest", "21.93.0", "21.56.0"] as const;
+/** The released client cell 5(h) reads beside the head's packed client. The cell needs a client
+ *  that prints the bare tally for a check with heads whose pass is not known and predates the
+ *  head's words for it, so the version is fixed: 21.104.0 is the first release that prints the
+ *  tally (21.103.0 prints none, and 21.93.0 prints `A pass stands: not known` alone), and it
+ *  predates the head's words. */
+const wordsClient = "21.104.0";
 
 const [mode, ...args] = process.argv.slice(2);
 const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
@@ -150,8 +162,10 @@ interface ReadSpec {
 /** How a cell is judged. `oracle` and `client-oracle` are the baseline reads the others are held
  *  to, which must answer for the run to judge anything; `equal` holds a head read to another
  *  cell's; `timeout` is a negative control that must fail at the client's bound; `recorded` is a
- *  base read kept beside its head cell; `fault`, `concurrent` and `credentials` are the head
- *  cells of cells 5, 6 and 7 (docs/results-many-heads.md). */
+ *  base read kept beside its head cell; `fault`, `words`, `concurrent` and `credentials` are the
+ *  head cells of cells 5, 5h, 6 and 7 (docs/results-many-heads.md). `words` holds the text the
+ *  head's client prints beside the text the `released` client prints, each read on the cell's
+ *  one stack. */
 type Judge =
   | { readonly kind: "oracle" }
   | { readonly kind: "client-oracle" }
@@ -159,16 +173,20 @@ type Judge =
   | { readonly kind: "timeout" }
   | { readonly kind: "recorded" }
   | { readonly kind: "fault"; readonly fault: FaultName; readonly oracle: string }
+  | { readonly kind: "words"; readonly released: string }
   | { readonly kind: "concurrent"; readonly to: string }
   | { readonly kind: "credentials"; readonly base: string };
 
 interface Cell {
   readonly id: string;
-  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5g, or 5b2. */
+  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5h, or 5b2. */
   readonly plan: string;
   readonly server: ServerLabel;
   readonly delayMs: number;
   readonly fault?: FaultName;
+  /** Whether the cell's faults are set again before each read after the first, so every read
+   *  meets them rather than a fault the read before it spent. */
+  readonly faultsEachRead?: boolean;
   /** The cell's reads, one after another on its one stack, or all at once (`concurrent`). */
   readonly reads: readonly ReadSpec[];
   readonly concurrent?: boolean;
@@ -296,6 +314,19 @@ function cellsOf(): Cell[] {
       });
     }
   }
+  // 5h: the words each client prints for the checks a failed discovery leaves not known, the
+  // head's packed client and a released one read in turn on one cold stack under 5(b)'s fault,
+  // which is set again before the second read.
+  cells.push({
+    delayMs: 0,
+    fault: "5b",
+    faultsEachRead: true,
+    id: "c5h-head",
+    judge: { kind: "words", released: wordsClient },
+    plan: "5h",
+    reads: [mainRead("brief"), mainRead("brief", wordsClient)],
+    server: "head",
+  });
   // 6: two default reads at once, the baseline undelayed beside the head with the delay.
   cells.push(
     {
@@ -858,11 +889,16 @@ function faultsOf(fault: FaultName | undefined, manifest: Manifest): Record<stri
   }
 }
 
+/** The installation 5(b2)'s gate holds: the own repository's. */
+function heldInstallation(manifest: Manifest): number {
+  return manifest.installations[manifest.own] ?? 0;
+}
+
 /** The gate of 5(b2): GitHub's answer to a request past an installation's rate limit, which the
  *  first commit-pulls request under the own repository's installation gets, while every later
  *  request under that installation waits for the release. */
 function rateLimitGate(manifest: Manifest): Record<string, unknown> {
-  const installation = manifest.installations[manifest.own] ?? 0;
+  const installation = heldInstallation(manifest);
   return {
     body: {
       documentation_url:
@@ -884,7 +920,7 @@ function rateLimitGate(manifest: Manifest): Record<string, unknown> {
  *  ledger every process reads before it sends), then releases the requests the gate holds. It
  *  answers what it saw, for the cell's notes. The order is the gate's, not a delay's. */
 async function releaseOnceHeld(stack: Stack, manifest: Manifest): Promise<string> {
-  const scope = `installation:${manifest.installations[manifest.own] ?? 0}`;
+  const scope = `installation:${heldInstallation(manifest)}`;
   const deadline = Date.now() + 45_000;
   let seen = "";
   while (Date.now() < deadline) {
@@ -1149,6 +1185,68 @@ function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest)
   return commits;
 }
 
+/** What failedDiscoveryProblems holds a head read of a commit-pulls fault to: the commits whose
+ *  discovery failed, the repositories those discoveries are of, the repository of each recorded
+ *  result of a linked repository, and what else the fault may move. 5(a), 5(b) and 5(c) fail the
+ *  commits their faults name, each of the own repository, and move nothing else. 5(b2) fails the
+ *  commits its gate's hold refused (`held`, heldCommits), in each repository the fake serves under
+ *  the installation the gate holds, and may move c-ci's subjects and a branch check's pass. The
+ *  fake answers each repository under the installation its seed names (`installation_id`, from
+ *  manifest.installations), mints each installation a token of its own, and the gate holds a
+ *  request by the installation of the token it carries (fake-github.ts); the manifest gives each
+ *  of the three repositories an installation of its own, so 5(b2) fails the own repository's
+ *  discoveries alone. Cell 5h's judge and cell 8's plants take 5(b)'s rule from here as well. */
+function failedDiscoveryRuleOf(
+  fault: FaultName | undefined,
+  manifest: Manifest,
+  held: ReadonlySet<string> = new Set()
+): FailedDiscoveryRule {
+  const t = manifest.targets;
+  const linkedResults = new Map(
+    manifest.recorded
+      .filter((each) => each.repo !== manifest.own)
+      .map((each) => [each.id, each.repo])
+  );
+  if (fault === "5b2") {
+    const installation = heldInstallation(manifest);
+    const repos = new Set(
+      Object.entries(manifest.installations)
+        .filter(([, each]) => each === installation)
+        .map(([repo]) => repo)
+    );
+    return { commits: held, freeSubjects: ["c-ci"], linkedResults, looseBranchChecks: true, repos };
+  }
+  const keys: readonly string[] =
+    fault === "5c"
+      ? t.closed_history
+      : fault === "5a" || fault === "5b"
+        ? [t.unannounced_head]
+        : [];
+  return {
+    commits: new Set(keys.map(commitOf)),
+    freeSubjects: [],
+    linkedResults,
+    looseBranchChecks: false,
+    repos: new Set(keys.map((key) => key.slice(0, key.indexOf("@")))),
+  };
+}
+
+/** What readFailedWordsProblems holds cell 5h's two texts to, and cell 8's plant of the bare
+ *  tally: h-selectors reads yes at each head Dispatch knows, every open head but the unannounced
+ *  #404, and the head's text names no linked repository whose discoveries all answered under the
+ *  cell's fault. */
+function readFailedWordsRuleOf(
+  fault: FaultName | undefined,
+  manifest: Manifest
+): ReadFailedWordsRule {
+  const failed = failedDiscoveryRuleOf(fault, manifest).repos;
+  return {
+    answered: manifest.linked.filter((repo) => !failed.has(repo)),
+    check: "h-selectors",
+    heads: manifest.open_heads.filter((each) => each.announced).length,
+  };
+}
+
 /** The problems of one head read of a fault cell, by the fault it set: the oracle is the
  *  undelayed baseline's healthy answer, `base` the baseline's answer under the same fault. */
 function faultProblems(
@@ -1222,20 +1320,13 @@ function faultProblems(
         `${read.record.github.after_release} requests under the held installation were sent after its hold was recorded`
       );
     }
+    const held = heldCommits(routes, read.record, manifest);
     return problems.concat(
-      failedDiscoveryProblems(answer, oracle, {
-        commits: heldCommits(routes, read.record, manifest),
-        freeSubjects: ["c-ci"],
-        looseBranchChecks: true,
-      })
+      failedDiscoveryProblems(answer, oracle, failedDiscoveryRuleOf(fault, manifest, held))
     );
   }
   const keys = fault === "5c" ? t.closed_history : [t.unannounced_head];
-  const problems = failedDiscoveryProblems(answer, oracle, {
-    commits: new Set(keys.map(commitOf)),
-    freeSubjects: [],
-    looseBranchChecks: false,
-  });
+  const problems = failedDiscoveryProblems(answer, oracle, failedDiscoveryRuleOf(fault, manifest));
   const want = fault === "5a" ? 3 : 1;
   const asked = objectOf(routes.commit_pulls);
   for (const key of keys) {
@@ -1348,6 +1439,29 @@ function judge(
         );
       }
     }
+  } else if (j.kind === "words") {
+    const head = loaded.find((read) => read.record.client.label === "head");
+    const released = loaded.find((read) => read.record.client.label === j.released);
+    if (head === undefined || released === undefined) {
+      problems.push(`no read of the head's client and of the ${j.released} client`);
+    } else {
+      const rule = readFailedWordsRuleOf(cell.fault, manifest);
+      for (const read of [head, released]) {
+        const label = read.record.client.label;
+        problems.push(
+          ...boundProblems(read, routesOf(dir, read.record), true).map(
+            (problem) => `${label}: ${problem}`
+          )
+        );
+        notes.push(
+          `${label} ${read.record.client.version} prints for ${rule.check}: ${passLineOf(read.stdout, rule.check) || "no pass line"}`
+        );
+      }
+      const answer = answerOf(head);
+      if (answer !== undefined) {
+        problems.push(...readFailedWordsProblems(answer, head.stdout, released.stdout, rule));
+      }
+    }
   } else if (j.kind === "concurrent") {
     const want = firstReadOf(j.to);
     const wantAnswer = want === undefined ? undefined : answerOf(want);
@@ -1428,6 +1542,9 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     reads.push(...(await runReads(stack, manifest, provenance, cell.reads, "read")));
   } else {
     for (const [index, read] of cell.reads.entries()) {
+      if (index > 0 && cell.faultsEachRead === true) {
+        await fixture(stack, "PUT", "/__fixture/faults", faults);
+      }
       let during: (() => Promise<void>) | undefined;
       if (gate !== null) {
         await fixture(stack, "PUT", "/__fixture/gate", gate);
@@ -1574,6 +1691,72 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       ),
     (problem) => problem.startsWith("an unknown bearer: the base answers 401")
   );
+  // 5(b)'s head answer with one linked result that reads unknown for read_failed naming its own
+  // linked repository, whose discoveries all answered: a client would print that repository as
+  // the one whose read did not answer, where the read that failed was the own repository's.
+  const discoveryRule = failedDiscoveryRuleOf("5b", manifest);
+  const faulted = answerOfCell("c5b-head");
+  let misnamed: JsonValue | undefined;
+  let misnamedRepo = "";
+  if (faulted !== undefined && oracle !== undefined) {
+    misnamed = structuredClone(faulted);
+    const linked = checksOfAnswer(misnamed)
+      .filter((check) => check.when === "before_merge")
+      .flatMap((check) => objectsOf(check.results))
+      .find(
+        (result) =>
+          standsOf(result) === "unknown:read_failed" &&
+          discoveryRule.linkedResults.has(textOf(result.id))
+      );
+    if (linked === undefined) misnamed = undefined;
+    else {
+      misnamedRepo = discoveryRule.linkedResults.get(textOf(linked.id)) ?? "";
+      linked.commit_stands = { ...objectOf(linked.commit_stands), repo: misnamedRepo };
+    }
+  }
+  plant(
+    "c5b-head's answer with a linked result naming its repository, whose discoveries all answered",
+    misnamed,
+    (value) => failedDiscoveryProblems(value, oracle ?? null, discoveryRule),
+    (problem) =>
+      misnamedRepo !== "" && problem.includes(`naming ${misnamedRepo}, want no repository`)
+  );
+  // 5h's head text with h-selectors' words replaced by the bare tally a released client prints.
+  const wordsCell = loadCell("c5h-head");
+  const wordsReads = (wordsCell?.reads ?? []).map((record) =>
+    loadRead(cellDirOf("c5h-head"), record)
+  );
+  const headRead = wordsReads.find((read) => read.record.client.label === "head");
+  const releasedRead = wordsReads.find((read) => read.record.client.label === wordsClient);
+  const headAnswer = headRead === undefined ? undefined : answerOf(headRead);
+  const wordsRule = readFailedWordsRuleOf(wordsCell?.fault ?? undefined, manifest);
+  let bareTally: JsonValue | undefined;
+  if (headRead !== undefined && headAnswer !== undefined && releasedRead !== undefined) {
+    const blocks = headRead.stdout.split("\n\n");
+    const at = blocks.findIndex((block) => block.startsWith(`- ${wordsRule.check} (`));
+    const block = blocks[at];
+    const planted = block?.replace(
+      headReadFailedWords,
+      (_words: string, yes: string, heads: string) =>
+        `A pass stands: not known, as ${yes} of ${heads} heads read yes.`
+    );
+    if (block !== undefined && planted !== undefined && planted !== block) {
+      blocks[at] = planted;
+      bareTally = blocks.join("\n\n");
+    }
+  }
+  plant(
+    "c5h-head's head text with h-selectors' words replaced by the released tally line",
+    bareTally,
+    (value) =>
+      readFailedWordsProblems(
+        headAnswer ?? null,
+        textOf(value),
+        releasedRead?.stdout ?? "",
+        wordsRule
+      ),
+    (problem) => problem.startsWith(`${wordsRule.check}: the head's client prints`)
+  );
   return out;
 }
 
@@ -1678,7 +1861,7 @@ if (mode === "cells") {
   process.exit(0);
 }
 if (mode === "released") {
-  for (const label of releasedClients) console.log(label);
+  for (const label of new Set<string>([...releasedClients, wordsClient])) console.log(label);
   process.exit(0);
 }
 if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
