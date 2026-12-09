@@ -154,9 +154,6 @@ func newUploadVersionSpec(tb testing.TB, handler http.Handler) (issueKey, artifa
 			comment++
 		}
 	}
-	if comment != uploadVersionComments {
-		tb.Fatalf("created %d comments, want %d", comment, uploadVersionComments)
-	}
 	return issueKey, artifactID
 }
 

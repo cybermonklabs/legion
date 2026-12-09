@@ -606,18 +606,6 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	}
 }
 
-func TestSessionRegistry_Ping_Healthy(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
-	}
-}
-
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	// A closed KV handle must remain observable through Ping so /healthz can

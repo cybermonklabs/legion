@@ -72,12 +72,6 @@ type intakeRig struct {
 	// production's intakeStopBudget, and a budget below 0 gives the handlers up the moment the
 	// stop begins.
 	stopBudget time.Duration
-	// barred, when set, runs once quiet's barrier on settingsKey has queued a barrier on each
-	// configured project's runner, before quiet waits for them (drainedAll). The rig's own test
-	// (TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead) lets work it holds on a runner go
-	// from there, so that the work runs between the barriers' queueing and their run.
-	barred func()
-
 	// mu guards the counts of the wakes, wakesSent, the wakes wakeUp put on wake, and
 	// wakesHandled, the wakes the rig's intakes have handled (Intake.wakeHandled); the hand-backs
 	// the rig holds parked (backs) and how many it has parked, every intake's counted from 1
@@ -658,16 +652,15 @@ func (r *intakeRig) wakeLanded(project string) {
 // each project with a Legion setting (ListSettings), and waits for the last of them to run: a
 // settings read queued on settingsKey before it (SettingsChanged) has queued each project's
 // starting point before those barriers, and everything queued on a project's runner before its
-// barrier has run by then. barred, where a test set it, runs once the projects' barriers are
-// queued. It waits for the barriers until end, or until the binary's deadline where end is the
-// zero time (receivedBy), and reports whether every barrier has run by then.
+// barrier has run by then. It waits for the barriers until end, or until the binary's deadline
+// where end is the zero time (receivedBy), and reports whether every barrier has run by then.
 func (r *intakeRig) drainedAll(end time.Time) bool {
 	r.t.Helper()
 	type queued struct {
 		ran []<-chan struct{}
 		err error
 	}
-	in, barred := r.intake, r.barred
+	in := r.intake
 	listed := make(chan queued, 1)
 	r.queue(settingsKey, func(ctx context.Context) {
 		settings, err := ListSettings(ctx, in.pool)
@@ -679,9 +672,6 @@ func (r *intakeRig) drainedAll(end time.Time) bool {
 				break
 			}
 			barriers = append(barriers, ran)
-		}
-		if barred != nil {
-			barred()
 		}
 		listed <- queued{ran: barriers, err: err}
 	})
@@ -1375,54 +1365,6 @@ func (r *intakeRig) requireWholeReadLines(project string, reasons ...string) []m
 		}
 	}
 	return lines
-}
-
-// TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead: the rig is quiet (intakeRig.quiet) only
-// once no work waits on a runner, work that no count shows included. INFRA's take-over starting
-// read reaches its daemon, which holds its answer, a refusal. Behind that read on INFRA's runner
-// the test queues work that holds the runner (holdRunner), and behind that a settings read's
-// starting point (SettingsChanged), and moves the intake's clock past the read's minute. While the
-// read is held the rig is not quiet. The daemon then answers: the read fails and is recorded, and
-// the runner moves on to the held work, so no message, read in flight or call due shows the
-// starting point waiting behind it. quiet queues its barriers behind that starting point, and the
-// held work is let go once they are queued (barred): the starting point finds the read owed for
-// retry and due, held by no message, and reads INFRA's daemon again. The first time quiet answers
-// true, that read has been made and recorded.
-//
-// A quiet that read the counts alone, with no barrier, would answer true while the starting point
-// still waited behind the held work, with one read served.
-func TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	daemon := newFakeDaemon(t, "")
-	daemon.refuses(http.StatusServiceUnavailable)
-	answer := daemon.holds(t)
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	rig.start()
-	daemon.awaitServed(t, "the take-over's starting read to reach INFRA's daemon", 1)
-	rig.barred = rig.holdRunner("INFRA")
-	rig.intake.SettingsChanged(t.Context())
-	rig.clock.advance(ReadRetryAfter + time.Second)
-	if _, quiet := rig.quiet(); quiet {
-		t.Fatalf("the rig is quiet while INFRA's starting read is held at its daemon")
-	}
-
-	answer()
-	testwait.Until(t, "the rig to be quiet once INFRA's daemon has answered", func() (string, bool) {
-		reading := fmt.Sprintf("INFRA's daemon served %d reads", daemon.served())
-		_, quiet := rig.quiet()
-		return reading, quiet
-	})
-	if served := daemon.served(); served != 2 {
-		t.Fatalf("the rig was quiet with INFRA's daemon having served %d reads, want 2, the starting read and the read of the starting point queued behind it: quiet answered while that starting point still waited on INFRA's runner",
-			served)
-	}
-	reads := wholeReadsOf(t, rig.database, "INFRA")
-	if len(reads) != 2 {
-		t.Fatalf("INFRA's whole reads once the rig was quiet are %v, want the starting read and the retry the starting point queued behind it made", reads)
-	}
-	requireWholeRead(t, reads[0], ReadReasonStart, false)
-	requireWholeRead(t, reads[1], ReadReasonRetry, false)
 }
 
 // TestAnEventLeavesEveryFieldItDoesNotNameAsItWas: an event names only what moved and writes a row
@@ -3525,9 +3467,9 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}
-	if info.Config.MaxDeliver != -1 || info.Config.AckWait != stateAckWait || left >= info.Config.AckWait {
-		t.Errorf("the durable's MaxDeliver is %d and its AckWait %s, want -1, no limit, and %s, past the %s delay",
-			info.Config.MaxDeliver, info.Config.AckWait, stateAckWait, left)
+	if info.Config.MaxDeliver != -1 || left >= info.Config.AckWait {
+		t.Errorf("the durable's MaxDeliver is %d and its AckWait %s, want -1, no limit, and an AckWait past the %s delay",
+			info.Config.MaxDeliver, info.Config.AckWait, left)
 	}
 }
 

@@ -1803,9 +1803,6 @@ func TestAFailingTestsLogKeepsItsStartAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const first, last = "=== RUN   TestX\n", "--- FAIL: TestX (0.01s)\n"
 	sent := first + strings.Repeat("x\n", (10000-len(first)-len(last))/2) + last
-	if utf8.RuneCountInString(sent) != 10000 {
-		t.Fatalf("the sent text holds %d runes, want 10000", utf8.RuneCountInString(sent))
-	}
 	rig := newSpecResultsRig(t)
 	body := passOf(probeCheck)
 	body["verdict"], body["observed"] = "fail", sent

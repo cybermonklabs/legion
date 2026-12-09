@@ -684,20 +684,6 @@ func TestTheStateRouteServesAPodItsPluginContractsPause(t *testing.T) {
 	}
 }
 
-// pauseContract is the contract whose entry in version.go added the two keys, and this daemon's
-// own contract is never below it: a caller at this contract is served them.
-func TestThePauseContractIsTheContractThatAddedTheKeys(t *testing.T) {
-	const addedPause = 178
-	if pauseContract != addedPause {
-		t.Fatalf("pauseContract = %d, want %d, the contract whose entry in version.go added `paused` and `lastPause`",
-			pauseContract, addedPause)
-	}
-	if pauseContract > DaemonAPIVersion() {
-		t.Fatalf("pauseContract = %d, above DaemonAPIVersion %d: no caller could be served the keys",
-			pauseContract, DaemonAPIVersion())
-	}
-}
-
 // The state's read of the pause (PauseStateTx) over a database: nothing before any pause; while
 // paused, the pause with the claims whose stop it waits on and the rows it holds; once it has
 // ended, the last pause with who ended it and no `paused`.

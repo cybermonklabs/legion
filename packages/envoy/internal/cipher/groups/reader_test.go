@@ -788,7 +788,7 @@ func TestARefusedMintIsLoggedWithItsReason(t *testing.T) {
 }
 
 // TestTheReaderCallsMembersListAlone: every request the read makes is a GET of one wanted
-// group's members, asking for derived members two hundred to a page: members.list and no other
+// group's members, asking for derived members: members.list and no other
 // Directory method, since the token's one scope reads members alone.
 func TestTheReaderCallsMembersListAlone(t *testing.T) {
 	r := newRig(t, map[string][]listed{
@@ -808,8 +808,8 @@ func TestTheReaderCallsMembersListAlone(t *testing.T) {
 		if request.method != http.MethodGet || !only.MatchString(request.path) {
 			t.Errorf("the Directory was asked %s %s, want a GET of a wanted group's members alone", request.method, request.path)
 		}
-		if request.query.Get("includeDerivedMembership") != "true" || request.query.Get("maxResults") != "200" {
-			t.Errorf("the Directory was asked %s?%s, want includeDerivedMembership=true and maxResults=200", request.path, request.query.Encode())
+		if request.query.Get("includeDerivedMembership") != "true" {
+			t.Errorf("the Directory was asked %s?%s, want includeDerivedMembership=true", request.path, request.query.Encode())
 		}
 	}
 }

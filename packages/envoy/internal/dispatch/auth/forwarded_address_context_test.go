@@ -75,9 +75,6 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 			}
 			return loggedAddress(t, before, "dispatch: request authenticated with a previous shared agent token")
 		}},
-		{"the broker token limit's key", func(t *testing.T) any {
-			return auth.ForwardedAddress(resolved(t, "/api/v1/whoami"))
-		}},
 	} {
 		t.Run(consumer.name, func(t *testing.T) {
 			if got := consumer.address(t); got != proxiedClient {

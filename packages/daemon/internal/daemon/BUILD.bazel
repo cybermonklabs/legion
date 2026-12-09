@@ -840,7 +840,6 @@ go_test(
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
         "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
-        "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
         "//packages/daemon/internal/supervise:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
         "//packages/envoy:envoy_stack_go_srcs",  # keep
@@ -1051,10 +1050,7 @@ go_test_part(
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
         "//packages/claude-envoy:tree",
-        "//scripts:e2e/step-models-check.sh",
-        "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
-        "//scripts/e2e/lib:step-models-check.ts",
     ],
 )
 

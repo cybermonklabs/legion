@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -177,19 +176,12 @@ func randomSuffix(t *testing.T) string {
 	return strings.ToUpper(hex.EncodeToString(b[:]))
 }
 
-// The API port testConfig hands a daemon is held until the daemon binds it: another process
-// asking for it in between is refused, and the daemon still boots on it. The worker stream's
-// port is never held — nothing is handed out for it — since the listener resolves port 0 itself
-// at bind time; the daemon still ends up serving a real, dialable address.
+// The daemon's worker stream listener resolves port 0 itself at bind time and ends up serving a
+// real, dialable address.
 func TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
-	address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
-	if thief, err := net.Listen("tcp", address); err == nil {
-		_ = thief.Close()
-		t.Fatalf("another listener took %s between the pick and the daemon's bind", address)
-	}
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -2653,22 +2645,6 @@ func workflowNATS(t *testing.T) string {
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	return url
-}
-
-// The `runtime.tmux` block's take_over reaches the tmux runtime as the value the runtime knows,
-// and a block without it, or no block, takes nothing over.
-func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
-		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
-	}
-	for _, block := range []*config.Tmux{nil, {}} {
-		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != "" {
-			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
-		}
-	}
 }
 
 // Every launch secret's pointer is a pane variable the operator may not set

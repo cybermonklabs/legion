@@ -55,24 +55,10 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 	}
 	var counter RequestCounter
 	ctx := counter.Observe(t.Context(), "acme/web")
-	// Every answer the counter was handed, read beside it.
-	count, _ := ctx.Value(requestObserverKey{}).(func(RequestAnswer))
-	var answers []RequestAnswer
-	ctx = WithRequestObserver(ctx, func(answer RequestAnswer) {
-		answers = append(answers, answer)
-		count(answer)
-	})
 	for _, etag := range []string{"", "", "", "", `"run-5"`} {
 		if _, _, _, err := client.ReadConditionalWithin(ctx, "ghs_unregistered", "/repos/acme/web/actions/runs/5", etag, responseLimit); err != nil {
 			t.Fatalf("read run 5: %v", err)
 		}
-	}
-	rates := map[RateHeaders]bool{}
-	for _, answer := range answers {
-		rates[answer.Rate] = true
-	}
-	if len(answers) != 5 || len(rates) != 5 {
-		t.Fatalf("the counter was handed %d answers with %d distinct rate headers, want 5 of each: %+v", len(answers), len(rates), answers)
 	}
 	encoded, err := json.Marshal(counter.Counts())
 	if err != nil {

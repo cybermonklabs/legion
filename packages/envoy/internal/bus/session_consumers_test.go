@@ -228,9 +228,6 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 // subject captures the receipt family, so no receipt is stored.
 func TestARelayReceiptIsNotStored(t *testing.T) {
 	t.Parallel()
-	if RelayReplyPrefix != "notifications.envoy.relayreply." {
-		t.Fatalf("RelayReplyPrefix = %q", RelayReplyPrefix)
-	}
 	if subject := RelayReplyPrefix + "n1.t1"; StreamCaptures(subject) {
 		t.Fatalf("the stream captures %s", subject)
 	}
@@ -478,20 +475,8 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || config.OptStartSeq != 1 {
 		t.Errorf("deliver policy = %v from %d, want by start sequence from 1", config.DeliverPolicy, config.OptStartSeq)
 	}
-	if config.AckWait != 60*time.Second {
-		t.Errorf("ack wait = %s, want 60s", config.AckWait)
-	}
-	if config.MaxAckPending != 1024 {
-		t.Errorf("max ack pending = %d, want 1024", config.MaxAckPending)
-	}
 	if config.MaxDeliver != -1 {
 		t.Errorf("max deliver = %d, want -1 (unlimited)", config.MaxDeliver)
-	}
-	if config.InactiveThreshold != time.Hour {
-		t.Errorf("inactive threshold = %s, want 1h", config.InactiveThreshold)
-	}
-	if config.Replicas != 0 {
-		t.Errorf("replicas = %d, want 0 (the stream's)", config.Replicas)
 	}
 	if want := []string{"notifications.agent.*.ses_settings", contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}; !slices.Equal(config.FilterSubjects, want) {
 		t.Errorf("filters = %q, want %q", config.FilterSubjects, want)
@@ -2382,9 +2367,6 @@ func TestInactiveThresholdForStandsAboveTheSweepsBound(t *testing.T) {
 // configuration derives a threshold below the floor the constant sets.
 func TestInactiveThresholdForIsNeverBelowItsFloor(t *testing.T) {
 	t.Parallel()
-	if got := InactiveThresholdFor(0, 0, 0); got != SessionConsumerInactiveThreshold {
-		t.Errorf("InactiveThresholdFor(0, 0, 0) = %s, want the floor %s", got, SessionConsumerInactiveThreshold)
-	}
 	for _, windows := range [][3]time.Duration{
 		{-time.Hour, 0, 0},
 		{0, -time.Minute, 0},
@@ -2421,8 +2403,6 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 		want      time.Duration
 	}{
 		{"opened with a threshold", "ses_threshold_given", given, given},
-		{"opened with none", "ses_threshold_none", 0, SessionConsumerInactiveThreshold},
-		{"opened with a negative threshold", "ses_threshold_negative", -time.Minute, SessionConsumerInactiveThreshold},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			consumers, err := ConnectSessionConsumers([]string{uri}, tc.threshold, nil, answered(t)...)

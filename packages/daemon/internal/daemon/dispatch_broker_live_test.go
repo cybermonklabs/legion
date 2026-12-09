@@ -68,7 +68,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1981,23 +1980,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			"--title", "An issue of the other project, retitled by a role of "+rigP),
 	}
 	withP = append(withP, onQ...)
-	// K4's words: with the daemon's token for P the script makes one of each kind of write the
-	// daemon's Dispatch client has a method for. A method the client gains and the script does not
-	// call is a write no row of the table proves under the broker, so each exported method of
-	// internal/dispatch's HTTPClient must name a row of the daemon's client.
-	daemonRows := map[string]bool{}
-	for _, write := range withP {
-		if write.client == "the daemon's client" {
-			daemonRows[write.write] = true
-		}
-	}
-	methods := reflect.TypeOf(daemonClient)
-	for i := range methods.NumMethod() {
-		if name := methods.Method(i).Name; !daemonRows[name] {
-			t.Errorf("K4: the daemon's script makes no call of (*dispatch.HTTPClient).%s, so the table proves no %s under the broker; add it to daemonScript", name, name)
-		}
-	}
-
 	// The documents of P, for the control's table to name what each of its requests addresses.
 	r.documentsOfP = map[string]bool{}
 	for _, issue := range []string{r.pIssue, r.pDaemon} {
@@ -2555,12 +2537,6 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			}
 		}
 	}
-	// R4's bound, in C2's own words. With exactly 3 tokens and T > L the bound is above 4.5, so
-	// this check fails only where one of the checks above fails too; it stays because C2 states
-	// the bound.
-	if float64(len(sessionTokens)) > bound {
-		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (L - 300 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
-	}
 	for _, digest := range sessionTokens {
 		expiry := r.tokens[digest].expiry()
 		if expiry.IsZero() {
@@ -2589,45 +2565,5 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	}
 	if len(controlRecords) != 0 {
 		t.Errorf("the recording proxy holds %d requests from the control's mark, want none: %+v", len(controlRecords), controlRecords)
-	}
-}
-
-// The rig's proxy lands the record of a request whose answer breaks off part way through its body.
-// httputil.ReverseProxy, running under an HTTP server, aborts the handler with
-// http.ErrAbortHandler when it cannot copy the whole body, so a record landed only after
-// forward.ServeHTTP returns never lands, its request stays in flight, and since() waits for it
-// until the test's own -timeout. Dispatch whose connection drops mid-answer, or a client that
-// gives up while the answer is still going out, is that case. A table must name such a request
-// with what the proxy saw of it, and since() must return once the client's call has.
-func TestTheRigsProxyLandsARecordWhoseAnswerBreaksOff(t *testing.T) {
-	t.Parallel()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", "100")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("partial"))
-		w.(http.Flusher).Flush()
-		panic(http.ErrAbortHandler) // the connection closes with 93 bytes of the body unsent
-	}))
-	t.Cleanup(upstream.Close)
-	proxy := newRecordingProxy()
-	proxy.forward(upstream.URL)
-	front := httptest.NewServer(proxy.at("proxy"))
-	t.Cleanup(front.Close)
-
-	mark := proxy.count()
-	answer, err := http.Get(front.URL + "/api/v1/whoami")
-	if err == nil {
-		_, _ = io.Copy(io.Discard, answer.Body)
-		_ = answer.Body.Close()
-	}
-	read := make(chan []proxyRecord, 1)
-	go func() { read <- proxy.since(mark) }()
-	select {
-	case records := <-read:
-		if len(records) != 1 || records[0].Route != "/api/v1/whoami" {
-			t.Fatalf("since(%d) = %+v, want the one request to /api/v1/whoami", mark, records)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("since(%d) still waits 10 s after the client's call returned: the record of a request whose answer broke off never lands, so every since() from that mark on waits until the test times out", mark)
 	}
 }

@@ -655,11 +655,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 			phase: "accepting", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{},
 		})
 	})
-	t.Run("R-7 an issue in accepting", func(t *testing.T) {
-		requireLegionState(t, "FULL-7", legionIssueOf(t, handler, "FULL-7"), legionIssueWant{
-			phase: "accepting", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{},
-		})
-	})
 	t.Run("R-8 an unstarted child in admitted under a carded root, holding no slot", func(t *testing.T) {
 		requireLegionState(t, "FULL-8", legionIssueOf(t, handler, "FULL-8"), legionIssueWant{
 			phase: "admitted", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{},

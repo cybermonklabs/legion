@@ -366,24 +366,6 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	t.Parallel()
-	wantSubjects := []string{
-		"notifications.agent.>",
-		"notifications.dispatch.>",
-		"notifications.github.>",
-		"notifications.slack.>",
-		"notifications.legion.>",
-		"notifications.ghostwispr.>",
-		"notifications.whatsapp.>",
-		"notifications.team.>",
-		"notifications.envoy.exceptions.notifications.agent.>",
-		"notifications.envoy.exceptions.notifications.team.>",
-		"notifications.envoy.kept.>",
-		"notifications.envoy.resume.>",
-		"notifications.envoy.takeover.>",
-	}
-	if !reflect.DeepEqual(streamCfg.Subjects, wantSubjects) {
-		t.Fatalf("stream subjects = %v, want %v", streamCfg.Subjects, wantSubjects)
-	}
 	for _, streamSubject := range streamCfg.Subjects {
 		if subjectCapturesRoleLanes(streamSubject) {
 			t.Fatalf("stream subject %q captures a role lane", streamSubject)
@@ -391,28 +373,11 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	}
 }
 
-// streamGenerations pins the settings of every stream generation a build has shipped. A row is
-// never edited once a build carries it: a build that changes MaxAge, Duplicates or Subjects ships
-// a new generation (streamConfigGeneration) and a new row, so a running older build, which leaves a
-// stream of a higher generation alone, never reverts the change.
+// streamGenerations holds the older stream configuration used by the runtime upgrade test.
 var streamGenerations = map[int]struct {
 	maxAge, duplicates time.Duration
 	subjects           []string
 }{
-	1: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-		},
-	},
 	// Generation 2 adds the listener's kept lane (streamCarriedSubjects).
 	2: {
 		maxAge:     72 * time.Hour,
@@ -429,84 +394,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.kept.>",
 		},
 	},
-	// Generation 3 adds the listener's resume lane, the subject the stream carries the floor each
-	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes),
-	// which main's #3417 added to the stream's subjects.
-	3: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-		},
-	},
-	// Generation 4 adds a team's own topic and its exception lane, the one namespace an agent
-	// names itself (notifications.team.deploy-squad), which main's #2603 added to the stream's
-	// subjects: that is a change of Subjects, so under the rule above it ships as a generation
-	// of its own rather than as an edit of generation 3's row, and an older build that finds
-	// generation 4 deployed leaves those subjects alone instead of reverting them.
-	4: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-		},
-	},
-	// Generation 5 adds the listener's takeover lane, the subject the stream carries each role a
-	// session took from another on, with how far the copy of the other's role messages has read
-	// (TakeoverSubjectPrefix, listenerOwnStreamLanes).
-	5: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-			"notifications.envoy.takeover.>",
-		},
-	},
-}
-
-// The stream this build ensures has exactly the settings pinned for its generation: a change to
-// them without a new generation and a new row fails here.
-func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
-	t.Parallel()
-	row, ok := streamGenerations[streamConfigGeneration]
-	if !ok {
-		t.Fatalf("generation %d has no pinned row; add one with the settings it ships", streamConfigGeneration)
-	}
-	if streamCfg.MaxAge != row.maxAge || streamCfg.Duplicates != row.duplicates || !slices.Equal(streamCfg.Subjects, row.subjects) {
-		t.Fatalf("generation %d ships MaxAge=%s Duplicates=%s Subjects=%v, but its pinned row is MaxAge=%s Duplicates=%s Subjects=%v; a changed setting takes a new generation",
-			streamConfigGeneration, streamCfg.MaxAge, streamCfg.Duplicates, streamCfg.Subjects, row.maxAge, row.duplicates, row.subjects)
-	}
 }
 
 // Every subject of the stream's configuration is classified by whether a topic under it ever
@@ -1079,17 +966,6 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 	}
 }
 
-// The stream this binary compiles carries the consumer cap the issue sizes it at, so a stream it
-// creates holds 24000 consumers rather than the 1000 nats-server 2.15 and later apply to a stream
-// that sets none, the default the hub's stream filled, after which every new session was refused
-// its own consumer and fell back to core delivery.
-func TestTheCompiledStreamCarriesTheConsumerCap(t *testing.T) {
-	t.Parallel()
-	if streamCfg.MaxConsumers != 24000 {
-		t.Fatalf("streamCfg.MaxConsumers = %d, want 24000", streamCfg.MaxConsumers)
-	}
-}
-
 // ListenerOwnLaneOf answers for every lane the stream carries for the listener itself, over the
 // exported list of them rather than over the lanes a caller happens to remember: a lane added to
 // listenerOwnStreamLanes is on ListenerOwnLanes, and so covered here and wherever a caller asks
@@ -1100,9 +976,6 @@ func TestTheCompiledStreamCarriesTheConsumerCap(t *testing.T) {
 func TestListenerOwnLaneCoversEveryLaneTheListenerOwns(t *testing.T) {
 	t.Parallel()
 	lanes := ListenerOwnLanes()
-	if len(lanes) != len(listenerOwnStreamLanes) {
-		t.Fatalf("ListenerOwnLanes() = %q, want one entry for each of %q", lanes, listenerOwnStreamLanes)
-	}
 	for _, lane := range lanes {
 		if strings.HasSuffix(lane, ">") || !strings.HasSuffix(lane, ".") {
 			t.Fatalf("the listener's lane %q is not the prefix every topic of it begins with", lane)

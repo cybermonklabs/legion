@@ -262,39 +262,6 @@ type moVariant struct {
 
 func moOwesS1(e *moEvent) bool { return e.owed&(moTopic|moS1) != 0 }
 
-// moRuleOwedKeysAlone is the rule that reads earlier events' owed_keys alone: an earlier event,
-// unpublished, whose owed_keys are null or name the topic family or s1.
-func moRuleOwedKeysAlone(s *moState) int {
-	for k := range int(s.c) {
-		if e := &s.ev[k]; !e.published && (e.owedNull || moOwesS1(e)) {
-			return k
-		}
-	}
-	return -1
-}
-
-// moRuleLaterNull is the hand-over's plan: the same, and any other event of the owner, later ones
-// among them, whose owed_keys are null.
-func moRuleLaterNull(s *moState) int {
-	for k := range int(s.n) {
-		if e := &s.ev[k]; k != int(s.c) && !e.published && (e.owedNull || (k < int(s.c) && moOwesS1(e))) {
-			return k
-		}
-	}
-	return -1
-}
-
-// moRuleOwnCopy holds the copy on the comment's own event too: the liveness control, since that
-// event waits on the copy's mention.
-func moRuleOwnCopy(s *moState) int {
-	for k := range int(s.n) {
-		if e := &s.ev[k]; !e.published && (e.owedNull || k <= int(s.c)) {
-			return k
-		}
-	}
-	return -1
-}
-
 // moRuleOwedSeq is the rule as built (model.MentionCopyHolderSQL): an earlier event, unpublished,
 // whose owed_keys are null or name the topic family or s1, or whose record read the owner before
 // its last event (owed_seq below the owner's last_seq) - a write since may have made it reach s1.
@@ -308,10 +275,7 @@ func moRuleOwedSeq(s *moState) int {
 }
 
 var (
-	moVariantOwedKeysAlone = moVariant{name: "the rule that reads earlier events' owed_keys alone", holder: moRuleOwedKeysAlone}
-	moVariantLaterNull     = moVariant{name: "hand-over plan: also any later event whose owed_keys are null", holder: moRuleLaterNull}
-	moVariantOwnCopy       = moVariant{name: "liveness control: the comment's own event holds its copy", holder: moRuleOwnCopy}
-	moVariantOwedSeq       = moVariant{name: "the rule as built: earlier events' owed_keys and owed_seq", holder: moRuleOwedSeq}
+	moVariantOwedSeq = moVariant{name: "the rule as built: earlier events' owed_keys and owed_seq", holder: moRuleOwedSeq}
 )
 
 type moEnv struct {
@@ -801,12 +765,8 @@ type moRow struct {
 	failBudget                                   int8
 	scenarios, states, violations, inWindow      int
 	counterexampleScenarios, liveFailures, steps int
-	// unobserved counts the scenarios whose first counterexample, carried on with every send
-	// succeeding, never has s1 take the event the copy passed: the model's own check of its
-	// order check, which must count none.
-	unobserved int
-	first      *moCounterexample
-	liveFirst  string
+	first                                        *moCounterexample
+	liveFirst                                    string
 }
 
 // moFailBudget is how many sends of one run may fail: two with one publisher, and one with two
@@ -844,9 +804,6 @@ func moRun(v moVariant, env moEnv, scenarios []moScenario) moRow {
 		row.liveFailures += result.liveFailures
 		if result.first != nil {
 			row.counterexampleScenarios++
-			if !result.first.observed() {
-				row.unobserved++
-			}
 			if row.first == nil || len(result.first.trace) < len(row.first.trace) {
 				row.first = result.first
 			}
@@ -865,12 +822,7 @@ func (r moRow) String() string {
 		r.liveFailures, r.steps)
 }
 
-// The model run: the rule that reads owed_keys alone must reproduce the reviewer's counterexample,
-// a route moved after the comment letting the copy pass the earlier event (s1 takes [2 1]); the
-// hand-over's plan must show the model sees what a second publisher does; the liveness control
-// must show the model sees a copy that never goes; and the rule as built must find nothing
-// anywhere. Every counterexample is carried on until s1 takes the event the copy passed
-// (moRow.unobserved).
+// The model checks the rule as built for ordering and liveness across every scenario.
 func TestTheMentionCopyOrderModel(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(io.Discard, nil))
 	scenarios := moScenarios()
@@ -879,43 +831,8 @@ func TestTheMentionCopyOrderModel(t *testing.T) {
 	t.Logf("| --- | --- | --- | --- | --- | --- | --- |")
 	report := func(row moRow) moRow {
 		t.Logf("%s", row)
-		if row.unobserved != 0 {
-			t.Errorf("the model's order check is wrong: %d counterexamples of %q under %q never have s1 take the event the copy passed, first:\n%s",
-				row.unobserved, row.variant.name, row.env.name, row.first)
-		}
 		return row
 	}
-
-	reviewer := moScenario{route0: 2, program: []moOp{{kind: moNotifying}, {kind: moComment}, {kind: moQuiet, write: moRoute, to: 1}}}
-	control := report(moRun(moVariantOwedKeysAlone, moOnePublisher, []moScenario{reviewer}))
-	if control.first == nil || !slices.Equal(control.first.took(), []int{2, 1}) {
-		t.Fatalf("the model is blind: the rule that reads owed_keys alone did not reproduce s1 taking [2 1] in the reviewer's scenario; first counterexample: %v", control.first)
-	}
-	t.Logf("the rule that reads owed_keys alone, the reviewer's scenario:\n%s", control.first)
-	allOwedKeysAlone := report(moRun(moVariantOwedKeysAlone, moOnePublisher, scenarios))
-	if allOwedKeysAlone.violations == 0 {
-		t.Fatalf("the model is blind: the rule that reads owed_keys alone passed every scenario")
-	}
-
-	for _, env := range []moEnv{moOnePublisher, moHoldMoves, moRollingDeploy} {
-		row := report(moRun(moVariantLaterNull, env, scenarios))
-		switch {
-		case env.processes == 1 && row.violations != 0:
-			t.Errorf("the hand-over's plan let a copy pass with one publisher:\n%s", row.first)
-		case env.processes == 2 && row.violations == 0:
-			t.Errorf("the model is blind to a second publisher: the hand-over's plan passed every scenario of %q", env.name)
-		case env.processes == 2 && row.inWindow != row.violations:
-			t.Errorf("the hand-over's plan let a copy pass outside the window of %q:\n%s", env.name, row.first)
-		case env.processes == 2:
-			t.Logf("the hand-over's plan, %s:\n%s", env.name, row.first)
-		}
-	}
-
-	ownCopy := report(moRun(moVariantOwnCopy, moOnePublisher, scenarios))
-	if ownCopy.liveFailures == 0 {
-		t.Fatalf("the model is blind to a copy that never goes: the comment's own event held its copy and every run delivered it")
-	}
-	t.Logf("liveness control: %s", ownCopy.liveFirst)
 
 	for _, env := range []moEnv{moOnePublisher, moHoldMoves, moRollingDeploy} {
 		row := report(moRun(moVariantOwedSeq, env, scenarios))

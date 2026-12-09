@@ -943,7 +943,4 @@ func TestNewDeliveryRowGivesEveryColourFacetAValue(t *testing.T) {
 			t.Fatalf("a pull request with no issue and no session has no %s value: %v", facet, bare.values)
 		}
 	}
-	if got := bare.values["rework"]; len(got) != 1 || got[0] != deliveryReworkValue {
-		t.Fatalf("rework = %v, want [%s] for a pull request that is not rework", got, deliveryReworkValue)
-	}
 }

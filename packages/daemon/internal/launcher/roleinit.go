@@ -573,16 +573,6 @@ var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	return append(argv, cfg.Argv...), nil, nil
 }
 
-// RoleInitArgv is the command line roleInitLaunch runs one generation's role-init with for cfg,
-// which the test of `legion launcher role-init` reads back through that command (cmd/legion): a
-// flag written here that the command does not register would end every generation with
-// role-init's usage, and no case of this package can see that, since a test binary is not
-// `legion` and its cases re-enter their own helper instead.
-func RoleInitArgv(cfg RoleInitConfig) ([]string, error) {
-	argv, _, err := roleInitLaunch(cfg)
-	return argv, err
-}
-
 // overlaps reports whether one of two clean absolute paths is the other or lies under it.
 func overlaps(a, b string) bool {
 	under := func(child, parent string) bool { return parent == "/" || strings.HasPrefix(child, parent+"/") }

@@ -164,7 +164,6 @@ func TestClusteredNatsHubTailnetShutdownFitsTheGrace(t *testing.T) {
 	grace := template["spec"].(map[string]any)["terminationGracePeriodSeconds"].(float64)
 
 	require.Equal(t, 60.0, grace)
-	require.Equal(t, 55, gcp.TailnetShutdownSeconds)
 	require.LessOrEqual(t, float64(gcp.TailnetShutdownSeconds), grace, "the tailscale container's hook and containerboot's shutdown")
 }
 

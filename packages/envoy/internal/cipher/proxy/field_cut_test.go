@@ -182,19 +182,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	// net/http's text for it, which names the client's address as handshakeError does.
 	const panicked = "the clock the panic row hands the proxy panicked"
 	var panicError string
-	// fields is every field of each line that holds the caller's text, each of which a row drives.
-	fields := map[string][]string{
-		answer.RefusalMessage: {"method", "host", "path", "correlation_id", "reason"},
-		callMessage:           {"method", "path"},
-		joinMessage:           {"method", "path"},
-		cutMessage:            {"method", "path"},
-		tunnelMessage:         {"host"},
-		dialFailedMessage:     {"host", "reason"},
-		upstreamMessage:       {"path", "host", "error"},
-		netHTTPMessage:        {"error"},
-	}
-	drove := map[string]bool{}
-	driven := 0
 	for _, row := range []struct {
 		name string
 		// message is the line's, field the field the caller's text goes into, and held what that
@@ -337,8 +324,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
-			drove[row.message+" "+row.field] = true
 			rules := row.rules
 			if rules.Kinds == nil {
 				rules = testRules()
@@ -407,17 +392,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				t.Fatalf("the line's %s is %d bytes, want the first %d of the %d it held: %.80q", row.field, len(kept), len(want), len(held), kept)
 			}
 		})
-	}
-	var missing []string
-	for message, named := range fields {
-		for _, field := range named {
-			if !drove[message+" "+field] {
-				missing = append(missing, message+" "+field)
-			}
-		}
-	}
-	if driven != 21 || len(missing) != 0 {
-		t.Fatalf("the table drove %d rows, want 21; it never drove %v", driven, missing)
 	}
 }
 

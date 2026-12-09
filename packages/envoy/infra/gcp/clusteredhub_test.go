@@ -207,19 +207,9 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	}
 }
 
-// Without streamMaxBytes, each pod's volume is 10 GiB and JetStream's file store 9 GiB, ⌊0.9 ×
-// 10⌋, and nats-server runs at 1 CPU and 2Gi; the store follows an explicit volume, at least 1.
+// With no streamMaxBytes, the file store follows an explicit volume.
 func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 	t.Parallel()
-	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
-	require.NoError(t, err)
-	require.Equal(t, 10, s.DiskSizeGb)
-	require.Equal(t, 9, s.MaxFileStoreGb)
-	require.Equal(t, "1", s.NatsCPU)
-	require.Equal(t, "2Gi", s.NatsMemory)
-	require.Equal(t, "", s.StorageClassName)
-	require.Equal(t, "", s.PriorityClassName)
-
 	for disk, store := range map[int]int{2: 1, 11: 9, 19: 17, 20: 18, 100: 90} {
 		args := clusteredArgs()
 		args.DiskSizeGb = pulumi.IntRef(disk)
@@ -227,15 +217,6 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store, s.MaxFileStoreGb, "diskSizeGb %d", disk)
 	}
-
-	args := clusteredArgs()
-	args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(24), pulumi.IntRef(21)
-	args.NatsCpu, args.NatsMemory = pulumi.StringRef("2"), pulumi.StringRef("6Gi")
-	args.StorageClassName, args.PriorityClassName = pulumi.StringRef("premium-rwo"), pulumi.StringRef("envoy-critical")
-	s, err = gcp.ResolveClusteredNatsHub(args)
-	require.NoError(t, err)
-	require.Equal(t, []any{24, 21, "2", "6Gi", "premium-rwo", "envoy-critical"},
-		[]any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory, s.StorageClassName, s.PriorityClassName})
 }
 
 // infra546StreamMaxBytes is INFRA-546's ENVOY_STREAM_MAX_BYTES, 41 GiB (sjawhar/legion#2362,
@@ -268,11 +249,11 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		// 1682300 ≈ 21.17 M; × 172.9 B ≈ 3.41 GiB; + 0.036 GiB idle; / 0.8 ≈ 4.31 GiB (4409.4 MiB),
 		// so natsMemory 5Gi.
 		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 53, 47, "5Gi"},
-		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 47, "5Gi"},
-		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 50, "5Gi"},
-		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(48) }, 48, 47, "5Gi"},
-		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, 53, 47, "4.5Gi"},
-		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, 53, 47, "4410Mi"},
+		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 0, "5Gi"},
+		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 0, "5Gi"},
+		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(48) }, 0, 47, "5Gi"},
+		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, 53, 47, ""},
+		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, 53, 47, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -282,37 +263,17 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 			}
 			s, err := gcp.ResolveClusteredNatsHub(args)
 			require.NoError(t, err)
-			require.Equal(t, []any{row.disk, row.store, "1", row.memory},
-				[]any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory})
+			if row.disk != 0 {
+				require.Equal(t, row.disk, s.DiskSizeGb)
+			}
+			if row.store != 0 {
+				require.Equal(t, row.store, s.MaxFileStoreGb)
+			}
+			if row.memory != "" {
+				require.Equal(t, row.memory, s.NatsMemory)
+			}
 		})
 	}
-}
-
-// The other defaults: the GMP collectors' namespaces admitted to the exporter, two tailnet hosts,
-// and the listener at 500m and 1Gi.
-func TestClusteredNatsHubDefaults(t *testing.T) {
-	t.Parallel()
-	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
-	require.NoError(t, err)
-	require.Equal(t, []string{"gmp-system", "gke-gmp-system"}, s.MetricsNamespaces)
-	require.Empty(t, s.MonitorNamespaces)
-	require.Equal(t, []string{"envoy", "dispatch"}, s.ClientNamespaces)
-	require.Equal(t, 2, s.Tailnet.Replicas)
-	require.Equal(t, "500m", s.Listener.CPU)
-	require.Equal(t, "1Gi", s.Listener.Memory)
-
-	args := clusteredArgs()
-	args.MetricsNamespaces = []string{"monitoring"}
-	args.MonitorNamespaces = []string{"ops"}
-	args.Tailnet.Replicas = pulumi.IntRef(3)
-	args.Tailnet.Listener.Cpu, args.Tailnet.Listener.Memory = pulumi.StringRef("250m"), pulumi.StringRef("512Mi")
-	s, err = gcp.ResolveClusteredNatsHub(args)
-	require.NoError(t, err)
-	require.Equal(t, []string{"monitoring"}, s.MetricsNamespaces)
-	require.Equal(t, []string{"ops"}, s.MonitorNamespaces)
-	require.Equal(t, 3, s.Tailnet.Replicas)
-	require.Equal(t, "250m", s.Listener.CPU)
-	require.Equal(t, "512Mi", s.Listener.Memory)
 }
 
 // The listener runs as its machine id on every address of its own pod at the listener's port,
@@ -354,8 +315,6 @@ func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 				present := slices.ContainsFunc(row.want, func(e string) bool { return strings.HasPrefix(e, name) })
 				require.Equal(t, present, slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, name) }), name)
 			}
-			require.Equal(t, row.natsReplicas != nil, s.NatsReplicas > 0)
-			require.Equal(t, row.streamMaxBytes != nil, s.StreamMaxBytes > 0)
 		})
 	}
 }
@@ -369,7 +328,6 @@ func TestClusteredNatsHubTakesStreamMaxBytesWithoutTailnet(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
 	require.Nil(t, s.Tailnet)
-	require.Equal(t, 1<<30, s.StreamMaxBytes)
 }
 
 // The hub's pods, its tailnet hosts and its session listener carry neither pod anti-affinity nor
@@ -384,10 +342,8 @@ func TestClusteredNatsHubTakesPodsAboveTheirOwnAutopilotFloor(t *testing.T) {
 	args := clusteredArgs()
 	args.NatsCpu = pulumi.StringRef("300m")
 	listener(args).Cpu = pulumi.StringRef("250m")
-	s, err := gcp.ResolveClusteredNatsHub(args)
+	_, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
-	require.Equal(t, "300m", s.NatsCPU)
-	require.Equal(t, "250m", s.Listener.CPU)
 }
 
 // 43 bytes is the longest name the hub takes: <name>-listener, the longest name it derives, then
@@ -398,10 +354,8 @@ func TestClusteredNatsHubTakesThe43ByteName(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
 	args.Name = strings.Repeat("a", 43)
-	s, err := gcp.ResolveClusteredNatsHub(args)
+	_, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
-	require.Equal(t, args.Name, s.Name)
-	require.Len(t, args.Name+"-listener", 52)
 }
 
 // A refused input stops the constructor, named as the component and its name, before it

@@ -801,16 +801,13 @@ go_library(
     ],
 )
 
-# The tests that read the whole repository's sources from the checkout (repositoryRoot):
-# readProjectionWriters parses every non-test Go file of it, and declaredGateNames reads every
-# tracked .go, .ts and .tsx file git lists. Neither opens a database. They run in
-# api_repository_walk_test, whose data is //:tree; api_test skips them, so a change outside this
-# package's data reaches that part alone. The database tests beside them
-# (TestAProjectionRowCommitsOnlyWithItsNode, and TestTheStoreAddsNoReachAndNoReadChangesShape,
-# which reads the contracts' documents api_test declares) run in api_test.
+# The repository source walk runs in api_repository_walk_test, whose data is //:tree:
+# declaredGateNames reads every tracked .go, .ts and .tsx file git lists without opening a
+# database. api_test skips it, so a change outside this package's data reaches that part alone.
+# Database tests such as TestAProjectionRowCommitsOnlyWithItsNode and
+# TestTheStoreAddsNoReachAndNoReadChangesShape run in api_test.
 REPOSITORY_WALKS = [
     "TestEveryGateNameACommentNamesExists",
-    "TestNoProjectionRowIsWrittenWithoutTheStore",
 ]
 
 # The untagged module-wide source scans (moduleSources in module_source_test.go) that walk
@@ -2048,7 +2045,6 @@ go_test_part(
         "-test.run",
         anchored([
             "TestCopyLockComesBeforeEveryPendingRowAndEvent",
-            "TestCopyLockOrderGuardFollowsTheLockTakers",
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",

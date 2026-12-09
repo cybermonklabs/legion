@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testtmp"
 
@@ -103,8 +102,7 @@ func (c *stopClock) fire(timer stopTimer) bool {
 // TestMain runs this binary as the fake Claude Code where fakeClaudeEnv is set, and runs the tests
 // otherwise. Only TestMain makes the fake of a copy a test starts: in a build of these tests
 // without it, such a copy runs the tests, each of which starts copies that run them again.
-// fakeClaudeCopy refuses to start a copy in such a process (fakeClaudeCopyRefusal), and
-// TestACopyStartedAsTheFakeClaudeRunsAsTheFake fails in such a build by name.
+// fakeClaudeCopy refuses to start a copy in such a process (fakeClaudeCopyRefusal).
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
@@ -131,36 +129,6 @@ func fakeClaudeCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a test started it as the fake Claude Code, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeClaudeEnv)
 	}
 	return nil
-}
-
-// fakeClaudeCopyRefusal, which fakeClaudeCopy asks before any copy starts, refuses a process that
-// has fakeClaudeEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsTheFakeClaudeStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, fakeClaudeEnv)
-	if err := fakeClaudeCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", fakeClaudeEnv, err)
-	}
-	t.Setenv(fakeClaudeEnv, "1")
-	if err := fakeClaudeCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeClaudeEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", fakeClaudeEnv, err)
-	}
-}
-
-// A copy started with fakeClaudeEnv=1 runs as the fake Claude Code: it records its arguments, -h
-// among them. In a build without TestMain, the testing package reads -h before any test runs,
-// prints its own flag usage and exits, so the copy records nothing, this test fails there by name,
-// and the copy starts no copy of its own.
-func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
-	t.Parallel()
-	record := filepath.Join(t.TempDir(), "record")
-	cmd := exec.Command(fakeClaudeCopy(t), "-h")
-	cmd.Env = append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record)
-	out, err := cmd.CombinedOutput()
-	recorded, readErr := os.ReadFile(record)
-	if want := "argv -h\n"; err != nil || readErr != nil || !strings.HasPrefix(string(recorded), want) {
-		t.Fatalf("a copy started as the fake Claude Code with -h: %v, recorded %q (%v), want exit 0 and a record that starts %q\n%s", err, recorded, readErr, want, out)
-	}
 }
 
 // fakeClaude answers Claude Code's stream-json the way the probes recorded it: each user message

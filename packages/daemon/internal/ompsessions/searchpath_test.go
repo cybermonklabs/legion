@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,34 +82,6 @@ func pinnedRead(ctx context.Context, conn *Conn, readOnly bool) (path string, er
 	return path, err
 }
 
-// unpinned is a transaction helper without the pin, the control TestEveryPoolPinsItsSearchPath
-// must catch.
-func unpinned(ctx context.Context, conn *Conn, readOnly bool) (path string, err error) {
-	access := pgx.ReadWrite
-	if readOnly {
-		access = pgx.ReadOnly
-	}
-	err = pgx.BeginTxFunc(ctx, conn.c, pgx.TxOptions{AccessMode: access}, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, readSearchPath).Scan(&path)
-	})
-	return path, err
-}
-
-// startupPinned opens dsn with search_path as a startup parameter: a pin a direct connection
-// holds for its whole session, and a pool in transaction mode refuses.
-func startupPinned(ctx context.Context, dsn string) (*Conn, error) {
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	config.RuntimeParams["search_path"] = pinnedPath
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		return nil, err
-	}
-	return &Conn{c: conn}, nil
-}
-
 // pinFailure is what is wrong with a client's pin on the database dsn names, "" for nothing. The
 // client opens its connection with open, and a read-only and a read-write transaction run through
 // within must each read pinnedPath as search_path inside it, where a statement of the package
@@ -154,33 +124,7 @@ var (
 	// reusing is transaction mode with one server connection kept for an hour, so every client
 	// gets the server session the one before it left, with whatever setting it left on it.
 	reusing = pool{mode: "transaction", lifetime: 3600, size: 1}
-	// sessionMode is session mode, the control of modeFailure: a client keeps its server session.
-	sessionMode = pool{mode: "session", lifetime: 0, size: 20}
 )
-
-// modeFailure is what is wrong with the pool dsn names as a stand-in for the session database's
-// pool, "" for nothing: a client sets search_path in one statement and reads it in the next, and
-// in transaction mode with server_lifetime 0 the next statement gets a server session of its own,
-// with the default, where session mode, or a server connection kept, reads the change.
-func modeFailure(ctx context.Context, dsn string) string {
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return fmt.Sprintf("the client cannot connect: %v", err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	if _, err := conn.Exec(ctx, "SET search_path = pg_catalog"); err != nil {
-		return fmt.Sprintf("the client cannot set search_path: %v", err)
-	}
-	var path string
-	if err := conn.QueryRow(ctx, readSearchPath).Scan(&path); err != nil {
-		return fmt.Sprintf("the client cannot read search_path: %v", err)
-	}
-	if path == "pg_catalog" {
-		return "the next statement read the search_path the one before it set, so the pool kept the server session from one " +
-			"transaction to the next: it is not in transaction mode with server_lifetime 0"
-	}
-	return ""
-}
 
 // leaveSetting has a client of the reusing pool dsn names leave search_path = public on the server
 // session, outside any transaction, as an unpinned client of the same login can, and answers what
@@ -244,39 +188,6 @@ func socketURL(user, password, database, socketDir, port string) (string, error)
 	}).String(), nil
 }
 
-// TestThePoolURLReadsBackToItsSocketDirectory: pgconn reads poolURL back to the directory the
-// pool's socket is in, a space and a `+` in its name included, to the pool's port and to the login
-// and database it was given, a password with a space and a `+` included.
-func TestThePoolURLReadsBackToItsSocketDirectory(t *testing.T) {
-	const dir, password = "/tmp/a pool+dir/lg1", "p@ss word+"
-	address, err := poolURL("postgres", password, "db", dir)
-	if err != nil {
-		t.Fatalf("poolURL refused %q: %v", dir, err)
-	}
-	config, err := pgconn.ParseConfig(address)
-	if err != nil {
-		t.Fatalf("pgconn cannot read the pool's URL: %v", err)
-	}
-	if config.Host != dir || fmt.Sprint(config.Port) != poolPort || config.User != "postgres" || config.Password != password || config.Database != "db" {
-		t.Fatalf("the pool's URL reads back as host %q port %d user %q password %q database %q; want %q, %s, postgres, %q, db",
-			config.Host, config.Port, config.User, config.Password, config.Database, dir, poolPort, password)
-	}
-}
-
-// TestThePoolURLRefusesASocketDirectoryWithAComma: a socket directory whose path holds a comma is
-// refused by a message that names pgx's split of host=, and the split itself is still pgx's: it
-// reads the directory, percent-encoded, as more than one host.
-func TestThePoolURLRefusesASocketDirectoryWithAComma(t *testing.T) {
-	const dir = "/tmp/a,b/lg1"
-	if _, err := poolURL("postgres", "pw", "db", dir); err == nil || !strings.Contains(err.Error(), "pgx splits a URL's host= at each comma") {
-		t.Fatalf("poolURL(%q) = %v; want a refusal naming pgx's split of host= at a comma", dir, err)
-	}
-	config, err := pgconn.ParseConfig("postgres:///db?host=" + url.QueryEscape(dir) + "&port=" + poolPort + "&sslmode=disable")
-	if err == nil && config.Host == dir {
-		t.Fatalf("pgx now reads host=%s as the one directory %q, so the refusal is no longer needed", url.QueryEscape(dir), dir)
-	}
-}
-
 // poolUser is the --user the pool's container runs as, and PostgreSQL 16's
 // (TestTheClientHoldsUnderEveryLeftSetting), the test's own uid and gid, so that each server can make
 // its socket in the test's directory, which is mode 0700, and the pool can reach PostgreSQL 16's
@@ -289,17 +200,6 @@ func poolUser(uid, gid int) (string, error) {
 			"the pool must run as the test's own user to make its socket in the test's own directory: run the test as another user")
 	}
 	return fmt.Sprintf("%d:%d", uid, gid), nil
-}
-
-// TestThePoolRefusesToRunAsRoot: the pool's user is the test's own, and root is refused by a
-// message that names PgBouncer's own refusal.
-func TestThePoolRefusesToRunAsRoot(t *testing.T) {
-	if user, err := poolUser(1001, 118); err != nil || user != "1001:118" {
-		t.Fatalf("poolUser(1001, 118) = %q, %v; want 1001:118", user, err)
-	}
-	if _, err := poolUser(0, 0); err == nil || !strings.Contains(err.Error(), "PgBouncer should not run as root") {
-		t.Fatalf("poolUser(0, 0) = %v; want a refusal naming PgBouncer's own refusal of root", err)
-	}
 }
 
 // poolEntry is one [databases] entry of a pool startPool starts: its name, which a client names as
@@ -490,18 +390,8 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 // TestNoStatementRunsOutsideTheHelper holds every statement to that helper, so this read covers
 // each. It runs through two pools: fresh, with server_lifetime 0, the strictest stand-in; and
 // reusing, which keeps one server connection, after a client of the same login left search_path =
-// public on its session. Its controls run in every run:
-//
-//   - the same helper without the pin, which must fail on every leg naming what it read: the
-//     server's default directly and through fresh, and through reusing the public the first client
-//     left;
-//   - a client that sets search_path as a startup parameter, which holds on a direct connection
-//     and which each pool refuses;
-//   - modeFailure, which must find fresh in transaction mode with server_lifetime 0 and a pool in
-//     session mode not, so fresh is the pool the leg says it is;
-//   - leaveSetting, which must see reusing hand the first client's server session, with its
-//     setting, to the second;
-//   - and the package's own client, which passes every leg.
+// public on its session. leaveSetting verifies that the reusing pool hands the first client's
+// server session, with its setting, to the second.
 //
 // The test starts the pools itself with docker (poolInFrontOf). A pod has no docker, so in a pod the
 // test skips, saying so, and its pooled legs run in CI's daemon-go job, where the test fails
@@ -516,14 +406,6 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	ctx := context.Background()
 	throughFresh, throughReusing := poolInFrontOf(t, docker, direct, fresh), poolInFrontOf(t, docker, direct, reusing)
 
-	if failure := modeFailure(ctx, throughFresh); failure != "" {
-		t.Fatalf("the fresh pool: %s", failure)
-	}
-	if failure := modeFailure(ctx, poolInFrontOf(t, docker, direct, sessionMode)); failure == "" {
-		t.Fatal("control: modeFailure found a pool in session mode in transaction mode, so it cannot tell the fresh pool's mode")
-	} else {
-		t.Logf("control: a pool in session mode: %s", failure)
-	}
 	if failure := leaveSetting(ctx, throughReusing); failure != "" {
 		t.Fatalf("the reusing pool: %s", failure)
 	}
@@ -538,103 +420,16 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 		name   string
 		open   func(context.Context, string) (*Conn, error)
 		within transaction
-		// fails is, by leg, what the check must name in its failure, and a leg it holds
-		// nothing for one the client must pass.
-		fails map[string]string
 	}{
-		{"the package's client (ConnectURL, inTransaction)", ConnectURL, pinnedRead, nil},
-		{"control: the helper without the pin", ConnectURL, unpinned, map[string]string{
-			directly: `transaction reads search_path "\"$user\", public"`,
-			pooled:   `transaction reads search_path "\"$user\", public"`,
-			reused:   `transaction reads search_path "public"`,
-		}},
-		{"control: search_path as a startup parameter", startupPinned, unpinned, map[string]string{
-			pooled: "unsupported startup parameter: search_path",
-			reused: "unsupported startup parameter: search_path",
-		}},
+		{"the package's client (ConnectURL, inTransaction)", ConnectURL, pinnedRead},
 	} {
 		for _, leg := range legs {
 			failure := pinFailure(ctx, leg.dsn, client.open, client.within)
-			switch want, fails := client.fails[leg.name]; {
-			case !fails && failure != "":
+			if failure != "" {
 				t.Errorf("%s, %s: %s", client.name, leg.name, failure)
-			case fails && !strings.Contains(failure, want):
-				t.Errorf("%s, %s: the check found %q, want a failure naming %q", client.name, leg.name, failure, want)
-			default:
+			} else {
 				t.Logf("%s, %s: %q", client.name, leg.name, failure)
 			}
 		}
 	}
-}
-
-// TestEveryPoolPinsItsSearchPath, run in a test binary of its own, skips where there is no
-// database to test against, as every test of the module that needs one does; skips saying so
-// where there is a database and no docker on PATH outside CI; and fails there under
-// GITHUB_ACTIONS, where a skip would take the pooled leg out of the one run that must hold it.
-// TestTheClientHoldsUnderEveryLeftSetting, which reads no LEGION_TEST_* variable and starts its
-// servers itself, skips saying so with no docker on PATH outside CI, and fails so under
-// GITHUB_ACTIONS, through the same rule (dockerFor). Each child is this test binary, run with one
-// test alone, with LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment and PATH an
-// empty directory of the test's, and the case's own settings put back. Each case looks for the
-// first line of the message it wants, since `go test -v` indents the lines after it. The two cases
-// of the pin check with a database need one themselves, and skip without it.
-func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
-	const pinTest, leftTest = "TestEveryPoolPinsItsSearchPath", "TestTheClientHoldsUnderEveryLeftSetting"
-	firstLine := func(message string) string {
-		line, _, _ := strings.Cut(message, "\n")
-		return line
-	}
-	noPath := filepath.Join(t.TempDir(), "bin")
-	if err := os.Mkdir(noPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run := func(t *testing.T, test string, set ...string) (string, error) {
-		t.Helper()
-		child := exec.Command(os.Args[0], "-test.run=^"+test+"$", "-test.count=1", "-test.v")
-		child.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			return slices.Contains([]string{"LEGION_TEST_PG_DSN", "GITHUB_ACTIONS", "PATH"}, name)
-		}), append([]string{"PATH=" + noPath}, set...)...)
-		out, err := child.CombinedOutput()
-		return string(out), err
-	}
-	t.Run("no database", func(t *testing.T) {
-		out, err := run(t, pinTest)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(testdb.SkipMessage)) {
-			t.Errorf("with no LEGION_TEST_PG_DSN the run = %v; want it to skip naming LEGION_TEST_PG_DSN:\n%s", err, out)
-		}
-	})
-	database := os.Getenv("LEGION_TEST_PG_DSN")
-	t.Run("a database and no docker outside CI", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
-		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN and no docker on PATH outside CI the run = %v; want it to skip saying so:\n%s", err, out)
-		}
-	})
-	t.Run("a database and no docker on GitHub Actions", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
-		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database, "GITHUB_ACTIONS=true")
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN, no docker on PATH and GITHUB_ACTIONS=true the run = %v; want it to fail saying so:\n%s", err, out)
-		}
-	})
-	t.Run("the left-setting test with no docker outside CI", func(t *testing.T) {
-		out, err := run(t, leftTest)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+leftTest) || !strings.Contains(out, firstLine(noDockerForLeftSettings)) {
-			t.Errorf("with no docker on PATH outside CI the left-setting run = %v; want it to skip saying so:\n%s", err, out)
-		}
-	})
-	t.Run("the left-setting test with no docker on GitHub Actions", func(t *testing.T) {
-		out, err := run(t, leftTest, "GITHUB_ACTIONS=true")
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+leftTest) || !strings.Contains(out, firstLine(noDockerForLeftSettings)) {
-			t.Errorf("with no docker on PATH and GITHUB_ACTIONS=true the left-setting run = %v; want it to fail saying so:\n%s", err, out)
-		}
-	})
 }

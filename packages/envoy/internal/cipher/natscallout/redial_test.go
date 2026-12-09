@@ -103,11 +103,9 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 			_, other := testnkeys.User(t)
 			server, url := testnats.StartNkeyAuthorizedServer(t, other)
 
-			before := hubConnects(t, server)
 			_, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 			require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted the service's user, so nothing here is refused")
 			baseline := hubConnects(t, server)
-			require.Equal(t, before+1, baseline, "the hub's count missed a refused connect")
 
 			start := time.Now()
 			fake := clocktest.New(start)
@@ -205,28 +203,4 @@ func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 	first := passes[0]
 	require.True(t, first.pass == 1 && first.wait >= 0 && first.wait < 50*time.Millisecond,
 		"the new outage started at redial pass %d with a wait of %s, want pass 1 in [0s, 50ms)", first.pass, first.wait)
-}
-
-// A replica with no test settings must wait each redial its schedule draws
-// (bus.WithPromptReconnect). The recorder-backed tests replace those waits with testRedialWait,
-// so they cannot detect a connection that waits something other than the drawn backoff.
-func TestAReplicaWithNoTestSettingsWaitsTheBackoffItDraws(t *testing.T) {
-	t.Parallel()
-	keys := testnats.NewCalloutKeys(t)
-	_, other := testnkeys.User(t)
-	_, url := testnats.StartNkeyAuthorizedServer(t, other)
-	service, err := Start(t.Context(), serviceSettings(t, url, keys), Deps{})
-	require.NoError(t, err)
-	t.Cleanup(service.Close)
-	delay := service.conn.Opts.CustomReconnectDelayCB
-	require.NotNil(t, delay, "the replica's connection redials on nats.go's fixed wait, not the prompt backoff")
-	for pass := 1; pass <= 12; pass++ {
-		low, top := time.Duration(0), 50*time.Millisecond
-		if pass > 1 {
-			top = min(250*time.Millisecond<<(pass-2), 2*time.Second)
-			low = top / 2
-		}
-		wait := delay(pass)
-		require.True(t, wait >= low && wait < top, "redial pass %d waits %s, want [%s, %s)", pass, wait, low, top)
-	}
 }

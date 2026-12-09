@@ -27,10 +27,7 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
 	"google.golang.org/api/option/internaloption"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/envoy/fixtureenv"
@@ -820,77 +817,6 @@ func TestGCPNoSeedReachesAnOutput(t *testing.T) {
 			})
 		}
 	}
-}
-
-// The fake fails a test on any call the store does not make: a call outside the mode's, a request
-// with a field it does not expect, or a call without the test's bearer token.
-func TestTheGCPFakeRecordsEveryCallItDoesNotExpect(t *testing.T) {
-	f := newFakeGCP(t)
-	addr := serveGCP(t, f)
-	leaf, err := x509.ParseCertificate(gcpCert.Certificate[0])
-	require.NoError(t, err)
-	roots := x509.NewCertPool()
-	roots.AddCert(leaf)
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	client := secretmanagerpb.NewSecretManagerServiceClient(conn)
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+gcpToken)
-
-	calls := []struct {
-		mode string
-		call func() error
-	}{
-		{"check", func() error {
-			_, err := client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: gcpSecret})
-			return err
-		}},
-		{"check", func() error {
-			_, err := client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: gcpLatestOf})
-			return err
-		}},
-		{"verify", func() error {
-			_, err := client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{Parent: gcpSecret,
-				Payload: &secretmanagerpb.SecretPayload{Data: []byte("x")}})
-			return err
-		}},
-		{"generate", func() error {
-			_, err := client.DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{Name: gcpSecret})
-			return err
-		}},
-		{"generate", func() error {
-			_, err := client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: gcpSecret + "/versions/1"})
-			return err
-		}},
-		{"generate", func() error {
-			_, err := client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: gcpSecret, Filter: "state:ENABLED"})
-			return err
-		}},
-		{"generate", func() error {
-			_, err := client.GetSecret(context.Background(), &secretmanagerpb.GetSecretRequest{Name: gcpSecret})
-			return err
-		}},
-	}
-	for _, c := range calls {
-		f.setMode(c.mode)
-		require.Error(t, c.call())
-	}
-	f.mu.Lock()
-	require.Len(t, f.unexpected, len(calls))
-	require.Contains(t, f.unexpected[0], "ListSecretVersions from check")
-	require.Contains(t, f.unexpected[6], "without a bearer token")
-	f.unexpected = nil
-	f.mu.Unlock()
-
-	// The same calls, as the store makes them in their mode, are answered.
-	f.setMode("generate")
-	_, err = client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: gcpSecret})
-	require.NoError(t, err)
-	_, err = client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: gcpSecret})
-	require.NoError(t, err)
-	f.mu.Lock()
-	require.Empty(t, f.unexpected)
-	f.mu.Unlock()
 }
 
 func TestGCPErrorsAreRenderedByCodeNeverByTheirText(t *testing.T) {

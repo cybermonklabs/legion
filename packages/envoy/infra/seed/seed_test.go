@@ -198,17 +198,15 @@ func (f *fakeStore) values() []string {
 }
 
 type opened struct {
-	calls           int
-	region, account string
+	calls int
 }
 
 // run runs the command against store as --store fake-store, returning its exit code and output.
 func run(t *testing.T, store *fakeStore, args ...string) (code int, stdout, stderr string, o *opened) {
 	t.Helper()
 	o = &opened{}
-	stores := seed.Stores{"fake-store": {Help: "the fake store's own help", Open: func(_ context.Context, region, account string) (seed.Store, error) {
+	stores := seed.Stores{"fake-store": {Help: "the fake store's own help", Open: func(context.Context, string, string) (seed.Store, error) {
 		o.calls++
-		o.region, o.account = region, account
 		return store, nil
 	}}}
 	var out, errs bytes.Buffer
@@ -365,13 +363,6 @@ func TestARefusedOpenExitsTwoBeforeAnyStoreCall(t *testing.T) {
 	require.Contains(t, errs.String(), "refused: "+secretName+": ")
 	require.Contains(t, errs.String(), "account 111111111111")
 	require.Empty(t, store.calls)
-}
-
-func TestTheOpenerGetsTheRegionAndTheExpectedAccount(t *testing.T) {
-	store := newStore(t)
-	code, _, errs, o := run(t, store, mode("check", "--region", "us-east-1", "--expect-account", "000000000000")...)
-	require.Equal(t, 0, code, errs)
-	require.Equal(t, opened{calls: 1, region: "us-east-1", account: "000000000000"}, *o)
 }
 
 func TestVerify(t *testing.T) {

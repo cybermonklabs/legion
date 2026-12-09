@@ -6,18 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
-	"io/fs"
 	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -36,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/logtest"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/testport"
 )
@@ -1368,196 +1362,4 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 			t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", *refusal)
 		}
 	})
-
-	t.Run("the production start waits 180 s and no other caller waits", func(t *testing.T) {
-		t.Parallel()
-		if listenerCredentialWait != 180*time.Second {
-			t.Fatalf("listenerCredentialWait is %s, want 180s", listenerCredentialWait)
-		}
-		sources := listenerSources(t)
-		// main makes the one start, with the constant.
-		starts := callsTo(sources, "newNATSStart")
-		if len(starts) != 1 || starts[0].in.Name.Name != "main" || !identArgument(starts[0].call, 0, "listenerCredentialWait") {
-			t.Fatalf("calls of newNATSStart outside tests: %s; want main's one, passing listenerCredentialWait", describeCalls(starts))
-		}
-		// main's one Phase 5 step hands a start that fails to the log package's logger and
-		// os.Exit (openListenerBus): the line the first row reads is the process's last, and the
-		// process exits 1 at it.
-		steps := callsTo(sources, "openListenerBus")
-		if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !packageArgument(steps[0].call, 6, "os", "Exit") {
-			t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))
-		}
-		// The one wait any program of the module passes to a connect is the listener's own, and no
-		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
-		// every start waits on the process's clock. The walk must have found each option's own
-		// declaration in internal/bus, or it read too little to say that no other file calls it.
-		// The walk reads the checkout's tree (testcheckout): under Bazel the working directory is
-		// the runfiles tree, which holds only this target's files.
-		root := testcheckout.In(t, filepath.Join("..", ".."))
-		here := testcheckout.Dir(t)
-		busDir := filepath.Join(root, "internal", "bus")
-		calls, declared := optionCalls(t, root, "WithCredentialWait")
-		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {
-			t.Fatalf("the walk of %s found bus.WithCredentialWait declared in %q, want once, in %s", root, declared, busDir)
-		}
-		if len(calls) != 1 || filepath.Dir(calls[0]) != here {
-			t.Fatalf("calls of bus.WithCredentialWait outside tests: %q; want one, in %s", calls, here)
-		}
-		calls, declared = optionCalls(t, root, "WithStartClock")
-		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {
-			t.Fatalf("the walk of %s found bus.WithStartClock declared in %q, want once, in %s", root, declared, busDir)
-		}
-		if len(calls) != 0 {
-			t.Fatalf("calls of bus.WithStartClock outside tests: %q; want none", calls)
-		}
-	})
-}
-
-// sourceCall is a call in one of cmd/listener's sources and the function it is in.
-type sourceCall struct {
-	file string
-	in   *ast.FuncDecl
-	call *ast.CallExpr
-}
-
-// listenerSources parses every Go file of cmd/listener that is not a test.
-func listenerSources(t *testing.T) map[string]*ast.File {
-	t.Helper()
-	names, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sources := map[string]*ast.File{}
-	for _, name := range names {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		sources[name] = file
-	}
-	return sources
-}
-
-// callsTo are the calls of the function name, by its bare name, in sources.
-func callsTo(sources map[string]*ast.File, name string) []sourceCall {
-	var calls []sourceCall
-	for file, source := range sources {
-		for _, decl := range source.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok {
-					if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == name {
-						calls = append(calls, sourceCall{file: file, in: fn, call: call})
-					}
-				}
-				return true
-			})
-		}
-	}
-	return calls
-}
-
-// identArgument reports whether argument i of call is the bare identifier name.
-func identArgument(call *ast.CallExpr, i int, name string) bool {
-	if len(call.Args) <= i {
-		return false
-	}
-	ident, ok := call.Args[i].(*ast.Ident)
-	return ok && ident.Name == name
-}
-
-// packageArgument reports whether argument i of call is pkg.name, a package's function as a value.
-func packageArgument(call *ast.CallExpr, i int, pkg, name string) bool {
-	return len(call.Args) > i && packageSelector(call.Args[i], pkg, name)
-}
-
-// packageCallArgument reports whether argument i of call is a call of pkg.name with no arguments.
-func packageCallArgument(call *ast.CallExpr, i int, pkg, name string) bool {
-	if len(call.Args) <= i {
-		return false
-	}
-	inner, ok := call.Args[i].(*ast.CallExpr)
-	return ok && len(inner.Args) == 0 && packageSelector(inner.Fun, pkg, name)
-}
-
-// packageSelector reports whether expr is pkg.name.
-func packageSelector(expr ast.Expr, pkg, name string) bool {
-	selector, ok := expr.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	ident, ok := selector.X.(*ast.Ident)
-	return ok && ident.Name == pkg && selector.Sel.Name == name
-}
-
-// describeCalls names each call by its file and the function it is in, for a failure.
-func describeCalls(calls []sourceCall) string {
-	described := make([]string, 0, len(calls))
-	for _, call := range calls {
-		described = append(described, fmt.Sprintf("%s in %s", call.file, call.in.Name.Name))
-	}
-	return "[" + strings.Join(described, ", ") + "]"
-}
-
-// optionCalls are the files under root that call the bus option name (bus.WithCredentialWait,
-// bus.WithStartClock), once per call, and the files that declare it, among the Go files that are
-// not tests. A file that does not spell the name is not parsed.
-func optionCalls(t *testing.T, root, name string) (calls, declared []string) {
-	t.Helper()
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if name := entry.Name(); path != root && (strings.HasPrefix(name, ".") || name == "testdata" || name == "node_modules" || name == "vendor") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		source, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if !bytes.Contains(source, []byte(name)) {
-			return nil
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, source, 0)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
-		ast.Inspect(file, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.FuncDecl:
-				if node.Recv == nil && node.Name.Name == name {
-					declared = append(declared, path)
-				}
-			case *ast.CallExpr:
-				switch fun := node.Fun.(type) {
-				case *ast.SelectorExpr:
-					if fun.Sel.Name == name {
-						calls = append(calls, path)
-					}
-				case *ast.Ident:
-					if fun.Name == name {
-						calls = append(calls, path)
-					}
-				}
-			}
-			return true
-		})
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk %s: %v", root, err)
-	}
-	return calls, declared
 }

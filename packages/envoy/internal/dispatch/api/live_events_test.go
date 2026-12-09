@@ -1028,7 +1028,6 @@ func TestTheEventsRouteIsGone(t *testing.T) {
 	for _, request := range []struct{ method, target string }{
 		{http.MethodGet, "/api/v1/events"},
 		{http.MethodGet, "/api/v1/events?since=0"},
-		{http.MethodPost, "/api/v1/events/_test/disconnect"},
 	} {
 		if response := dispatchRequest(t, rig.handler, request.method, request.target, nil, "alice"); response.Code != http.StatusNotFound {
 			t.Errorf("%s %s: status=%d, want 404", request.method, request.target, response.Code)

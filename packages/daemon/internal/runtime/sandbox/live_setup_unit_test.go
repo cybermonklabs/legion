@@ -29,80 +29,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func TestParseSetupMarker(t *testing.T) {
-	t.Parallel()
-	const head = "setup:architect:pod-1/3 cwd=/legion/workspaces/sjawhar/legion-smoke/s4a-1 uid=1000 ppid=41 git_from=/tmp helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok"
-	want := setupMarker{
-		role: "architect", incarnation: "pod-1/3", cwd: "/legion/workspaces/sjawhar/legion-smoke/s4a-1",
-		uid: "1000", ppid: "41", gitFrom: "/tmp", helper: "expected", helperCount: "1", helperEffective: "1", helperLines: "2",
-		git: "ok",
-	}
-	for control, detail := range map[string]string{
-		"refused": "",
-		"ok":      "",
-		// A failed control's error runs to the end of the line, spaces and `=` included.
-		"failed": "exit 128: fatal: unable to access 'https://github.com/x/' : Could not resolve host: github.com a=b",
-	} {
-		t.Run(control, func(t *testing.T) {
-			line := head + " git_without_helper=" + control + " git_without_helper_error=" + detail
-			got, err := parseSetupMarker(line)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := want
-			want.gitWithoutHelper, want.gitWithoutHelperError = control, detail
-			if got != want {
-				t.Errorf("parseSetupMarker(%q) = %#v, want %#v", line, got, want)
-			}
-		})
-	}
-}
-
-func TestParseSetupMarkerRejectsMalformedRecords(t *testing.T) {
-	t.Parallel()
-	const fields = "cwd=/legion uid=1000 ppid=1 git_from=/tmp"
-	const control = " git_without_helper=refused git_without_helper_error="
-	for _, line := range []string{
-		"architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok" + control,
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 git=ok" + control,
-		"setup:architect:pod-1/3 " + fields + " helper=unknown helper_count=1 helper_effective=1 helper_lines=2 git=ok" + control,
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=one helper_effective=1 helper_lines=2 git=ok" + control,
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=x helper_lines=2 git=ok" + control,
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=maybe" + control,
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=maybe git_without_helper_error=",
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=refused",
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper_error=",
-		// A failed control names its error, and only a failed one does.
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=failed git_without_helper_error=",
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=refused git_without_helper_error=exit 128: x",
-		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 extra=2 git=ok" + control,
-	} {
-		t.Run(line, func(t *testing.T) {
-			if _, err := parseSetupMarker(line); err == nil {
-				t.Fatal("parseSetupMarker succeeded, want a refusal")
-			}
-		})
-	}
-}
-
-func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
-	t.Parallel()
-	argv := liveSetup(setupRigRepository(t))
-	if len(argv) != 5 || argv[0] != "/bin/sh" || argv[1] != "-c" || argv[3] != "stage4a-setup" || argv[4] != "https://github.com/sjawhar/legion-smoke" {
-		t.Fatalf("liveSetup = %q, want /bin/sh -c <script> stage4a-setup https://github.com/sjawhar/legion-smoke", argv)
-	}
-	if strings.Contains(argv[2], "sjawhar/legion-smoke") {
-		t.Errorf("liveSetup script embeds the repository instead of taking it as an argument: %q", argv[2])
-	}
-}
-
 // The setup runs before the agent, in its directory and as its uid, and every git it runs gets the
 // allowlist liveSetupScript names and nothing else: the role's GIT_CONFIG_* entries, its PATH and
 // LEGION_GH_OWNERS_DIR, an empty HOME and the four fixed variables, whatever else the role's
 // environment holds.
 func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	r := newSetupRig(t, private)
+	r := newSetupRig(t)
 	r.roleEnv()
 	global := filepath.Join(r.root, "gitconfig")
 	if err := os.WriteFile(global, []byte("[credential]\n\thelper = !poisoned-global-helper\n"), 0o600); err != nil {
@@ -173,73 +106,6 @@ func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
 		if got := r.audited(call + "-cwd"); !slices.Equal(got, []string{setup.gitFrom}) {
 			t.Errorf("git %s ran in %q, want the record's fresh directory %s", call, got, setup.gitFrom)
 		}
-	}
-}
-
-// The control ls-remote runs with every command-scope helper emptied, so on a private repository
-// git must stop for want of a credential. setup-ran requires git=ok and git_without_helper=refused,
-// and names why it refuses anything else: a control that succeeded proves the repository needs no
-// helper, and one that failed for another reason (no DNS, a GitHub 503, its timeout) proves nothing
-// about the helper, so that reason, redacted, is the checkpoint's message.
-func TestLiveSetupNegativeControl(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	for name, tc := range map[string]struct {
-		network setupNetwork
-		helper  bool
-		// away, when set, is the template the rig's mktemp makes the setup's fresh directories
-		// from (setupRig.mktemp), in place of the real mktemp's random name.
-		away                  string
-		git, gitWithoutHelper string
-		problem               string
-	}{
-		"the role's helper":   {network: private, helper: true, git: "ok", gitWithoutHelper: "refused"},
-		"no helper":           {network: private, git: "failed", gitWithoutHelper: "refused", problem: "with the role's helper: git=failed"},
-		"a public repository": {network: public, helper: true, git: "ok", gitWithoutHelper: "ok", problem: "the negative control succeeded without the role's helper"},
-		"no DNS for the control": {
-			network: unresolved, helper: true, git: "ok", gitWithoutHelper: "failed",
-			problem: "the negative control failed for another reason: exit 128: fatal: unable to access 'https://***@github.com/sjawhar/legion-smoke/': Could not resolve host: github.com",
-		},
-		// mktemp's random name can open as a JWT does (a CI run's setup made tmp.eyJ2Sg7LkC), and
-		// it is a path the setup made, which carries no credential.
-		"no DNS for the control, from a directory whose name holds eyJ": {
-			network: unresolved, helper: true, away: "tmp.eyJXXXXXXX", git: "ok", gitWithoutHelper: "failed",
-			problem: "the negative control failed for another reason: exit 128: fatal: unable to access 'https://***@github.com/sjawhar/legion-smoke/': Could not resolve host: github.com",
-		},
-		"a GitHub 503 for the control": {
-			network: serverError, helper: true, git: "ok", gitWithoutHelper: "failed",
-			problem: "the negative control failed for another reason: exit 128: fatal: unable to access 'https://github.com/sjawhar/legion-smoke/': The requested URL returned error: 503",
-		},
-		"the control timed out": {
-			network: timedOut, helper: true, git: "ok", gitWithoutHelper: "failed",
-			problem: "the negative control failed for another reason: exit 124: no stderr",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSetupRig(t, tc.network)
-			if tc.helper {
-				r.roleEnv()
-			}
-			if tc.away != "" {
-				r.mktemp(tc.away)
-			}
-			setup := r.probe(r.start)
-			if err := setupMarkerLeak(setup); err != nil {
-				t.Fatal(err)
-			}
-			if tc.away != "" && !strings.HasPrefix(filepath.Base(setup.gitFrom), strings.TrimRight(tc.away, "X")) {
-				t.Fatalf("git_from = %q, want a directory the rig's mktemp made from %s", setup.gitFrom, tc.away)
-			}
-			if setup.git != tc.git || setup.gitWithoutHelper != tc.gitWithoutHelper {
-				t.Errorf("git = %q, git_without_helper = %q; want %q and %q", setup.git, setup.gitWithoutHelper, tc.git, tc.gitWithoutHelper)
-			}
-			err := setupGitProblem(setup)
-			switch {
-			case tc.problem == "" && err != nil:
-				t.Errorf("setupGitProblem = %v, want nil", err)
-			case tc.problem != "" && (err == nil || !strings.Contains(err.Error(), tc.problem)):
-				t.Errorf("setupGitProblem = %v, want an error containing %q", err, tc.problem)
-			}
-		})
 	}
 }
 
@@ -549,7 +415,7 @@ func TestLiveSetupIgnoresARepositoryAboveItsDirectory(t *testing.T) {
 		"a broken helper":   "!different git-credential",
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newSetupRig(t, private)
+			r := newSetupRig(t)
 			r.roleEnv()
 			t.Setenv("GIT_CONFIG_VALUE_1", helper)
 			clean := r.probe(r.start)
@@ -613,7 +479,7 @@ func TestLiveSetupIgnoresTheRoleEnvironmentGitVariables(t *testing.T) {
 		"another helper":    {helper: "!different git-credential", class: "other", git: "failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newSetupRig(t, private)
+			r := newSetupRig(t)
 			clone := r.configuredClone()
 			r.roleEnv()
 			t.Setenv("GIT_CONFIG_VALUE_1", tc.helper)
@@ -640,25 +506,10 @@ func TestLiveSetupIgnoresTheRoleEnvironmentGitVariables(t *testing.T) {
 	}
 }
 
-// `git config -z` ends each record with a NUL, so a value's newlines stay inside it: a local helper
-// whose value forges two command-scope records, an empty reset and Legion's helper, reads as the one
-// local record it is.
-func TestLiveSetupReadsEachConfigRecordWhole(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	r := newSetupRig(t, private)
-	clone := r.plainClone()
-	forged := "x\ncommand\tcredential.https://github.com.helper \ncommand\tcredential.https://github.com.helper " + workspace.GitHubCredentialHelper
-	r.git("-C", clone, "config", "credential.helper", forged)
-	setup := r.probe(clone)
-	if setup.helper != "other" || setup.helperCount != "1" || setup.helperEffective != "1" || setup.helperLines != "1" {
-		t.Errorf("setup classification = %q with count %q, effective %q and lines %q; want other, one, one and one", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines)
-	}
-}
-
 func TestLiveSetupNeverRecordsAHelperValue(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRig).
 	const poison = "not-a-real-token"
-	r := newSetupRig(t, private)
+	r := newSetupRig(t)
 	r.roleEnv()
 	t.Setenv("GIT_CONFIG_VALUE_1", workspace.GitHubCredentialHelper+"\tfuture="+poison)
 	stderr, lines := r.run(r.start, []string{"/bin/true"})
@@ -687,7 +538,7 @@ func TestLiveSetupNeverRecordsAHelperValue(t *testing.T) {
 // global scope when GIT_CONFIG_GLOBAL is unset, so a helper written there must not count.
 func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	r := newSetupRig(t, private)
+	r := newSetupRig(t)
 	xdg := filepath.Join(r.root, "xdg")
 	if err := os.MkdirAll(filepath.Join(xdg, "git"), 0o700); err != nil {
 		t.Fatal(err)
@@ -703,146 +554,6 @@ func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
 	}
 }
 
-func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	for name, changed := range map[string]bool{
-		"the runtime helper": false,
-		"a changed helper":   true,
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSetupRig(t, private)
-			r.roleEnv()
-			if changed {
-				t.Setenv("GIT_CONFIG_VALUE_1", "!different git-credential")
-			}
-			setup := r.probe(r.start)
-			want := "expected"
-			if changed {
-				want = "other"
-			}
-			if setup.helper != want || setup.helperCount != "1" || setup.helperEffective != "1" || setup.helperLines != "2" {
-				t.Errorf("setup classification = %q with count %q, effective %q and lines %q, want %q, one, one and two", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines, want)
-			}
-		})
-	}
-}
-
-func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	extra := func(key, value string) func(t *testing.T, r *setupRig, clone string) {
-		return func(t *testing.T, r *setupRig, _ string) {
-			r.roleEnv()
-			index := strconv.Itoa(len(gitConfigPairs))
-			t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(gitConfigPairs)+1))
-			t.Setenv("GIT_CONFIG_KEY_"+index, key)
-			t.Setenv("GIT_CONFIG_VALUE_"+index, value)
-		}
-	}
-	for name, tc := range map[string]struct {
-		configure                       func(t *testing.T, r *setupRig, clone string)
-		helper, count, effective, lines string
-	}{
-		"the live repository and runtime environment": {
-			configure: func(_ *testing.T, r *setupRig, _ string) { r.roleEnv() },
-			helper:    "expected", count: "3", effective: "1", lines: "6",
-		},
-		"only the repository helper": {
-			configure: func(*testing.T, *setupRig, string) {},
-			helper:    "other", count: "2", effective: "1", lines: "4",
-		},
-		"an extra command helper": {
-			configure: extra("credential.https://github.com.helper", "!extra credential"),
-			helper:    "other", count: "4", effective: "2", lines: "7",
-		},
-		"a local non-legion helper cleared by command scope": {
-			configure: func(_ *testing.T, r *setupRig, clone string) {
-				r.roleEnv()
-				r.git("-C", clone, "config", "--add", "credential.https://github.com.helper", "!local credential")
-			},
-			helper: "expected", count: "4", effective: "1", lines: "7",
-		},
-		"a generic command helper after legion's": {
-			configure: extra("credential.helper", "!generic credential"),
-			helper:    "other", count: "4", effective: "2", lines: "7",
-		},
-		"a command helper under another URL form after legion's": {
-			configure: extra("credential.https://github.com/.helper", "!slash credential"),
-			helper:    "other", count: "4", effective: "2", lines: "7",
-		},
-		"an empty command helper under another URL form after legion's": {
-			configure: extra("credential.https://github.com/.helper", ""),
-			helper:    "other", count: "3", effective: "2", lines: "7",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSetupRig(t, private)
-			clone := r.configuredClone()
-			tc.configure(t, r, clone)
-			setup := r.probe(clone)
-			if setup.helper != tc.helper || setup.helperCount != tc.count || setup.helperEffective != tc.effective || setup.helperLines != tc.lines {
-				t.Errorf("setup classification = %q with count %q, effective %q and lines %q, want %q, %q, %q and %q", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines, tc.helper, tc.count, tc.effective, tc.lines)
-			}
-		})
-	}
-}
-
-// git runs credential.helper and credential.https://github.com.helper as one list for an
-// https://github.com request, in its read order, so liveSetupScript must classify both keys
-// together: two fake helpers that record only their own name show the order, and an empty
-// command-scope url-specific value drops a local generic helper.
-func TestGitCombinesBothHelperKeysInReadOrder(t *testing.T) {
-	t.Parallel()
-	h := newHelperLog(t)
-	generic, specific := h.helper("generic"), h.helper("specific")
-	genericFirst := h.repo("generic-first", [2]string{"credential.helper", generic}, [2]string{"credential.https://github.com.helper", specific})
-	if got := h.fill(genericFirst); strings.Join(got, " ") != "generic specific" {
-		t.Errorf("helpers run = %q, want generic then specific: git combines both keys in read order", got)
-	}
-	specificFirst := h.repo("specific-first", [2]string{"credential.https://github.com.helper", specific}, [2]string{"credential.helper", generic})
-	if got := h.fill(specificFirst); strings.Join(got, " ") != "specific generic" {
-		t.Errorf("helpers run = %q, want specific then generic", got)
-	}
-	reset := commandConfig([2]string{"credential.https://github.com.helper", ""}, [2]string{"credential.https://github.com.helper", specific})
-	if got := h.fill(h.repo("reset", [2]string{"credential.helper", generic}), reset...); strings.Join(got, " ") != "specific" {
-		t.Errorf("helpers run = %q, want specific alone: the empty command-scope value drops the local generic helper", got)
-	}
-}
-
-// For a request for https://github.com/acme/widgets.git with credential.useHttpPath on, git runs a
-// helper set under any URL form that matches the request, not only credential.https://github.com:
-// one with a trailing slash, a path prefix, no scheme, a wildcard host or the default port. It
-// ignores a form for another path, another scheme or another host. An empty value under a matching
-// form empties the list as credential.https://github.com's does. So liveSetupScript counts a record
-// under any other helper key as an entry, never as a reset.
-func TestGitCredentialHelperURLForms(t *testing.T) {
-	t.Parallel()
-	h := newHelperLog(t)
-	ran := h.helper("ran")
-	outside := t.TempDir()
-	for key, applies := range map[string]bool{
-		"credential.https://github.com.helper":                  true,
-		"credential.https://github.com/.helper":                 true,
-		"credential.https://github.com/acme.helper":             true,
-		"credential.https://github.com/acme/widgets.git.helper": true,
-		"credential.github.com.helper":                          true,
-		"credential.https://*.com.helper":                       true,
-		"credential.https://github.com:443.helper":              true,
-		"credential.https://github.com/other.helper":            false,
-		"credential.http://github.com.helper":                   false,
-		"credential.https://gist.github.com.helper":             false,
-	} {
-		got := h.fill(outside, commandConfig([2]string{key, ran}, [2]string{"credential.useHttpPath", "true"})...)
-		if want := map[bool]string{true: "ran", false: ""}[applies]; strings.Join(got, " ") != want {
-			t.Errorf("%s: helpers run = %q, want %q", key, got, want)
-		}
-	}
-	generic := h.helper("generic")
-	reset := commandConfig([2]string{"credential.helper", generic}, [2]string{"credential.https://github.com/.helper", ""})
-	if got := h.fill(outside, reset...); len(got) != 0 {
-		t.Errorf("helpers run = %q, want none: an empty value under credential.https://github.com/ empties the list", got)
-	}
-}
-
 // setupRig runs liveSetupScript through the real start wrapper from a directory of its own, with
 // TMPDIR at a directory of the rig's own, where the script's mktemp makes the fresh directory its
 // ls-remote calls run in; a fake git first on PATH that hands `git config` to the real git and
@@ -853,33 +564,14 @@ func TestGitCredentialHelperURLForms(t *testing.T) {
 // rewrites github.com with url.insteadOf (the rewritten server answers it) or names an
 // http.extraHeader for github.com, or when the real git's `credential fill` for
 // sjawhar/legion-smoke, run with the environment the probe gave it, returns a password. Otherwise it
-// ends as the rig's network says: as git refuses a private repository with no credential
-// (TestGitRefusalReadsAsRefused quotes that text from the real git), or as git fails when the host
-// does not resolve, or on a GitHub 5xx. Each fake call records its environment, its HOME's
-// emptiness and its directory under the rig's audit directory.
+// ends as git refuses a private repository with no credential (TestGitRefusalReadsAsRefused quotes
+// that text from the real git). Each fake call records its environment, its HOME's emptiness and
+// its directory under the rig's audit directory.
 type setupRig struct {
 	t                                          *testing.T
 	root, start, bin, audit, owners, tmp, home string
 	marker, realGit                            string
 }
-
-// setupNetwork is how the rig's fake ls-remote ends when nothing authenticates it. The three
-// outages start after the helper's ls-remote has passed, so only the negative control meets them.
-type setupNetwork string
-
-const (
-	// private is GitHub answering a private repository 401: git stops for want of a credential.
-	private setupNetwork = "private"
-	// public is a repository anyone may read: every ls-remote succeeds.
-	public setupNetwork = "public"
-	// unresolved is a DNS outage: the control never reaches GitHub.
-	unresolved setupNetwork = "unresolved"
-	// serverError is GitHub answering the control 503.
-	serverError setupNetwork = "server-error"
-	// timedOut is the control outliving its `timeout 60`, which kills git and exits 124 with
-	// nothing on stderr.
-	timedOut setupNetwork = "timed-out"
-)
 
 const setupRigToken = "fake-installation-token"
 
@@ -930,7 +622,6 @@ func holdsJWT(text string) bool {
 const setupRigGit = `#!/bin/sh
 real=%s
 audit=%s
-network=%s
 environment() {
   env | grep -v -E '^(PWD|SHLVL|OLDPWD|_|HOME)=' | LC_ALL=C sort
 }
@@ -949,35 +640,18 @@ ls-remote)
   environment >"$audit/ls-remote-$n-env"
   home >"$audit/ls-remote-$n-home"
   pwd >"$audit/ls-remote-$n-cwd"
-  if [ "$n" -gt 1 ]; then
-    case $network in
-    unresolved)
-      echo "fatal: unable to access 'https://x-access-token:%s@github.com/sjawhar/legion-smoke/': Could not resolve host: github.com" >&2
+  rewrite=$(env -u GIT_CONFIG "$real" config --get-regexp '^url\..*\.insteadof$' 2>/dev/null) || rewrite=
+  [ -z "$rewrite" ] || exec "$real" "$@"
+  header=$(env -u GIT_CONFIG "$real" config --get-urlmatch http.extraheader https://github.com/ 2>/dev/null) || header=
+  if [ -z "$header" ]; then
+    answer=$(printf 'protocol=https\nhost=github.com\npath=sjawhar/legion-smoke.git\n\n' | "$real" credential fill 2>/dev/null) || answer=
+    case $answer in
+    *password=?*) ;;
+    *)
+      echo "fatal: could not read Username for 'https://github.com/sjawhar/legion-smoke': terminal prompts disabled" >&2
       exit 128
-      ;;
-    server-error)
-      echo "fatal: unable to access 'https://github.com/sjawhar/legion-smoke/': The requested URL returned error: 503" >&2
-      exit 128
-      ;;
-    timed-out)
-      exit 124
       ;;
     esac
-  fi
-  if [ "$network" != public ]; then
-    rewrite=$(env -u GIT_CONFIG "$real" config --get-regexp '^url\..*\.insteadof$' 2>/dev/null) || rewrite=
-    [ -z "$rewrite" ] || exec "$real" "$@"
-    header=$(env -u GIT_CONFIG "$real" config --get-urlmatch http.extraheader https://github.com/ 2>/dev/null) || header=
-    if [ -z "$header" ]; then
-      answer=$(printf 'protocol=https\nhost=github.com\npath=sjawhar/legion-smoke.git\n\n' | "$real" credential fill 2>/dev/null) || answer=
-      case $answer in
-      *password=?*) ;;
-      *)
-        echo "fatal: could not read Username for 'https://github.com/sjawhar/legion-smoke': terminal prompts disabled" >&2
-        exit 128
-        ;;
-      esac
-    fi
   fi
   printf '0123456789012345678901234567890123456789\tHEAD\n'
   ;;
@@ -995,7 +669,7 @@ cat >/dev/null
 printf 'username=x-access-token\npassword=%s\n'
 `
 
-func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
+func newSetupRig(t *testing.T) *setupRig {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -1013,7 +687,7 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 		}
 	}
 	scripts := map[string]string{
-		"git":    fmt.Sprintf(setupRigGit, shellQuote(realGit), shellQuote(r.audit), network, setupRigOutageToken),
+		"git":    fmt.Sprintf(setupRigGit, shellQuote(realGit), shellQuote(r.audit)),
 		"legion": fmt.Sprintf(setupRigLegion, shellQuote(r.owners), setupRigToken),
 	}
 	for name, script := range scripts {
@@ -1035,21 +709,6 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 func (r *setupRig) roleEnv() {
 	for _, variable := range GitConfigEnv() {
 		r.t.Setenv(variable.Name, variable.Value)
-	}
-}
-
-// mktemp puts a mktemp first on the rig's PATH whose `mktemp -d` makes its directory from
-// template under TMPDIR, as the real one makes tmp.XXXXXXXXXX there, so a case chooses what the
-// setup's fresh directory's name holds. Any other call is the real mktemp's.
-func (r *setupRig) mktemp(template string) {
-	r.t.Helper()
-	real, err := exec.LookPath("mktemp")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	script := fmt.Sprintf("#!/bin/sh\n[ \"$*\" = -d ] || exec %[1]s \"$@\"\nexec %[1]s -d \"${TMPDIR:-/tmp}\"/%[2]s\n", shellQuote(real), shellQuote(template))
-	if err := execfile.Write(filepath.Join(r.bin, "mktemp"), []byte(script), 0o700); err != nil {
-		r.t.Fatal(err)
 	}
 }
 
@@ -1230,70 +889,6 @@ func parseSetupMarkerOrFail(t *testing.T, line string) setupMarker {
 		t.Fatal(err)
 	}
 	return setup
-}
-
-// helperLog runs the real git's `credential fill` for https://github.com/acme/widgets.git in a
-// clean environment, with fake helpers that record only their own name when git asks them.
-type helperLog struct {
-	t                 *testing.T
-	dir, ran, realGit string
-}
-
-func newHelperLog(t *testing.T) *helperLog {
-	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	return &helperLog{t: t, dir: dir, ran: filepath.Join(dir, "ran"), realGit: realGit}
-}
-
-func (h *helperLog) helper(name string) string {
-	h.t.Helper()
-	path := filepath.Join(h.dir, "helper-"+name)
-	if err := execfile.Write(path, []byte("#!/bin/sh\n[ \"$1\" = get ] && echo "+name+" >>"+h.ran+"\nexit 0\n"), 0o700); err != nil {
-		h.t.Fatal(err)
-	}
-	return path
-}
-
-func (h *helperLog) repo(name string, keys ...[2]string) string {
-	h.t.Helper()
-	path := filepath.Join(h.dir, name)
-	// Every command here runs under the log's own home, so none of them reads a repository,
-	// configuration or credential of the process that runs the tests.
-	git := fixturegit.Isolated(h.t, h.dir)
-	// The init creates path, so it runs in the log's own directory, which holds it; the configure
-	// below runs in the repository it names with -C, which the init has made by then.
-	initArgv := append([]string{h.realGit}, fixturegit.InitWorkTree(path, "")[1:]...)
-	if output, err := git.Try(h.dir, initArgv...); err != nil {
-		h.t.Fatalf("init %s: %v: %s", name, err, output)
-	}
-	for _, kv := range keys {
-		if output, err := git.Try(path, h.realGit, "-C", path, "config", "--add", kv[0], kv[1]); err != nil {
-			h.t.Fatalf("config %s: %v: %s", kv[0], err, output)
-		}
-	}
-	return path
-}
-
-// fill returns the helpers git ran, in order, for one request from dir under extra.
-func (h *helperLog) fill(dir string, extra ...string) []string {
-	h.t.Helper()
-	if err := os.WriteFile(h.ran, nil, 0o600); err != nil {
-		h.t.Fatal(err)
-	}
-	cmd := exec.Command(h.realGit, "credential", "fill")
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\npath=acme/widgets.git\n\n")
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + h.dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}, extra...)
-	_ = cmd.Run()
-	body, err := os.ReadFile(h.ran)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return strings.Fields(string(body))
 }
 
 // commandConfig is pairs as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>.

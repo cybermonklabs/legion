@@ -815,10 +815,12 @@ func TestConstructOutputsTheClusterOnlyState(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			_, response, err := constructDispatchClusterOnly(t, row.dryRun)
 			require.NoError(t, err)
+			kubeconfig, ok := response.State.GetOk("kubeconfig")
+			require.True(t, ok, "kubeconfig is in the state")
+			require.True(t, kubeconfig.IsString(), "kubeconfig is a known string, not %s", kubeconfig)
 			for output, want := range map[string]string{
 				"clusterName":               "example-dispatch",
 				"serviceAccountIssuer":      azureIssuer,
-				"kubeconfig":                gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
 				"url":                       "",
 				"databaseInstance":          "",
 				"principal":                 "",

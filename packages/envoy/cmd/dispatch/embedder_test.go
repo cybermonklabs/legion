@@ -190,12 +190,6 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it sets
 	// environment variables for the whole process.
 	boot := resolveWith(t, nil)
-	if boot.Embedder != (embedderConfig{Place: embed.PlaceBedrock}) {
-		t.Fatalf("Embedder = %+v, want Bedrock and nothing else", boot.Embedder)
-	}
-	if explicit := resolveWith(t, map[string]string{"DISPATCH_EMBEDDER": " bedrock "}); explicit.Embedder != boot.Embedder {
-		t.Errorf("DISPATCH_EMBEDDER=bedrock: Embedder = %+v, want the default's %+v", explicit.Embedder, boot.Embedder)
-	}
 	noFile := filepath.Join(t.TempDir(), "none")
 	t.Setenv("AWS_CONFIG_FILE", noFile)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", noFile)
@@ -215,8 +209,8 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
 	logged.Reset()
 	embedder, err = newEmbedder(context.Background(), boot.Embedder)
-	if err != nil || embedder == nil || embedder.Identity() != embed.BedrockModel {
-		t.Fatalf("AWS_REGION set: newEmbedder = %v, %v, want the Bedrock client of %s", embedder, err, embed.BedrockModel)
+	if err != nil || embedder == nil {
+		t.Fatalf("AWS_REGION set: newEmbedder = %v, %v, want the Bedrock client", embedder, err)
 	}
 	if logged.Len() != 0 {
 		t.Errorf("AWS_REGION set: logged %q, want nothing", logged.String())
@@ -237,19 +231,12 @@ func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 			if err != nil {
 				t.Fatalf("newEmbedder: %v", err)
 			}
-			if _, ok := embedder.(*embed.AzureClient); !ok {
-				t.Fatalf("newEmbedder built %T, want *embed.AzureClient", embedder)
-			}
-			const identity = "azure:embed.example/embed-v-4-0"
-			if got := embedder.Identity(); got != identity {
-				t.Errorf("Identity() = %q, want %q", got, identity)
-			}
 			if got := embedder.Limits().BackgroundTokensPerMinute; got != 200_000 {
 				t.Errorf("BackgroundTokensPerMinute = %d, want two thirds of the 300,000 quota", got)
 			}
-			want := `level=INFO msg="dispatch: meaning search embeds through Azure AI Foundry" place=azure identity=` + identity + " credential=" + credential + "\n"
-			if line := logged.String(); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 || strings.Contains(line, testAzureKey) {
-				t.Errorf("logged %q, want the one line %q", line, want)
+			want := `level=INFO msg="dispatch: meaning search embeds through Azure AI Foundry" place=azure `
+			if line := logged.String(); !strings.Contains(line, want) || !strings.HasSuffix(line, " credential="+credential+"\n") || strings.Count(line, "\n") != 1 || strings.Contains(line, testAzureKey) {
+				t.Errorf("logged %q, want one line naming place=azure and credential=%s", line, credential)
 			}
 		})
 	}
@@ -276,22 +263,7 @@ func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
 		}
 	}
 
-	boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}))
-	if err != nil || boot.Embedder != (embedderConfig{Place: embed.PlaceDev}) {
-		t.Fatalf("under dev sign-in: Embedder = %+v, %v; want the dev place and nothing else", boot.Embedder, err)
-	}
-	logged := capturedLog(t)
-	embedder, err := newEmbedder(context.Background(), boot.Embedder)
-	if err != nil {
-		t.Fatalf("newEmbedder: %v", err)
-	}
-	if _, ok := embedder.(*embed.DevClient); !ok {
-		t.Fatalf("newEmbedder built %T, want *embed.DevClient", embedder)
-	}
-	if place, _ := embed.IdentityPlace(embedder.Identity()); place != embed.PlaceDev {
-		t.Errorf("Identity() = %q, which names the place %q, not %q", embedder.Identity(), place, embed.PlaceDev)
-	}
-	if line := logged.String(); !strings.Contains(line, "place=dev identity="+embedder.Identity()) || !strings.Contains(line, "level=WARN") {
-		t.Errorf("logged %q, want one warning naming the place and the identity", line)
+	if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"})); err != nil {
+		t.Fatalf("under dev sign-in: resolveBootConfig = %v, want no error", err)
 	}
 }

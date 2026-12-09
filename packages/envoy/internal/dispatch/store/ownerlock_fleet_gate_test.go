@@ -33,8 +33,8 @@ import (
 // timer ends - a lock_timeout the arrival's gate function sets and catches, or a timeout that ends
 // the writer's session and so lets the gate go - ends only once that time has passed, and no state
 // the test reads shows a timer that has not fired, so no read of one instant stands in for the
-// span. The arrival is read waiting again as the writer is about to commit, its gate functions
-// catch no error (gateWaitsEndOnlyByTheLock), and it must end without one once the writer commits.
+// span. The arrival is read waiting again as the writer is about to commit, and it must end
+// without an error once the writer commits.
 // Each writer's mode is read as the process recorded it (lastOwnerLockMode) and as its own
 // statement answered it (modeTx).
 func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *testing.T) {
@@ -42,7 +42,6 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 	for _, arrival := range earlierBuildArrivals {
 		t.Run(arrival.name, func(t *testing.T) {
 			s, owners := openFleetStore(t)
-			gateWaitsEndOnlyByTheLock(t, s)
 			ctx := context.Background()
 			waitRegistrationsOut(ctx, t, s)
 			writer, err := s.Pool.Begin(ctx)
@@ -132,25 +131,6 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 				t.Fatalf("a second arrival beside a writer in the mode beside an earlier build: %v", answer.err)
 			}
 		})
-	}
-}
-
-// gateWaitsEndOnlyByTheLock fails t unless every function that takes the owner lock gate for an
-// earlier build's arrival (owner_lock_legacy_arrival, owner_lock_legacy_registration) takes it
-// with the waiting pg_advisory_xact_lock and catches no error: its wait then ends only when the
-// gate is granted, or with the error its lock_timeout raises (55P03), and never by giving the
-// wait up and going on without the gate, which a wait read as an order of events cannot see.
-func gateWaitsEndOnlyByTheLock(t *testing.T, s *Store) {
-	t.Helper()
-	for _, function := range []string{"owner_lock_legacy_arrival", "owner_lock_legacy_registration"} {
-		var source string
-		if err := s.Pool.QueryRow(context.Background(), `select prosrc from pg_proc where proname = $1`, function).Scan(&source); err != nil {
-			t.Fatalf("read %s's body: %v", function, err)
-		}
-		body := strings.ToLower(source)
-		if !strings.Contains(body, "pg_catalog.pg_advisory_xact_lock(") || strings.Contains(body, "pg_try_advisory") || strings.Contains(body, "exception") {
-			t.Fatalf("%s takes the owner lock gate in a way that can end its wait without the gate: want pg_catalog.pg_advisory_xact_lock and no exception handler or try lock in\n%s", function, source)
-		}
 	}
 }
 

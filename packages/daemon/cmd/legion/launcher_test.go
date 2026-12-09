@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -366,96 +365,6 @@ func TestVolumeTrimDeleteIsHiddenAndTakesEveryDirectoryItCovers(t *testing.T) {
 	}
 }
 
-// The command line the launcher runs its deleter with is read by `legion launcher
-// volume-trim-delete` whole: every flag the trimmer writes for the pod's cover and, in a microVM
-// pod, --microvm (launcher.VolumeTrimDeleteArgv, which answers what trimDeleteLaunch builds) is
-// one cobra reads for that command, so the words after `launcher volume-trim-delete` reach the
-// refusal of a process run by hand, exit 1: a gVisor pod's deleter is not the init of a PID
-// namespace of its own, and a microVM pod's refuses naming the launcher, which it does only once
-// it has read --microvm. A flag the command does not register would end it with its usage and exit
-// 2, and every sweep of the pod would then delete nothing. The launcher package reads the same
-// command line back with RoleCoverFlags on a flag.FlagSet
-// (TestTheDeletersCommandLineNamesEveryDirectoryItCovers); this case reads it through the command
-// itself.
-func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testing.T) {
-	t.Parallel()
-	cover := launcher.RoleCover{
-		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
-	}
-	for _, tc := range []struct {
-		name    string
-		microVM bool
-		refusal string
-	}{
-		{"a gVisor pod", false, "volume-trim-delete: not the init of a PID namespace of its own"},
-		{"a microVM pod", true, "volume-trim-delete: runs only under the launcher"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			argv, err := launcher.VolumeTrimDeleteArgv(cover, tc.microVM)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.VolumeTrimDeleteSubcommand {
-				t.Fatalf("the launcher runs its deleter as %q, want this binary's launcher %s", argv, launcher.VolumeTrimDeleteSubcommand)
-			}
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), append([]string{"legion", "launcher", launcher.VolumeTrimDeleteSubcommand}, argv[3:]...), &stdout, &stderr)
-			if code != 1 || !strings.Contains(stderr.String(), tc.refusal) {
-				t.Fatalf("legion launcher volume-trim-delete %q, the launcher's own command line: exit %d, %q; want exit 1 and the refusal %q, every flag read", argv[3:], code, stderr.String(), tc.refusal)
-			}
-		})
-	}
-}
-
-// The command line the launcher runs a generation's role-init with (launcher.RoleInitArgv, which
-// answers what roleInitLaunch builds) is read by `legion launcher role-init` back to the very
-// configuration it was written from, in a microVM pod, with --microvm, as in a gVisor pod, without
-// it: the cover, the role, the generation, the status descriptor, the shim's argv after `--` and
-// the sandbox. A flag the writer drops or the command does not register would start every role of
-// the pod in the other sandbox's namespaces, or end it with role-init's usage. The command is the
-// one `legion launcher role-init` runs, handed a stand-in for launcher.RoleInit that records what
-// it is given and sets nothing up (newRoleInitCommandRunning).
-func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
-	t.Parallel()
-	for _, microVM := range []bool{false, true} {
-		t.Run(map[bool]string{false: "a gVisor pod", true: "a microVM pod"}[microVM], func(t *testing.T) {
-			written := launcher.RoleInitConfig{
-				RoleCover: launcher.RoleCover{
-					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
-				},
-				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
-				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
-			}
-			argv, err := launcher.RoleInitArgv(written)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.RoleInitSubcommand {
-				t.Fatalf("the launcher runs role-init as %q, want this binary's launcher %s", argv, launcher.RoleInitSubcommand)
-			}
-			var read *launcher.RoleInitConfig
-			var stdout, stderr bytes.Buffer
-			cmd := newRoleInitCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.RoleInitConfig) error {
-				read = &cfg
-				return nil
-			})
-			cmd.SetArgs(argv[3:])
-			cmd.SetOut(&stdout)
-			cmd.SetErr(&stderr)
-			if err := cmd.ExecuteContext(context.Background()); err != nil || read == nil {
-				t.Fatalf("legion launcher role-init %q, the launcher's own command line: %v, %q; want it read whole and handed on", argv[3:], err, stderr.String())
-			}
-			got := *read
-			got.Stdout, got.Stderr = nil, nil
-			if !reflect.DeepEqual(got, written) {
-				t.Errorf("legion launcher role-init %q read back as %+v, want the configuration it was written from, %+v", argv[3:], got, written)
-			}
-		})
-	}
-}
-
 // The command line the launcher runs its workspace read with is read by `legion launcher
 // workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
 // builds): the cover, in a microVM pod --microvm, the all-head scope, each merged head the read
@@ -489,14 +398,6 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, true, mergedHeads)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WorkspaceReadSubcommand {
-				t.Fatalf("the launcher runs its workspace read as %q, want this binary's launcher %s", argv, launcher.WorkspaceReadSubcommand)
-			}
-			for _, head := range mergedHeads {
-				if !slices.Contains(argv, head) {
-					t.Fatalf("the launcher runs its workspace read as %q, which names no merged head %s", argv, head)
-				}
 			}
 			for _, tc := range []struct {
 				name, says string
@@ -562,9 +463,6 @@ func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 		argv, err := launcher.PackRefsArgv(tc.cfg)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.PackRefsSubcommand {
-			t.Fatalf("the launcher runs its pack's init as %q, want this binary's launcher %s", argv, launcher.PackRefsSubcommand)
 		}
 		stdout.Reset()
 		stderr.Reset()

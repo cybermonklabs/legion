@@ -26,7 +26,6 @@ import (
 	"testing"
 	"time"
 
-	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testtmp"
@@ -72,8 +71,7 @@ var (
 // Only TestMain makes the fake of a copy the shim starts: in a build of these tests without it,
 // such a copy runs the tests, each of which starts shims whose copies run them again.
 // fakeOMPCopy refuses to start a shim in such a process (fakeOMPCopyRefusal), and so does
-// buildLegion, before it builds anything; TestACopyStartedAsTheFakeOMPRunsAsTheFake fails in such a
-// build by name.
+// buildLegion, before it builds anything.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
@@ -112,37 +110,6 @@ func fakeOMPCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a shim started it as the fake OMP, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeOMPEnv)
 	}
 	return nil
-}
-
-// fakeOMPCopyRefusal, which fakeOMPCopy and buildLegion ask first, refuses a process that has
-// fakeOMPEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal.
-func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
-	publicfixtureenv.Unset(t, fakeOMPEnv)
-	if err := fakeOMPCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", fakeOMPEnv, err)
-	}
-	t.Setenv(fakeOMPEnv, "1")
-	if err := fakeOMPCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeOMPEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", fakeOMPEnv, err)
-	}
-}
-
-// A copy started with fakeOMPEnv=1 runs as the fake OMP: it publishes its pid. The fake does not
-// read -h. In a build without TestMain, the testing package reads -h before any test runs, prints
-// its own flag usage and exits, so the copy publishes nothing, this test fails there by name, and
-// the copy starts no copy of its own.
-func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "omp.pid")
-	cmd := exec.Command(fakeOMPCopy(t), "-h")
-	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_STDIN="+filepath.Join(dir, "stdin"), "FAKE_OMP_PID="+pidFile)
-	out, err := cmd.CombinedOutput()
-	published, readErr := os.ReadFile(pidFile)
-	if err != nil || readErr != nil || string(published) != strconv.Itoa(cmd.Process.Pid) {
-		t.Fatalf("a copy started as the fake OMP with -h: %v, published %q (%v), want exit 0 and its pid %d\n%s", err, published, readErr, cmd.Process.Pid, out)
-	}
 }
 
 func TestTheTestProcessIsGuarded(t *testing.T) {

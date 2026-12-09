@@ -728,10 +728,9 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 
 // streamConfigGeneration is the generation of streamCfg's settings, stamped on the stream as its
 // streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard or
-// Subjects takes a new generation and a new row in
-// TestTheStreamConfigEqualsItsGenerationsPinnedRow. A build that finds a higher generation
-// deployed leaves the stream as it is, at the start (ensureStreamWithConfig) and in the keeper
-// (keepStream), so while two builds run, the older one never reverts what the newer one set.
+// Subjects takes a new generation. A build that finds a higher generation deployed leaves the
+// stream as it is, at the start (ensureStreamWithConfig) and in the keeper (keepStream), so while
+// two builds run, the older one never reverts what the newer one set.
 // The consumer cap (streamMaxConsumers) takes none: like the copies and the byte limit it is
 // only ever raised, so two builds that compile different caps never lower each other's.
 const streamConfigGeneration = 5

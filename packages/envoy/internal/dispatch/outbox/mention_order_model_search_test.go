@@ -38,13 +38,6 @@ func (c moCounterexample) took() []int {
 	return took
 }
 
-// observed is whether s1, along the run, takes an event earlier than the comment after it.
-func (c moCounterexample) observed() bool {
-	took := c.took()
-	at := slices.Index(took, c.comment)
-	return at >= 0 && slices.ContainsFunc(took[at+1:], func(id int) bool { return id < c.comment })
-}
-
 func (c moCounterexample) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "scenario: %s\n", c.scenario)

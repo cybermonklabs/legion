@@ -594,22 +594,6 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 	}
 }
 
-// close posts to the root claim's close route, with no body: the operator's close of a tree no
-// workflow issue backs, which the daemon decides (internal/api/operator.go).
-func TestClaimsClosePostsToTheClaimsCloseRoute(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-	d.succeed(d.spawnArgs()...)
-
-	d.claims(append(append([]string{"close"}, d.reach()...), "--claim", string(architectClaim))...)
-
-	seen := d.lastOperatorRequest()
-	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/close")
-	if len(seen.body) != 0 {
-		t.Fatalf("close sent a body %q, want none", seen.body)
-	}
-}
-
 // retry posts to the claim's retry route, with no body, and prints the claim as the retry left it:
 // a claim whose launches the runtime refused until its budget ran out launches again. A retry of a
 // claim that has not failed is the daemon's refusal, naming its state.

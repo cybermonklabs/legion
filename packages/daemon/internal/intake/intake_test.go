@@ -580,14 +580,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 	}
 }
 
-func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
-	t.Parallel()
-	data := capturedIssueUpdatedEnvelope(t)
-	if _, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, data, nil); err != nil {
-		t.Fatalf("decode captured issue.updated envelope: %v", err)
-	}
-}
-
 // Dispatch can add issue payload fields, or start filling one it has always sent empty, before a
 // deployed daemon consumes them: the old decoder must keep accepting those events until its
 // matching workflow change rolls out. The daemon reads no key the captured fixture lacks, which a

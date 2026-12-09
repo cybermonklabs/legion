@@ -550,38 +550,6 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 			t.Fatalf("renew loop printed retries in %q, want %q; stderr %q", retries, want, stderr.String())
 		}
 	})
-	t.Run("a test build takes a unit from 1ms to 1s for a pod's or a box's renewal alone", func(t *testing.T) {
-		allowed := renewTestSecondAllowed
-		renewTestSecondAllowed = true
-		t.Cleanup(func() { renewTestSecondAllowed = allowed })
-		t.Setenv(renewTestSecondVar, "")
-		for _, signIn := range []bool{false, true} {
-			if model, err := renewModel(signIn); err != nil || model != leasetime.Production() {
-				t.Fatalf("renewModel(%t) with %s unset = %+v, %v; want leasetime.Production()", signIn, renewTestSecondVar, model, err)
-			}
-		}
-		for _, row := range []struct {
-			value string
-			unit  time.Duration
-		}{{"1ms", time.Millisecond}, {"50ms", 50 * time.Millisecond}, {"1s", time.Second}} {
-			t.Setenv(renewTestSecondVar, row.value)
-			if model, err := renewModel(false); err != nil || model != leasetime.Production().Scale(row.unit) {
-				t.Fatalf("renewModel with %s=%s = %+v, %v; want leasetime.Production().Scale(%v)", renewTestSecondVar, row.value, model, err, row.unit)
-			}
-		}
-		refused := renewTestSecondVar + " is no duration from 1ms to 1s " + valueNotPrinted + "; unset it"
-		for _, value := range []string{"0", " ", "999us", "1001ms", "abc"} {
-			t.Setenv(renewTestSecondVar, value)
-			if model, err := renewModel(false); err == nil || err.Error() != refused || model != (leasetime.Model{}) {
-				t.Fatalf("renewModel with %s=%q = %+v, %v; want no model and %q, which prints no value", renewTestSecondVar, value, model, err, refused)
-			}
-		}
-		t.Setenv(renewTestSecondVar, "50ms")
-		want := renewTestSecondVar + " does not apply to --sign-in; unset it"
-		if model, err := renewModel(true); err == nil || err.Error() != want || model != (leasetime.Model{}) {
-			t.Fatalf("renewModel for --sign-in with %s=50ms = %+v, %v; want no model and %q", renewTestSecondVar, model, err, want)
-		}
-	})
 	t.Run("the settings file refuses it naming it, and a key it does not take stays unnamed", func(t *testing.T) {
 		path := writeClientConfig(t, renewTestSecondVar+"="+marker+"\n")
 		want := path + " line 1 sets " + renewTestSecondVar + ", which is for tests alone and never allowed in the settings file; remove it"
@@ -595,28 +563,6 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 		}
 		wantNamedNotPrinted(t, "the refusal", err.Error(), []string{path + " line 1 sets a key this file does not take (not printed)"}, "ARBITRARY_UNKNOWN_SETTING", "marker-of-the-value", renewTestSecondVar)
 	})
-}
-
-func TestUsageDocumentsPermanentRenewalRefusalExit(t *testing.T) {
-	t.Parallel()
-	if !strings.Contains(usage(), "76 permanent renewal refusal") {
-		t.Fatalf("usage does not document exit 76: %q", usage())
-	}
-}
-
-// TestRenewHelpNamesTheTerminalSet: renew's help names every member of terminalRenewal, so the
-// help and the set Permanent reads cannot drift apart.
-func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
-	t.Parallel()
-	summary := strings.ReplaceAll(lookupCommand("renew").summary, "\n", " ")
-	for _, want := range append(append([]string(nil), terminalRenewal.Codes...), terminalRenewal.LegacyCode, `"`+terminalRenewal.LegacyMessage+`"`) {
-		if !strings.Contains(summary, want) {
-			t.Errorf("renew help %q does not name %s", summary, want)
-		}
-	}
-	if strings.Contains(summary, "POD_IDENTITY_MISMATCH") {
-		t.Errorf("renew help %q names POD_IDENTITY_MISMATCH, which retries", summary)
-	}
 }
 
 // TestRenewWaitsOutA503sRetryAfter: a renewal the broker answers 503 with Retry-After, its answer

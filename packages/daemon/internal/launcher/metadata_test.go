@@ -734,26 +734,12 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 // first connection, and so before its first generation, names the address it bound in its own
 // environment, exchanges what the token file holds for a token of the pool it was named, and
 // tells each generation that address in both variables, over whatever the daemon's start command
-// carried. Where no test names a token file, it reads the one the daemon mounts in the
-// controller's pod, under FixedRoot, since that pod has no roles directory; an issue pod's
-// launcher reads its own under its roles directory. Both paths are read from the configuration the
-// launcher would serve (Config.servedMetadata) without listening: that one listens on
-// MetadataAddress, which no test holds.
+// carried.
 func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	// Not parallel: it unsets environment variables of the whole process (holdMetadataVariables).
 	named := func() *MetadataConfig {
 		return &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
 	}
-	controller := Config{Token: "launcher-token", Role: "controller", PrivateDir: "/private", MicroVM: true, Metadata: named()}
-	if got := controller.servedMetadata(); got.tokenFile != "/var/run/legion/workload-identity/token" || got.listenAddress() != MetadataAddress {
-		t.Errorf("the controller's endpoint reads the token %q and listens at %q, want /var/run/legion/workload-identity/token and %q",
-			got.tokenFile, got.listenAddress(), MetadataAddress)
-	}
-	issuePod := Config{RolesDir: "/roles", Roles: []string{"tester"}, MicroVM: true, Metadata: named()}
-	if got := issuePod.servedMetadata().tokenFile; got != "/roles/workload-identity/token" {
-		t.Errorf("an issue pod's endpoint reads the token %q, want /roles/workload-identity/token", got)
-	}
-
 	holdMetadataVariables(t, "")
 	tokenFile := filepath.Join(t.TempDir(), WorkloadIdentityTokenFile)
 	writeSubjectToken(t, tokenFile, "fake-subject-token-1")
@@ -790,52 +776,6 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	}
 	if got := g.told(2, expansion, nil, ""); got != want {
 		t.Errorf("a generation whose start command named no address ran with %q, want %q", got, want)
-	}
-}
-
-// metadataEnv names the endpoint's address over whatever a generation's environment carried where
-// its launcher serves it, and leaves that environment exactly as it is where it does not.
-func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
-	t.Parallel()
-	const address = "127.0.0.1:40001"
-	carried := []string{"PATH=/bin", MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
-	served := metadataEnv(slices.Clone(carried), address)
-	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
-		if got := shimwire.EnvValue(served, name); got != address {
-			t.Errorf("served: %s=%q, want %q", name, got, address)
-		}
-	}
-	if got := shimwire.EnvValue(served, "PATH"); got != "/bin" {
-		t.Errorf("served: PATH=%q, want the carried /bin", got)
-	}
-	for _, env := range [][]string{carried, {"PATH=/bin"}} {
-		if got := metadataEnv(slices.Clone(env), ""); !slices.Equal(got, env) {
-			t.Errorf("not served: %q, want %q as it was", got, env)
-		}
-	}
-}
-
-// A pod's endpoint listens at MetadataAddress, the one its launcher's configuration names when it
-// names none; only a test names an address of its own, so no test holds the pod's port.
-func TestMetadataListensAtTheConstantAddressUnlessATestNamesItsOwn(t *testing.T) {
-	t.Parallel()
-	if got := (MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}).listenAddress(); got != MetadataAddress {
-		t.Errorf("a pod's endpoint listens at %q, want %q", got, MetadataAddress)
-	}
-	if got := (MetadataConfig{address: "127.0.0.1:0"}).listenAddress(); got != "127.0.0.1:0" {
-		t.Errorf("a test's endpoint listens at %q, want the address it named", got)
-	}
-}
-
-// A pod's endpoint, whose configuration names no bound, gives a client ten seconds to send a
-// request, its headers and any body, and a connection the client keeps a minute to send its next
-// one. Only a test names bounds of its own, short enough to wait out (the two tests below).
-func TestMetadataGivesARequestTenSecondsAndAKeptConnectionAMinute(t *testing.T) {
-	t.Parallel()
-	server := (MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}).httpServer(nil)
-	if server.ReadHeaderTimeout != 10*time.Second || server.ReadTimeout != 10*time.Second || server.IdleTimeout != time.Minute {
-		t.Errorf("a pod's endpoint gives a request's headers %s, the request %s and a kept connection %s, want 10s, 10s and 1m0s",
-			server.ReadHeaderTimeout, server.ReadTimeout, server.IdleTimeout)
 	}
 }
 

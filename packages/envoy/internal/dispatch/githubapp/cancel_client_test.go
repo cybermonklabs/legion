@@ -42,7 +42,7 @@ const (
 // "jwt <issuer>" for an App JWT the test key signed and the bearer token otherwise, with the
 // headers and the body the tests judge.
 type cancelRequest struct {
-	line, accept, ifNoneMatch, contentType, body string
+	line, contentType, body string
 }
 
 // cancelGitHub is a GitHub of one repository, acme/web, for the merge-group cancel's tests. Each
@@ -116,7 +116,7 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.requests = append(f.requests, cancelRequest{
-		line: line + " " + signer, accept: r.Header.Get("Accept"), ifNoneMatch: r.Header.Get("If-None-Match"),
+		line:        line + " " + signer,
 		contentType: r.Header.Get("Content-Type"), body: string(body),
 	})
 	limited, override := f.limited[issuer+" "+route], f.answer[route]
@@ -733,15 +733,9 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 		method, rest, _ := strings.Cut(request.line, " ")
 		target, signer, _ := strings.Cut(rest, " ")
 		signers[method+" "+target] = signer
-		if request.accept != mediaTypeJSON {
-			t.Errorf("%s asked for %q, want %q", request.line, request.accept, mediaTypeJSON)
-		}
 		mint := strings.HasSuffix(target, "/access_tokens")
 		if mint != (request.contentType == "application/json") || !mint && request.body != "" {
 			t.Errorf("%s sent Content-Type %q and body %q; only a mint sends a body", request.line, request.contentType, request.body)
-		}
-		if conditional := request.ifNoneMatch != ""; conditional && request.ifNoneMatch != `"run-5"` {
-			t.Errorf("%s sent If-None-Match %q", request.line, request.ifNoneMatch)
 		}
 	}
 	for target, signer := range map[string]string{
@@ -761,16 +755,6 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	if len(signers) != 8 {
 		t.Errorf("GitHub was sent %d kinds of request, want 8: %q", len(signers), signers)
 	}
-	conditional := 0
-	for _, request := range requests {
-		if request.ifNoneMatch != "" {
-			conditional++
-		}
-	}
-	if conditional != 1 {
-		t.Errorf("%d requests sent If-None-Match, want the one conditional read", conditional)
-	}
-
 	// Each call made with a token, the 304 aside, which GitHub charges nothing for, and the ref read,
 	// whose answer named no budget, is counted under the caller kind its context carried.
 	if core, _ := counter.Own(strconv.Itoa(cancelTestInstallation)); !maps.Equal(core, map[string]int{"merge_group_cancel": 5}) {

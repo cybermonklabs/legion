@@ -181,21 +181,8 @@ func checkTries(t *testing.T, s *signalledReceive, bound time.Duration) {
 	}
 }
 
-// Where the kernel keeps no record of what each thread is asleep in, as gVisor keeps none, the check
-// the rows make first answers errNoThreadRecord, which requireThreadRecord turns into a skip outside
-// CI and a failure under it, and not a read error that fails the row.
-func TestAKernelThatKeepsNoThreadRecordIsNamed(t *testing.T) {
-	previous := threadRecord
-	threadRecord = "no-such-record"
-	t.Cleanup(func() { threadRecord = previous })
-	if err := threadRecordKept(); !errors.Is(err, errNoThreadRecord) {
-		t.Fatalf("threadRecordKept = %v, want errNoThreadRecord", err)
-	}
-}
-
 // threadRecord is the file under /proc/self/task/<tid> where the kernel writes what that thread is
-// asleep in. It is a variable for TestAKernelThatKeepsNoThreadRecordIsNamed, which points it at a
-// name no thread has, to stand for a kernel that keeps none.
+// asleep in.
 var threadRecord = "syscall"
 
 var errNoThreadRecord = errors.New("the kernel keeps no record of what each thread of this process is asleep in (/proc/self/task/<tid>/syscall), as gVisor keeps none")

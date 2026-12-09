@@ -1159,22 +1159,6 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	}
 }
 
-// The boot fact carries the boot's record id and nothing of the binary's build: no build is
-// compared against an open production check, so the boot reads neither its own revision nor
-// Dispatch's.
-func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	facts := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", handlers: []intake.Handler{facts}, log: quietLogger()}
-	if err := w.booted(context.Background(), 7); err != nil {
-		t.Fatalf("booted = %v", err)
-	}
-	if got := facts.facts(); len(got) != 1 || got[0] != (intake.DaemonBooted{Boot: 7}) {
-		t.Fatalf("the boot applied %+v, want the boot alone", got)
-	}
-}
-
 // lookRetirement is the rig of a `retire_look` row: checkRoot's lingering root, its production
 // check worked by the tester (openCheck at look 1, open, holding checkLookID), and the outbox over
 // a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as daemon.go

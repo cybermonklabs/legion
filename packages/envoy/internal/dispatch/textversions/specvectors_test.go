@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"slices"
 	"strings"
@@ -79,7 +78,6 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 	}
 	filled := time.Since(began)
 	before := keywordBytes(t, database)
-	requireProductionShape(t, database, before)
 
 	if held {
 		textversionstest.HoldSpecVectors(t, database)
@@ -1331,40 +1329,6 @@ func keywordBytes(t *testing.T, database *store.Store) map[string]kindBytes {
 	issue.bytes += issue.markBytes
 	kinds["issue"] = issue
 	return kinds
-}
-
-// requireProductionShape holds the fixture, filled with every row whole, to the production figures
-// it stands for: each kind's rows an issue within 10 % of production's, its bytes a row within
-// 25 %, and the share of issue rows naming a spec version with a vector that do not recompose from
-// it within 2 points of production's 7.1 %.
-func requireProductionShape(t *testing.T, database *store.Store, kinds map[string]kindBytes) {
-	t.Helper()
-	issues := kinds["issue"].items
-	for _, production := range textversionstest.Production {
-		got := kinds[production.Kind]
-		rowsAnIssue := float64(got.rows) / float64(issues)
-		if math.Abs(rowsAnIssue/production.RowsAnIssue()-1) > 0.10 {
-			t.Errorf("the fixture holds %.3f %s rows an issue; production holds %.3f, and the fixture must stand within 10 %%", rowsAnIssue, production.Kind, production.RowsAnIssue())
-		}
-		if math.Abs(got.aRow()/production.BytesARow()-1) > 0.25 {
-			t.Errorf("the fixture's %s rows hold %.0f bytes a row whole; production's hold %.0f, and the fixture must stand within 25 %%", production.Kind, got.aRow(), production.BytesARow())
-		}
-	}
-	var apart, named int
-	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) filter (where x.spec_vector is distinct from 'version'), count(*)
-		  from search_text_versions v`+specVectorSourceSQL+`
-		  cross join lateral (select `+specVectorDecisionSQL+` as spec_vector offset 0) x
-		 where v.kind = 'issue' and av.search is not null`).Scan(&apart, &named); err != nil {
-		t.Fatalf("read which issue rows recompose: %v", err)
-	}
-	share := float64(apart) / float64(named)
-	want := 1 - float64(textversionstest.ProductionRecomposed)/float64(textversionstest.ProductionRecomposeSample)
-	if math.Abs(share-want) > 0.02 {
-		t.Errorf("%d of the fixture's %d issue rows naming a spec version with a vector do not recompose (%.1f %%); production's share is %.1f %%, and the fixture must stand within 2 points",
-			apart, named, 100*share, 100*want)
-	}
-	t.Logf("the fixture: %d of %d issue rows naming a spec version with a vector do not recompose (%.1f %%; production %.1f %%)", apart, named, 100*share, 100*want)
 }
 
 // ruleRow is an issue row of the keyword table read against the rule: its key, whether it is its

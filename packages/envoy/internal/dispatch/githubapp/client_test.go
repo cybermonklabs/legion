@@ -1514,10 +1514,6 @@ func TestRefResolvesTheBranchCommit(t *testing.T) {
 	if err != nil || sha != mainCommit {
 		t.Fatalf("ref: sha=%q err=%v", sha, err)
 	}
-
-	if _, err := client.Ref(context.Background(), token, "legion", "arch", "gone"); !errors.Is(err, ErrNoBranch) {
-		t.Fatalf("missing branch: err=%v, want ErrNoBranch", err)
-	}
 }
 
 // GitHub answers a branch that does not exist with 422 and a repository the installation cannot

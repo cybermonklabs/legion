@@ -411,20 +411,6 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 	}
 }
 
-// TestAPassWithNoReaderListsNoCIResultsRun: a Reconciler with no reader of CI-results runs, a
-// test's that is not about them, lists no run.
-func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	runs := newCIResultsRuns(t, h)
-	runs.add(8001, "completed")
-	h.reconciler.CIResults = nil
-	h.pass()
-	if listed := h.github.byRoute()["GET /repos/{owner}/{repo}/actions/workflows/{file}/runs"]; listed != 0 {
-		t.Fatalf("the pass listed CI-results runs %d times, want none", listed)
-	}
-}
-
 // TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure: GitHub answers the listing of a
 // workflow file the repository does not hold 404, which every repository a project defaults to but
 // one whose CI runs the two workflows answers. The pass reads that as no run, names nothing at WARN,

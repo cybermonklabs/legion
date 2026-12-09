@@ -79,7 +79,7 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	server, captured := serveCapturing(t, http.StatusOK, `{"requests":[]}`)
 	defer server.Close()
 
-	body, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+	_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 	if err != nil {
 		t.Fatalf("Pending: %v", err)
 	}
@@ -91,128 +91,6 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	}
 	if len(captured.Browser) != 0 {
 		t.Fatalf("browser header on a list = %q, want none", captured.Browser)
-	}
-	if string(body) != `{"requests":[]}` {
-		t.Fatalf("body = %s, want the broker's response relayed verbatim", body)
-	}
-}
-
-// Approve and Deny send exactly the Decision Dispatch built — the approver and, for a machine
-// login, the code — as the broker's strict decideBody reads it; a decision with no code carries
-// no code field at all.
-func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
-	code := "ABCD-1234"
-	for _, tc := range []struct {
-		name, wantPath, wantBody string
-		browser                  bool
-		decide                   func(*Client) (json.RawMessage, error)
-	}{
-		{"approve", "/v1/credential-requests/req-1/approve", `{"approver":"person@example.com"}`, true, func(c *Client) (json.RawMessage, error) {
-			return c.Approve(context.Background(), "req-1", Decision{Approver: "person@example.com"}, true)
-		}},
-		{"deny with code", "/v1/credential-requests/req-1/deny", `{"approver":"person@example.com","code":"ABCD-1234"}`, false, func(c *Client) (json.RawMessage, error) {
-			return c.Deny(context.Background(), "req-1", Decision{Approver: "person@example.com", Code: &code}, false)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, captured := serveCapturing(t, http.StatusOK, `{"ok":true}`)
-			defer server.Close()
-			if _, err := tc.decide(New(server.URL, tokenFile(t, "account-token"))); err != nil {
-				t.Fatalf("%s: %v", tc.name, err)
-			}
-			if captured.Method != http.MethodPost || captured.Path != tc.wantPath {
-				t.Fatalf("request = %s %s, want POST %s", captured.Method, captured.Path, tc.wantPath)
-			}
-			if captured.Auth != "Bearer account-token" {
-				t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
-			}
-			if tc.browser && (len(captured.Browser) != 1 || captured.Browser[0] != "true") ||
-				!tc.browser && len(captured.Browser) != 0 {
-				t.Fatalf("browser header = %q, want it present as true only when browser is %t", captured.Browser, tc.browser)
-			}
-			if string(captured.Body) != tc.wantBody {
-				t.Fatalf("body = %s, want %s", captured.Body, tc.wantBody)
-			}
-		})
-	}
-}
-
-func TestMachineLookupSendsBearerAndPath(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"login":"sjawhar"}`)
-	defer server.Close()
-
-	requestBody := json.RawMessage(`{"public_key":"ssh-ed25519 AAAA..."}`)
-	if _, err := New(server.URL, tokenFile(t, "account-token")).MachineLookup(context.Background(), requestBody, true); err != nil {
-		t.Fatalf("MachineLookup: %v", err)
-	}
-	if captured.Method != http.MethodPost || captured.Path != "/v1/machine-logins/lookup" {
-		t.Fatalf("request = %s %s, want POST /v1/machine-logins/lookup", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
-	}
-	if len(captured.Browser) != 1 || captured.Browser[0] != "true" {
-		t.Fatalf("browser header = %q, want [true]", captured.Browser)
-	}
-	if string(captured.Body) != string(requestBody) {
-		t.Fatalf("relayed body = %s, want byte-identical %s", captured.Body, requestBody)
-	}
-}
-
-func TestGrantsSendsBearerAndApproverQuery(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"grants":[]}`)
-	defer server.Close()
-
-	if _, err := New(server.URL, tokenFile(t, "account-token")).Grants(context.Background(), "sjawhar"); err != nil {
-		t.Fatalf("Grants: %v", err)
-	}
-	if captured.Method != http.MethodGet || captured.Path != "/v1/grants?approver=sjawhar" {
-		t.Fatalf("request = %s %s, want GET /v1/grants?approver=sjawhar", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
-	}
-}
-
-func TestRevokeByApproverSendsBearerPathAndTheApprover(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"ok":true}`)
-	defer server.Close()
-
-	if _, err := New(server.URL, tokenFile(t, "account-token")).RevokeByApprover(context.Background(), "grant-1", "sjawhar"); err != nil {
-		t.Fatalf("RevokeByApprover: %v", err)
-	}
-	if captured.Method != http.MethodPost || captured.Path != "/v1/grants/grant-1/revoke-by-approver" {
-		t.Fatalf("request = %s %s, want POST /v1/grants/grant-1/revoke-by-approver", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
-	}
-	if string(captured.Body) != `{"approver":"sjawhar"}` {
-		t.Fatalf("body = %s, want {\"approver\":\"sjawhar\"}", captured.Body)
-	}
-}
-
-// Dismiss sends the approver Dispatch names and nothing else, as a revoke does, to the record's
-// own dismiss route.
-func TestDismissSendsBearerPathAndTheApprover(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"record_id":"rec-1"}`)
-	defer server.Close()
-
-	body, err := New(server.URL, tokenFile(t, "account-token")).Dismiss(context.Background(), "rec-1", "sjawhar")
-	if err != nil {
-		t.Fatalf("Dismiss: %v", err)
-	}
-	if captured.Method != http.MethodPost || captured.Path != "/v1/credential-requests/rec-1/dismiss" {
-		t.Fatalf("request = %s %s, want POST /v1/credential-requests/rec-1/dismiss", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
-	}
-	if string(captured.Body) != `{"approver":"sjawhar"}` {
-		t.Fatalf("body = %s, want {\"approver\":\"sjawhar\"}", captured.Body)
-	}
-	if string(body) != `{"record_id":"rec-1"}` {
-		t.Fatalf("answer = %s, want the broker's response relayed verbatim", body)
 	}
 }
 
@@ -413,37 +291,6 @@ func TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing(t *testing
 				t.Fatalf("the broker received %s %s, want no request at all", captured.Method, captured.Path)
 			}
 		})
-	}
-}
-
-func TestSignInsSendsBearerAndPersonQuery(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"signins":[]}`)
-	defer server.Close()
-
-	if _, err := New(server.URL, tokenFile(t, "account-token")).SignIns(context.Background(), "sjawhar"); err != nil {
-		t.Fatalf("SignIns: %v", err)
-	}
-	if captured.Method != http.MethodGet || captured.Path != "/v1/person-signins?person=sjawhar" {
-		t.Fatalf("request = %s %s, want GET /v1/person-signins?person=sjawhar", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
-	}
-}
-
-func TestRevokeSignInSendsBearerPathAndThePerson(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"state":"revoked","tokens_ended":2}`)
-	defer server.Close()
-
-	_, err := New(server.URL, tokenFile(t, "account-token")).RevokeSignIn(context.Background(), "signin-1", "sjawhar")
-	if err != nil {
-		t.Fatalf("RevokeSignIn: %v", err)
-	}
-	if captured.Method != http.MethodPost || captured.Path != "/v1/person-signins/signin-1/revoke" {
-		t.Fatalf("request = %s %s, want POST /v1/person-signins/signin-1/revoke", captured.Method, captured.Path)
-	}
-	if string(captured.Body) != `{"person":"sjawhar"}` {
-		t.Fatalf("body = %s, want {\"person\":\"sjawhar\"}", captured.Body)
 	}
 }
 

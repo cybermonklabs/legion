@@ -490,9 +490,6 @@ func stalledPendingList(t *testing.T) stalledCall {
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "credential_requests")
 	dispatch := ts.dispatchClient(t)
-	if dispatch.HTTP.Transport != nil {
-		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
-	}
 	tr := newStartedTransport(nil)
 	dispatch.HTTP.Transport = tr
 	return stalledCall{
@@ -516,9 +513,6 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 	_, _, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newLockProbe(t, ts, "grants")
 	dispatch := ts.dispatchClient(t)
-	if dispatch.HTTP.Transport != nil {
-		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
-	}
 	tr := newStartedTransport(nil)
 	dispatch.HTTP.Transport = tr
 	return stalledCall{

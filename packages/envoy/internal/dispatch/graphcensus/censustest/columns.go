@@ -1,11 +1,9 @@
 // Package censustest holds the columns of each table that projects the node and tuple store that
-// the store states (ProjectedColumns). Two tests read it: api's scan of the projected tables'
-// writers (TestNoProjectionRowIsWrittenWithoutTheStore) holds every write that makes or unmakes a
-// row of one of those tables or sets one of those columns to the store writer's call path, and
-// graphcensus's own test (TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds) holds the
-// list to the census, so a column the census compares cannot be left out of it. It is an ordinary
-// package rather than a _test.go file because Go cannot share test-only code across packages, and
-// it imports nothing of graphcensus, so graphcensus's own tests can import it.
+// the store states (ProjectedColumns). Graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds the list to the census, so a
+// column the census compares cannot be left out of it. It is an ordinary package rather than a
+// _test.go file because Go cannot share test-only code across packages, and it imports nothing
+// of graphcensus, so graphcensus's own tests can import it.
 package censustest
 
 // ProjectedColumns are the columns of each projected table that the store states, each with
@@ -13,8 +11,7 @@ package censustest
 // state - the node's address, when and by whom it was made, and each tuple's near end, kind, far
 // end, time and legacy_source_seq - so an insert, a delete and an update that sets one of them
 // restates the store, and the store writer's call path must hold it. Every other column - a
-// comment's body and its resolution, a block's excerpt - restates nothing the store holds, so an
-// update of one is listed with the call path it sits in and passes.
+// comment's body and its resolution, a block's excerpt - restates nothing the store holds.
 //
 // The columns are keyed by their table, because one name says two things in two tables: a
 // comment's artifact_id is the artifact that owns it, and a block's and a block link's is the

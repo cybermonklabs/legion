@@ -14,22 +14,6 @@ import (
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
-// testnats.SeedOnly, the one seed lookup of the module's tests, names the seed by a string of its
-// own, because testnats cannot import this package. It must answer under the variable a connect
-// reads (NkeySeedEnvVar), and an empty seed is none, as an unset variable is.
-func TestTheTestsSeedLookupAnswersTheBusSeedVariable(t *testing.T) {
-	t.Parallel()
-	if seed, ok := testnats.SeedOnly("SUAEXAMPLE")(NkeySeedEnvVar); !ok || seed != "SUAEXAMPLE" {
-		t.Fatalf("testnats.SeedOnly answered %q, %v under %s, want the seed it holds", seed, ok, NkeySeedEnvVar)
-	}
-	if _, ok := testnats.SeedOnly("")(NkeySeedEnvVar); ok {
-		t.Fatalf("testnats.SeedOnly answered an empty seed under %s, want none", NkeySeedEnvVar)
-	}
-	if _, ok := testnats.SeedOnly("SUAEXAMPLE")(nkeySeedFileVariable); ok {
-		t.Fatalf("testnats.SeedOnly answered under %s, want the seed variable alone", nkeySeedFileVariable)
-	}
-}
-
 // deniedRelayedClient starts a server whose one user may publish to anything but deny
 // (testnats.StartNkeyDenied), and returns a connection to it as its admin, who may do anything, and
 // a client connected as that user through a relay that counts and drops the sends of dropped

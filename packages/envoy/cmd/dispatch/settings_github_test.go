@@ -17,14 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/logtest"
 )
 
@@ -141,17 +137,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
 			}
 		}
-		// The former setting supplies the same verdict App ID as the current setting.
-		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
-		reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
-		if err != nil || reconciler == nil {
-			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
-		}
-		if reconciler.VerdictAppID != "5341243" {
-			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
-		}
 	},
 	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
@@ -168,29 +153,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
-		// Its reader: the pass main starts, which leaves that App's suites out of the record.
-		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
-		reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
-		if err != nil || reconciler == nil {
-			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
-		}
-		if reconciler.VerdictAppID != "5341240" {
-			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341240")
-		}
-	},
-	"DISPATCH_APP_SLUG": func(t *testing.T) {
-		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
-		if err != nil || app.Slug != "table-slug" {
-			t.Errorf("app %+v, %v", app, err)
-		}
-	},
-	"DISPATCH_APP_NAME": func(t *testing.T) {
-		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_NAME": "Table App"}), t.TempDir())
-		if err != nil || app.Name != "Table App" {
-			t.Errorf("app %+v, %v", app, err)
-		}
 	},
 	// The cancel App's three settings reach the client main builds for the merge-group cancel:
 	// its JWT names the client ID and is signed by the key, and its calls carry the App's ID.

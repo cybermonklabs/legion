@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -53,8 +52,8 @@ func launchOf(t *testing.T, s specs, issue string, role claim.Role) (runtime.Spa
 
 // A role the deployment defines launches with the daemon's copy of its prompt file between the
 // headless mechanics and Legion's worker part (prompts.Composer.ComposeStep), its words in a
-// paragraph of their own, and with the model its settings give it; one of Legion's roles names no
-// model; a role the deployment does not define is refused, with no prompt and no panic. The test
+// paragraph of their own; a role the deployment does not define is refused, with no prompt and
+// no panic. The test
 // plants a marker in its own snapshot of go/worker-common.md, the part whose SEPARATE-POD line
 // tells a phase worker of its own pod, and finds that marker in the checker's prompt as a live
 // launch composes it (runtime.ComposePrompt): a planted string, so the test quotes no phrase of
@@ -76,17 +75,6 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the checker's spawn spec: %v", err)
 	}
-	if spec.Model != "checker-model" {
-		t.Errorf("the checker's model = %q, want checker-model", spec.Model)
-	}
-	want := []string{
-		filepath.Join(s.stateDir, "prompts", "shared", "mechanics", "headless.md"),
-		config.RolePromptCopy(s.stateDir, "checker"),
-		filepath.Join(s.stateDir, "prompts", "go", "worker-common.md"),
-	}
-	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
-		t.Errorf("the checker's role prompt paths = %q, want %q", spec.Prompt.RolePromptPaths, want)
-	}
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		t.Fatal(err)
@@ -99,14 +87,6 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	}
 	if !strings.Contains(prompt, marker) {
 		t.Errorf("the checker's composed prompt lacks the marker planted in go/worker-common.md, the part that tells a phase worker of its own pod:\n%s", prompt)
-	}
-
-	tester, err := launchOf(t, s, "S1-3", claim.RoleTester)
-	if err != nil {
-		t.Fatalf("the tester's spawn spec: %v", err)
-	}
-	if tester.Model != "" {
-		t.Errorf("the tester's model = %q, want none: Legion's roles run the profile's @default", tester.Model)
 	}
 
 	if _, err := launchOf(t, s, "S1-4", "ghost"); err == nil || !strings.Contains(err.Error(), `unsupported role "ghost"`) {

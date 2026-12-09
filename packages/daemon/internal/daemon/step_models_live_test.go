@@ -1,14 +1,7 @@
 //go:build e2e
 
 // This file drives the whole chain of a step record's models through the real shim and the real
-// daemon on both harnesses. It also holds the reads of a stand-in's own stream that the chain
-// counts by.
-//
-// What a reader of a stand-in's stream must hold: one response is one id. A step's record counts
-// one call for each response its agent made. So two responses that carry one id count as one call,
-// whatever the harness did. TestTheStandInGivesEachResponseItsOwnID holds the stand-in helpers of
-// live_agent_proof_test.go to that, over the recorder alone: no pane, no daemon and no harness. So
-// a reader of this file sees what the counting rests on before it reads the chain.
+// daemon on both harnesses.
 //
 // TestStepModelsLive is the chain. Everything is real but the model endpoints: the whole daemon,
 // and the Dispatch this checkout builds, read with the real `dispatch` CLI. Each pane is the real
@@ -17,9 +10,7 @@
 // this checkout's claude-envoy build. Each architect is the test's own session on the worker
 // stream. Its grant gives each issue its plan and stops task a, and no check reads its record. Each
 // pane talks to a stand-in of the test's own, which waits three seconds before every answer. The
-// stand-in keeps a list of each response it served, the oracle the record's counts are held to. The
-// comparator then judges the records against the transcripts. The run also captures what a real
-// Claude Code session writes when the model that answers is not the one it asked for.
+// stand-in keeps a list of each response it served, the oracle the record's counts are held to.
 package daemon
 
 // What the chain reads outside its own package, which no import of this file carries. Each is a
@@ -31,14 +22,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,17 +79,13 @@ const stepModelsWaiting = "WAITING on the daemon's next task: the legion tool ha
 // a `task` subagent of the deep-worker agent and nowhere else (busy_relaunch_live_test.go).
 const stepModelsSubagentMarker = "STEP-MODELS-SUBAGENT"
 
-// stepModelsCaptureMarker is the one prompt of a capture run (captureClaude). That prompt starts
-// the run's one turn as a task of the daemon's starts a step of a pane.
-const stepModelsCaptureMarker = "STEP-MODELS-CAPTURE"
-
 // servedResponse is one response a stand-in served, as the run writes it to standin-served.json. It
 // names the claim whose pane asked and the response's own id. It says whether the response was a
 // subagent's rather than the agent's own conversation, and whether it was a side request that is
 // neither. It names the model the request asked for and the model the answer named, and when the
 // answer ended. It also names what asked for it with the place of its step it answered. A record's
 // counts are held to this list rather than to the transcript. This is because the transcript is the
-// harness's own account of the same calls. The comparator reads that account apart.
+// harness's own account of the same calls.
 type servedResponse struct {
 	Claim    string `json:"claim"`
 	ID       string `json:"id"`
@@ -534,120 +518,6 @@ func stepModelsToolUse(id, name string, input map[string]any) anthropicBlock {
 // across the steps of one pane, as a model's ids are.
 var stepModelsToolCalls atomic.Uint64
 
-// ---- the reads of a stand-in's own stream --------------------------------------------------------
-
-// standinEvent is one event of a stand-in's Messages stream, as a harness reads it off the wire. It
-// is the `event:` name and the JSON of the `data:` line under it.
-type standinEvent struct {
-	name string
-	data map[string]any
-}
-
-// standinResponse is what one response of a stand-in says, read back from its own stream. It holds
-// the id of its `message_start` and the model that message names. It holds the index of each
-// content block it opened, in the order it opened them.
-type standinResponse struct {
-	id     string
-	model  string
-	blocks []int
-}
-
-// readStandinEvents reads the events of one written response. The stand-ins write `event: <name>`
-// and `data: <json>` with a blank line between events (streamAnthropicBlocks), which is the shape
-// the Anthropic Messages stream has.
-func readStandinEvents(t *testing.T, stream string) []standinEvent {
-	t.Helper()
-	var events []standinEvent
-	var name string
-	for _, line := range strings.Split(stream, "\n") {
-		switch {
-		case strings.HasPrefix(line, "event: "):
-			name = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: "):
-			var data map[string]any
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &data); err != nil {
-				t.Fatalf("the stand-in wrote a data line of event %q that is no JSON object: %v\n%s", name, err, line)
-			}
-			events = append(events, standinEvent{name: name, data: data})
-		}
-	}
-	if len(events) == 0 {
-		t.Fatalf("the stand-in wrote no event at all:\n%s", stream)
-	}
-	return events
-}
-
-// readStandinResponse is the one response a stand-in wrote, read back from its stream. It fails
-// the test where the stream holds no `message_start`, since every later read of it would be of
-// nothing.
-func readStandinResponse(t *testing.T, stream string) standinResponse {
-	t.Helper()
-	response := standinResponse{}
-	started := false
-	for _, event := range readStandinEvents(t, stream) {
-		switch event.name {
-		case "message_start":
-			if started {
-				t.Fatalf("the stand-in wrote a second message_start in one response:\n%s", stream)
-			}
-			started = true
-			message, _ := event.data["message"].(map[string]any)
-			response.id, _ = message["id"].(string)
-			response.model, _ = message["model"].(string)
-		case "content_block_start":
-			index, _ := event.data["index"].(float64)
-			response.blocks = append(response.blocks, int(index))
-		}
-	}
-	if !started {
-		t.Fatalf("the stand-in wrote no message_start, so the response has no id:\n%s", stream)
-	}
-	return response
-}
-
-// TestTheStandInGivesEachResponseItsOwnID holds the stand-ins of the live proofs to one id per
-// response. A record counts one call for each response of the agent's own conversation. A reader
-// tells one response from the next by the id its `message_start` carries. So two responses under
-// one id would be counted as one call, and a turn of two answers would be recorded as one.
-func TestTheStandInGivesEachResponseItsOwnID(t *testing.T) {
-	t.Parallel()
-
-	t.Run("two responses have two ids", func(t *testing.T) {
-		first, second := httptest.NewRecorder(), httptest.NewRecorder()
-		streamAnthropicText(first, "omp", "the first answer")
-		streamAnthropicText(second, "omp", "the second answer")
-
-		one := readStandinResponse(t, first.Body.String())
-		two := readStandinResponse(t, second.Body.String())
-		if one.id == "" || two.id == "" {
-			t.Fatalf("a response carries no id: %q and %q", one.id, two.id)
-		}
-		if one.id == two.id {
-			t.Fatalf("two responses of the stand-in carry the one id %q, so a reader that counts "+
-				"one call for each id counts one call for two responses", one.id)
-		}
-	})
-
-	t.Run("one response of two blocks carries one id", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		streamAnthropicBlocks(recorder, standinModel("omp"), "tool_use",
-			anthropicText("what I am about to do"),
-			anthropicToolUse("toolu_standin", "bash", map[string]any{"command": "true"}))
-
-		response := readStandinResponse(t, recorder.Body.String())
-		if got := response.blocks; !slices.Equal(got, []int{0, 1}) {
-			t.Fatalf("the response opened blocks at %v; want one block at 0 and one at 1, so a host "+
-				"reads the text and the call of one answer", got)
-		}
-		if response.id == "" {
-			t.Fatal("the response of two blocks carries no id")
-		}
-		if response.model != standinModel("omp") {
-			t.Fatalf("the response names the model %q; want the served model %q", response.model, standinModel("omp"))
-		}
-	})
-}
-
 // ---- the run: two issues, four driven panes, both real harnesses --------------------------------
 
 // stepModelsSpareProvider is the Oh My Pi provider of every claim this run drives no pane for,
@@ -656,12 +526,9 @@ const stepModelsSpareProvider = "stepmodelsspare"
 
 // stepModelsClaudeModel is what each Claude pane is told to ask for (ANTHROPIC_MODEL). It is also
 // what its record's set model must therefore be, under the provider name a record spells it with.
-// stepModelsCaptureServed is what the capture that measures what a transcript holds of a set model
-// that never answered serves in its place.
 const (
 	stepModelsClaudeModel    = "claude-model"
 	stepModelsClaudeSetModel = "anthropic/" + stepModelsClaudeModel
-	stepModelsCaptureServed  = "claude-served-model"
 )
 
 // stepModelsEvidenceEnv names the directory the run writes its evidence to, which the CI job
@@ -741,14 +608,13 @@ type stepModelsLive struct {
 	githubAPI string
 	// root is the checkout this driver was built from, and work the run's own temporary directory.
 	// home and profile are the Oh My Pi home and profile every pane runs under. cliHome is the home
-	// of the person's `dispatch`, and personsPath the PATH setting of the person's shell, which
-	// finds the `dispatch` that runs this checkout's CLI first.
-	root, work, home, profile, cliHome, personsPath string
+	// of the person's `dispatch`.
+	root, work, home, profile, cliHome string
 	// bun, claude and pluginDir are what a Claude Code pane runs. They are the bun its MCP server
 	// runs on, the pinned Claude Code, and the claude-envoy plugin this run built from the
 	// checkout.
 	bun, claude, pluginDir string
-	// evidence is the directory the run writes its records, logs, transcripts and captures to.
+	// evidence is the directory the run writes its records and logs to.
 	evidence string
 	// reader is the personal token Dispatch minted for the project's person, which every read of
 	// the CLI carries.
@@ -771,36 +637,22 @@ type stepModelsLive struct {
 	architects map[claim.Token]*stepModelsArchitect
 	// seen is each driven claim as the operator's listing last showed it to the driver.
 	seen map[claim.Token]api.OperatorClaim
-	// chained says the chain's turns reached both stops and each issue's read holds its records.
-	chained bool
-	// compared is the comparator's run over both issues, made once.
-	compared *stepModelsCompared
-	// captures is each capture attempt that ran, by its name.
-	captures map[string]*stepModelsCapture
 	// failedAt is the assertion the running check failed at, which run prints.
 	failedAt string
 }
 
-// TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
-// captures what a real Claude Code session writes. It prints each check between its `== name` and
+// TestStepModelsLive runs the chain over two issues. It prints each check between its `== name` and
 // `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
 // which the CI job requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
 	r.run("the-chain", r.driveChain)
-	r.run("the-captures", r.runCaptures)
 	r.run("claude-pane-registers", r.claudePaneRegisters)
 	r.run("omp-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 2, stepModelsEndedByAgent) })
 	r.run("claude-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleTester, 2, stepModelsEndedByAgent) })
 	r.run("omp-stopped-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 3, stepModelsEndedByStop) })
 	r.run("claude-stopped-recorded", func() { r.recordHolds("B", claim.RoleTester, 2, stepModelsEndedByStop) })
-	r.run("live-at-both-reads-verdict", r.liveAtBothReadsVerdict)
-	r.run("c-real-verdict", r.cRealVerdict)
-	r.run("control-lower-one", r.controlLowerOne)
-	r.run("control-wrong-settings", r.controlWrongSettings)
-	r.run("claude-capture", r.claudeCapture)
-	r.run("set-model-held", r.setModelHeld)
 	// A skip ends the test inside newStepModelsLive, so a run that skipped never reaches this line.
 	if !t.Failed() {
 		r.writeEvidence("passed.txt", []byte("TestStepModelsLive passed every check at "+time.Now().UTC().Format(time.RFC3339)+"\n"))
@@ -968,7 +820,6 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	if err := os.MkdirAll(r.cliHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r.personsPath = personsDispatchPATH(t, r.root, r.cliHome)
 	r.evidence = os.Getenv(stepModelsEvidenceEnv)
 	if r.evidence == "" {
 		r.evidence = filepath.Join(r.work, "step-models-evidence")
@@ -1541,7 +1392,6 @@ func (r *stepModelsLive) driveChain() {
 	for _, issue := range r.issues {
 		r.readSteps(issue)
 	}
-	r.chained = true
 }
 
 // givePlan uploads plan.md onto issue as its person, one task a whose steps are the implementer's
@@ -1711,9 +1561,8 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 }
 
 // keepEvidence writes what the run holds to its evidence, whatever the chain reached. It writes the
-// list of each response the stand-ins served, the last `dispatch steps` output of each issue, and
-// each driven claim's transcript. It writes agents.json, which names each claim's harness, its
-// transcript and the model the run's settings gave it. Nothing here ends the check it runs in.
+// list of each response the stand-ins served and the last `dispatch steps` output of each issue.
+// Nothing here ends the check it runs in.
 func (r *stepModelsLive) keepEvidence() {
 	var served []servedResponse
 	for _, issue := range r.issues {
@@ -1729,41 +1578,6 @@ func (r *stepModelsLive) keepEvidence() {
 			r.seen[listed.Token] = listed
 		}
 	}
-	agents := map[string]stepModelsAgent{}
-	for _, issue := range r.issues {
-		for _, token := range []claim.Token{issue.implementer, issue.tester} {
-			pane := r.panes[token]
-			name := "transcript-" + string(token) + ".jsonl"
-			if held, ok := r.seen[token]; !ok || held.SessionFile == "" {
-				r.t.Errorf("the run saw no session file of %s, so the evidence holds no transcript of it", token)
-			} else if err := copyEvidenceFile(held.SessionFile, r.evidenceFileAt(name)); err != nil {
-				r.t.Errorf("keep the transcript of %s: %v", token, err)
-			}
-			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: name, SetModel: r.setModelOf(pane)}
-		}
-	}
-	r.writeEvidenceJSON("agents.json", agents)
-}
-
-// stepModelsAgent is one claim of agents.json as the comparator reads it. It holds its harness, its
-// transcript and the model the run's settings gave its role. A relative path names the transcript
-// from the file's own directory.
-type stepModelsAgent struct {
-	Harness    runtime.Backend `json:"harness"`
-	Transcript string          `json:"transcript"`
-	SetModel   string          `json:"setModel"`
-}
-
-// copyEvidenceFile copies the file at from to to, 0600.
-func copyEvidenceFile(from, to string) error {
-	body, err := os.ReadFile(from)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(to, body, 0o600)
 }
 
 // ---- checks 1 to 5: the panes and the records ------------------------------------------------------
@@ -1940,457 +1754,4 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 		}
 	}
 	return lines, scanner.Err()
-}
-
-// ---- checks 6 to 9: the comparator and its two controls --------------------------------------------
-
-// stepModelsCompared is one run of the comparator: what it printed and its exit code.
-type stepModelsCompared struct {
-	out  string
-	code int
-}
-
-// compare runs scripts/e2e/step-models-check.sh over both issues, the daemon's JSON log and the
-// agents file agents, with extra after them, in the person's shell. The `dispatch` on its PATH
-// runs this checkout's CLI under bun as the person, as the installed command does
-// (personsDispatchPATH, which the run's setup called once).
-func (r *stepModelsLive) compare(agents string, extra ...string) stepModelsCompared {
-	r.t.Helper()
-	if !r.chained {
-		r.fails("the chain", "the chain's turns did not reach both stops and each issue's records, so there is nothing to compare")
-	}
-	args := []string{filepath.Join(r.root, "scripts", "e2e", "step-models-check.sh")}
-	for _, issue := range r.issues {
-		args = append(args, "--issue", issue.key)
-	}
-	args = append(args, "--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents)
-	out, code := r.personsShell().run([]string{r.personsPath}, "bash", append(args, extra...)...)
-	return stepModelsCompared{out: string(out.stdout) + string(out.stderr), code: code}
-}
-
-// comparison is the comparator's run over both issues with the run's own agents file, made once
-// and kept as compare.txt.
-func (r *stepModelsLive) comparison() stepModelsCompared {
-	r.t.Helper()
-	if r.compared == nil {
-		compared := r.compare(r.evidenceFileAt("agents.json"))
-		r.compared = &compared
-		r.writeEvidence("compare.txt", []byte(compared.out))
-		r.note("scripts/e2e/step-models-check.sh exited %d:\n%s", compared.code, indentOutput(strings.TrimRight(compared.out, "\n")))
-	}
-	return *r.compared
-}
-
-// liveAtBothReadsVerdict is check 6: the comparison beside c-real prints
-// `live-at-both-reads: PASS`. It prints a PASS line for each step the architect stopped, A's
-// implementer's third and B's tester's second. A PASS line names the comparison, the harness and
-// the step as the comparator writes them (scripts/e2e/lib/step-models-check.ts, stepName).
-func (r *stepModelsLive) liveAtBothReadsVerdict() {
-	compared := r.comparison()
-	lines := stepModelsOutputLines(compared.out)
-	if !slices.Contains(lines, "live-at-both-reads: PASS") {
-		r.fails("the verdict", "the comparator did not print `live-at-both-reads: PASS`:\n%s", compared.out)
-	}
-	for _, stopped := range []struct {
-		issue   string
-		role    claim.Role
-		attempt int
-	}{{"A", claim.RoleImplementer, 3}, {"B", claim.RoleTester, 2}} {
-		issue := r.issueNamed(stopped.issue)
-		token := r.token(issue.key, stopped.role)
-		line, found := stepModelsLineOf(issue.lines, stopped.role, stopped.attempt)
-		if !found {
-			r.fails("the stopped step", "`dispatch steps --issue %s` holds no record of the %s's attempt %d", issue.key, stopped.role, stopped.attempt)
-		}
-		prefix := fmt.Sprintf("PASS: live-at-both-reads: harness %s: %s %s %d %s attempt %d: ",
-			r.panes[token].harness, issue.key, line.task, line.step, line.kind, line.attempt)
-		if !slices.ContainsFunc(lines, func(out string) bool { return strings.HasPrefix(out, prefix) }) {
-			r.fails("the PASS line", "the comparator printed no line starting %q, the step of %s's %s attempt %d", prefix, issue.key, stopped.role, stopped.attempt)
-		}
-		r.note("the comparator passed %s's stopped %s step: %q", issue.key, stopped.role, prefix)
-	}
-}
-
-// cRealVerdict is check 7: the same run exits 0 and prints `c-real: PASS`. It prints the GAP lines,
-// the measured gaps of each step its agent ended. Where c-real answers UNKNOWN the check fails and
-// the stop rule applies. Nothing in the stand-ins, the comparator or the steps changes to make it
-// pass.
-func (r *stepModelsLive) cRealVerdict() {
-	compared := r.comparison()
-	verdict := ""
-	for _, line := range stepModelsOutputLines(compared.out) {
-		switch {
-		case strings.HasPrefix(line, "GAP:"):
-			fmt.Println(line)
-		case strings.HasPrefix(line, "c-real: "):
-			verdict = line
-		}
-	}
-	fmt.Println(verdict)
-	if strings.HasPrefix(verdict, "c-real: UNKNOWN") {
-		r.fails("c-real", "the comparator answered %q, exit %d: the stop rule applies, with the GAP lines above", verdict, compared.code)
-	}
-	if compared.code != 0 || verdict != "c-real: PASS" {
-		r.fails("c-real", "the comparator answered %q, exit %d, want `c-real: PASS` and exit 0", verdict, compared.code)
-	}
-}
-
-// controlLowerOne is check 8: the same command with --lower-one exits 1, with both verdicts FAIL.
-func (r *stepModelsLive) controlLowerOne() {
-	compared := r.compare(r.evidenceFileAt("agents.json"), "--lower-one")
-	r.writeEvidence("compare-lower-one.txt", []byte(compared.out))
-	lines := stepModelsOutputLines(compared.out)
-	r.note("with --lower-one the comparator exited %d, printing %q and %q", compared.code,
-		stepModelsLineWith(lines, "c-real: "), stepModelsLineWith(lines, "live-at-both-reads: "))
-	if compared.code != 1 || !slices.Contains(lines, "c-real: FAIL") || !slices.Contains(lines, "live-at-both-reads: FAIL") {
-		r.fails("the negative control", "with --lower-one the comparator exited %d, want 1 with both verdicts FAIL:\n%s", compared.code, compared.out)
-	}
-}
-
-// controlWrongSettings is check 9: the same command, over a copy of agents.json whose A's
-// implementer names another setModel, exits 1. One of its FAIL lines names both models. The other
-// model shares no text with the recorded one, so a line that names only one cannot pass.
-func (r *stepModelsLive) controlWrongSettings() {
-	body, err := os.ReadFile(r.evidenceFileAt("agents.json"))
-	if err != nil {
-		r.fails("the agents file", "read the run's agents file: %v", err)
-	}
-	var agents map[string]stepModelsAgent
-	if err := json.Unmarshal(body, &agents); err != nil {
-		r.fails("the agents file", "decode the run's agents file: %v", err)
-	}
-	implementer := string(r.issueNamed("A").implementer)
-	settings := agents[implementer]
-	recorded, wrong := settings.SetModel, "another-provider/another-model"
-	if strings.Contains(recorded, wrong) || strings.Contains(wrong, recorded) {
-		r.fails("the other model", "the recorded model %s and the other model %s share their text", recorded, wrong)
-	}
-	settings.SetModel = wrong
-	agents[implementer] = settings
-	r.writeEvidenceJSON("agents-wrong-settings.json", agents)
-	compared := r.compare(r.evidenceFileAt("agents-wrong-settings.json"))
-	r.writeEvidence("compare-wrong-settings.txt", []byte(compared.out))
-	r.note("with %s's setModel %s in a copy of agents.json the comparator exited %d", implementer, wrong, compared.code)
-	namesBoth := slices.ContainsFunc(stepModelsOutputLines(compared.out), func(line string) bool {
-		return strings.HasPrefix(line, "FAIL: ") && strings.Contains(line, recorded) && strings.Contains(line, wrong)
-	})
-	if compared.code != 1 || !namesBoth {
-		r.fails("the second control", "with %s's setModel %s the comparator exited %d, want 1 with a FAIL line naming %s and %s:\n%s",
-			implementer, wrong, compared.code, recorded, wrong, compared.out)
-	}
-}
-
-// stepModelsOutputLines is each line a command printed, without its line end.
-func stepModelsOutputLines(out string) []string {
-	return strings.Split(strings.TrimRight(out, "\n"), "\n")
-}
-
-// stepModelsLineWith is the last of lines that starts with prefix, "" for none.
-func stepModelsLineWith(lines []string, prefix string) string {
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], prefix) {
-			return lines[i]
-		}
-	}
-	return ""
-}
-
-// ---- checks 10 and 11: the captures of a real Claude Code session --------------------------------
-
-// stepModelsCapture is one capture attempt that ran. It holds its name, whether its stream wrote
-// its `result` line, and its stream and the copy of its projects directory in the evidence. It also
-// holds its stand-in's list and what capture-<name>-exit.txt holds.
-type stepModelsCapture struct {
-	name             string
-	result           bool
-	stream, projects string
-	served           []servedResponse
-	exit             string
-}
-
-// runCaptures runs the pinned Claude Code alone, outside the chain, to capture the two shapes no
-// file of the repository holds. capture-differ always runs, and its stand-in serves another model
-// than the one asked for. capture-same runs only where capture-differ wrote no `result` line.
-func (r *stepModelsLive) runCaptures() {
-	r.captures = map[string]*stepModelsCapture{}
-	differ := r.captureClaude("capture-differ", stepModelsCaptureServed)
-	r.captures[differ.name] = differ
-	if differ.result {
-		r.note("capture-differ wrote its result line, so capture-same does not run")
-		return
-	}
-	same := r.captureClaude("capture-same", stepModelsClaudeModel)
-	r.captures[same.name] = same
-}
-
-// captureClaude runs one capture attempt: `claude -p` with the flags of claudelaunch.Argv that
-// shape its output. It runs under a HOME and a CLAUDE_CONFIG_DIR of its own. It has
-// claudelaunch.Environment's pairs, PATH, and its own stand-in's endpoint, which serves served for
-// every response. Its stdin is one user line and then the end of the file. The stand-in answers the
-// first two requests as a stopped step's turn does and the third with a text that ends. The attempt
-// keeps its stdout, each transcript under its projects directory, and its stand-in's list. It also
-// keeps its exit code with the last 50 lines of its stderr. It keeps each of these under its own
-// name.
-func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
-	t := r.t
-	t.Helper()
-	dir := t.TempDir()
-	home, configDir, cwd := filepath.Join(dir, "home"), filepath.Join(dir, "claude"), filepath.Join(dir, "work")
-	for _, made := range []string{home, configDir, cwd} {
-		if err := os.MkdirAll(made, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	standin := newStepModelsStandin(t, name, runtime.BackendClaude, "", served, stepModelsClaudeModel, stepModelsCaptureMarker,
-		claim.Token(name), []stepModelsStep{{}}, nil, r.done)
-	capture := &stepModelsCapture{name: name, stream: r.evidenceFileAt(name + "-stream.jsonl"), projects: r.evidenceFileAt(name + "-projects")}
-	stdout, err := os.Create(capture.stream)
-	if err != nil {
-		t.Fatalf("create %s: %v", capture.stream, err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, r.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", "bypassPermissions", "--session-id", claudelaunch.NewSessionID())
-	cmd.Dir = cwd
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, claudelaunch.Environment(configDir)...)
-	cmd.Env = append(cmd.Env, claudeStandinEnvironment(standin.url)...)
-	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"` + stepModelsCaptureMarker + `"}}` + "\n")
-	var stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = stdout, &stderr
-	ran := cmd.Run()
-	_ = stdout.Close()
-	code := 0
-	if ran != nil {
-		var exit *exec.ExitError
-		if !errors.As(ran, &exit) {
-			code = -1
-			stderr.WriteString("\n" + ran.Error() + "\n")
-		} else {
-			code = exit.ExitCode()
-		}
-	}
-	capture.exit = fmt.Sprintf("exit %d\n%s\n", code, strings.Join(stepModelsLastLines(stderr.String(), 50), "\n"))
-	r.writeEvidence(name+"-exit.txt", []byte(capture.exit))
-	capture.served = standin.servedList()
-	r.writeEvidenceJSON(name+"-served.json", capture.served)
-	copied := r.keepProjects(filepath.Join(configDir, "projects"), capture.projects)
-	lines, err := readStepModelsJSONLines(capture.stream)
-	if err != nil {
-		t.Errorf("read %s: %v", capture.stream, err)
-	}
-	capture.result = slices.ContainsFunc(lines, func(line stepModelsJSONLine) bool {
-		var typed struct {
-			Type string `json:"type"`
-		}
-		return json.Unmarshal(line.text, &typed) == nil && typed.Type == "result"
-	})
-	r.note("%s: Claude Code exited %d, its stream holds %d lines (result line %t), its stand-in served %d responses, %d transcripts kept under %s",
-		name, code, len(lines), capture.result, len(capture.served), copied, capture.projects)
-	for _, answered := range capture.served {
-		r.note("  %s answered place %d of step %d (subagent %t, side %t, asked %q) for %s",
-			answered.ID, answered.Place, answered.Step, answered.Subagent, answered.Side, answered.Asked, answered.Turn)
-	}
-	return capture
-}
-
-// keepProjects copies each `.jsonl` file under from, a Claude Code projects directory, to the same
-// place under to. It answers how many it copied: a directory Claude Code never made copies none.
-func (r *stepModelsLive) keepProjects(from, to string) int {
-	copied := 0
-	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return filepath.SkipAll
-			}
-			return err
-		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".jsonl") {
-			return nil
-		}
-		relative, err := filepath.Rel(from, path)
-		if err != nil {
-			return err
-		}
-		copied++
-		return copyEvidenceFile(path, filepath.Join(to, relative))
-	})
-	if err != nil {
-		r.t.Errorf("keep the transcripts under %s: %v", from, err)
-	}
-	return copied
-}
-
-// stepModelsLastLines is at most the last n lines of text.
-func stepModelsLastLines(text string, n int) []string {
-	lines := stepModelsOutputLines(text)
-	return lines[max(0, len(lines)-n):]
-}
-
-// claudeCapture is check 10. The capture that supplies the shapes is capture-differ where it wrote
-// its `result` line, and else capture-same. That capture holds a `system` `init` line, and an
-// assistant line whose `parent_tool_use_id` is a string, which is a subagent's. The capture also
-// holds one response id on two or more assistant lines. The check names which attempt that was.
-func (r *stepModelsLive) claudeCapture() {
-	var capture *stepModelsCapture
-	for _, name := range []string{"capture-differ", "capture-same"} {
-		if attempt := r.captures[name]; attempt != nil && attempt.result {
-			capture = attempt
-			break
-		}
-	}
-	if capture == nil {
-		exit := ""
-		if differ := r.captures["capture-differ"]; differ != nil {
-			exit = differ.exit
-		}
-		r.fails("a capture's result", "no capture attempt wrote its result line, so no capture supplies the shapes; capture-differ-exit.txt:\n%s", exit)
-	}
-	lines, err := readStepModelsJSONLines(capture.stream)
-	if err != nil {
-		r.fails("the capture's stream", "read %s: %v", capture.stream, err)
-	}
-	hasInit, subagent := false, false
-	ids := map[string]int{}
-	for _, line := range lines {
-		var shaped struct {
-			Type            string `json:"type"`
-			Subtype         string `json:"subtype"`
-			ParentToolUseID any    `json:"parent_tool_use_id"`
-			Message         struct {
-				ID string `json:"id"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line.text, &shaped) != nil {
-			continue
-		}
-		switch shaped.Type {
-		case "system":
-			hasInit = hasInit || shaped.Subtype == "init"
-		case "assistant":
-			if _, isString := shaped.ParentToolUseID.(string); isString {
-				subagent = true
-			}
-			if shaped.Message.ID != "" {
-				ids[shaped.Message.ID]++
-			}
-		}
-	}
-	var shared []string
-	for id, count := range ids {
-		if count >= 2 {
-			shared = append(shared, fmt.Sprintf("%s on %d lines", id, count))
-		}
-	}
-	slices.Sort(shared)
-	r.note("%s supplies the shapes: a system init line %t, an assistant line of a subagent %t, response ids on two or more assistant lines %v",
-		capture.name, hasInit, subagent, shared)
-	if !hasInit || !subagent || len(shared) == 0 {
-		r.fails("the capture's shapes", "%s's stream %s holds a system init line %t, an assistant line whose parent_tool_use_id is a string %t, "+
-			"and %d response ids on two or more assistant lines; want all three", capture.name, capture.stream, hasInit, subagent, len(shared))
-	}
-}
-
-// setModelHeld is check 11, from capture-differ alone. Its stand-in's list must show that every
-// response of the conversation served claude-served-model. So the set model never answered. It then
-// prints each JSON path of each of its transcripts whose value is claude-model, or
-// `set-model-held: none`. It also prints the model the stream's init line names. Where
-// capture-differ wrote no result line it prints `set-model-held: unknown` with
-// capture-differ-exit.txt. None and unknown each fail the check: the stop rule applies. Nothing in
-// the stand-ins, the comparator or the steps changes to make it pass.
-func (r *stepModelsLive) setModelHeld() {
-	differ := r.captures["capture-differ"]
-	if differ == nil {
-		r.fails("capture-differ", "capture-differ did not run")
-	}
-	if !differ.result {
-		fmt.Println("set-model-held: unknown")
-		r.note("capture-differ-exit.txt:\n%s", indentOutput(strings.TrimRight(differ.exit, "\n")))
-		r.fails("set-model-held", "capture-differ wrote no result line, so no capture shows whether a transcript holds a set model that never answered: the stop rule applies")
-	}
-	answered := 0
-	for _, served := range differ.served {
-		if !served.main() {
-			continue
-		}
-		answered++
-		if served.Model != stepModelsCaptureServed {
-			r.fails("the served list", "capture-differ's stand-in served %s for response %s, want %s for each", served.Model, served.ID, stepModelsCaptureServed)
-		}
-	}
-	if answered == 0 {
-		r.fails("the served list", "capture-differ's stand-in served no response of the conversation")
-	}
-	r.note("capture-differ's stand-in served %s for each of its %d responses of the conversation, so %s never answered",
-		stepModelsCaptureServed, answered, stepModelsClaudeModel)
-	if lines, err := readStepModelsJSONLines(differ.stream); err == nil {
-		for _, line := range lines {
-			var initLine struct {
-				Type, Subtype, Model string
-			}
-			if json.Unmarshal(line.text, &initLine) == nil && initLine.Type == "system" && initLine.Subtype == "init" {
-				fmt.Printf("init model: %s\n", initLine.Model)
-			}
-		}
-	}
-	var held []string
-	err := filepath.WalkDir(differ.projects, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		lines, err := readStepModelsJSONLines(path)
-		if err != nil {
-			return err
-		}
-		relative, _ := filepath.Rel(r.evidence, path)
-		for _, line := range lines {
-			var value any
-			if json.Unmarshal(line.text, &value) != nil {
-				continue
-			}
-			for _, at := range stepModelsPathsHolding(value, stepModelsClaudeModel, "$") {
-				held = append(held, fmt.Sprintf("%s:%d %s", relative, line.number, at))
-			}
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		r.fails("capture-differ's transcripts", "read the transcripts under %s: %v", differ.projects, err)
-	}
-	if len(held) == 0 {
-		fmt.Println("set-model-held: none")
-		r.fails("set-model-held", "no transcript of capture-differ holds %s at any path: the stop rule applies", stepModelsClaudeModel)
-	}
-	for _, at := range held {
-		fmt.Printf("set-model-held: %s\n", at)
-	}
-}
-
-// stepModelsPathsHolding is the JSON path, from at, of each string in value that is want, keys in
-// sorted order.
-func stepModelsPathsHolding(value any, want, at string) []string {
-	switch v := value.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for key := range v {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		var found []string
-		for _, key := range keys {
-			found = append(found, stepModelsPathsHolding(v[key], want, at+"."+key)...)
-		}
-		return found
-	case []any:
-		var found []string
-		for i, item := range v {
-			found = append(found, stepModelsPathsHolding(item, want, fmt.Sprintf("%s[%d]", at, i))...)
-		}
-		return found
-	case string:
-		if v == want {
-			return []string{at}
-		}
-	}
-	return nil
 }

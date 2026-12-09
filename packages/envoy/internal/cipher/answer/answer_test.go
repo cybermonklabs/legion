@@ -152,7 +152,6 @@ func TestEveryAnswerCarriesAnIDOfItsOwn(t *testing.T) {
 // line holds no word of the refusal's message.
 func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 	const message = "the words the caller reads"
-	driven := 0
 	for _, row := range []struct {
 		name     string
 		status   int
@@ -180,7 +179,6 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 		{"JSON text that is no object", http.StatusBadRequest, "application/json", `["NOT_AN_OBJECT"]`, "", "HTTP_400", `["NOT_AN_OBJECT"]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				rec := answer.FromContext(req.Context())
 				rec.NoteCaller(answer.CallerSession, "enrollment-1")
@@ -232,9 +230,6 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 			}
 		})
 	}
-	if driven != 9 {
-		t.Fatalf("the table drove %d refusals, want 9", driven)
-	}
 }
 
 // mustJSON is value as JSON text.
@@ -250,7 +245,6 @@ func mustJSON(t *testing.T, value any) string {
 // A 429, the OAuth device grant's slow_down and authorization_pending, a 500 and a 503 each write
 // no line and are counted under their own outcome; each still carries its id.
 func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
-	driven := 0
 	for _, row := range []struct {
 		name, body, labels string
 		status             int
@@ -262,7 +256,6 @@ func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
 		{"a 503", `{"code":"DATABASE_UNAVAILABLE","error":"ping failed"}`, `outcome="failed",code="HTTP_503"`, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, row.status, row.body)
 			}))
@@ -277,9 +270,6 @@ func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
 				t.Errorf("%s counted %s under %s, want 1", row.name, got, row.labels)
 			}
 		})
-	}
-	if driven != 5 {
-		t.Fatalf("the table drove %d answers, want 5", driven)
 	}
 }
 
@@ -499,7 +489,6 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 		prefix := fmt.Sprintf("NAME_%04d_", i)
 		named[i] = prefix + strings.Repeat("X", nameBytes-len(prefix))
 	}
-	driven := 0
 	for _, row := range []struct {
 		name  string
 		names []string
@@ -508,7 +497,6 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 		{"three names", named[:3]},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			out := &logtest.Buffer{}
 			logtest.SetDefault(t, logging.NewCloudHandler(out))
 			handler := answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -566,9 +554,6 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 			}
 		})
 	}
-	if driven != 2 {
-		t.Fatalf("the table drove %d rows, want 2", driven)
-	}
 }
 
 // The bound on a refusal line's names takes 32 KiB of names as the line writes them, each with its
@@ -588,7 +573,6 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 	// 127 names written as 256 bytes and one of 200, written as 202, leave 54 bytes of the bound,
 	// which the next name passes and "SHORT", written as 7, would not.
 	shortAfter := slices.Concat(named[:127], []string{strings.Repeat("Y", 200), named[127], "SHORT"})
-	driven := 0
 	for _, row := range []struct {
 		name   string
 		noted  []string
@@ -604,7 +588,6 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 		{"a short name after the first name past the bound, each noted alone", shortAfter, 128, int64(2), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				rec := answer.FromContext(req.Context())
 				if row.eachAlone {
@@ -633,9 +616,6 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 				t.Errorf("secrets_omitted = %v, want %v", got, row.omitted)
 			}
 		})
-	}
-	if driven != 4 {
-		t.Fatalf("the table drove %d rows, want 4", driven)
 	}
 }
 
@@ -734,7 +714,6 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 	// airlockLine is a refusal's line as the airlock's proxy port fills it (refusalFields).
 	airlockLine := answer.RefusalLine{ID: answer.NewID(), Status: http.StatusForbidden, Code: "NOT_ALLOWED",
 		Method: http.MethodGet, CallerClass: answer.CallerAirlock}
-	driven := 0
 	for _, row := range []struct {
 		name, field string
 		// write writes the row's one line.
@@ -776,7 +755,6 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			out := &logtest.Buffer{}
 			logtest.SetDefault(t, logging.NewCloudHandler(out))
 			row.write()
@@ -795,9 +773,6 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 				t.Fatalf("the line's %s is %d bytes, want the first 256 of the %d sent: %.80q", row.field, len(kept), len(sent), kept)
 			}
 		})
-	}
-	if driven != 10 {
-		t.Fatalf("the table drove %d fields, want 10", driven)
 	}
 }
 

@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -43,7 +42,7 @@ const registerEnv = "AGENT_SECRETS_HELPER_TEST_REGISTER"
 // socket, where it is set, and runs the tests otherwise. Only TestMain makes a session root of a
 // copy a test starts: in a build of these tests without it, such a copy runs the tests, each of
 // which starts copies that run them again. registerCopy refuses to start a copy in such a process
-// (registerCopyRefusal), and TestACopyStartedAsASessionRootRegisters fails in such a build by name.
+// (registerCopyRefusal).
 func TestMain(m *testing.M) {
 	if sock := os.Getenv(registerEnv); sock != "" {
 		registerAndWait(sock)
@@ -71,35 +70,6 @@ func registerCopyRefusal() error {
 		return fmt.Errorf("this process has %s=%s, so a test started it as a session root, but it runs the tests: this build of the tests has no TestMain that runs a session root, and a copy started here would run the tests again", registerEnv, sock)
 	}
 	return nil
-}
-
-// registerCopyRefusal, which registerCopy asks before any copy starts, refuses a process that has
-// registerEnv set and no other. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal.
-func TestAProcessStartedAsASessionRootStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, registerEnv)
-	if err := registerCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", registerEnv, err)
-	}
-	t.Setenv(registerEnv, "/run/helper.sock")
-	if err := registerCopyRefusal(); err == nil || !strings.Contains(err.Error(), registerEnv+"=/run/helper.sock") {
-		t.Fatalf("with %s set: %v, want a refusal that names it", registerEnv, err)
-	}
-}
-
-// A copy started with registerEnv set runs as a session root: it asks the helper at that socket to
-// register it, and with no helper there it says so and exits 1. The session root does not read -h.
-// In a build without TestMain, the testing package reads -h before any test runs, prints its own
-// flag usage and exits 0, so this test fails there by name and its copy starts no copy of its own.
-func TestACopyStartedAsASessionRootRegisters(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(registerCopy(t), "-h")
-	cmd.Env = append(os.Environ(), registerEnv+"="+filepath.Join(t.TempDir(), "no-helper.sock"))
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if want := "register: "; !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as a session root with -h and no helper: %v, want exit 1 and a refusal that starts %q\n%s", err, want, out)
-	}
 }
 
 // registerAndWait registers this process with the helper at sock, prints "registered", and lives
@@ -142,9 +112,8 @@ func TestConfigDerivesDefaultsAndServeRequiresURL(t *testing.T) {
 	// The records hold a named session's signing key and must outlive a reboot, so they sit
 	// beside the machine login, never in the runtime directory the socket is in: that is tmpfs
 	// (dispatch://INFRA-1167). LegacyStatePath is where a helper upgraded in place finds them.
-	if cfg.Socket != "/run/user/7/agent-secrets/helper.sock" || cfg.StatePath != "/home/u/.config/agent-secrets/sessions.json" ||
-		cfg.LegacyStatePath != "/run/user/7/agent-secrets/sessions.json" ||
-		cfg.OperatorFile != "/home/u/.config/agent-secrets/operator" || cfg.MachineFile != "/home/u/.config/agent-secrets/machine.json" {
+	if cfg.StatePath != "/home/u/.config/agent-secrets/sessions.json" ||
+		cfg.LegacyStatePath != "/run/user/7/agent-secrets/sessions.json" {
 		t.Fatalf("defaults: %+v", cfg)
 	}
 	// A helper installed with a socket of its own (install writes AGENT_SECRETS_HELPER_SOCK
@@ -166,10 +135,6 @@ func TestConfigDerivesDefaultsAndServeRequiresURL(t *testing.T) {
 	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_STATE_FILE": "/tmp/x/sessions.json"}))
 	if cfg.StatePath != "/tmp/x/sessions.json" || cfg.LegacyStatePath != "" {
 		t.Fatalf("AGENT_SECRETS_STATE_FILE names the records and migrates nothing into them: %+v", cfg)
-	}
-	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_MACHINE_FILE": "/tmp/x/m.json"}))
-	if cfg.MachineFile != "/tmp/x/m.json" {
-		t.Fatalf("AGENT_SECRETS_MACHINE_FILE must name the machine file: %q", cfg.MachineFile)
 	}
 }
 

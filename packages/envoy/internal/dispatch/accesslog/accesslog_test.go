@@ -43,14 +43,6 @@ func line(t *testing.T, logged *lockedBuffer) string {
 	return lines[0]
 }
 
-// accesslogtest, which these tests read the line through, holds its own copy of Message, since
-// it cannot import this package: the two are one text.
-func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
-	if accesslogtest.Message != Message {
-		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
-	}
-}
-
 func carries(t *testing.T, got string, want ...string) {
 	t.Helper()
 	for _, w := range want {

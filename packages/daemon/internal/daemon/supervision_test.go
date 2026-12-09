@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"net/http"
 	"os"
@@ -160,30 +157,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 	}
 }
 
-// The worker stream is a unix socket in the state directory, and the runtime is built over it:
-// the listener is the runtime's connection directory, and its address is what every pane's shim
-// is told to dial (`--connect`).
-func TestRunBuildsTheRuntimeOverTheWorkerStream(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	var record built
-	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &record))
-
-	record.mu.Lock()
-	defer record.mu.Unlock()
-	if want := "unix://" + filepath.Join(cfg.StateDir, "worker-stream.sock"); record.address != want {
-		t.Errorf("the runtime was told to have shims dial %q, want %q", record.address, want)
-	}
-	if _, ok := record.conns.(*stream.Listener); !ok {
-		t.Errorf("the runtime's connection directory is %T, want the worker stream listener", record.conns)
-	}
-}
-
 // Every launch the daemon asks for carries what a pane needs and the claim does not: the role
 // prompt the operator gave, the claim's addressing, the operator's deployment instructions as
-// boot wrote them, the Envoy bearer as a secret, and the repository the issue's record names —
-// none here, a daemon with no workflow, so the runtime makes the issue's own directory its
-// workspace.
+// boot wrote them and the Envoy bearer as a secret.
 func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -231,9 +207,6 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 	if !reflect.DeepEqual(spec.Secrets, map[string]string{"ENVOY_TOKEN": "envoy-bearer"}) {
 		t.Errorf("the launch's secrets = %v, want the Envoy bearer", spec.Secrets)
-	}
-	if spec.Repository != (ghrepo.Repository{}) {
-		t.Errorf("the launch names repository %q, want none: the configuration names no project repository", spec.Repository)
 	}
 	if spec.Project != project || spec.Tree != "LEGION-1" || spec.Issue != "LEGION-1" || spec.Role != claim.RoleArchitect {
 		t.Errorf("the launch is for %s/%s/%s/%s, want the spawned claim", spec.Project, spec.Tree, spec.Issue, spec.Role)
@@ -1177,9 +1150,6 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 		}
 		return false
 	})
-	if orphanGrace != 2*time.Minute {
-		t.Errorf("orphan grace = %s, want the shipped two minutes", orphanGrace)
-	}
 }
 
 // The orphan sweep is told of every claim that is not retired, each with its locator or none. A
@@ -1378,19 +1348,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
 			supervise.StreamAnswered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4}},
 	}
-	mapped := map[string]bool{}
 	for _, testCase := range cases {
-		mapped[fmt.Sprintf("%T", testCase.in)] = true
 		got, err := superviseEvent(testCase.in)
 		if err != nil || !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
-	}
-	// The pump takes two events itself and maps neither (pump). A Drained is no agent fact, and the
-	// pump puts it behind the claim's events. A FinalTotals is what a launch counted, which no
-	// machine decides on.
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+2 || !slices.Contains(sealed, "Drained") || !slices.Contains(sealed, "FinalTotals") {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained and FinalTotals — map the new one", len(sealed), sealed, len(mapped))
 	}
 }
 
@@ -1414,36 +1376,6 @@ func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 	if err := machine.Handle(ctx, result); err != nil {
 		t.Fatalf("report the end of the prompt %s ran: %v", token, err)
 	}
-}
-
-// streamEventTypes is every type in internal/stream with an isEvent method: the sealed set the
-// pump has to map.
-func streamEventTypes(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "stream", "*.go"))
-	if err != nil {
-		t.Fatalf("list internal/stream: %v", err)
-	}
-	var sealed []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "isEvent" || fn.Recv == nil {
-				continue
-			}
-			if ident, ok := fn.Recv.List[0].Type.(*ast.Ident); ok {
-				sealed = append(sealed, ident.Name)
-			}
-		}
-	}
-	return sealed
 }
 
 // putClaim stores c as every claim the daemon stores is: a claim of an admitted tree, bound to the

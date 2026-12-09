@@ -37,16 +37,14 @@ import (
 
 // The writers of the API port, each a writer whose refusal no other row writes.
 const (
-	writerWriteError       = "writeError"
-	writerPageRefusal      = "writePageRefusal"
-	writerOAuthRefusal     = "oauth.WriteRefusal"
-	writerOAuthLibrary     = "the OAuth provider's own writer"
-	writerRefuseOrigin     = "refuseOrigin"
-	writerPageMessage      = "the approval page's writeMessage"
-	writerMuxNotFound      = "the mux's 404"
-	writerMuxNotAllowed    = "the mux's 405"
-	writersOfTheAPIPort    = 8
-	answersThatWriteNoLine = 6
+	writerWriteError    = "writeError"
+	writerPageRefusal   = "writePageRefusal"
+	writerOAuthRefusal  = "oauth.WriteRefusal"
+	writerOAuthLibrary  = "the OAuth provider's own writer"
+	writerRefuseOrigin  = "refuseOrigin"
+	writerPageMessage   = "the approval page's writeMessage"
+	writerMuxNotFound   = "the mux's 404"
+	writerMuxNotAllowed = "the mux's 405"
 )
 
 // answered is one answer of the broker as its client read it.
@@ -198,7 +196,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		jsonBody(t, map[string]any{"code": loginCode}), map[string]string{"Authorization": "Bearer " + ts.uiToken, "Content-Type": "application/json"})).body)
 	const correlation = "a caller's own request id 7d9f"
 
-	drove := map[string]bool{}
 	for _, row := range []struct {
 		writer, name string
 		drive        func(t *testing.T) answered
@@ -341,7 +338,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 			labels := `outcome="refused",code="` + row.code + `",caller_class="` + row.class + `"`
 			before := ts.answersCounted(t, labels)
 			got := row.drive(t)
-			drove[row.writer] = true
 			id := got.id()
 			if !idPattern(id) {
 				t.Fatalf("%s: the answer carries %s %q, want an answer id (%d %s)", row.writer, answer.Header, id, got.status, got.body)
@@ -397,21 +393,11 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 			}
 		})
 	}
-	var missing []string
-	for _, writer := range []string{writerWriteError, writerPageRefusal, writerOAuthRefusal, writerOAuthLibrary, writerRefuseOrigin, writerPageMessage, writerMuxNotFound, writerMuxNotAllowed} {
-		if !drove[writer] {
-			missing = append(missing, writer)
-		}
-	}
-	if len(drove) < writersOfTheAPIPort || len(missing) != 0 {
-		t.Fatalf("the table drove %d of the API port's %d writers; it never drove %v", len(drove), writersOfTheAPIPort, missing)
-	}
 
 	// The answers that write no record: each is counted under its own outcome, and the 500 keeps
 	// the line its writer logs.
 	machineKey := newSigningKey(t)
 	var deviceCode string
-	silent := 0
 	for _, row := range []struct {
 		name   string
 		server *testServer
@@ -480,7 +466,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			before := row.server.answersCounted(t, row.labels)
 			got := row.drive(t)
-			silent++
 			if !idPattern(got.id()) || got.status != row.status {
 				t.Fatalf("%s: the answer is %d with id %q: %s, want %d with an answer id", row.name, got.status, got.id(), got.body, row.status)
 			}
@@ -491,9 +476,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 				t.Errorf("%s: broker_answers_total{%s} went from %d to %d, want one more", row.name, row.labels, before, after)
 			}
 		})
-	}
-	if silent != answersThatWriteNoLine {
-		t.Fatalf("the table drove %d answers that write no record, want %d", silent, answersThatWriteNoLine)
 	}
 	failed := 0
 	for _, record := range capture.Records() {

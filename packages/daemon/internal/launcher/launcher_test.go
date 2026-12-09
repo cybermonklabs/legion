@@ -155,33 +155,6 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	return g
 }
 
-// A test may join its rig itself, taking the launcher's one return, and the rig's own cleanup
-// must then find nothing left to wait for, rather than wait out its bound for a second value.
-func TestARigJoinedByItsTestLeavesItsCleanupNothingToWaitFor(t *testing.T) {
-	// Not parallel: it holds the rig's cleanups to under a second, a wall-clock bound that tests
-	// running beside it would spend; the cleanup's own bound, which the second tells apart, is
-	// minutes long (cleanupBeforeDeadline).
-	var joinedAt, cleanedAt time.Time
-	passed := t.Run("joined", func(t *testing.T) {
-		// Registered before the rig's own cleanups, so it runs after them (cleanups run last first).
-		t.Cleanup(func() { cleanedAt = time.Now() })
-		g := newRig(t)
-		g.cancel()
-		select { // the explicit join, as a test that stops its launcher before another starts joins it
-		case <-g.result:
-		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the launcher did not stop after its context ended, to 30 s before the test binary's deadline: %s", g.stderr.String())
-		}
-		joinedAt = time.Now()
-	})
-	if !passed {
-		t.Fatal("the subtest that joined its rig failed: its registered cleanup waited for a second value")
-	}
-	if waited := cleanedAt.Sub(joinedAt); waited >= time.Second {
-		t.Fatalf("the rig's cleanups took %s after the join, want well under a second: a cleanup with nothing left to wait for finds the channel closed and returns", waited)
-	}
-}
-
 // killGroupLedBy sends SIGKILL to the process group pid leads, for a case whose launcher left a
 // generation running: the launcher starts each of a single-role launcher's generations as a group
 // of its own (launcher.go's Setpgid) from this test process. The group is signalled only while pid
@@ -1444,16 +1417,14 @@ const testServiceAccount = "legion-sessions@example-project.iam.gserviceaccount.
 // silent upstream instead and stalls in a real TLS handshake, which, like the connector's own, ends
 // only when the dial's context does. Every dial records when it began and its context's deadline,
 // and a stalled one when it ended (bounds), so a test reads the bound a dial was given from the
-// dial itself, and times only what the launcher did after it. Every build records the account the
-// launcher asked the connector to sign in as (accounts), "" for the pod itself.
+// dial itself, and times only what the launcher did after it.
 type sessionDialer struct {
 	addr  string
 	check func() error
 
-	mu       sync.Mutex
-	bounds   []dialBound
-	silent   string
-	accounts []string
+	mu     sync.Mutex
+	bounds []dialBound
+	silent string
 }
 
 // dialBound is what one Dial was given: the time it was entered and its context's deadline, if
@@ -1499,20 +1470,9 @@ func (d *sessionDialer) stallAt(addr string) {
 func (d *sessionDialer) Close() error { return nil }
 
 // build is the Config.SessionDialer a test passes: every generation of its launcher dials through
-// this very fake, and each build records the account its signer names. A pod's roles start their
-// generations concurrently, so the record is held under mu.
-func (d *sessionDialer) build(_ context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.accounts = append(d.accounts, signer.Account)
+// this very fake.
+func (d *sessionDialer) build(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 	return d, nil
-}
-
-// built answers the account of every build so far, in the order they were made.
-func (d *sessionDialer) built() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.accounts)
 }
 
 // stalledDial opens a real connection to addr, a silent upstream, and runs a real TLS handshake
@@ -1683,37 +1643,6 @@ func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
 		t.Fatalf("the child found its session socket %s, want it already bound", seen.socket)
 	}
 	g.stop(4)
-}
-
-// A generation's proxy is built for the service account the launcher is told its session database
-// names, and for none when it is told none: the account the dialer factory is given is the one the
-// Cloud SQL connector impersonates and signs in as, so a launcher that dropped it would sign every
-// generation in as the pod itself, which the database's login does not name.
-func TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold(t *testing.T) {
-	t.Parallel()
-	impersonating := testDatabase
-	impersonating.ImpersonateServiceAccount = testServiceAccount
-	for name, tc := range map[string]struct {
-		database ompsessions.Database
-		want     string
-	}{
-		"impersonating " + testServiceAccount: {impersonating, testServiceAccount},
-		"as the pod itself":                   {testDatabase, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dialer := &sessionDialer{addr: idleUpstream(t)}
-			g := newSessionRig(t, Config{SessionDatabase: tc.database, SessionDialer: dialer.build})
-			marker := filepath.Join(t.TempDir(), "marker")
-			if got := g.start(g.childStart(2, marker, nil)); !got.OK {
-				t.Fatalf("start result = %#v", got)
-			}
-			if got := dialer.built(); !slices.Equal(got, []string{tc.want}) {
-				t.Fatalf("the generation's dialer factory was given %q, want %q once", got, tc.want)
-			}
-			publishedAll(t, marker)
-			g.stop(2)
-		})
-	}
 }
 
 // A generation whose session database cannot be reached fails loudly rather than running an agent

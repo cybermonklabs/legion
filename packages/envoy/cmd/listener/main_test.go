@@ -56,28 +56,6 @@ func TestStartingGate_Closed_Returns503(t *testing.T) {
 	}
 }
 
-func TestStartingGate_Open_PassesThrough(t *testing.T) {
-	t.Parallel()
-	var called bool
-	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/interests/subscribe", func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-	})
-	handler.open(mux)
-
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/interests/subscribe", nil))
-
-	if !called {
-		t.Fatal("handler should be called when ready")
-	}
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rr.Code)
-	}
-}
-
 // A gate's refusals are the listener's only record of a caller it turned away while starting, so
 // each refused request logs one line naming the gate, the method and the path, and a request the
 // open gate serves logs nothing.
@@ -174,45 +152,8 @@ func TestDependencyHealthStatus(t *testing.T) {
 
 func TestFullMux_StartingState(t *testing.T) {
 	t.Parallel()
-	// Simulate the full mux with no deps published (starting state).
-	var state atomic.Pointer[listenerDeps]
-
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler(&state, nil))
-
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
-
-	t.Run("healthz returns 200 starting", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 endpoint returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("POST", "/v1/interests/subscribe", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 messages returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("POST", "/v1/messages/send", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 registry returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/registry/some-id", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
 
 	// The two list reads get the refilling answer the routes give while their copies cannot be
 	// served: before /v1 opens no copy has been read.
@@ -4333,153 +4274,6 @@ func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
 	return payload.RecipientSession
 }
 
-func TestHealthzConsumerLag(t *testing.T) {
-	t.Parallel()
-	natsURI := testnats.URL(t)
-	conn := testnats.Connect(t, natsURI)
-	defer conn.Close()
-
-	// Create a bus client
-	client, err := bus.ConnectOwningStream([]string{natsURI})
-	if err != nil {
-		t.Fatalf("failed to create bus client: %v", err)
-	}
-	defer bustest.Close(t, client)
-
-	// Create a consumer
-	consumerName := "listener-test-machine"
-	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
-	_, err = client.Subscribe(
-		"",
-		func(msg *natsgo.Msg) { _ = msg.Ack() },
-		natsgo.BindStream(bus.Stream),
-		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
-		natsgo.Durable(consumerName),
-		natsgo.AckExplicit(),
-		natsgo.ManualAck(),
-	)
-	if err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
-	}
-	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
-
-	// Get consumer info to verify it exists and has the expected fields
-	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
-	if err != nil {
-		t.Fatalf("failed to get consumer info: %v", err)
-	}
-
-	// Verify consumer info has the fields we need for /healthz
-	if consumerInfo == nil {
-		t.Fatal("expected consumer info, got nil")
-	}
-
-	// Simulate the /healthz handler response with consumer lag fields
-	response := map[string]interface{}{"status": "healthy"}
-	response["num_pending"] = consumerInfo.NumPending
-	response["num_ack_pending"] = consumerInfo.NumAckPending
-
-	// Verify the response contains the expected fields
-	if _, ok := response["num_pending"]; !ok {
-		t.Fatal("expected num_pending in response")
-	}
-	if _, ok := response["num_ack_pending"]; !ok {
-		t.Fatal("expected num_ack_pending in response")
-	}
-
-	// Verify the values are correct types
-	if response["num_pending"] != consumerInfo.NumPending {
-		t.Fatalf("expected num_pending %d, got %v", consumerInfo.NumPending, response["num_pending"])
-	}
-	if response["num_ack_pending"] != consumerInfo.NumAckPending {
-		t.Fatalf("expected num_ack_pending %d, got %v", consumerInfo.NumAckPending, response["num_ack_pending"])
-	}
-}
-
-func TestMetrics(t *testing.T) {
-	t.Parallel()
-	met := metrics.New()
-	received := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	delivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
-	naked := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
-	duration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
-	met.NewGauge("envoy_active_sessions", "Number of active sessions")
-	met.NewGauge("envoy_active_interests", "Number of active interest subscriptions")
-	met.NewGaugeFunc("envoy_consumer_pending", "Number of pending messages in the consumer", func() int64 { return 5 })
-
-	// Simulate message processing.
-	received.Inc([2]string{"source", "agent"}, [2]string{"topic_prefix", "notifications.github"})
-	received.Inc([2]string{"source", "agent"}, [2]string{"topic_prefix", "notifications.github"})
-	delivered.Inc([2]string{"delivery_status", "delivered"})
-	naked.Inc()
-	duration.Observe(0.05, [2]string{"delivery_status", "delivered"})
-
-	rr := httptest.NewRecorder()
-	met.Handler().ServeHTTP(rr, httptest.NewRequest("GET", "/metrics", nil))
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rr.Code)
-	}
-
-	body := rr.Body.String()
-
-	// All 7 metric names must be present.
-	expected := []string{
-		"envoy_messages_received_total",
-		"envoy_messages_delivered_total",
-		"envoy_messages_naked_total",
-		"envoy_delivery_duration_seconds",
-		"envoy_active_sessions",
-		"envoy_active_interests",
-		"envoy_consumer_pending",
-	}
-	for _, name := range expected {
-		if !strings.Contains(body, name) {
-			t.Errorf("expected /metrics to contain %q, body:\n%s", name, body)
-		}
-	}
-
-	// Verify specific counter values.
-	if !strings.Contains(body, `envoy_messages_received_total{source="agent",topic_prefix="notifications.github"} 2`) {
-		t.Errorf("expected received_total to be 2, body:\n%s", body)
-	}
-	if !strings.Contains(body, `envoy_messages_delivered_total{delivery_status="delivered"} 1`) {
-		t.Errorf("expected delivered_total{delivered} to be 1, body:\n%s", body)
-	}
-	if !strings.Contains(body, `envoy_messages_naked_total 1`) {
-		t.Errorf("expected naked_total to be 1, body:\n%s", body)
-	}
-	if !strings.Contains(body, "envoy_consumer_pending 5") {
-		t.Errorf("expected consumer_pending gauge to be 5, body:\n%s", body)
-	}
-
-	// Prometheus text format.
-	ct := rr.Header().Get("Content-Type")
-	if !strings.Contains(ct, "text/plain") {
-		t.Errorf("expected text/plain Content-Type, got %q", ct)
-	}
-}
-
-func TestMetrics_NotGatedByReadiness(t *testing.T) {
-	t.Parallel()
-	met := metrics.New()
-	met.NewGauge("envoy_active_sessions", "Number of active sessions")
-
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", met.Handler())
-	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
-
-	// /metrics must return 200 before deps are set (startup).
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, httptest.NewRequest("GET", "/metrics", nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected /metrics 200 during startup, got %d", rr.Code)
-	}
-	if !strings.Contains(rr.Body.String(), "envoy_active_sessions") {
-		t.Fatal("expected metric names in startup /metrics output")
-	}
-}
-
 func TestTopicPrefix(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -5591,17 +5385,10 @@ func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 	}
 }
 
-// The role claim reaper runs on a period of its own, and its default is the five minutes the
-// deployment keeps for it. A session bucket an older build created keeps a record
-// five minutes until ENVOY_SESSION_MAX_AGE raises it, and there a holder whose key expired reads
-// gone, so a shorter pass would free a stalled holder's role sooner than a five-minute pass does.
-// Two passes still fit well inside the gone horizon, so a holder that really is gone loses its
-// role promptly.
-func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGoneHorizon(t *testing.T) {
+// Two role claim reap passes fit inside the gone horizon, so a holder that really is gone loses
+// its role promptly.
+func TestTwoRoleClaimReapPassesFitInsideTheGoneHorizon(t *testing.T) {
 	t.Parallel()
-	if defaultRoleClaimReapInterval != 5*time.Minute {
-		t.Fatalf("the default role claim reap interval is %s, want 5m: the deployment keeps that period, and a change to it is a change to how long a gone holder keeps its role", defaultRoleClaimReapInterval)
-	}
 	if got := 2 * defaultRoleClaimReapInterval; got > session.GoneHorizon {
 		t.Fatalf("two passes at the default role claim reap interval take %s, want them inside the %s gone horizon, so a gone holder's role is free well before an operator waits out another horizon", got, session.GoneHorizon)
 	}

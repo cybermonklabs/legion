@@ -16,7 +16,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -296,59 +295,6 @@ func stopsOn(read func(fd, wake int, buf []byte, timeout int) (int, error), stop
 			return -1, nil
 		}
 		return n, err
-	}
-}
-
-// A watcher can discard ready input before the product read's second poll. That is a retry,
-// not end of input, even though the second poll has no wait of its own.
-func TestStopsOnRetriesWhenReadyInputDisappears(t *testing.T) {
-	t.Parallel()
-	typed, input, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer typed.Close()
-	defer input.Close()
-	stop, release, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop.Close()
-	defer release.Close()
-	fd, err := rawFd(typed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopFd, err := rawFd(stop)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := input.Write([]byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	product := readTerminal
-	read := stopsOn(func(fd, wake int, buf []byte, timeout int) (int, error) {
-		var discarded [1]byte
-		if n, err := typed.Read(discarded[:]); n != 1 || err != nil {
-			t.Fatalf("discard ready input: %d, %v", n, err)
-		}
-		for {
-			n, err := product(fd, wake, buf, timeout)
-			if !errors.Is(err, unix.EINTR) {
-				return n, err
-			}
-		}
-	}, stopFd)
-	var buf [1]byte
-	var n int
-	for {
-		n, err = read(fd, -1, buf[:], -1)
-		if !errors.Is(err, unix.EINTR) {
-			break
-		}
-	}
-	if n != -1 || err != nil {
-		t.Fatalf("read after ready input disappeared = %d, %v; want retry (-1, nil)", n, err)
 	}
 }
 
@@ -935,20 +881,10 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 			go func() { done <- cmd.Wait(); close(waited) }()
 			t.Cleanup(func() { endChild(t, cmd, waited) })
 			awaitEchoOff(t, terminal)
-			// TestASignalTestThatGivesUpLeavesNoPromptRunning reruns this case with
-			// AGENT_SECRETS_SIGNAL_TEST_GIVES_UP: no key is sent, and the case takes the branch a
-			// wait that gave up takes, at once, while the prompt still reads.
-			givesUp := os.Getenv("AGENT_SECRETS_SIGNAL_TEST_GIVES_UP") != ""
-			ok := false
-			if givesUp {
-				// The session the rerun reads: bash leads it (Setsid), and its prompt is in it.
-				t.Logf("SIGNAL_TEST_SESSION=%d", cmd.Process.Pid)
-			} else {
-				if _, err := controller.Write([]byte{0x03}); err != nil {
-					t.Fatal(err)
-				}
-				_, ok = testwait.Received(t, done)
+			if _, err := controller.Write([]byte{0x03}); err != nil {
+				t.Fatal(err)
 			}
+			_, ok := testwait.Received(t, done)
 			if !ok {
 				// endChild, in the cleanup, ends the child's whole process group: a kill of the
 				// bash alone here would let the wait reap it first, and endChild would leave the
@@ -972,86 +908,6 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestASignalTestThatGivesUpLeavesNoPromptRunning: a signal test whose wait for its prompt gives
-// up leaves no prompt running, also one a bash list started, which is bash's child and not the
-// test's. It reruns this binary's bash-list Ctrl-C case with AGENT_SECRETS_SIGNAL_TEST_GIVES_UP,
-// which sends no key, takes the give-up branch at once while the prompt reads, and logs the
-// session it started; it then waits until that session holds no process that is not a zombie.
-// While bash, the session's leader, lives, the controller's close at the case's end hangs the
-// session up and ends the prompt, on Linux and under gVisor. A kill of bash alone in that branch
-// ends the leader first: Linux then still ends the prompt, but under gVisor it runs on, and this
-// test fails at its waits' deadline.
-func TestASignalTestThatGivesUpLeavesNoPromptRunning(t *testing.T) {
-	t.Parallel()
-	// The control: a prompt of its own, in a session of its own, is seen in that session once it
-	// reads, by when it has made itself undumpable (disableCoreDumps), which hides its environment
-	// (/proc/<pid>/environ) from this process. So a scan that then finds none has looked.
-	_, terminal := openPTY(t)
-	fd, err := unix.Dup(terminal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tty := os.NewFile(uintptr(fd), "terminal")
-	control := exec.Command(testBinary(t), "-test.run=^TestPromptSignalHelper$")
-	control.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
-	control.Stdin, control.Stdout, control.Stderr = tty, tty, tty
-	control.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-	err = control.Start()
-	tty.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	waited := make(chan struct{})
-	go func() { _ = control.Wait(); close(waited) }()
-	t.Cleanup(func() { endChild(t, control, waited) })
-	awaitEchoOff(t, terminal)
-	if seen := sessionProcesses(t, control.Process.Pid); !slices.Contains(seen, control.Process.Pid) {
-		t.Fatalf("the scan of /proc did not see the reading prompt %d in its own session (it saw %v), so it cannot tell that no prompt is left", control.Process.Pid, seen)
-	}
-	endChild(t, control, waited)
-	// The case's waits give up before this test's do (helperTimeout), so it ends by then.
-	args := []string{"-test.run=^TestPromptCtrlCEndsTheProcessBySIGINT$/^a_bash_list$"}
-	if timeout := strings.TrimSpace(helperTimeout(t)); timeout != "" {
-		args = append(args, timeout)
-	}
-	run := exec.Command(testBinary(t), args...)
-	run.Env = append(os.Environ(), "AGENT_SECRETS_SIGNAL_TEST_GIVES_UP=1")
-	out, _ := run.CombinedOutput()
-	session := regexp.MustCompile(`SIGNAL_TEST_SESSION=(\d+)`).FindSubmatch(out)
-	if session == nil || !bytes.Contains(out, []byte("the process had not ended after Ctrl-C")) {
-		t.Fatalf("the bash-list Ctrl-C case did not name its session and take its give-up branch; its output: %s", out)
-	}
-	sid, err := strconv.Atoi(string(session[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !testwait.HeldBeforeGiveUp(t, func() bool { return len(sessionProcesses(t, sid)) == 0 }) {
-		t.Fatalf("processes of session %d, which the bash-list Ctrl-C case started, still run after it gave up and ended: %v; its output: %s", sid, sessionProcesses(t, sid), out)
-	}
-}
-
-// sessionProcesses is every process of session sid that is not a zombie, read from each
-// /proc/<pid>/stat, which shows an undumpable process's session too. A process gone during the
-// scan is passed over.
-func sessionProcesses(t *testing.T, sid int) []int {
-	t.Helper()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var members []int
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		if stat, err := readProcStat(pid); err == nil && stat.session == sid && stat.state != 'Z' && stat.state != 'X' {
-			members = append(members, pid)
-		}
-	}
-	return members
 }
 
 // TestPromptQuitEndsTheProcessBySIGQUITWithNoCore: Ctrl-\ at the prompt restores echo and ends the

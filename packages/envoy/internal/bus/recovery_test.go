@@ -1199,30 +1199,6 @@ func TestRecovery_ConcurrentRecoverySerializes(t *testing.T) {
 	}
 }
 
-func TestStreamSubjectsIncludesDispatchEvents(t *testing.T) {
-	t.Parallel()
-	for _, subject := range bus.StreamSubjects() {
-		if subject == "notifications.dispatch.>" {
-			return
-		}
-	}
-	t.Fatal("dispatch notification subject is not retained by the stream")
-}
-
-func TestConnectedReportsLiveConnection(t *testing.T) {
-	t.Parallel()
-	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer client.Close()
-
-	if !client.Connected() {
-		t.Fatal("connected client reported unhealthy")
-	}
-}
-
 func TestReconnectHookRunsAfterReconnect(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)

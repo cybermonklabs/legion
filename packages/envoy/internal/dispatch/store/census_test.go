@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -20,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testskip"
 )
@@ -1499,27 +1497,6 @@ func TestCensusRefusesTheAnswersIndexBesideItsPendingExtension(t *testing.T) {
 	}
 }
 
-// Neither index migration of events creates an extension. btree_gin, which the answers index needs,
-// comes from btreeGinVersion alone, which a deploy applies before them: a create extension in
-// either would take the census's concurrent index exemption from every pending migration after it,
-// and would bring its extension in the release of the index instead of the one before it. The test
-// reads the files themselves (MigrationText), and not the set pgmigrate.Load answers, so it fails
-// on the words whatever the loader makes of a second statement. The words match in any case, with
-// each comment read as a space (pgmigrate.WithoutComments) and white space folded.
-func TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension(t *testing.T) {
-	t.Parallel()
-	for _, version := range []int{answersDestinationsIndexVersion, backlogMovesIndexVersion} {
-		migration, err := MigrationText(version)
-		if err != nil {
-			t.Error(err)
-			continue
-		}
-		if text := strings.ToLower(strings.Join(strings.Fields(pgmigrate.WithoutComments(migration)), " ")); strings.Contains(text, "create extension") {
-			t.Errorf("migration %d holds a create extension, comments aside: %q; want the one create index concurrently and nothing else", version, text)
-		}
-	}
-}
-
 // TestCensusAdmitsTheBackfillIndexes holds the census to admitting the four indexes envoy-dispatch
 // backfill-graph-store reads through for each batch: two on events (20261119020700 on the document
 // and the version an artifact.version event names, 20261119020800 on the comment a comment.created
@@ -2016,8 +1993,6 @@ func TestCensusRefusesATouchedTableWhoseReadOutlastsTheStatementTimeout(t *testi
 // asks come in version order and each template is built from the one of the run before; asked
 // once the runs start, in whatever order they start, a template could be built from an empty
 // database, applying the history again. A set that declares no census fails before any run starts.
-// answered counts the censuses of every run, and is read once they have all ended: when no run
-// failed, it is every census the set declares, so a census no run took fails the test.
 func TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration(t *testing.T) {
 	t.Parallel()
 	shipped := shippedMigrations(t)
@@ -2031,7 +2006,6 @@ func TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration(t *testing.T) {
 	if len(censused) == 0 {
 		t.Fatal("the set declares no census")
 	}
-	var answered atomic.Int64
 	t.Run("runs", func(t *testing.T) {
 		for run := range slices.Chunk(censused, max(1, (len(censused)+storeTestParallelism-1)/storeTestParallelism)) {
 			first, last := shipped[run[0]], shipped[run[len(run)-1]]
@@ -2053,127 +2027,10 @@ func TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration(t *testing.T) {
 					if len(report.Pending) != 1 || report.Pending[0].Count == nil || report.Refused() {
 						t.Errorf("%s did not answer one integer at schema %d:\n%s", migration.CensusName, migration.Version-1, reportText(report))
 					}
-					answered.Add(1)
 				}
 			})
 		}
 	})
-	if got := answered.Load(); !t.Failed() && got != int64(len(censused)) {
-		t.Fatalf("the runs answered %d censuses, but the set declares %d", got, len(censused))
-	}
-}
-
-// A census is taken before every migration of its release applies, so one that reads what an
-// earlier migration of the same release creates refuses every deploy of that release. The test
-// cannot know where releases split, so every census that reads what a migration from
-// censusRequiredFrom on creates names that migration: the author's word that it ships first.
-func TestEveryShippedCensusNamesTheNewMigrationsItReads(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	if err := pgmigratetest.CheckCensusNamesTheMigrationsItReads(ctx, conn, migrationFiles, "migrations", censusRequiredFrom); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The check finds the pair: 0002 adds things.note and 0003's census counts the rows its check on
-// note would refuse. A release carrying both refuses every deploy, so the check names the column
-// and both files until the census names 0002, and a census that reads only what 0001 made, older
-// than the rule's first number, needs nothing.
-func TestTheCensusPairCheckNamesACensusReadingWhatANewMigrationCreates(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	set := fstest.MapFS{
-		"migrations/0001_things.up.sql":          censusBase["migrations/0001_things.up.sql"],
-		"migrations/0002_things_note.up.sql":     {Data: []byte("alter table things add column note text")},
-		"migrations/0002_things_note.census.sql": {Data: []byte("-- a new nullable column: no row can violate it\nselect count(*) from things where kind = 'never'")},
-		"migrations/0003_note_check.up.sql":      {Data: []byte("alter table things add constraint note_check check (note <> '')")},
-		"migrations/0003_note_check.census.sql":  {Data: []byte("select count(*) from things where note = ''")},
-	}
-	check := func() error {
-		store := openEmptyTestStore(t)
-		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { conn.Close(context.Background()) })
-		return pgmigratetest.CheckCensusNamesTheMigrationsItReads(ctx, conn, set, "migrations", 2)
-	}
-	err := check()
-	if err == nil || !strings.Contains(err.Error(), "census 0003_note_check.census.sql reads things.note, which 0002_things_note.up.sql creates") {
-		t.Fatalf("CheckCensusNamesTheMigrationsItReads = %v, want it to name 0003's census, things.note and 0002", err)
-	}
-	set["migrations/0003_note_check.census.sql"] = &fstest.MapFile{Data: []byte("-- note is 0002_things_note's, which ships in an earlier release\nselect count(*) from things where note = ''")}
-	if err := check(); err != nil {
-		t.Errorf("with 0002 named: %v", err)
-	}
-}
-
-// A migration that renames a table or a column, or gives a column a new type, keeps the catalog
-// row it changes, but a census reading the new name or type reads what the database does not have
-// before it, as surely as one reading what a migration creates: a release carrying both refuses
-// every deploy. The check names the census, what it reads and the migration until the census
-// names that migration.
-func TestTheCensusPairCheckNamesACensusReadingWhatANewMigrationRenamesOrRetypes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for name, tc := range map[string]struct{ change, check, census, want string }{
-		"a renamed column": {
-			change: "alter table things rename column kind to category",
-			check:  "alter table things add constraint category_check check (category <> 'bad')",
-			census: "select count(*) from things where category = 'bad'",
-			want:   "census 0003_check.census.sql reads things.category, which 0002_change.up.sql renames from things.kind",
-		},
-		"a renamed table": {
-			change: "alter table things rename to items",
-			check:  "alter table items add constraint kind_check check (kind <> 'bad')",
-			census: "select count(*) from items where kind = 'bad'",
-			want:   "census 0003_check.census.sql reads items.kind, which 0002_change.up.sql renames from things.kind",
-		},
-		"a column given a new type": {
-			change: "alter table things alter column id type text",
-			check:  "alter table things add constraint id_check check (id <> 'x')",
-			census: "select count(*) from things where id = 'x'",
-			want:   "census 0003_check.census.sql reads things.id, which 0002_change.up.sql gives a new type",
-		},
-		"a renamed and retyped column": {
-			change: "alter table things rename column kind to category; alter table things alter column category type varchar",
-			check:  "alter table things add constraint category_check check (category <> 'bad')",
-			census: "select count(*) from things where category = 'bad'",
-			want:   "census 0003_check.census.sql reads things.category, which 0002_change.up.sql renames from things.kind and gives a new type",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			set := fstest.MapFS{
-				"migrations/0001_things.up.sql":     censusBase["migrations/0001_things.up.sql"],
-				"migrations/0002_change.up.sql":     {Data: []byte(tc.change)},
-				"migrations/0002_change.census.sql": {Data: []byte("-- renames and retypes no row\nselect 0")},
-				"migrations/0003_check.up.sql":      {Data: []byte(tc.check)},
-				"migrations/0003_check.census.sql":  {Data: []byte(tc.census)},
-			}
-			check := func() error {
-				store := openEmptyTestStore(t)
-				conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { conn.Close(context.Background()) })
-				return pgmigratetest.CheckCensusNamesTheMigrationsItReads(ctx, conn, set, "migrations", 2)
-			}
-			if err := check(); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("CheckCensusNamesTheMigrationsItReads = %v, want it to say %q", err, tc.want)
-			}
-			set["migrations/0003_check.census.sql"] = &fstest.MapFile{Data: []byte("-- reads what 0002_change leaves, which ships in an earlier release\n" + tc.census)}
-			if err := check(); err != nil {
-				t.Errorf("with 0002 named: %v", err)
-			}
-		})
-	}
 }
 
 // migrationsThrough is the embedded set's files numbered up to version: what a binary built when

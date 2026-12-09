@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -73,17 +72,6 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A report with no bus to publish on is dropped, never a panic: a listener built without a
-// client in a test answers its 404s as it always did.
-func TestAWakeReportWithNoBusIsDropped(t *testing.T) {
-	t.Parallel()
-	publishWakeReport(context.Background(), clock.Real(), nil, logging.New("test"), wakeReport{Kind: wakeKindReady})
-	reportAgentWake(nil, logging.New("test"), "")
-	if !bus.StreamCaptures(bus.LegionWakeTopic) {
-		t.Fatalf("the stream does not capture the wake topic")
 	}
 }
 
