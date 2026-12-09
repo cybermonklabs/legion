@@ -241,6 +241,7 @@ test("dispatch merge-bot-shadow refuses a day that is no UTC date", async () => 
     report
   );
   expect(result.code).not.toBe(0);
+  expect(result.requests).toEqual([]);
   expect(result.output + result.requests.join("")).not.toContain("/api/v2/merge-bot/shadow");
 });
 
