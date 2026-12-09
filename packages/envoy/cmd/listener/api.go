@@ -1111,15 +1111,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(w, d, record, item) {
-			return
-		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
 			return
 		}
 		defer charge.settle()
 		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession) {
+			return
+		}
+		if refuseTooLargeToPublish(w, d, record, item) {
 			return
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
