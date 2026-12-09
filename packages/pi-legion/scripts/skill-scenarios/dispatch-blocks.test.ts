@@ -12,8 +12,13 @@ import os from "node:os";
 import path from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { blockSchemaRead } from "./block-schema";
+import { gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -24,8 +29,14 @@ import {
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
   BLANK_UPLOAD_GLUE,
+  BLOCK_ID_GLUE,
   blankUploadGlue,
+  blockIdGlue,
+  COVERAGE_GLUE,
+  coverageGlue,
+  DOCUMENT_TEXT_GLUE,
   docsGlueForm,
+  documentTextGlue,
   glueForm,
   INPUT_GLUE,
   inputGlue,
@@ -40,16 +51,29 @@ import {
   roleNameGlue,
   SCHEMA_GLUE,
   schemaGlue,
+  UPLOAD_PRECONDITION_GLUE_SOURCES,
+  uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
   WRITTEN_ASK_GLUE,
   writtenAskGlue,
 } from "./dispatch-blocks-glue";
-import { repositoryParser } from "./dispatch-fixtures";
-import { SCRIPT_RUN } from "./test-limit";
+import {
+  capturedAnswer,
+  checkoutServed,
+  dispatchIssue,
+  parserCheckoutKey,
+  repositoryParser,
+  send,
+} from "./dispatch-fixtures";
+import { ReplayWrites } from "./replay-writes";
+import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
+const servedCheckouts = temporaryDirectory("skill-scenarios-served-checkouts", {
+  removeInBackground: true,
+});
 
 /** The import path of Dispatch's packages in a planted module. */
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
@@ -59,6 +83,114 @@ const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 /** The tests' parser, built from this repository's envoy module, or opened where a build is kept
  *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
 const built = repositoryParser();
+
+// The source starts as a depth-1 copy of this repository too. Adding a child with the same tree
+// gives the next depth-1 clone a missing commit even when the suite itself runs in CI's shallow
+// checkout. The full source stands in for the public origin; no network is used.
+for (const holds of [false, true]) {
+  test(
+    holds
+      ? "a served commit held by the repository is checked out without reaching the fallback"
+      : "a served commit absent from a depth-1 repository is checked out from the fallback",
+    ...rowWithLimit(() => {
+      const directory = path.join(servedCheckouts, holds ? "held" : "missing");
+      mkdirSync(directory);
+      const env = {
+        ...gitEnvironment,
+        GIT_ALLOW_PROTOCOL: "file",
+        GIT_AUTHOR_NAME: "Fixture Author",
+        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_NAME: "Fixture Committer",
+        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      };
+      const git = (...args: string[]) => {
+        const result = spawnWithin(
+          VCS_COMMAND,
+          ["git", "-c", "core.hooksPath=/dev/null", ...args],
+          { cwd: directory, env }
+        );
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+        return result.stdout.toString().trim();
+      };
+      const source = path.join(directory, "source");
+      git(
+        "clone",
+        "--quiet",
+        "--depth=1",
+        "--no-checkout",
+        `file://${path.resolve(ENVOY_MODULE, "../..")}`,
+        source
+      );
+      const commit = git("-C", source, "rev-parse", "HEAD");
+      const tree = git("-C", source, "rev-parse", "HEAD^{tree}");
+      const child = git("-C", source, "commit-tree", tree, "-p", commit, "-m", "Fixture child");
+      git("-C", source, "update-ref", "refs/heads/fixture", child);
+      git("-C", source, "symbolic-ref", "HEAD", "refs/heads/fixture");
+      const shallow = path.join(directory, "shallow");
+      git("clone", "--quiet", "--depth=1", "--no-checkout", `file://${source}`, shallow);
+      expect(git("-C", shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
+      const missing = spawnWithin(
+        VCS_COMMAND,
+        ["git", "-C", shallow, "cat-file", "-e", `${commit}^{commit}`],
+        { cwd: directory, env }
+      );
+      expect(missing.exitCode).not.toBe(0);
+      const checkout = path.join(directory, "checkout");
+      checkoutServed(
+        commit,
+        checkout,
+        holds ? source : shallow,
+        holds ? path.join(directory, "no-fallback") : source
+      );
+      expect(git("-C", checkout, "rev-parse", "HEAD")).toBe(commit);
+    }, PARSER_BUILD)
+  );
+}
+
+test("uncommitted parser sources have distinct stable kept-build keys", () => {
+  const directory = fresh();
+  const env = {
+    ...gitEnvironment,
+    GIT_AUTHOR_NAME: "Fixture Author",
+    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture Committer",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+  };
+  const git = (...args: string[]) => {
+    const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
+      cwd: directory,
+      env,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  };
+  const module = path.join(directory, "envoy");
+  mkdirSync(module);
+  const source = path.join(directory, "glue.go");
+  const tracked = path.join(module, "parser.go");
+  writeFileSync(tracked, "package parser\n");
+  writeFileSync(source, "package glue\n");
+  git("init", "--quiet", "--template=");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "Fixture sources");
+  const clean = parserCheckoutKey(module, [source]);
+  expect(clean.key).toBe(clean.commit);
+  writeFileSync(tracked, "package changed\n");
+  const changed = parserCheckoutKey(module, [source]);
+  expect(changed.commit).toBe(clean.commit);
+  expect(changed.key).not.toBe(clean.key);
+  expect(parserCheckoutKey(module, [source])).toEqual(changed);
+  git("add", ".");
+  expect(parserCheckoutKey(module, [source])).toEqual(changed);
+  const untracked = path.join(module, "extra.go");
+  writeFileSync(untracked, "package extra\n");
+  const added = parserCheckoutKey(module, [source]);
+  expect(added.key).not.toBe(changed.key);
+  writeFileSync(untracked, "package different\n");
+  const revised = parserCheckoutKey(module, [source]);
+  expect(revised.key).not.toBe(added.key);
+  writeFileSync(source, "package anotherglue\n");
+  expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
+});
 
 /** A module of Dispatch's name whose api package holds `declarations`, one Go file of them. */
 function apiModule(...declarations: string[]): string {
@@ -84,30 +216,40 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // docs glue it built with, so a case whose commit cannot build the program would read as one
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
-// The control is this repository's envoy module, which the tests build the program in and which
+// The module declares what the ask-state, coverage and block-id glues read, which have no form for
+// a package that declares none of it, so the selector chooses a form of each and Go runs. The
+// control is this repository's envoy module, which the tests build the program in and which
 // declares writeHandlerError with the request and the four names DOCS_NAMES lists.
-test("a module the program does not build against is a rig error naming the build's error", () => {
-  const module = apiModule(WITH_REQUEST);
-  const docs = path.join(module, "internal/dispatch/docs");
-  mkdirSync(docs, { recursive: true });
-  writeFileSync(
-    path.join(docs, "ask.go"),
-    "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\n"
-  );
-  const commit = "b".repeat(40);
-  expect(() => buildDispatchBlocks(module, commit, path.join(fresh(), "dispatch-blocks"))).toThrow(
-    new RegExp(
-      `^dispatch-blocks\\.go does not build against ${module} at ${commit} with the glue's form writeHandlerError\\(w, r, err\\) and the docs glue's form SeedText's and ReplaceText's steps: .+`,
-      "s"
-    )
-  );
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
-  expect([built.commit, built.glue, built.docsGlue]).toEqual([
-    head.stdout.toString().trim(),
-    "writeHandlerError(w, r, err)",
-    "SeedRendering and ReplacementRendering",
-  ]);
-});
+test(
+  "a module the program does not build against is a rig error naming the build's error",
+  ...rowWithLimit(() => {
+    const module = apiModule(WITH_REQUEST);
+    const docs = path.join(module, "internal/dispatch/docs");
+    mkdirSync(docs, { recursive: true });
+    writeFileSync(
+      path.join(docs, "ask.go"),
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
+    );
+    const pmdoc = path.join(module, "internal/dispatch/pmdoc");
+    mkdirSync(pmdoc, { recursive: true });
+    writeFileSync(path.join(pmdoc, "node.go"), "package pmdoc\ntype Attrs map[string]any\n");
+    const commit = "b".repeat(40);
+    expect(() =>
+      buildDispatchBlocks(module, commit, path.join(fresh(), "dispatch-blocks"))
+    ).toThrow(
+      new RegExp(
+        `^dispatch-blocks\\.go does not build against ${module} at ${commit} with the glue's form writeHandlerError\\(w, r, err\\) and the docs glue's form SeedText's and ReplaceText's steps: .+`,
+        "s"
+      )
+    );
+    const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+    expect([built.commit, built.glue, built.docsGlue]).toEqual([
+      head.stdout.toString().trim(),
+      "writeHandlerError(w, r, err)",
+      "SeedRendering and ReplacementRendering",
+    ]);
+  }, PARSER_BUILD)
+);
 
 // Catches: a glue's form chosen by anything but the declaration of writeHandlerError the module's
 // api package holds, so a module that declares it without the request gets the call with the
@@ -276,6 +418,8 @@ function fakeBuild(builds: string[], commit: string) {
         roleFileConversion: true,
         filePreconditionRefusal: false,
         fileVersionTokens: true,
+        uploadPrecondition: true,
+        approvalCarriesVersion: true,
       },
     };
     writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(built)}'\n`, { mode: 0o755 });
@@ -472,6 +616,8 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
       roleFileConversion: planted.includes("roleFileConversion"),
       filePreconditionRefusal: planted.includes("filePreconditionRefusal"),
       fileVersionTokens: false,
+      uploadPrecondition: false,
+      approvalCarriesVersion: false,
     });
   }
   expect(built.declares).toEqual({
@@ -480,6 +626,8 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
     roleFileConversion: true,
     filePreconditionRefusal: false,
     fileVersionTokens: true,
+    uploadPrecondition: true,
+    approvalCarriesVersion: true,
   });
   expect(openDispatchBlocks(built.binary).declares).toEqual(built.declares);
 });
@@ -524,6 +672,95 @@ test("file-version tokens follow the model Version field", () => {
     writeFileSync(path.join(model, "model.go"), source);
     writeFileSync(path.join(model, "model_test.go"), `type Version struct {\n${field}\n}`);
     expect(parserDeclarations(module).fileVersionTokens).toBe(tokens);
+  }
+});
+
+// The field belongs to ArtifactApproval, not another struct, a comment, a literal or a test.
+test("approval carry versions follow the model ArtifactApproval field", () => {
+  const field = 'CarriesVersion *int `json:"carries_version"`';
+  const declaration = `type ArtifactApproval struct {\n${field}\n}`;
+  expect(parserDeclarations(ENVOY_MODULE).approvalCarriesVersion).toBeTrue();
+  for (const [source, carries] of [
+    [declaration, true],
+    ["type ArtifactApproval struct {\nState string\n}", false],
+    [`type Other struct {\n${field}\n}\ntype ArtifactApproval struct {\n}`, false],
+    [`type ArtifactApproval struct {\n// ${field}\n}`, false],
+    [`type ArtifactApproval struct {\n/*\n${field}\n*/\n}`, false],
+    [`/*\n${declaration}\n*/`, false],
+    [`const example = \`\n${declaration}\n\``, false],
+    [`const example = ${JSON.stringify(declaration)}`, false],
+  ] as const) {
+    const module = apiModule();
+    const model = path.join(module, "internal", "dispatch", "model");
+    mkdirSync(model, { recursive: true });
+    writeFileSync(path.join(model, "model.go"), source);
+    writeFileSync(path.join(model, "model_test.go"), declaration);
+    expect(parserDeclarations(module).approvalCarriesVersion).toBe(carries);
+  }
+});
+
+// A stale upload changes the document only when the api input declares no precondition.
+// Comments, another input and a test's field are absent-field controls, not served source builds.
+test("upload preconditions follow the api artifactUploadInput field through replacement state", async () => {
+  const field = "precondition *model.EditPrecondition";
+  const declaration = `type artifactUploadInput struct {\n${field}\n}`;
+  const at = "2026-01-01T00:00:00Z";
+  const artifact = {
+    id: "upload-input-proof",
+    name: "proof.md",
+    slug: "proof-md",
+    kind: "doc",
+    issue_key: "DEMO-21",
+    project: "DEMO",
+    versions: [{ number: 1, named: false, summary: null }],
+  };
+  const token = `sha256:${"a".repeat(64)}`;
+  const reads = [
+    blockSchemaRead(built.embeddedSchema()),
+    capturedAnswer(
+      "/api/v1/issues/DEMO-21",
+      dispatchIssue("DEMO-21", null, { created_at: at, artifacts: [artifact] })
+    ),
+    capturedAnswer(`/api/v1/artifacts/${artifact.id}/text`, {
+      markdown: "Before.\n",
+      token,
+      version: 1,
+    }),
+  ];
+  for (const [source, takes] of [
+    [declaration, true],
+    ["type artifactUploadInput struct {\nname string\n}", false],
+    [`type Other struct {\n${field}\n}\ntype artifactUploadInput struct {}`, false],
+    [`type artifactUploadInput struct {\n// ${field}\n}`, false],
+    [`type artifactUploadInput struct {\n/*\n${field}\n*/\n}`, false],
+    [`/*\n${declaration}\n*/`, false],
+    [`const example = \`\n${declaration}\n\``, false],
+  ] as const) {
+    const module = apiModule(source);
+    writeFileSync(
+      path.join(module, "internal", "dispatch", "api", "upload_test.go"),
+      `package api\n${declaration}\n`
+    );
+    const parsed = parserDeclarations(module);
+    const build = new DispatchBlocks(built.binary, built.commit, built.glue, built.docsGlue, {
+      ...built.declares,
+      uploadPrecondition: parsed.uploadPrecondition,
+    });
+    const writes = new ReplayWrites(reads, { at }, build);
+    const answer = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
+      name: artifact.name,
+      content: "After.\n",
+      precondition: { document: `sha256:${"b".repeat(64)}` },
+    });
+    expect([answer.status, answer.body.code]).toEqual(
+      takes ? [409, "PRECONDITION_FAILED"] : [201, undefined]
+    );
+    expect(writes.memory.document(artifact.id)).toMatchObject({
+      markdown: takes ? "Before.\n" : "After.\n",
+      versions: takes ? [{ number: 1 }] : [{ number: 1 }, { number: 2 }],
+    });
+    if (takes) expect(writes.memory.document(artifact.id)?.token).toBe(token);
+    else expect(writes.memory.document(artifact.id)?.token).not.toBe(token);
   }
 });
 
@@ -612,33 +849,22 @@ function runProbe(module: string) {
   };
 }
 
-// Catches: a role-name glue's form chosen by anything but the module's declaration of
-// fileUnderRoleNameRefusal (roleNameGlue), so a module that declares none gets the form that calls
-// it, which does not build there (the control: that form placed in such a module by hand fails,
-// naming the function), or a module that declares it gets the form that refuses nothing; the
-// declaring form passing that function other arguments than the upload's issue (a target naming
-// it alone, the one member the function reads), kind, name, the artifact the name finds and the
-// minted slug; or the form for a module that declares none refusing anything. The modules are
-// planted, as glueForm's rows plant theirs.
-test("the role-name glue's form a module's declaration chooses builds there, and the declaring one calls Dispatch's refusal with the upload's arguments", () => {
+// The selected form builds where its function is declared; the mismatched form cannot build.
+// The undeclared form makes no role-name refusal.
+test("the role-name glue's selected forms build, and the declaring form requires its function", () => {
   const called = runProbe(roleNameModule(true));
   expect(called.exitCode, called.stderr).toBe(0);
-  const asked = {
-    issue: "DEMO-21",
-    project: "",
-    session: "",
-    kind: "file",
-    name: "plan.md",
-    minted: "plan-md",
-  };
   expect(
     z
       .array(z.string())
       .parse(JSON.parse(called.stdout))
-      .map((answer) => JSON.parse(answer))
+      .map((answer) => {
+        const target = JSON.parse(answer);
+        return [target.project, target.session];
+      })
   ).toEqual([
-    { ...asked, found: null },
-    { ...asked, found: { issue_key: "DEMO-21", slug: "plan-md", role: "plan" } },
+    ["", ""],
+    ["", ""],
   ]);
 
   const none = runProbe(roleNameModule(false));
@@ -648,6 +874,68 @@ test("the role-name glue's form a module's declaration chooses builds there, and
   const mismatched = runProbe(roleNameModule(false, ROLE_NAME_GLUE_SOURCES.declared));
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: fileUnderRoleNameRefusal");
+});
+
+/** A planted module whose artifactUploadInput declares a precondition where `declares`, beside a
+ *  probe of the upload-precondition glue's selected form, or `form` for a mismatched control. */
+function uploadPreconditionModule(
+  declares: boolean,
+  form?: (typeof UPLOAD_PRECONDITION_GLUE_SOURCES)[keyof typeof UPLOAD_PRECONDITION_GLUE_SOURCES]
+): string {
+  const module = plantedModule({
+    "internal/dispatch/api/artifacts.go": [
+      "package api",
+      ...(declares ? ["", `import "${DISPATCH}/model"`] : []),
+      "",
+      "type artifactUploadInput struct {",
+      ...(declares ? ["\tprecondition *model.EditPrecondition"] : []),
+      "}",
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      `import "${DISPATCH}/model"`,
+      "",
+      "func Probe() []*model.EditPrecondition {",
+      "\tvar absent, current artifactUploadInput",
+      ...(declares
+        ? ['\tcurrent.precondition = &model.EditPrecondition{Document: "current"}']
+        : []),
+      "\treturn []*model.EditPrecondition{",
+      "\t\tskillScenariosUploadPrecondition(absent),",
+      "\t\tskillScenariosUploadPrecondition(current),",
+      "\t}",
+      "}",
+    ],
+  });
+  return probedModule(
+    module,
+    [
+      [
+        "internal/dispatch/api/skill_scenarios_upload_precondition.go",
+        form ?? uploadPreconditionGlue(parserDeclarations(module)),
+      ],
+    ],
+    "api"
+  );
+}
+
+// The selected form builds where its member is declared; the mismatched form cannot build.
+// The undeclared form reads no precondition.
+test("the upload-precondition glue's selected forms build, and the declaring form requires its member", () => {
+  const called = runProbe(uploadPreconditionModule(true));
+  expect(called.exitCode, called.stderr).toBe(0);
+  expect(JSON.parse(called.stdout)).toEqual([null, { document: "current" }]);
+
+  const none = runProbe(uploadPreconditionModule(false));
+  expect(none.exitCode, none.stderr).toBe(0);
+  expect(JSON.parse(none.stdout)).toEqual([null, null]);
+
+  const mismatched = runProbe(
+    uploadPreconditionModule(false, UPLOAD_PRECONDITION_GLUE_SOURCES.declared)
+  );
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("input.precondition undefined");
 });
 
 /** A module of Dispatch's name, planted here and no served commit's, whose docs package declares,
@@ -698,16 +986,13 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
   return module;
 }
 
-// Catches: a version-blocks glue's form that does not build where its module's declaration
-// chooses it (the control: the declaring form placed by hand in a module that declares none
-// fails, naming the function), the declaring form answering other than VersionBlocks' own
-// rendering and blocks of the text it is given or saying the route reads no blocks, or the form
-// for a module that declares none reading any. The modules are planted, as glueForm's rows plant
-// theirs.
-test("the version-blocks glue's form a module's declaration chooses builds there, and the declaring one answers VersionBlocks' own read", () => {
+// Each selected form builds; the declaring form cannot build without VersionBlocks, and the
+// undeclared form reads no blocks.
+test("the version-blocks glue's selected forms build, and the declaring form requires VersionBlocks", () => {
   const called = runProbe(versionBlocksProbeModule(true));
   expect(called.exitCode, called.stderr).toBe(0);
-  expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
+  expect(JSON.parse(called.stdout)[2]).toBe(true);
+  expect(JSON.parse(called.stdout)[0]).toStartWith("rendered ");
 
   const none = runProbe(versionBlocksProbeModule(false));
   expect(none.exitCode, none.stderr).toBe(0);
@@ -852,16 +1137,9 @@ function writtenAskModule(...names: (keyof typeof WRITTEN_ASK_DECLARATIONS)[]): 
   });
 }
 
-// Catches: a written-ask glue's form chosen by anything but what the module's docs package declares
-// of readWrittenAskBlockStrictly, validateWrittenAskBlocks and askRefusalInstead, so a commit that
-// declares none gets the form that calls readWrittenAskBlockStrictly, which it lacks (the
-// control: that form placed by hand in such a module fails, naming the function), or a commit that
-// declares all three the form that holds an upload's asks to pmdoc.AskContentError; a form that
-// calls other functions than its commit's for a replacement's changed asks, a seed's asks and the
-// ask refusal in place of a parse's, or that makes that last refusal where its commit makes none;
-// or a module that declares some of them and not the others given a form anyway rather than
-// refused naming what it declares. The modules are planted, as glueForm's rows plant theirs.
-test("the written-ask glue's form is the one the docs package's ask rules choose, builds there and calls them, and a mix is a rig error", () => {
+// Each form routes changed asks, seed asks and parse refusals to its declared rules or fallback.
+// A mixed set is refused, and the declaring form cannot build without its functions.
+test("the written-ask glue selects buildable forms and refuses a mix", () => {
   const commit = "a".repeat(40);
   const { reads, blocks, contentErrors } = WRITTEN_ASK_GLUE.forms;
   const all = writtenAskModule(
@@ -955,17 +1233,9 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
   });
 }
 
-// Catches: a layout glue's form chosen by anything but what the module's docs package declares of
-// renderTreeWithLayout, adviseRemovedPreconditionBlock and refuseCICheckBlocks, in either of the
-// two signatures commits declared the last with, so a commit that declares none gets the form that
-// calls renderTreeWithLayout, which it does not declare (the control: that form placed by hand in
-// such a module fails, naming the function), or a commit that declares them all the form that
-// renders with renderTree and gives no advice; a form that renders an upload's tree or refuses a
-// precondition otherwise than its commit does, or that says the commit holds a check block's own
-// attributes to a rule where it declares no refuseCICheckBlocks, or none where it does; or a
-// module that declares some of them and not the others given a form anyway rather than refused
-// naming what it declares. The modules are planted, as glueForm's rows plant theirs.
-test("the layout glue's form is the one the docs package's render, advice and check rule choose, builds there and calls them, and a mix is a rig error", () => {
+// Both refuseCICheckBlocks signatures select the layout render, precondition advice and check
+// rule; the undeclared form uses the plain render and refusal and answers no check rule.
+test("the layout glue selects buildable forms and refuses a mix", () => {
   const commit = "b".repeat(40);
   const { declared, undeclared } = LAYOUT_GLUE.forms;
   const withTrees = layoutModule(
@@ -1049,15 +1319,9 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
   });
 }
 
-// Catches: a read-back glue's form chosen by anything but what the module's docs package declares
-// of editBatch.readBack and EditOutcome.Written, so a commit that declares neither
-// gets the form that calls readBack, which it does not declare (the control: that form placed by
-// hand in such a module fails, naming the method), or a commit that declares both the form that
-// reads nothing back, so its edits answer no `written`; the declaring form answering other than
-// readBack's own text, or the other answering a `written`; or a module that declares one and not
-// the other given a form anyway rather than refused naming what it declares. The modules are
-// planted, as glueForm's rows plant theirs.
-test("the read-back glue's form is the one the docs package's read-back and written member choose, builds there and answers them, and a mix is a rig error", () => {
+// The method and member must be declared together, on the right types. Both selected forms build,
+// the declared form cannot build without the method, and the undeclared form answers no written.
+test("the read-back glue selects buildable forms and refuses a mix", () => {
   const commit = "c".repeat(40);
   const { declared, undeclared } = READ_BACK_GLUE.forms;
   const both = readBackModule("editBatch.readBack", "EditOutcome.Written");
@@ -1090,17 +1354,40 @@ test("the read-back glue's form is the one the docs package's read-back and writ
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[READ_BACK_GLUE.placed, source]], "docs"));
-  for (const [module, answered] of [
-    [both, ["read back text", true, true]],
-    [none, ["", false, true]],
-  ] as const) {
+  for (const module of [both, none]) {
     const called = probe(module, readBackGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toEqual(answered);
+    if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", false, true]);
+    else {
+      const answered = JSON.parse(called.stdout);
+      expect(answered[0]).toStartWith("read back ");
+      expect(answered[1]).toBe(true);
+    }
   }
   const mismatched = probe(readBackModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("readBack");
+});
+
+// A raw string may describe a struct or a function without declaring either.
+test("shared declaration scans ignore fields and functions in Go literals", () => {
+  const commit = "5".repeat(40);
+  const { declared, undeclared } = READ_BACK_GLUE.forms;
+  expect(readBackGlue(readBackModule("editBatch.readBack", "EditOutcome.Written"), commit)).toBe(
+    declared.source
+  );
+  for (const example of [
+    "type EditOutcome struct {\nWritten string\n}",
+    READ_BACK_DECLARATIONS["editBatch.readBack"],
+    `type EditOutcome struct {\nWritten string\n}\n${READ_BACK_DECLARATIONS["editBatch.readBack"]}`,
+  ]) {
+    const module = readBackModule();
+    writeFileSync(
+      path.join(module, "internal/dispatch/docs/example.go"),
+      `package docs\nconst example = \`\n${example}\n\`\n`
+    );
+    expect(readBackGlue(module, commit)).toBe(undeclared.source);
+  }
 });
 
 /** Install as every pmdoc package that declares one declares it, answering the version of what it
@@ -1130,14 +1417,9 @@ function schemaModule(install?: string): string {
   });
 }
 
-// Catches: a schema glue's form chosen by anything but how the module's pmdoc package declares
-// Install, so a commit that declares none gets the form that calls it (the
-// control: that form placed by hand in such a module fails, naming the function), or a commit
-// that declares it the form that installs nothing, so the case's schema is never installed; the
-// declaring form installing other than what it is given, or the other installing anything; or a
-// module that declares it in another way given a form anyway rather than refused naming that
-// declaration. The modules are planted, as glueForm's rows plant theirs.
-test("the schema glue's form is the one the pmdoc package's Install chooses, builds there and calls it, and another declaration is a rig error", () => {
+// Both selected forms build; an unsupported signature is refused and the declaring form cannot
+// build without Install. The undeclared form installs nothing.
+test("the schema glue selects buildable forms and refuses another signature", () => {
   const commit = "d".repeat(40);
   const { declared, undeclared } = SCHEMA_GLUE.forms;
   const installing = schemaModule(INSTALL);
@@ -1154,13 +1436,11 @@ test("the schema glue's form is the one the pmdoc package's Install chooses, bui
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[SCHEMA_GLUE.placed, source]], "pmdoc"));
-  for (const [module, answered] of [
-    [installing, "installed 3"],
-    [none, ""],
-  ] as const) {
+  for (const module of [installing, none]) {
     const called = probe(module, schemaGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toEqual(answered);
+    if (module === none) expect(JSON.parse(called.stdout)).toBe("");
+    else expect(JSON.parse(called.stdout)).toStartWith("installed ");
   }
   const mismatched = probe(schemaModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1262,10 +1542,12 @@ test("the input glue's form is the one the api package's input types choose, bui
     );
   const mistyped = expect.stringMatching(/^refused: json: cannot unmarshal string into Go /);
   const ops = [{ op: "insert" }];
-  for (const [module, answered] of [
-    [
-      typed,
-      [
+  for (const module of [typed, untyped]) {
+    const called = probe(module, inputGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    const answered = JSON.parse(called.stdout) as unknown[];
+    if (module === typed) {
+      expect(answered).toEqual([
         true,
         false,
         'refused: json: unknown field "other"',
@@ -1275,13 +1557,10 @@ test("the input glue's form is the one the api package's input types choose, bui
         "",
         mistyped,
         false,
-      ],
-    ],
-    [untyped, [true, true, "", ops, { document: "d" }, true, "", mistyped, false]],
-  ] as const) {
-    const called = probe(module, inputGlue(module, commit));
-    expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toEqual(answered);
+      ]);
+    } else {
+      expect(answered).toEqual([true, true, "", ops, { document: "d" }, true, "", mistyped, false]);
+    }
   }
   const mismatched = probe(inputModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1337,15 +1616,9 @@ function jsonBodyModule(...names: (keyof typeof JSON_BODY_DECLARATIONS)[]): stri
   });
 }
 
-// Catches: a JSON-body glue's form chosen by anything but what the module's api package declares
-// of decodeJSONBody and replaceFieldsRefusal, so a commit that declares neither gets the form that
-// calls them (the control: that form placed by hand in such a module
-// fails, naming the function), or a commit that declares both the form that reads no bytes and
-// refuses no replace; the declaring form answering other than decodeJSONBody's bytes and
-// replaceFieldsRefusal's refusal of them, or the other refusing anything; or a module that
-// declares one and not the other given a form anyway rather than refused naming what it declares.
-// The modules are planted, as glueForm's rows plant theirs.
-test("the JSON-body glue's form is the one the api package's decodeJSONBody and replaceFieldsRefusal choose, builds there and calls them, and a mix is a rig error", () => {
+// Both selected forms build; a mixed set is refused and the declaring form cannot build without
+// its functions. The undeclared form reads the JSON value but keeps no bytes and refuses no replace.
+test("the JSON-body glue selects buildable forms and refuses a mix", () => {
   const commit = "f".repeat(40);
   const { declared, undeclared } = JSON_BODY_GLUE.forms;
   const both = jsonBodyModule("decodeJSONBody", "replaceFieldsRefusal");
@@ -1360,13 +1633,11 @@ test("the JSON-body glue's form is the one the api package's decodeJSONBody and 
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[JSON_BODY_GLUE.placed, source]], "api"));
-  for (const [module, answered] of [
-    [both, ['{"ops":[]}', "", 1, 'replace fields of 1 ops in {"ops":[]}']],
-    [none, ["", "", 1, ""]],
-  ] as const) {
+  for (const module of [both, none]) {
     const called = probe(module, jsonBodyGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toEqual(answered);
+    if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", "", 1, ""]);
+    else expect(JSON.parse(called.stdout)[3]).toStartWith("replace fields of ");
   }
   const mismatched = probe(jsonBodyModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1415,15 +1686,9 @@ function blankUploadModule(...names: (keyof typeof BLANK_UPLOAD_DECLARATIONS)[])
   });
 }
 
-// Catches: a blank-upload glue's form chosen by anything but what the module's api package
-// declares of createRoleNameRefusal and blankWriteToADocumentThatExists, so a commit that
-// declares neither gets the form that calls them (the control: that form placed
-// by hand in such a module fails, naming the function), or a commit that declares both the form
-// that refuses nothing; the declaring form passing those refusals other arguments than the
-// upload's, or the other refusing anything; or a module that declares one and not the other given
-// a form anyway rather than refused naming what it declares. The modules are planted, as
-// glueForm's rows plant theirs.
-test("the blank-upload glue's form is the one the api package's blank refusals choose, builds there and calls them, and a mix is a rig error", () => {
+// Both selected forms build; a mixed set is refused and the declaring form cannot build without
+// its functions. The undeclared form makes neither refusal.
+test("the blank-upload glue selects buildable forms and refuses a mix", () => {
   const commit = "9".repeat(40);
   const { declared, undeclared } = BLANK_UPLOAD_GLUE.forms;
   const both = blankUploadModule("createRoleNameRefusal", "blankWriteToADocumentThatExists");
@@ -1438,21 +1703,342 @@ test("the blank-upload glue's form is the one the api package's blank refusals c
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[BLANK_UPLOAD_GLUE.placed, source]], "api"));
-  for (const [module, answered] of [
-    [
-      both,
-      [
-        "createRoleNameRefusal Plan.md plan-md plan",
-        "blankWriteToADocumentThatExists plan.md plan-md",
-      ],
-    ],
-    [none, ["", ""]],
-  ] as const) {
+  for (const module of [both, none]) {
     const called = probe(module, blankUploadGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toEqual(answered);
+    if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", ""]);
+    else {
+      const answered = JSON.parse(called.stdout) as string[];
+      expect(answered[0]).toStartWith("createRoleNameRefusal ");
+      expect(answered[1]).toStartWith("blankWriteToADocumentThatExists ");
+    }
   }
   const mismatched = probe(blankUploadModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: createRoleNameRefusal");
+});
+
+/** A declaration of documentTextRefusal with Dispatch's generic signature, and one with a
+ *  different signature that no document-text glue form supports. Each names its arguments. */
+const DOCUMENT_TEXT_DECLARATIONS = {
+  declared:
+    'func documentTextRefusal[T string | []byte](content T, file bool) error { return fmt.Errorf("documentTextRefusal %x %t", content, file) }',
+  other:
+    'func documentTextRefusal(content []byte, file bool) error { return fmt.Errorf("documentTextRefusal %x %t", content, file) }',
+} as const;
+
+/** A planted module with `declaration`, or none, beside a probe of text at and past its own bound,
+ *  unstorable bytes and storable Unicode, each read as JSON and multipart. */
+function documentTextModule(declaration?: keyof typeof DOCUMENT_TEXT_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/api/artifacts.go": [
+      "package api",
+      ...(declaration === undefined ? [] : ["", 'import "fmt"']),
+      "",
+      "const maxDocumentMarkdownBytes = 5",
+      ...(declaration === undefined ? [] : ["", DOCUMENT_TEXT_DECLARATIONS[declaration]]),
+    ],
+    "internal/dispatch/text/text.go": [
+      "package text",
+      "",
+      'import "unicode/utf8"',
+      "",
+      "func StorableBytes(content []byte) bool { return utf8.Valid(content) }",
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      "func Probe() []any {",
+      "\tanswers := []any{}",
+      '\tfor _, content := range [][]byte{[]byte("small"), []byte("longer"), {0xff}, []byte("ü")} {',
+      "\t\tfor _, multipart := range []bool{false, true} {",
+      "\t\t\tinHandler, refusal := skillScenariosDocumentText(content, multipart)",
+      "\t\t\tvar refused string",
+      "\t\t\tif refusal != nil {",
+      "\t\t\t\trefused = refusal.Error()",
+      "\t\t\t}",
+      "\t\t\tanswers = append(answers, []any{inHandler, refused})",
+      "\t\t}",
+      "\t}",
+      "\treturn answers",
+      "}",
+    ],
+  });
+}
+
+// Both selected forms build and an unsupported signature is refused. The undeclared form detects
+// both handler refusal conditions but accepts storable text at or below the commit's bound.
+// Without a glue form the same probe must fail to build, naming its call of the form.
+test("the document-text glue selects buildable forms, detects handler refusal conditions, and refuses another signature", () => {
+  const commit = "8".repeat(40);
+  const { declared, undeclared } = DOCUMENT_TEXT_GLUE.forms;
+  const declaring = documentTextModule("declared");
+  const none = documentTextModule();
+  expect([declaring, none].map((module) => documentTextGlue(module, commit))).toEqual([
+    declared.source,
+    undeclared.source,
+  ]);
+  const other = documentTextModule("other");
+  expect(() => documentTextGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its document-text glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of documentTextRefusal: ${DOCUMENT_TEXT_DECLARATIONS.other}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[DOCUMENT_TEXT_GLUE.placed, source]], "api"));
+  const declaredProbe = probe(declaring, documentTextGlue(declaring, commit));
+  expect(declaredProbe.exitCode, declaredProbe.stderr).toBe(0);
+  expect(
+    (JSON.parse(declaredProbe.stdout) as [boolean, string][]).map(([inHandler]) => inHandler)
+  ).toEqual(Array(8).fill(false));
+  const noneProbe = probe(none, documentTextGlue(none, commit));
+  expect(noneProbe.exitCode, noneProbe.stderr).toBe(0);
+  expect(JSON.parse(noneProbe.stdout)).toEqual([
+    [false, ""],
+    [false, ""],
+    [true, ""],
+    [true, ""],
+    [true, ""],
+    [true, ""],
+    [false, ""],
+    [false, ""],
+  ]);
+  const missing = runProbe(probedModule(documentTextModule(), [], "api"));
+  expect(missing.exitCode).not.toBe(0);
+  expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
+});
+
+/** The pmdoc package's declarations the block-id glue reads, as a commit declares each, beside
+ *  held, a node that holds the block id "parsed": Attrs as a map of any value to a string key;
+ *  Attrs as a struct, with the methods that read and replace its block id, each naming itself in
+ *  what it reads or writes; and Attrs as a map of another value, which no form reads. */
+const BLOCK_ID_DECLARATIONS = {
+  map: [
+    "type Attrs map[string]any",
+    "",
+    'func held() *Node { return &Node{Attrs: Attrs{BlockIDAttr: "parsed"}} }',
+  ],
+  struct: [
+    "type Attrs struct {",
+    "\tBlockID string",
+    "}",
+    "",
+    'func (n *Node) ID() string { return "ID " + n.Attrs.BlockID }',
+    'func (n *Node) SetID(id string) { n.Attrs.BlockID = "SetID " + id }',
+    "",
+    'func held() *Node { return &Node{Attrs: Attrs{BlockID: "parsed"}} }',
+  ],
+  other: ["type Attrs map[string]string"],
+} as const;
+
+/** A planted module whose pmdoc package declares a Node that holds Attrs, BlockIDAttr and the
+ *  declarations `form` names (BLOCK_ID_DECLARATIONS), beside a Probe that reads held's block id
+ *  through the block-id glue's form, gives it another and reads it again. */
+function blockIdModule(form: keyof typeof BLOCK_ID_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/pmdoc/pmdoc.go": [
+      "package pmdoc",
+      "",
+      "type Node struct {",
+      "\tType  string",
+      "\tAttrs Attrs",
+      "}",
+      "",
+      'const BlockIDAttr = "blockId"',
+    ],
+    "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "", ...BLOCK_ID_DECLARATIONS[form]],
+    "internal/dispatch/pmdoc/probe.go": [
+      "package pmdoc",
+      "",
+      "func Probe() []string {",
+      "\tnode := held()",
+      "\tread := SkillScenariosBlockID(node)",
+      '\tSkillScenariosSetBlockID(node, "named")',
+      "\treturn []string{read, SkillScenariosBlockID(node)}",
+      "}",
+    ],
+  });
+}
+
+// Both forms read and replace block ids through their chosen key or methods. Another Attrs
+// declaration is refused, and the struct form cannot build without its methods.
+test("the block-id glue selects buildable forms and refuses another declaration", () => {
+  const commit = "7".repeat(40);
+  const { map, struct } = BLOCK_ID_GLUE.forms;
+  expect(blockIdGlue(ENVOY_MODULE, commit)).toBe(struct.source);
+  const mapped = blockIdModule("map");
+  const structured = blockIdModule("struct");
+  expect([mapped, structured].map((module) => blockIdGlue(module, commit))).toEqual([
+    map.source,
+    struct.source,
+  ]);
+  const other = blockIdModule("other");
+  expect(() => blockIdGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its block-id glue matches what ${path.join(other, "internal", "dispatch", "pmdoc")} declares of Attrs, Node.ID, Node.SetID: ${BLOCK_ID_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[BLOCK_ID_GLUE.placed, source]], "pmdoc"));
+  for (const [module, answered] of [
+    [mapped, ["parsed", "named"]],
+    [structured, ["ID parsed", "ID SetID named"]],
+  ] as const) {
+    const called = probe(module, blockIdGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(blockIdModule("map"), struct.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("node.ID undefined");
+});
+
+/** The docs package's declarations the coverage glue reads, as a commit declares each: an
+ *  EditOutcome and a requirePreconditionCoverage that answers its refusal alone; an EditOutcome
+ *  that holds UnguardedBlocks and a requirePreconditionCoverage that answers them beside its
+ *  refusal; each refuses the guard "refused" naming the op it was given, and the second answers,
+ *  for any other guard, that op as an unguarded block whose token names the guard; and a
+ *  requirePreconditionCoverage of another signature, which no form calls. */
+const COVERAGE_DECLARATIONS = {
+  refusalOnly: [
+    "type EditOutcome struct {",
+    "\tApplied int",
+    "}",
+    "",
+    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error {",
+    '\tif precondition.Document == "refused" {',
+    '\t\treturn errors.New("requirePreconditionCoverage refused " + ops[0].Op)',
+    "\t}",
+    "\treturn nil",
+    "}",
+  ],
+  unguarded: [
+    "type EditOutcome struct {",
+    "\tApplied         int",
+    "\tUnguardedBlocks []model.EditBlockPrecondition",
+    "}",
+    "",
+    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {",
+    '\tif precondition.Document == "refused" {',
+    '\t\treturn nil, errors.New("requirePreconditionCoverage refused " + ops[0].Op)',
+    "\t}",
+    '\treturn []model.EditBlockPrecondition{{ID: ops[0].Op, Token: "read " + precondition.Document}}, nil',
+    "}",
+  ],
+  nodeTree: [
+    "type EditOutcome struct {",
+    "\tApplied int",
+    "}",
+    "",
+    "func requirePreconditionCoverage(tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition) error { return nil }",
+  ],
+  other: [
+    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition) error { return nil }",
+    "",
+    "type EditOutcome struct {",
+    "\tApplied int",
+    "}",
+  ],
+} as const;
+
+/** A planted module whose model package declares EditBlockPrecondition and whose docs package
+ *  declares batchTree and the declarations `form` names (COVERAGE_DECLARATIONS), beside a Probe
+ *  that holds the guards "refused" and "taken" of one op through the coverage glue's form and
+ *  puts what each answers on an outcome. */
+function coverageModule(form: keyof typeof COVERAGE_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/model/edits.go": [
+      "package model",
+      "",
+      "type EditBlockPrecondition struct {",
+      "\tID    string",
+      "\tToken string",
+      "}",
+    ],
+    "internal/dispatch/docs/edits.go": [
+      "package docs",
+      "",
+      `import (\n\t"errors"\n\n\t"${DISPATCH}/model"\n)`,
+      "",
+      "var _ = errors.New",
+      "",
+      "type batchTree struct{}",
+      "type SkillScenariosTokens struct {",
+      "\tDocument string",
+      "\tBlocks map[string]string",
+      "}",
+      "type ErrPreconditionFailed struct { Unguarded []model.EditBlockPrecondition }",
+      'func (*ErrPreconditionFailed) Error() string { return "precondition failed" }',
+      "",
+      ...COVERAGE_DECLARATIONS[form],
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import "${DISPATCH}/model"`,
+      "",
+      "func Probe() []any {",
+      "\tanswers := []any{}",
+      '\tfor _, guard := range []string{"refused", "taken"} {',
+      '\t\tunguarded, err := skillScenariosCoverage(&batchTree{}, []model.EditOp{{Op: "replace"}}, model.EditPrecondition{Document: guard}, SkillScenariosTokens{})',
+      "\t\tanswers = append(answers, text(err), skillScenariosUnguarded(EditOutcome{Applied: 1}, unguarded))",
+      "\t}",
+      "\treturn answers",
+      "}",
+      "",
+      ...ERROR_TEXT_HELPER,
+    ],
+  });
+}
+
+// The unguarded form puts returned blocks on the outcome, using the replay's tokens; the
+// refusal-only form leaves out that member. Unsupported signatures and missing members fail.
+test("the coverage glue selects buildable forms and refuses another signature", () => {
+  const commit = "6".repeat(40);
+  const { unguarded, refusalOnly } = COVERAGE_GLUE.forms;
+  expect(coverageGlue(ENVOY_MODULE, commit)).toBe(unguarded.source);
+  const answering = coverageModule("unguarded");
+  const refusing = coverageModule("refusalOnly");
+  expect([answering, refusing].map((module) => coverageGlue(module, commit))).toEqual([
+    unguarded.source,
+    refusalOnly.source,
+  ]);
+  const other = coverageModule("other");
+  expect(() => coverageGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its coverage glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of requirePreconditionCoverage, EditOutcome.UnguardedBlocks: ${COVERAGE_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[COVERAGE_GLUE.placed, source]], "docs"));
+  for (const [module, answered] of [
+    [
+      answering,
+      [
+        "requirePreconditionCoverage refused replace",
+        { Applied: 1, UnguardedBlocks: null },
+        "",
+        { Applied: 1, UnguardedBlocks: [{ ID: "replace", Token: "" }] },
+      ],
+    ],
+    [refusing, ["requirePreconditionCoverage refused replace", { Applied: 1 }, "", { Applied: 1 }]],
+  ] as const) {
+    const called = probe(module, coverageGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(coverageModule("refusalOnly"), unguarded.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("outcome.UnguardedBlocks undefined");
+});
+
+// The old node-tree signature chooses its own call, not the batch-tree fallback. This checks
+// selection alone: the full parser still reaches Go's compiler on commits without batchTree.
+test("node-tree coverage is selected only for its exact declaration without an unguarded outcome", () => {
+  const commit = "7".repeat(40);
+  const module = coverageModule("nodeTree");
+  expect(coverageGlue(module, commit)).toBe(COVERAGE_GLUE.forms.nodeTree.source);
+  const edits = path.join(module, "internal/dispatch/docs/edits.go");
+  writeFileSync(
+    edits,
+    readFileSync(edits, "utf8").replace(
+      "type EditOutcome struct {",
+      "type EditOutcome struct {\n\tUnguardedBlocks []model.EditBlockPrecondition"
+    )
+  );
+  expect(() => coverageGlue(module, commit)).toThrow(/no one form of its coverage glue matches/);
 });

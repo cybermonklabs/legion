@@ -935,7 +935,7 @@ describe("owner_cases_session", () => {
         "launch_env",
         "owner_launch",
         "owner_cases_launch",
-        "owner_cases_daemon",
+        "owner_daemon",
         "owner_cases_arm",
         "owner_cases_entry",
         "route_scored_model",

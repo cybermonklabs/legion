@@ -25,14 +25,14 @@
 // The shared edit path follows ApplyOps and finishBatch (docs/mutation.go): for an empty batch only
 // validateEditPrecondition (docs/edits.go) and the held tokens; otherwise renderTree (docs/tree.go),
 // newBatchTree and validateEditPrecondition (docs/edits.go), the layout glue's refusal of a
-// precondition, stampAskBlockIDs (docs/mutation.go), applyBatch and requirePreconditionCoverage
-// (docs/edits.go), pmdoc.EnsureBlockIDs (pmdoc/block_ids.go), validateEditedAskBlocks
-// (docs/ask_blocks.go), editBatch.outcome and, when changed, the read-back glue's read-back,
-// renderTree and joinedSchemaError (docs/tree.go and docs/mutation.go), then refuseGrowth
-// (docs/growth.go) when the rendering changed. ApplyOps maps the error with invalidBlockPointerOp
-// and isEditRefusal (docs/edits.go). A commit that declares one of these functions otherwise than
-// it is called here does not build the program, which fails its run with the build's error, a rig
-// error.
+// precondition, stampAskBlockIDs (docs/mutation.go), applyBatch (docs/edits.go), the coverage
+// glue's hold of the guard (requirePreconditionCoverage, docs/edits.go), pmdoc.EnsureBlockIDs
+// (pmdoc/block_ids.go), validateEditedAskBlocks (docs/ask_blocks.go), editBatch.outcome and, when
+// changed, the read-back glue's read-back, the coverage glue's unguarded blocks, renderTree and
+// joinedSchemaError (docs/tree.go and docs/mutation.go), then refuseGrowth (docs/growth.go) when
+// the rendering changed. ApplyOps maps the error with invalidBlockPointerOp and isEditRefusal
+// (docs/edits.go). A commit that declares one of these functions otherwise than it is called here
+// does not build the program, which fails its run with the build's error, a rig error.
 //
 // A commit whose docs package declares none of those four names has no rule of a check block's own
 // attributes apart from the database: at a commit that declares refuseCICheckBlocks

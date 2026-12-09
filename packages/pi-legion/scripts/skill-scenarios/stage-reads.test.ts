@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdir, readFile } from "node:fs/promises";
 import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -6,6 +6,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { z } from "zod";
+import type { DispatchBlocks } from "./dispatch-blocks";
 import { captureDispatch } from "./dispatch-capture";
 import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
@@ -14,6 +15,17 @@ import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
+
+/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
+ *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
+ *  A run that selects no row of this file builds nothing. */
+let parser: DispatchBlocks;
+beforeAll(
+  ...rowWithLimit(() => {
+    parser = repositoryParser();
+  }, PARSER_BUILD)
+);
 
 const fresh = temporaryDirectories("skill-stage-reads");
 const servers: Server<undefined>[] = [];
@@ -231,7 +243,7 @@ test("the stage follows a document's text only from an artifact read Dispatch an
 // Catches a stage that leaves Dispatch's ids out, so an edit anchored on an earlier read misses.
 test("a staged blocks read names Dispatch's blocks and an edit anchored on those ids succeeds", async () => {
   const { bundle } = await stage();
-  const writes = new ReplayWrites(bundle.dispatch, { at }, repositoryParser());
+  const writes = new ReplayWrites(bundle.dispatch, { at }, parser);
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
     reads: bundle.dispatch,

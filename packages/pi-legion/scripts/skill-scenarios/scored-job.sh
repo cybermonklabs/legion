@@ -8,29 +8,43 @@
 #   scored-job.sh owner-walk <label group> [--case <case>] [--count <n>]
 #   scored-job.sh owner-cases <label group> [--case <case>-<arm>-<family> | --case <case>-<family>]
 #                 [--count <n>]
+#   scored-job.sh separate-pod <label group> [--case <kind>] [--count <n>]
 #   scored-job.sh controller-p0 pair [--case <family>] [--count <n>]
 #
-# Owner-walk's label groups are each on the commit of the label checkout
-# (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout). A control group's label tree
-# is a worktree of THIS checkout at that commit (rig.sh label-tree), so a label checkout must be
-# this checkout or a worktree of it: one whose objects this checkout does not hold runs the `head`
-# group and stops `controls` and `strict` with "<commit> not in this checkout".
-#   head      the label `head`, the checkout itself: forms A, B and C
-#   controls  ctl-d, the tree of controls/owner-walk-D.txt, and ctl-e, of controls/owner-walk-E.txt
-#             (rig.sh label-tree): forms D and E. ctl-d's tree must differ from its commit in the
-#             lines of D's patch alone (rig.sh unpatch-holds), or the Job stops before any run.
-#             ctl-e is the control of form E only at a label whose skills hold the choice texts
-#             controls/owner-walk-E.txt drops and no other (its header says why)
-#   strict    ctl-d-strict, the tree of controls/owner-walk-D-strict.txt: form D
-# A Job builds the trees and profiles of its cases' labels alone: a Job of form E's cases builds no
+# Its scenarios are owner-walk, owner-cases, separate-pod and controller-p0. The label groups of
+# owner-walk and separate-pod use the commit of the label checkout (SKILL_SCENARIOS_LABEL_CHECKOUT,
+# default this checkout). A label tree is a worktree of THIS checkout at that commit (rig.sh
+# label-tree). Groups that build label trees need that commit in this checkout, or they stop with
+# "<commit> not in this checkout".
+#   owner-walk
+#     head      head, the tree of controls/owner-walk-head.txt: forms A, B and C
+#     controls  ctl-d, the tree of controls/owner-walk-D.txt, and ctl-e, of controls/owner-walk-E.txt:
+#               forms D and E. ctl-d's tree must differ from head's tree, which the Job builds for
+#               that check alone, in the lines of D's patch alone (rig.sh unpatch-holds), or the Job
+#               stops before any run. ctl-e is the control of form E only at a label whose skills
+#               hold the choice texts controls/owner-walk-E.txt drops and no other (its header says
+#               why)
+#   separate-pod
+#     head      the label `head`, the checkout itself: every kind
+#     controls  ctl-4611, the tree of controls/separate-pod.txt: every kind, with the two prompt
+#               parts that hold the SEPARATE-POD line as at 5dfd9cdbb0a^, the commit before the line
+#               was added. Its tree must differ from its commit in the lines of
+#               controls/patches/separate-pod.patch alone (rig.sh unpatch-holds), or the Job stops
+#               before any run.
+# Every owner-walk form takes out the lines of the architect's plan reference that name
+# `dispatch plans --project` (controls/drops/owner-walk-plans-read.txt), so only the owner's prompt
+# part can name the read of earlier plans (v-guidance-judge). A Job builds the trees and profiles
+# of its cases' labels alone, and head's tree beside ctl-d's. A Job of form E's cases builds no
 # ctl-d, so it runs at a label checkout where D's patch does not apply.
-# --case <kind>-<form>-<family> runs one case, of a form of the group; without it, every case of
-# the group's forms of the family SKILL_SCENARIOS_FAMILY names (claude or gpt). --count is each
-# case's scored runs, by default its form's runs (owner-walk.ts cases). Each case runs as rig.sh
-# batch-scored's cell: runs until that many score, at most three times as many launches, one at a
-# time. A case of form A, B or C ends on its case's cell; one of a control form, D or E, on the
-# control's own cell over every owner of the form, which one case's runs cannot fill: the Job
-# prints it UNKNOWN until each owner's runs are in.
+# --case runs one case of the group: <kind>-<form>-<family> of owner-walk, of a form of the group,
+# or a kind of separate-pod (root, child, implementer or tester). Without it, a Job of owner-walk
+# runs every case of the group's forms of the family SKILL_SCENARIOS_FAMILY names (claude or gpt),
+# and one of separate-pod every kind, on the Claude family. --count is each case's scored runs, by
+# default its form's runs (owner-walk.ts cases) or a kind's five (separate-pod.ts cases). Each case
+# runs as rig.sh batch-scored's cell: runs until that many score, at most three times as many
+# launches, one at a time. A case of form A, B or C, and each separate-pod kind, ends on its case's
+# cell; one of a control form, D or E, on the control's own cell over every owner of the form,
+# which one case's runs cannot fill: the Job prints it UNKNOWN until each owner's runs are in.
 #
 # owner-cases' label groups, each a label tree of the label checkout's commit, which must hold the
 # arms' manifests, controls/owner-cases-D.txt and controls/owner-cases-E.txt, and their texts: the
@@ -77,12 +91,13 @@
 # LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so
 # the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each
 # unless the variable of the rig's own is set; for owner-walk, the capture of a real plans read at
-# the label checkout (rig.sh plans-capture), whose answer every run's proxy serves, its keys mapped
-# to the run's, and for owner-cases, the label checkout's objects, then head's tree and its feature
-# record (rig.sh source-features), read before any control's tree exists and given to every arm as
-# SKILL_SCENARIOS_SOURCE_FEATURES, in a Job of controls alone too; each label's tree, a tree's `bun
-# install --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines and
-# the cells.
+# the label checkout (rig.sh plans-capture), whose answer every owner-walk proxy serves, its keys
+# mapped to the run's, and for owner-cases, the label checkout's objects, then head's tree and its
+# feature record (rig.sh source-features), read before any control's tree exists and given to every
+# arm as SKILL_SCENARIOS_SOURCE_FEATURES, in a Job of controls alone too; each label's tree (none
+# for separate-pod's or controller-p0's head, the checkout itself), its `bun install
+# --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines and the
+# cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
 # Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
@@ -92,8 +107,8 @@
 # (the model the family's runs take, a bare gateway model id with no `<provider>/` before it, such
 # as claude-opus-5-5 or gpt-6.1-sol, which is what that provider sends), and
 # SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which the runner's
-# --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
-# header).
+# --model-gateway writes). Owner-walk's forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too
+# (rig.sh's header).
 #
 # A model Oh My Pi's catalog holds gets its metadata from there, which is every Claude id the
 # gateway serves. The three the catalog gets wrong or lacks are written out in the jq program
@@ -217,14 +232,13 @@ select_cases() {
 #                      each arm's (`score.ts arms`)
 job_steps=(groups label select inputs prepare tree cells)
 
-# owner-walk: head is the label checkout itself, and a control's tree applies its manifest of this
-# checkout's controls (the header's "Owner-walk's label groups").
+# owner-walk: each label a tree of this checkout's controls, head's included, which applies its
+# manifest (the header's owner-walk groups).
 owner_walk_groups() {
   case $group in
   head) labels=(head) forms=(A B C) ;;
   controls) labels=(ctl-d ctl-e) forms=(D E) ;;
-  strict) labels=(ctl-d-strict) forms=(D) ;;
-  *) refuse "the label group '$group' is none of head, controls and strict" ;;
+  *) refuse "the label group '$group' is none of head and controls" ;;
   esac
 }
 owner_walk_label() {
@@ -234,28 +248,30 @@ owner_walk_label() {
   head:*) echo head ;;
   controls:D) echo ctl-d ;;
   controls:E) echo ctl-e ;;
-  strict:D) echo ctl-d-strict ;;
   esac
 }
 owner_walk_select() { select_cases; }
 owner_walk_inputs() { :; }
 owner_walk_prepare() {
   install_checkout
-  # The recorded plans read, at the label checkout.
+  # The recorded plans read, at the label checkout: owner-walk's owners read earlier plans.
   bash "$rig" plans-capture "$checkout" "$SKILL_SCENARIOS_WORK/plans"
   export SKILL_SCENARIOS_PLANS_ANSWER=$SKILL_SCENARIOS_WORK/plans
 }
 owner_walk_tree() {
   local manifest
-  tree=$checkout
-  [ "$1" != head ] || return 0
   case $1 in
+  head) manifest=owner-walk-head.txt ;;
   ctl-d) manifest=owner-walk-D.txt ;;
   ctl-e) manifest=owner-walk-E.txt ;;
-  ctl-d-strict) manifest=owner-walk-D-strict.txt ;;
   esac
   bash "$rig" label-tree "$1" "$commit" "$here/controls/$manifest"
-  [ "$1" != ctl-d ] || bash "$rig" unpatch-holds ctl-d "$here/controls/patches/owner-walk-D.patch"
+  if [ "$1" = ctl-d ]; then
+    # D's tree against form A's, both with the plan reference's plans-read lines taken out: never
+    # against the commit, from which every form's tree differs in those lines too.
+    bash "$rig" label-tree head "$commit" "$here/controls/owner-walk-head.txt"
+    bash "$rig" unpatch-holds ctl-d head "$here/controls/patches/owner-walk-D.patch"
+  fi
   tree=$SKILL_SCENARIOS_WORK/label-trees/$1/tree
 }
 # A Job of one case prints its case's cell alone: a control's cell needs every owner's runs.
@@ -384,6 +400,42 @@ owner_cases_cells() {
   bun "$here/score.ts" arms "$SKILL_SCENARIOS_WORK/maps/runs" "$counts"
 }
 
+# separate-pod: every kind at the group's one label, on the Claude family; head is the label
+# checkout itself, and ctl-4611's tree applies controls/separate-pod.txt of this checkout's controls,
+# held to its patch (the header's separate-pod groups).
+separate_pod_groups() {
+  case $group in
+  head) labels=(head) ;;
+  controls) labels=(ctl-4611) ;;
+  *) refuse "the label group '$group' is none of head and controls" ;;
+  esac
+}
+separate_pod_label() { echo "${labels[0]}"; }
+# --case names one kind; without it, every kind separate-pod.ts cases gives.
+separate_pod_select() {
+  local name
+  if [ -n "$one_case" ]; then
+    grep -q "^$one_case " <<<"$all_cases" ||
+      refuse "--case '$one_case' is no case of $scenario; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
+    selected=("$one_case")
+  else
+    while read -r name _; do selected+=("$name"); done <<<"$all_cases"
+  fi
+  family=claude
+}
+separate_pod_inputs() { :; }
+separate_pod_prepare() { install_checkout; }
+separate_pod_tree() {
+  tree=$checkout
+  [ "$1" != head ] || return 0
+  bash "$rig" label-tree "$1" "$commit" "$here/controls/separate-pod.txt"
+  bash "$rig" unpatch-holds "$1" "$here/controls/patches/separate-pod.patch"
+  tree=$SKILL_SCENARIOS_WORK/label-trees/$1/tree
+}
+separate_pod_cells() {
+  [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
+}
+
 # controller-p0: one family, which both labels of the group pair run, in one batch; base-step3's
 # tree applies controls/controller-p0-base-step3.txt (the header's "Controller-p0").
 controller_p0_groups() {
@@ -460,6 +512,8 @@ else
   # with the gateway key. So each openai model it lists names its api and a baseUrl of its own,
   # and the provider names no api, since OpenAI's catalog speaks more than one; the anthropic models
   # take the block's baseUrl and its anthropic-messages, the api of every model of that catalog.
+  # The GPT block's name, openai, takes Oh My Pi's openai rule, which turns strict tool schemas on
+  # (its catalog's providers/openai.kdl), as a deployment's openai block gets them.
   # $gateway: the gateway's own limits of the three models Oh My Pi's catalog gets wrong or lacks
   # (the header says where they come from). Every other id is written with no limits of its own,
   # and the catalog fills what it holds.

@@ -82,8 +82,10 @@ type RebuildDependencies = {
     follow?: FollowReads
   ) => Promise<DispatchCapture>;
   /** The transcript of the session at `sessionPath`, its lines one at a time, as they arrive
-   *  (sessionStoreRead), so the stage's own process holds no whole transcript; psql holds one,
-   *  since it receives the query's one value whole through libpq before it prints a line. */
+   *  (sessionStoreRead), so the stage's own process holds no whole transcript of the session
+   *  store; psql holds one, since it receives the query's one value whole through libpq before it
+   *  prints a line, and so does the session archive's reader, for a session the store holds no
+   *  row of. */
   transcript: (sessionPath: string) => AsyncIterable<string>;
   /** GitHub's id of the repository the name `<owner>/<repo>` resolves to, which for a renamed
    *  repository's earlier name is the repository it is now (githubRepositoryId). */
@@ -470,20 +472,50 @@ SELECT content || COALESCE((
 ), '')
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
-/** The transcript at `sessionPath` in the read-only session store, its lines one at a time as
- * psql writes them, so the stage's own process holds no whole transcript: each line once its
- * newline arrives, then the last, once psql has exited 0. psql itself receives the query's one
- * value, the whole transcript, through libpq before it prints a line, so the pod still holds it
- * whole in psql. A failed exit refuses the read; a reader that stops before the end stops psql. */
+/** The transcript at `sessionPath`, its lines one at a time, each without its newline, so the
+ * stage's own process holds no whole transcript of the session store: the read-only session
+ * store's row of the path, each line as psql writes it (readOnlyLines), or, where the store holds
+ * no row of it, the session archive's copy where an archive is named (archivedTranscript), whose
+ * reader holds the copy whole. psql prints a row as its text and a newline, and nothing where the
+ * store holds no row of the path; a path the store holds is the store's, and where neither the
+ * store nor the archive holds it no line comes, the store's empty answer. A failed read refuses
+ * the transcript; a reader that stops before the end stops psql. */
 async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGenerator<string> {
+  let held = false;
+  for await (const line of readOnlyLines(SESSION_QUERY, [`session_path=${sessionPath}`], env)) {
+    held = true;
+    yield line;
+  }
+  if (held) return;
+  const archived = await archivedTranscript(sessionPath, env);
+  // The lines psql would print for a row of this text: its text and a newline.
+  if (archived !== null) yield* archived.split("\n");
+}
+
+// rebuild-session-archive.test.ts reads the session store through it, as the staging command does.
+export { sessionStoreRead };
+
+/**
+ * One statement, given on standard input, in a read-only transaction over the rebuild service,
+ * with each of `variables` (`name=value`) set for it: what psql printed, its lines one at a time,
+ * each without its newline, so the caller's process holds no whole answer: each line once its
+ * newline arrives, then the last, once psql has exited 0. psql itself receives a row's value whole
+ * through libpq before it prints a line, so the pod still holds a transcript whole in psql. Every
+ * read of the session store goes through here, so each one runs with the same read-only settings.
+ * A failed exit refuses the read; a reader that stops before the end stops psql.
+ */
+async function* readOnlyLines(
+  statement: string,
+  variables: readonly string[],
+  env: Environment
+): AsyncGenerator<string> {
   const proc = Bun.spawn(
     [
       "psql",
       "-XqwtA",
       "--set=ON_ERROR_STOP=1",
       "--single-transaction",
-      "--set",
-      `session_path=${sessionPath}`,
+      ...variables.flatMap((variable) => ["--set", variable]),
       "-c",
       "SET LOCAL search_path = pg_catalog, pg_temp",
       "-c",
@@ -498,7 +530,7 @@ async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGe
     ],
     {
       env,
-      stdin: new Blob([SESSION_QUERY]),
+      stdin: new Blob([statement]),
       stdout: "pipe",
       stderr: "ignore",
     }
@@ -540,6 +572,38 @@ async function githubRepositoryId(name: string): Promise<number> {
   const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
   if (!response.ok) throw new Error(`GET ${url} answered ${response.status}`);
   return z.object({ id: z.number().int().positive() }).parse(await response.json()).id;
+}
+
+/**
+ * The session archive's copy of `sessionPath`, its text as the store's row held it, or null where
+ * no archive is named or the archive holds no copy of the path. The archive job copies each
+ * session group over 14 days old to the archive and then deletes its rows from the store, so an
+ * older case's session is in the archive alone (scripts/sessions/archive.ts). The archive is named
+ * in this process's environment, as a pod carries it, and not in `env`, which holds only what
+ * psql's connection needs.
+ */
+async function archivedTranscript(sessionPath: string, env: Environment): Promise<string | null> {
+  // Loaded by the read that needs it, not imported at the top, so a read the store answers and
+  // `rebuild.ts run`, which reads no session, load nothing of the archive's reader.
+  const { ARCHIVE_ENV, ARCHIVE_TIMEOUT_ENV, archiveTimeoutMs, openArchive } = await import(
+    "../../../../scripts/sessions/archive"
+  );
+  const spec = (process.env[ARCHIVE_ENV] ?? "").trim();
+  if (spec === "") return null;
+  const timeoutMs = archiveTimeoutMs((process.env[ARCHIVE_TIMEOUT_ENV] ?? "").trim());
+  if (timeoutMs === null) {
+    throw new Error(`${ARCHIVE_TIMEOUT_ENV} is no whole number of milliseconds`);
+  }
+  // The archive is one database's, and the service entry names the database, not this script,
+  // so the server is asked which one it is: the first line psql prints.
+  let database: string | undefined;
+  for await (const line of readOnlyLines("SELECT current_database();", [], env)) database ??= line;
+  if (!database) {
+    throw new Error("the session store named no database, so its archive is unknown");
+  }
+  const archive = openArchive(spec, database, timeoutMs);
+  const row = await archive.row(sessionPath);
+  return row === null ? null : await archive.text(row);
 }
 
 async function checked(

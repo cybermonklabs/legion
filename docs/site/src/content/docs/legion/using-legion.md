@@ -56,7 +56,8 @@ The controller never takes an issue on its own, whatever slots are free: Legion 
 hands it, and the clear defects its own agents report. You can also ask the
 controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
 outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
-request of its tree, from `main`, in whichever repository the defect is. The controller
+request of its tree, from the repository's default branch, in whichever repository the
+defect is. The controller
 files the defect labelled `legion` when the agent's token does not reach the repository, and it
 passes no defect on to a tree. When the problem needs a decision, a deploy
 window or work much larger than the agent's own, the agent asks you in a Dispatch ask whether to
@@ -91,23 +92,20 @@ mention made then gets no reply, so ask again once it runs.
 
 Shortly after admission the architect claims the issue (the issue shows **Claimed by** Legion's
 session), then grows your spec into a design: how the work splits, how each outcome is proven, and
-the decisions it needs from you. Each open question is a **decision block** in the spec, with
+the decisions it needs from you. Each open question is an **ask block** in the spec, with
 options and a recommendation, and it reaches your Inbox.
 
-1. Answer each decision block. The architect reads every answer and revises the spec.
+1. Answer each ask block. The architect reads every answer and revises the spec.
 2. When nothing is open, the architect asks you to approve the spec, with a short summary of what
    the work will do that you have not already agreed to. Approve it from the approval question in
    your Inbox or with **Approve** in the document's header.
 3. If it is not right, choose **Request changes** and say why. The architect revises the spec and
    asks again.
 
-No code is written until you approve. The approval is for that version of the spec: if the spec
-changes afterwards, you are asked again. (`gates.design` says which documents of the root issue a
-person approves: by default the spec, and also the issue's Verification document when the
-architect asks you to approve both in one request, and a deployment can add the issue's decisions
-document or its Verification document, each approved the same way. A deployment that sets
-`gates.design: []` turns the design gate off; then the work starts as soon as the spec is written,
-and nobody is asked.)
+No code is written until you approve.
+The approval is for that version of the spec: if the spec changes afterwards, you are asked again.
+(`gates.design` says which documents of the root issue a person approves: by default the spec, and also the issue's Verification document when the architect asks you to approve both in one request, and a deployment can add the issue's Verification document, approved the same way.
+A deployment that sets `gates.design: []` turns the design gate off; then the work starts as soon as the spec is written, and nobody is asked.)
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the
 same way: a question in your Inbox that says what is blocked, the options, and what it recommends.
@@ -171,24 +169,15 @@ The repository's branch protection and code-owner rules decide when it lands: a 
 only you can give is waited for. Legion turns auto-merge on nowhere, approves no pull request on
 your behalf and changes nobody's right to merge.
 
-The merge does not close the issue by itself. Once GitHub reports the pull request merged, the
-issue moves to `verifying`, with the status `testing`, and holds no slot. It closes when each check
-of its Verification document passes at the newest merge, its production check passes where your
-project runs one, no issue or open child beneath it is in the workflow, no defect waits and no
-next change is open. So a root with work still running beneath it waits there until the rest of
-its tree is done, and no child's finished work is cut off. The issue's document `close-wait.md`
-says what its close waits for: Legion writes it again at each change of the wait, and its last
-version says when the issue closed. A check that fails after the merge, or a failed production
-check, starts the next change of the same issue by itself: a new pull request on the same branch,
-for which nobody asks you to approve the design again. Only a new version of the Verification
-document that you approve removes or rewords a check. Where the issue's task has the architect's
-acceptance step, the architect accepted the change before the merge (on the default steps, once
-the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal
-and each requirement of its spec among it; the daemon refuses that acceptance while an issue
-beneath it is still being worked, so a parent is accepted after its children. After the merge the
-role your project's `production_check` names — the tester, unless the setting is `off` — checks
-the change in production and records what it saw as results of the issue's checks that run after
-the merge, with each result's line on the pull request, so look in both places.
+The merge does not close the issue by itself.
+Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.
+It closes when each check of its Verification document passes at a basis that counts for the recorded merge, its production check passes where your project runs one, no issue or open child beneath it is in the workflow, no defect waits and no next change is open.
+So a root with work still running beneath it waits there until the rest of its tree is done, and no child's finished work is cut off.
+The issue's document `close-wait.md` says what its close waits for: Legion writes it again at each change of the wait, and its last version says when the issue closed.
+A check that fails after the merge, or a failed production check, starts the next change of the same issue by itself: a new pull request on the same branch, for which nobody asks you to approve the design again.
+Only a new version of the Verification document that you approve removes or rewords a check.
+Where the issue's task has the architect's acceptance step, the architect accepted the change before the merge (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted after its children.
+After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge, with each result's line on the pull request, so look in both places.
 Each look that finds the deploy missing says when it wants to look again; besides that, only the
 check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
 still unobserved is `pending`, which closes the check as not run and leaves the issue open; after

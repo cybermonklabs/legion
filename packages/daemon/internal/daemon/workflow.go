@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,6 +70,8 @@ type workflowRuntime struct {
 	dispatch  dispatch.Client
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
+	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -136,6 +137,8 @@ type workflowRuntime struct {
 	// while it proves no transaction waits on it (INFRA-3169), and a test whose runtime opens no
 	// consumers and whose launch or backfill hears a repository (hearsNothing).
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
+	// setRankProjects stands in for the Dispatch durable's filter update in reader tests.
+	setRankProjects func(context.Context, []string) error
 	outbox          *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows
@@ -228,6 +231,7 @@ type workflowRuntime struct {
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
 	// admission pass.
 	lingerWake *lingerWake
+	rankWake   chan struct{}
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
@@ -288,6 +292,13 @@ type workflowRuntime struct {
 	recoveryHeldSince    time.Time
 	recoveryBoundChecked bool
 	recheckAfter         func(time.Duration) <-chan time.Time
+	// listedWritesOwed is each recorded issue a listing left out of admission because the read of
+	// its event log for the write of its listed status failed on Dispatch's side
+	// (listedWriteLeftOut), with what the retry after the boot owes it (listedWriteOwed), under
+	// listedWritesMu: that retry, the refresher's eighth job, reads each one again
+	// (retryListedWritesOnce).
+	listedWritesMu   sync.Mutex
+	listedWritesOwed map[string]listedWriteOwed
 	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
 	// wakes, one request held at most each (wake): a bad answer kept outside the refresher (its
 	// second job's clock), a repository left unread or answered again (its third,
@@ -925,6 +936,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
 	// runtime's passes read too (dispatch://INFRA-3759).
 	engineCfg.Clock = clock
@@ -950,6 +962,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
+	w.useRankWake()
 	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
@@ -985,13 +998,24 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, err
 	}
 	if cfg.DispatchTokenBroker {
-		w.putProjectController = client.PutProjectController
+		w.putProjectController, w.controllerP0 = client.PutProjectController, cfg.ControllerP0
 		st.PublishProjectController(projectID, w.enqueueProjectController)
 		if err := st.AdvanceControllerPublication(ctx, projectID); err != nil {
 			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
 		}
 	}
 	return w, nil
+}
+
+// useRankWake lets a committed admission ask wake the reader without blocking the pass.
+func (w *workflowRuntime) useRankWake() {
+	w.rankWake = make(chan struct{}, 1)
+	w.admission.UseRankReads(func() {
+		select {
+		case w.rankWake <- struct{}{}:
+		default:
+		}
+	})
 }
 
 // recordBoot writes this boot's daemon_boot row and its marker (store.Store.RecordWorkflowBoot),
@@ -1108,7 +1132,7 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 // The same pass over the gates it holds queues one pending-basis seed (record.PendingBasisSeed)
 // for each step of the project that waits, closed, on an ancestor's approval request
 // (record.DesignGate.PendingOnBasis), whatever phase its root stands in, since the boot's catch-up
-// reads no root in a phase of its tree (catchesUp) and the ancestor's events may have come while
+// reads no root in a phase of its tree (record.CatchesUp) and the ancestor's events may have come while
 // the daemon was down or been dropped: each seed reads Dispatch's state of the ancestor's document
 // and issue (readBasis), which the workflow judges by its one verdict (workflow's judgeBasisRead),
 // so the person's approval of the version opens the step and a changes request, a newer version,
@@ -1356,7 +1380,7 @@ func (w *workflowRuntime) roleHoldersChanged(ctx context.Context, c supervise.Cl
 
 // enqueueRoleHolders queues the publication of issue's role sessions in tx
 // (store.EnqueueRoleHolders), and wakes the issue's board lane once tx commits, through the commit
-// scope of ctx (store.Transact), which both callers open. An issue of another project
+// scope of ctx (store.Transact), which every caller opens. An issue of another project
 // queues nothing and wakes nothing, since only that project's daemon runs a row keyed by its issue
 // (claim.KeyOfProject). That is an ordinary path, not a fault: every ready of the operator's spawn
 // of such an issue takes it, so it is passed over here, before the store, and logs nothing. The
@@ -1382,7 +1406,7 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 
 // wakeRoleHolders wakes the board lane of issue, which runs the issue's role-holder publication:
 // the wake the store calls once a claim write that queued the publication commits
-// (store.Store.PublishRoleHolders), and the one the boot pass and the ready route register.
+// (store.Store.PublishRoleHolders), and the one enqueueRoleHolders registers.
 func (w *workflowRuntime) wakeRoleHolders(issue string) {
 	w.wakeOutbox(issue, record.OutboxKindRoleHoldersPublish)
 }
@@ -1752,6 +1776,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
+		RankWatch:  w.admission.RankWatch,
 	})
 	if err != nil {
 		conn.Close()
@@ -1775,7 +1800,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // not the work of the third. The run is compared because a re-admission can restart the issue in the phase
 // it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
 // it the operator's resume would send the run that is over's task into the new run, ahead of the
-// new run's own. A task of no run (generation 0) is held to its phase alone.
+// new run's own. A task of no run (generation 0) is held to its phase alone. A task that carries a
+// phase entry (Delivery.Entry) is held to it as well: one of an entry below the one its role's
+// phases row stands at now is work a later entry has superseded, so it is dropped, which closes the
+// window between the outbox's start fence and the delivery.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the phase its issue is in: the operator asked for
@@ -1804,16 +1832,31 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
 // sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
 // handed the retro twice.
+//
+// A marked merger (supervise.Claim.SignOffMarked) is held to its work's entry too, read in the same
+// transaction (signOffEntryHolds): a task or a launch of merging it holds while the issue has moved
+// back out of merging and entered it again, signed off or not, is of no work its mark was written
+// for, so it is judged left at its admission and at the release of a parked launch.
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
+	var rows []record.PhaseRow
+	signOffHolds := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
 			return err
 		}
 		if d.Phase == phase.Retro && d.Generation > 0 && !record.PhaseHolds(issue, d.Phase, d.Generation) {
-			retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation)
+			if retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation); err != nil {
+				return err
+			}
+		}
+		if d.Entry > 0 && d.Phase != "" {
+			rows, err = w.records.Phases(ctx, tx, c.Issue)
+		}
+		if err == nil && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
+			signOffHolds, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
 		}
 		return err
 	}); err != nil {
@@ -1822,7 +1865,31 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+	if !record.PhaseHolds(issue, d.Phase, d.Generation) || !signOffHolds {
+		return false, nil
+	}
+	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
+	// fence judges a start of that entry by (entryHolds), under the same guard the fence reads it at
+	// (the outbox's start): only a task that carries an entry and names a phase is held to it, where
+	// the phases rows read above name the role's entry now. It closes the window between that fence's
+	// read and the delivery: a move that raises the entry between them leaves the task dropped.
+	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the
+// issue's generation: the entry of the merger's start a sign-off mark was written for
+// (supervise.Claim.SignOffMarkEntry). A move back out of merging and each later entry into it
+// leave it.
+func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {
+	rows, err := records.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	merger := record.PhaseRowOf(rows, claim.RoleMerger)
+	return entry != 0 && merger.Entry == entry && merger.Given.Entry == entry && merger.Given.Generation == issue.Generation, nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -2062,6 +2129,13 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
+		// A pair a task of an earlier release kept of its `decisions` step names a document no step
+		// of this release records, so the rewrite names no approval, as the record's read of the pair
+		// leaves it (record.Store.UnclaimedKept).
+		// kept for one release: design-gate-rows
+		if stays.Step != "" && !stays.Step.Valid() {
+			stays.KeptApproval = record.KeptApproval{}
+		}
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				// The row this mark named is not this delivery's any more, and only these take a
@@ -2318,10 +2392,13 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
-	refused, err := w.reconcileListing(ctx, issues, nil, true)
+	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true)
 	if err != nil {
 		return err
 	}
+	// The issues the listing left out on a read of the write of their listed status that failed on
+	// Dispatch's side are read again once the boot is over (retryListedWritesOnce).
+	w.oweListedWrites(leftOut)
 	// The boot's listing is read before the catch-up, the API and the consumers apply any fact, so
 	// no applied fact should be newer than it and it should refuse no summary (reconcileListing).
 	// A summary it did refuse leaves its issue unrecorded until that issue's next event or the next
@@ -2336,13 +2413,18 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // reconcileListing applies issues, a Dispatch listing of the project, as reconcile says: the
 // boot's whole listing (keep nil, boot set, which also holds the roots the boot's catch-up reads
 // out of admission's decision and refills the project's rows of the copy of Dispatch's issues
-// where its mark asks for it), or a recovery's (recoverRepositories), scoped to the summaries
-// keep keeps, judged against every record, while every summary of the listing is still the walk
-// each chain is read up. Once it commits it answers the keys admission found older than an issue
-// fact of theirs the daemon applied and so recorded nothing from (admit's Reconcile), for a
-// recovery to keep in the scope of its next pass. The boot's listing finds none: it is read
-// after every fact the daemon applied before it starts, and before the consumers apply any.
-func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool) ([]string, error) {
+// where its mark asks for it), or a recovery's (recoverRepositories) or a pass's of the retry after
+// the boot (retryListedWritesOnce), scoped to the summaries keep keeps, judged against every
+// record, while every summary of the listing is still the walk each chain is read up. Once it
+// commits it answers the keys admission found older than an issue fact of theirs the daemon
+// applied and so recorded nothing from (admit's Reconcile), for a recovery to keep in the scope of
+// its next pass. The boot's listing finds none: it is read after every fact the daemon applied
+// before it starts, and before the consumers apply any. It answers too each recorded issue it left
+// out of admission on a read of the write of its listed status that failed on Dispatch's side
+// (listedWriteLeftOut), with what the retry after the boot owes it, for the boot's reconcile and
+// the retry to owe it (oweListedWrites); a recovery's listing takes no recorded issue, so it
+// leaves none out.
+func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool) ([]string, map[string]listedWriteOwed, error) {
 	// The transaction performs no I/O: what admission reads of a listed issue's repository, the
 	// Dispatch chain above a todo issue's parent, and who set the label of a labelled triage root
 	// the workflow does not record, are read now, up one walk over the whole listing
@@ -2354,11 +2436,15 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	var err error
 	if keep != nil || len(issues) > 0 {
 		if records, walk, err = w.listingAncestry(ctx, issues); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	scope := make([]dispatch.IssueSummary, 0, len(issues))
 	listed := make([]intake.DispatchIssue, 0, len(issues))
+	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
+	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
+	// once the listing commits.
+	leftOut := map[string]listedWriteOwed{}
 	for _, summary := range issues {
 		if keep != nil && !keep(records, summary) {
 			continue
@@ -2376,14 +2462,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		// correction writes only what a preparation read of GitHub for it. The boot's listing
 		// reads GitHub for no repository, so its preparation of a recorded issue Dispatch moved
 		// asks for the follow after the boot instead (prepareRecorded), which reads it; a
-		// recovery's listing takes no recorded issue. An unrecorded todo is what admission
-		// records, from the repository this reads for it. Only a todo that queues under its parent
-		// takes an ancestry (intake.DispatchIssue.QueuesUnderParent), so an issue of any other
-		// status gains none: it gains the repository read alone.
+		// recovery's listing takes no recorded issue, and the retry after the boot
+		// (retryListedWritesOnce) takes only the recorded issues a listing left out, whose preparation
+		// reads GitHub as an event's does. An unrecorded todo is what admission records, from the
+		// repository this reads for it. Only a todo that queues under its parent takes an ancestry
+		// (intake.DispatchIssue.QueuesUnderParent), so an issue of any other status gains none: it
+		// gains the repository read alone.
 		case records[summary.Key] != nil || fact.Status == "todo":
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
-				return nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
+				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
 			}
 			// What the preparation read: the chain it walked, and what GitHub answered for the
 			// repository the issue resolves to, which this listing's own apply acts on: its
@@ -2398,6 +2486,27 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
+			// The listing carries no write id, so a recorded issue's fact is given the one of the
+			// status it shows, with the sequence of that status change, where that status is a next
+			// change's own todo write the daemon keeps an open identity of (listedWrite), read from
+			// the issue's event log up to the listing's sequence, so the engine records it with no
+			// move as it does the write's event (workflow's ownNextChangeWrite). A read that failed
+			// on Dispatch's side leaves the issue out of admission's decision, its record and its
+			// identity as they stand, and owes it to the retry after the boot; every other failed
+			// read fails the listing (listedWriteLeftOut says which is which).
+			if recorded := records[summary.Key]; recorded != nil {
+				change, err := w.listedWrite(ctx, *recorded, fact)
+				if w.listedWriteLeftOut(summary.Key, err) {
+					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
+					continue
+				}
+				if err != nil {
+					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
+				}
+				if change != nil && change.WriteID != "" {
+					fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
+				}
+			}
 		case labelledTriageRoot:
 			// A labelled triage root the workflow records nothing of, which the arm above takes
 			// every recorded one out of. The listing carries no actor, so the setter is read from
@@ -2423,25 +2532,22 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// an unrecorded labelled triage root reads the log again, and its preparation fails the
 			// same way. A move to todo reads no log, and admission takes the root.
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
-			var unreadable *dispatch.EventLogError
-			if errors.As(err, &unreadable) {
-				w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read",
-					"issue", summary.Key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
+			if w.leftOutOfListing(summary.Key, err) {
 				continue
 			}
 			if err != nil {
-				return nil, fmt.Errorf("prepare who set the label of %s for admission: %w", summary.Key, err)
+				return nil, nil, fmt.Errorf("prepare who set the label of %s for admission: %w", summary.Key, err)
 			}
 		}
 		listed = append(listed, fact)
 	}
 	target, err := w.consumers.DispatchTarget(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read notification stream target: %w", err)
+		return nil, nil, fmt.Errorf("read notification stream target: %w", err)
 	}
 	position, err := w.consumers.ReconcilePosition(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read Dispatch consumer position: %w", err)
+		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (store.OnCommit), as ApplyFact does for a fact, and it records issues, so it
@@ -2509,15 +2615,32 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				return err
 			}
 		}
+		reconcile := w.admission.Reconcile
+		if !boot {
+			reconcile = w.admission.Recover
+		}
 		var err error
-		if refused, err = w.admission.Reconcile(ctx, tx, listed, target, position); err != nil {
+		if refused, err = reconcile(ctx, tx, listed, target, position); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
 	}); err != nil {
-		return nil, fmt.Errorf("reconcile admission: %w", err)
+		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
-	return refused, nil
+	return refused, leftOut, nil
+}
+
+// leftOutOfListing says whether err, the failure of a listed issue's preparation, is an event log
+// of the issue the daemon cannot read (*dispatch.EventLogError), which leaves the issue out of
+// admission's decision, and logs the line that names the issue, the event and its sequence.
+func (w *workflowRuntime) leftOutOfListing(key string, err error) bool {
+	var unreadable *dispatch.EventLogError
+	if !errors.As(err, &unreadable) {
+		return false
+	}
+	w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read",
+		"issue", key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
+	return true
 }
 
 // deploymentApps is each role the deployment defines with the App its github_app names: the
@@ -2721,7 +2844,7 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, tools map[string]string, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, tools, controllerLaunched, w.log)
-	runner.putProjectController = w.putProjectController
+	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
 }
 
@@ -2748,11 +2871,11 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // zero deployment.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = w.newOutbox(notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]),
+	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
-	w.outbox.beforeStatusWrite = supervision.plan.beforeOutboxStatusWrite
+	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
@@ -2888,6 +3011,13 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
 	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
 		return record.FillIdleClaims(ctx, w.records, tx, record.IssueStanding(issue, standing), claims)
+	})
+	// The cancel and the arm of a role's backstop read the claim that works its step in Go, since
+	// the backstop each acts on is OwnsBackstop's one rule over that worker, and the store cannot
+	// import record either, so the daemon hands in the same reader the daemon's own arm uses
+	// (store.WorkerClaimReader, record.ReadWorkerClaim).
+	w.idleStore.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
+		return record.ReadWorkerClaim(ctx, w.records, tx, project, issue, role)
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
@@ -3050,7 +3180,9 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // reconcile, the boot's first admission pass, and before any fact, so each fact's settle ends such
 // a run as an open run, and a fact its agent's request applies waits for that agent's stream
 // first. It queues nothing, and a boot that runs again opens nothing; it logs how many runs it
-// opened when it opened any, once its transaction has committed.
+// opened when it opened any, once its transaction has committed. It logs too, at every boot and
+// zero included, how many issues stand on a sign-off the backfill could not prove
+// (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -3063,12 +3195,22 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 		if opened != 0 {
 			store.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
 		}
+		unproved, err := w.records.UnprovedSignOffs(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return err
+		}
+		store.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)
 	}
 	return nil
 }
+
+// unprovedSignOffsLine is the boot's count of the issues that stand on a sign-off an earlier
+// release made that the backfill could prove neither owed nor used: the merger's start each owes
+// gets no sign-off mark, while a waiting message or a charged death still puts it first.
+const unprovedSignOffsLine = "sign-offs an earlier release made that the records prove neither owed nor used; the merger's start each owes receives no sign-off mark"
 
 // repairOpenChecks runs the boot's pass over the project's open production checks
 // (workflow.Engine.RepairOpenChecks) in one transaction of its own under the lock every fact
@@ -3174,7 +3316,7 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 	var fact intake.Fact
 	switch state {
 	case supervise.StateReady:
-		ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Launch: c.Generation}
+		ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation}
 		if c.EndedWork.Tells() {
 			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
 		}
@@ -3300,6 +3442,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	}
 	group.Go(func() error {
 		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readDeliveryRank(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
@@ -3759,7 +3905,7 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 // (applySessionFact), so a stop between the write and the tell would tell nobody at all.
 func (w *workflowRuntime) sessionLost(c supervise.Claim, cause supervise.SessionLoss, detail string) {
 	w.applySessionFact(c, fmt.Sprintf("session-lost:%s:%s", c.Token, c.Abandoned.Session),
-		intake.SessionLost{Issue: c.Issue, Role: c.Role, Detail: detail, Cause: cause, Session: c.Abandoned.Session},
+		intake.SessionLost{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Detail: detail, Cause: cause, Session: c.Abandoned.Session},
 		"apply a claim's lost session", false)
 }
 
@@ -3950,6 +4096,11 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	// the notice's walk starts at the child's parent (record.NoticeStartsAtParent), so the
 	// architect above the child hears it, which is who can narrow that child's work.
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
+	// Only the controller's notice names the claim, and only where it is not the role's own token
+	// (record.Notice.Claim, intake.NamedClaim): the claim is the key of admission's check for a
+	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.WorkerClaim).
+	told := record.ControllerNotice(notice)
+	told.Claim = intake.NamedClaim(c)
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
@@ -3967,7 +4118,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 					return err
 				}
 			}
-			return w.admission.TellController(ctx, tx, record.ControllerNotice(notice), c.Issue)
+			return w.admission.TellController(ctx, tx, told, c.Issue)
 		}); err != nil {
 			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}

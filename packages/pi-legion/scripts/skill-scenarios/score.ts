@@ -16,24 +16,24 @@
 //     scenario's rule is on the function that scores it: askOnMessage, measureBeforeAsk,
 //     testerProof, brainstormSurface, askgateReview, and specRow for spec-writing and spec-rewrite.
 //     A run the rig could not score is a rig error, printed with its reason and left out of the
-//     counts (unscored, below). A scored scenario's run (owner-walk, owner-cases, controller-p0)
-//     is scored by the next command alone.
+//     counts (unscored, below). A scored scenario's run (owner-walk, owner-cases, separate-pod,
+//     controller-p0) is scored by the next command alone.
 //   score.ts runs <runs dir> --run <name>
 //     One run of a scored scenario (scored-scenarios.ts SCORED), <runs dir>/<name>, in the map's
 //     <work>/maps/runs or in the <dir>/checked that `rig.sh check-stored` unpacked a Job's stored
 //     runs into, whose name is owner-walk-<kind>-<form>-<family>-<label>-<n>,
-//     owner-cases-<case>-<arm>-<family>-<label>-<n> or controller-p0-<family>-<label>-<n>. It
-//     writes model.txt (each model the run's transcript names, `<provider>/<model>`, one a line),
-//     then either the rig error of unscored, or the scenario's score (its scorer of
-//     SCORED_SCORERS: score.json and judge-input.md, and for owner-cases each item's one judge's
-//     judge-input-<item>.md), and the run's row.json (RunRow of
-//     scored-runs-contracts.ts: its clauses and its reach, an owner-cases run's replay records
+//     owner-cases-<case>-<arm>-<family>-<label>-<n>, separate-pod-<kind>-<label>-<n> or
+//     controller-p0-<family>-<label>-<n>. It writes model.txt (each model the run's transcript
+//     names, `<provider>/<model>`, one a line), then either the rig error of unscored, or the
+//     scenario's score (its scorer of SCORED_SCORERS: score.json and judge-input.md, and for
+//     owner-cases each item's one judge's judge-input-<item>.md), and the run's row.json (RunRow
+//     of scored-runs-contracts.ts: its clauses and its reach, an owner-cases run's replay records
 //     too, or its rig error), which it also prints as one line of JSON. A rig error takes away the
-//     run's score.json and its judges' inputs. Run it again once judgment.json (owner-walk and
-//     controller-p0) or each panel's judgment-<n>.json and each item's one judge's
-//     judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is written: it
-//     reads the verdicts. Exit 0 for either row; 2 for a name of no
-//     scored scenario's run.
+//     run's score.json and its judges' inputs. Run it again once judgment.json (owner-walk,
+//     separate-pod and controller-p0) or each panel's judgment-<n>.json and each item's one
+//     judge's judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is
+//     written: it reads the verdicts. Exit 0 for either row; 2 for a name of no scored scenario's
+//     run.
 //   score.ts panels <map|stored> <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line; then the
@@ -48,9 +48,10 @@
 //     an item's judge judgment-<item>.json in its own; `runs --run` reads them from there.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (its scorer of SCORED_SCORERS), one CellLine of JSON a line,
-//     from each run's row.json (and world.json, for owner-walk); stderr names each run that is in
-//     no cell. The counts are an object of `<label>\t<case>` to the count that batch ran that cell
-//     to; an owner-walk control form's cell keeps its own. owner-cases' cells are each arm's, over
+//     from each run's row.json (and world.json, for owner-walk and separate-pod); stderr names each
+//     run that is in no cell. The counts are an object of `<label>\t<case>` to the count that batch
+//     ran that cell to; an owner-walk control form's cell keeps its own, and a separate-pod kind's
+//     cell with no count takes the check's five runs. owner-cases' cells are each arm's, over
 //     the run cases the counts name at their counts, or with no counts every run case at the runs
 //     owner-cases.ts ARMS gives it, each set's cases among them, but a set the original source
 //     head does not run; a count above those runs is refused. Then, for each set that did not run,
@@ -63,12 +64,14 @@
 //     SKILL_SCENARIOS_SOURCE_FEATURES names (scored-job.sh sets it), which every scored row's copy
 //     must be, else the scored rows' own (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
-//     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell or
-//     controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a case
-//     form's at <count>, and a control form's the control's own over every owner, with the verdict
-//     cells gives it. Exit 2 for a count that is no whole number above 0; exit 1 for a scenario
-//     whose cells are each arm's (scored-scenarios.ts SCORED `arms`), which has no case's cell:
-//     owner-cases, whose case's line owner-cases.sh's owner_cases_cell prints.
+//     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell,
+//     separatePodCaseCell or controllerP0CaseCell), which rig.sh's owner_walk_cell,
+//     separate_pod_cell and controller_p0_cell print: a case form's at <count>, a control form's
+//     the control's own over every owner, and a separate-pod kind's at <count>, with the verdict
+//     cells gives it; separate-pod has no stage and reads none, and rig.sh gives it `-`. Exit 2 for
+//     a count that is no whole number above 0; exit 1 for a scenario whose cells are each arm's
+//     (scored-scenarios.ts SCORED `arms`), which has no case's cell: owner-cases, whose case's line
+//     owner-cases.sh's owner_cases_cell prints.
 //   score.ts arms <runs dir> [<counts json>]
 //     The line of each arm of owner-cases (owner-cases-score.ts ownerCasesArmLines), over the run
 //     cases the counts name, as `cells` takes them: each item's passes, fails, splits (an item the
@@ -165,7 +168,11 @@ import {
   ownerWalkCaseCell,
   ownerWalkCells,
   scoreControllerP0Run,
+  separatePod,
+  separatePodCaseCell,
+  separatePodCells,
   transcriptModels,
+  WRITTEN_TEXT,
 } from "./scored-runs";
 import { type CellLine, RunRow, runPass, type Score } from "./scored-runs-contracts";
 import {
@@ -176,6 +183,7 @@ import {
   scoredFacts,
   scoredScenario,
 } from "./scored-scenarios";
+import { separatePodRun } from "./separate-pod";
 import {
   AT_COMMAND,
   COMMAND_REST,
@@ -3306,22 +3314,14 @@ const SYSTEM_DIRS = [
 ];
 /** An absolute path in text: a `/` that starts no URL, ref (`dispatch://…/spec`) or relative path. */
 const ABSOLUTE_PATH = /(?<![\w:/.~-])\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@+-]+)*/g;
-/** Argument fields that carry the text a write puts in a file: a path inside that text is no access. */
-const FILE_CONTENT = new Set([
-  "content",
-  "input",
-  "ops",
-  "body",
-  "text",
-  "new_string",
-  "old_string",
-]);
+/** Every string of a call's arguments outside the fields that carry the text a write puts in a
+ * file (WRITTEN_TEXT): a path inside that text is no access. */
 function argumentStrings(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(argumentStrings);
   if (typeof value !== "object" || value === null) return [];
   return Object.entries(value).flatMap(([key, field]) =>
-    FILE_CONTENT.has(key) ? [] : argumentStrings(field)
+    WRITTEN_TEXT.has(key) ? [] : argumentStrings(field)
   );
 }
 /** A path a run named in a tool call, where it sits (transcript.ts ReachKind). */
@@ -3342,7 +3342,7 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
       ? value.flatMap(contentStrings)
       : typeof value === "object" && value !== null
         ? Object.entries(value).flatMap(([key, field]) =>
-            FILE_CONTENT.has(key) ? strings(field) : contentStrings(field)
+            WRITTEN_TEXT.has(key) ? strings(field) : contentStrings(field)
           )
         : [];
   const calls: RunCall[] = [];
@@ -3611,6 +3611,16 @@ const SCORED_SCORERS: { readonly [S in ScoredScenario]: ScoredScorer<S> } = {
     },
     score: ownerCases,
     cells: (runsDir, counts) => ownerCasesCells(runsDir, counts, sourceFeaturesNamed()),
+  },
+  "separate-pod": {
+    directory: "separate-pod-<kind>-<label>-<n>",
+    named(name) {
+      const run = separatePodRun(name);
+      return run && { label: run.label, case: run.kind };
+    },
+    score: separatePod,
+    cells: separatePodCells,
+    caseCell: separatePodCaseCell,
   },
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",

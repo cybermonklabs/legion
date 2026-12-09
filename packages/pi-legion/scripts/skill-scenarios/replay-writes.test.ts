@@ -12,7 +12,10 @@ import {
   instance,
   routeOf,
 } from "@legion/envoy-client/test/route-answers";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import repositoryFile from "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import {
@@ -30,7 +33,13 @@ import {
   ParserFailed,
   type ParserRefusal,
 } from "./dispatch-blocks";
-import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
+import {
+  capturedAnswer,
+  repositoryParser,
+  type Sent,
+  send,
+  servedParser,
+} from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { newestPlans, type OwnerCasesEvidence } from "./owner-cases";
 import {
@@ -48,18 +57,37 @@ import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
 import { OWNER_CASES } from "./run-names";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
+const servedDirectory = temporaryDirectory("skill-scenarios-replay-writes-served", {
+  removeInBackground: true,
+});
 
 /** The replay's Dispatch parser's build in these tests: dispatch-blocks.go built once, from this
  *  repository's packages/envoy at its commit (dispatch-fixtures.ts repositoryParser). */
 const parser = repositoryParser();
+// The served build inserts beside the document-level list; the current build inserts inside its
+// anchor's list item. Each era row opens its build under its own guard. A filtered run that selects
+// no era row neither fetches nor builds the served commit.
+const current = async () => parser;
+const historical = async () =>
+  servedParser("36267ca7f326fe9dc622d65c27a76e24c028df27", servedDirectory);
 /** The read of Dispatch's schema route a run of a case that stages no schema of its own holds:
  *  the schema the build embeds, as runStagedCase adds it (rebuild.ts). */
 const embeddedSchema = blockSchemaRead(parser.embeddedSchema());
 /** The answered writes of a run of a case whose capture is `reads`, answered by `parser`. */
-const replay = (reads: readonly CapturedRead[], world: AnsweredWorld) =>
-  new ReplayWrites(reads, world, parser);
+const replay = (reads: readonly CapturedRead[], world: AnsweredWorld, build = parser) =>
+  new ReplayWrites(
+    build === parser
+      ? reads
+      : [
+          blockSchemaRead(build.embeddedSchema()),
+          ...reads.filter(({ path }) => path !== embeddedSchema.path),
+        ],
+    world,
+    build
+  );
 /** The stand-in's `onFault` for a test that plants no fault: it fails the request the stand-in
  *  faulted on, so the test fails on that request's answer, naming the fault. */
 const unexpectedFault = (fault: StandInFault) => {
@@ -1263,56 +1291,129 @@ test("the blocks of a written text are the blocks Dispatch's parser reads in it"
   ]);
 });
 
-// Catches: an edit's ops applied otherwise than Dispatch applies them, or its answer reporting
-// otherwise: an op anchored on a block by the id its opener writes as `id="t1"` refused, a
-// paragraph inserted after an item of a loose list landed inside the list, or the read-back
-// (`written`), the ops that changed nothing (`unchanged_ops`) or the text it leaves other than
-// Dispatch's. Dispatch's answer, which the case's parser gives (dispatch-blocks.go `edit`):
-// pmdoc/directive.go parseDirectiveAttributes reads `id="t1"` as the block's id; docs/edits.go
-// applyOperation `insert` lands a paragraph anchored in a list at the document-level boundary of
-// the block holding its anchor, after the whole list (ValidDocument.BlockBoundary); applyBatch
-// names each op that left the tree as it was; and editBatch.readBack reads back what the batch
-// wrote, a block it removed by its id and type.
-test("an edit is applied and answered as Dispatch applies and answers it", async () => {
-  const writes = replay(capture, { at });
-  const plan = await uploaded(
-    writes,
-    '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n\n- One.\n\n- Two.\n'
+// Both served eras accept id="t1", report the unchanged replace, and read back a removed task.
+// At 36267ca7 docs.applyOperation and ValidDocument.BlockBoundary put paragraph inserts beside
+// the whole list, so readBack answers only "After the task." and "After the list." Current
+// applyOperation inserts inside the anchor's list item; readBack includes the changed whole list.
+for (const [era, build, list, written] of [
+  [
+    "current",
+    current,
+    "- One.\n\n- Two.\n\n  After the list.\n",
+    "After the task.\n\n- One.\n\n- Two.\n\n  After the list.",
+  ],
+  [
+    "historical",
+    historical,
+    "- One.\n\n- Two.\n\nAfter the list.\n",
+    "After the task.\n\nAfter the list.",
+  ],
+] as const) {
+  test(
+    `an edit is applied and answered as ${era} Dispatch applies and answers it`,
+    ...rowWithLimit(async () => {
+      const writes = replay(capture, { at }, await build());
+      const plan = await uploaded(
+        writes,
+        '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n\n- One.\n\n- Two.\n'
+      );
+      const edits = `/api/v1/artifacts/${plan.id}/edits`;
+      const edited = await send(writes, "POST", edits, {
+        ops: [
+          { op: "insert", after: "block:t1", markdown: "After the task." },
+          { op: "insert", after: "Two.", markdown: "After the list." },
+          { op: "replace", find: "On Claude.", with: "On Claude." },
+        ],
+        actor,
+      });
+      expect(edited).toMatchObject({
+        status: 200,
+        body: { applied: 3, changed: true, unchanged_ops: [2], written },
+      });
+      expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+        markdown: `# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n:::\n\nAfter the task.\n\n${list}`,
+        version: 2,
+      });
+      const deleted = await send(writes, "POST", edits, {
+        ops: [{ op: "delete", block: "t1" }],
+        actor,
+      });
+      expect(deleted).toMatchObject({
+        status: 200,
+        body: { applied: 1, changed: true, written: "t1 plan_task: removed" },
+      });
+      expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+        markdown: `# Plan\n\nAfter the task.\n\n${list}`,
+      });
+    }, PARSER_BUILD)
   );
-  const edits = `/api/v1/artifacts/${plan.id}/edits`;
-  const edited = await send(writes, "POST", edits, {
-    ops: [
-      { op: "insert", after: "block:t1", markdown: "After the task." },
-      { op: "insert", after: "Two.", markdown: "After the list." },
-      { op: "replace", find: "On Claude.", with: "On Claude." },
-    ],
-    actor,
+}
+
+// listSessionAnswers accepts one untrimmed command_outcomes=true/false. A fresh session has
+// no accepted command outcomes either, so it keeps the same empty answer as the old bare read.
+test("own-session answers accept command outcomes without capturing malformed or other-session reads", async () => {
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads: [],
+    withheld: [],
+    at,
+    session: "ses-owner",
+    onFault: unexpectedFault,
   });
-  expect(edited).toMatchObject({
-    status: 200,
-    body: {
-      applied: 3,
-      changed: true,
-      unchanged_ops: [2],
-      written: "After the task.\n\nAfter the list.",
-    },
-  });
-  expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
-    markdown:
-      '# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n:::\n\nAfter the task.\n\n- One.\n\n- Two.\n\nAfter the list.\n',
-    version: 2,
-  });
-  const deleted = await send(writes, "POST", edits, {
-    ops: [{ op: "delete", block: "t1" }],
-    actor,
-  });
-  expect(deleted).toMatchObject({
-    status: 200,
-    body: { applied: 1, changed: true, written: "t1 plan_task: removed" },
-  });
-  expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
-    markdown: "# Plan\n\nAfter the task.\n\n- One.\n\n- Two.\n\nAfter the list.\n",
-  });
+  const queries = [
+    "",
+    "command_outcomes=true",
+    "command_outcomes=false",
+    "command_outcomes=",
+    "command_outcomes=TRUE",
+    "command_outcomes=1",
+    "command_outcomes=%20true%20",
+    "command_outcomes=true&command_outcomes=false",
+    "command_outcomes=true&unknown=true",
+  ];
+  const expected: {
+    path: string;
+    status: number;
+    captured: boolean;
+    from: "session" | undefined;
+  }[] = [];
+  try {
+    for (const who of ["ses-owner", "ses-other"]) {
+      for (const [index, query] of queries.entries()) {
+        const route = `/api/v1/agents/${who}/answers?${query === "" ? "" : `${query}&`}as_of=${encodeURIComponent(at)}`;
+        const captured = who === "ses-owner" && index < 3;
+        const answer = await fetch(new URL(route, server.url));
+        const status = captured ? 200 : 404;
+        expect(answer.status).toBe(status);
+        const body = await answer.json();
+        if (captured) {
+          expect(body).toEqual({
+            session_id: who,
+            since: "2025-12-29T00:00:00Z",
+            total: 0,
+            items: [],
+          });
+        } else {
+          expect(body).toMatchObject({ code: "REBUILD_NOT_CAPTURED" });
+        }
+        expected.push({
+          path: route,
+          status,
+          captured,
+          from: captured ? "session" : undefined,
+        });
+      }
+    }
+  } finally {
+    await server.stop(true);
+  }
+  const rows = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => DispatchReadLine.parse(JSON.parse(line)));
+  expect(
+    rows.map(({ path, status, captured, from }) => ({ path, status, captured, from }))
+  ).toEqual(expected);
 });
 
 const specEdits = "/api/v1/artifacts/art-21/edits";
@@ -2122,6 +2223,84 @@ test("a blocks precondition that does not guard a block the edit writes is refus
   expect(guarded).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
 });
 
+/** The guard entry a run's own block read lists, selected by type and rendered text. */
+function listedGuard(writes: ReplayWrites, id: string, type: string, text?: string) {
+  const blockID = listedBlocks(writes, id).find(
+    ([kind, , markdown]) => kind === type && (text === undefined || markdown.trim() === text)
+  )?.[1];
+  const blocks = z
+    .array(z.looseObject({ id: z.string(), token: z.string() }))
+    .parse(served(writes, `/api/v1/artifacts/${id}/blocks`).body);
+  const block = blocks.find(({ id }) => id === blockID);
+  if (block === undefined) throw new Error(`the document lists no ${type} ${text ?? ""}`);
+  return { id: block.id, token: block.token };
+}
+
+test("a typed block rewritten under a paragraph guard is answered at its replay token only while unnamed", async () => {
+  for (const named of [false, true]) {
+    const writes = replay(capture, { at });
+    const doc = await uploaded(
+      writes,
+      'Intro.\n\n:::callout{#c1 kind="note" title="T"}\nAlpha.\n:::\n',
+      "notes.md"
+    );
+    const paragraph = listedGuard(writes, doc.id, "paragraph", "Alpha.");
+    const callout = listedGuard(writes, doc.id, "callout");
+    const answer = await send(writes, "POST", `/api/v1/artifacts/${doc.id}/edits`, {
+      ops: [
+        {
+          op: "replace",
+          find: "Alpha.",
+          with: ':::callout{#c1 kind="warning" title="T"}\nNew.\n:::',
+        },
+      ],
+      precondition: { blocks: named ? [paragraph, callout] : [paragraph] },
+      actor,
+    });
+    expect([answer.status, answer.body.changed]).toEqual([200, true]);
+    if (named) expect(answer.body).not.toHaveProperty("unguarded_blocks");
+    else expect(answer.body.unguarded_blocks).toEqual([callout]);
+    expect(served(writes, `/api/v1/artifacts/${doc.id}/text`).body.markdown).toContain("New.");
+  }
+});
+
+test("an uncovered removal names replay tokens, stores nothing, and accepts a retry naming those blocks", async () => {
+  const writes = replay(capture, { at });
+  const doc = await uploaded(writes, "- Parent\n  - Child\n- Other\n", "notes.md");
+  const textPath = `/api/v1/artifacts/${doc.id}/text`;
+  const before = served(writes, textPath).body;
+  const parent = listedGuard(writes, doc.id, "paragraph", "Parent");
+  const nested = listedGuard(writes, doc.id, "bullet_list", "- Child");
+  const ops = [{ op: "delete", find: "- Parent" }];
+  const route = `/api/v1/artifacts/${doc.id}/edits`;
+  const refused = await send(writes, "POST", route, {
+    ops,
+    precondition: { blocks: [parent] },
+    actor,
+  });
+  expect([refused.status, refused.body]).toEqual([
+    409,
+    expect.objectContaining({
+      code: "PRECONDITION_FAILED",
+      current: { blocks: [], document: before.token },
+      mismatches: [],
+      unguarded_blocks: [nested],
+    }),
+  ]);
+  expect(served(writes, textPath).body).toEqual(before);
+  const unguarded = z
+    .array(z.strictObject({ id: z.string(), token: z.string() }))
+    .parse(refused.body.unguarded_blocks);
+  const taken = await send(writes, "POST", route, {
+    ops,
+    precondition: { blocks: [parent, ...unguarded] },
+    actor,
+  });
+  expect([taken.status, taken.body.changed]).toEqual([200, true]);
+  expect(taken.body).not.toHaveProperty("unguarded_blocks");
+  expect(served(writes, textPath).body.markdown).toBe("- Other\n");
+});
+
 // Catches: a precondition naming a block the document no longer holds refused without Dispatch's
 // way back to it. Dispatch's answer: docs/edits.go checkEditPrecondition's mismatch of a removed
 // block, to which adviseRemovedPreconditionBlock adds its advice and the id of the block whose
@@ -2713,7 +2892,13 @@ test("an approval request with include_verification names both documents on its 
     actor,
   });
   const { approval, ask } = Asked.parse(sent.body);
-  const requested = { state: "awaiting", requested_by: actor, ask_id: ask.id, waiting_on: "human" };
+  const requested = {
+    state: "awaiting",
+    requested_by: actor,
+    ask_id: ask.id,
+    waiting_on: "human",
+    carries_version: null,
+  };
   expect([sent.status, ask.question, ask.approval, ask.options, ask.urgency, approval]).toEqual([
     201,
     "Approve spec.md (version 1) and verification.md (version 1)? Both ready.",
@@ -2754,6 +2939,7 @@ test("an approval request with include_verification names both documents on its 
       ask_id: singleAsk.id,
       waiting_on: "human",
       latest_version: 1,
+      carries_version: null,
     },
     undefined,
   ]);

@@ -3,33 +3,16 @@
  * reads them from the request (`uploadInput`): from its JSON body (`dispatch artifact --content`,
  * `--content-file`) or its multipart form (`--path`), with the kind of what it carries.
  */
-import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
-import type { DispatchParser } from "./dispatch-blocks";
-import { parsedJson } from "./json-text";
-import { isJson, type Json, text } from "./replay-values";
-import {
-  actorOf,
-  jsonBody,
-  NotAnswered,
-  refusal,
-  UNKNOWN_ACTOR,
-  type WriteRequest,
-} from "./write-route";
+import { type DispatchParser, isRefusal } from "./dispatch-blocks";
+import type { Json } from "./replay-values";
+import { actorOf, NotAnswered, parserRefused, refusal, type WriteRequest } from "./write-route";
 
-/** The leading bytes of a picture Dispatch stores as an image (PNG, JPEG, GIF, WebP). */
-function isPicture(bytes: Uint8Array): boolean {
-  const starts = (...prefix: number[]) => prefix.every((byte, index) => bytes[index] === byte);
-  return (
-    starts(0x89, 0x50, 0x4e, 0x47) ||
-    starts(0xff, 0xd8, 0xff) ||
-    starts(0x47, 0x49, 0x46, 0x38) ||
-    (starts(0x52, 0x49, 0x46, 0x46) && String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP")
-  );
-}
+/** A Markdown upload's text as Go's string of its bytes holds it, a leading U+FEFF kept. */
+const MARKDOWN = new TextDecoder("utf-8", { ignoreBOM: true });
 
-/** The fields of a multipart upload Dispatch reads with http.Request.FormValue
+/** The fields a served multipart reader may read with http.Request.FormValue
  *  (api/artifacts.go multipartArtifactUpload, multipartJSONField), which takes a value the URL's
- *  query names ahead of the form's own. */
+ *  query names ahead of the form's own. Only a reader declaring uploadPrecondition reads it. */
 const QUERIED_FIELDS = ["name", "summary", "actor", "precondition"] as const;
 
 /** An upload's fields, from its JSON body or its multipart form (`uploadInput`). */
@@ -38,64 +21,58 @@ export type UploadInput = {
   /** The summary Dispatch stores with the version, null where it stores none: where the upload
    *  names none or one that is blank once trimmed (api/artifacts.go uploadArtifact). */
   readonly summary: string | null;
-  readonly precondition: unknown;
+  /** The precondition the served reader decoded, undefined where the upload names none or the
+   *  served input declares none (`declares.uploadPrecondition`). */
+  readonly precondition: Json | undefined;
   readonly actor: Json;
   readonly content:
     | { readonly markdown: string }
     | { readonly bytes: Uint8Array; readonly mime: string };
+  /** What Dispatch's own artifactKind stores the upload as: `doc`, `image` or `file`. */
   readonly kind: string;
   readonly blank: boolean;
 };
 
-/** An upload's fields, from its JSON body or multipart form (replay-writes.ts `#upload`); a
- *  multipart upload whose query names a field Dispatch reads ahead of the form's (QUERIED_FIELDS)
- *  is not answered (NotAnswered), since its fields are not the form's alone. */
+/** An upload's fields as the upload route reads them before it stores the upload (replay-writes.ts
+ *  `#upload`): by Dispatch's own reader (dispatch-blocks.ts `readUpload`), whose refusal is the
+ *  route's, then its name, refused where it is blank, its size, refused past the route's blob
+ *  bound, its content type, refused where Go does not parse it, and the text artifactKind then
+ *  reads (api/artifacts.go storeUpload): a markdown document's text or a file's or an image's
+ *  declared type, refused by Dispatch's own refusal before its bytes become Markdown. A multipart
+ *  upload whose query names a field Dispatch reads ahead of the form's (QUERIED_FIELDS) is not
+ *  answered (NotAnswered), since its fields are not the form's alone. */
 export async function uploadInput(
   request: WriteRequest,
   parser: DispatchParser
 ): Promise<UploadInput> {
+  const takesPrecondition = parser.build.declares.uploadPrecondition;
   const type = request.headers.get("content-type") ?? "";
-  if (type.startsWith("multipart/form-data")) {
-    const queried = QUERIED_FIELDS.find((name) => request.url.searchParams.has(name));
+  const read = parser.readUpload(type, request.bytes, request.url.search.slice(1));
+  if (read.multipart) {
+    const queried = QUERIED_FIELDS.find(
+      (name) => (name !== "precondition" || takesPrecondition) && request.url.searchParams.has(name)
+    );
     if (queried !== undefined)
       throw new NotAnswered(
         `a multipart upload whose query names ${queried}, which Dispatch's form reads ahead of the form's own field`
       );
-    const form = await new Response(request.bytes, {
-      headers: { "content-type": type },
-    }).formData();
-    const file = form.get("file");
-    const field = (name: string) => {
-      const value = form.get(name);
-      return typeof value === "string" ? value : undefined;
-    };
-    const actor = parsedJson(field("actor") ?? "");
-    const precondition = field("precondition");
-    if (!(file instanceof Blob))
-      throw refusal(400, "ARTIFACT_INPUT", "a multipart upload carries its file in the part file");
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const mime = file.type || "application/octet-stream";
-    const markdown = mime.startsWith("text/markdown");
-    const decoded = markdown ? new TextDecoder().decode(bytes) : undefined;
-    return {
-      name: goTrimSpace(field("name") ?? ""),
-      summary: goTrimSpace(field("summary") ?? "") || null,
-      precondition: precondition === undefined ? undefined : parsedJson(precondition),
-      actor: isJson(actor) ? actor : UNKNOWN_ACTOR,
-      content: decoded === undefined ? { bytes, mime } : { markdown: decoded },
-      kind: markdown ? "doc" : isPicture(bytes) ? "image" : "file",
-      blank: false,
-    };
   }
-  const body = jsonBody(parser, "POST /api/v1/issues/{key}/artifacts", request.bytes);
-  const content = text(body.content);
+  const input = read.upload;
+  if (isRefusal(input)) throw parserRefused(input);
+  if (input.name === "") throw refusal(400, "INVALID_ARTIFACT", "artifact name is required");
+  if (input.sizeRefusal !== null) throw parserRefused(input.sizeRefusal);
+  if (input.stored === null)
+    throw refusal(400, "INVALID_ARTIFACT", "invalid artifact content type");
+  if (input.textRefusal !== null) throw parserRefused(input.textRefusal);
+  const bytes = Buffer.from(input.content ?? "", "base64");
+  const { kind, type: mime } = input.stored;
   return {
-    name: goTrimSpace(text(body.name) ?? ""),
-    summary: goTrimSpace(text(body.summary) ?? "") || null,
-    precondition: body.precondition ?? undefined,
-    actor: actorOf(body),
-    content: { markdown: content ?? "" },
-    kind: "doc",
-    blank: content === undefined || goBlankPattern.test(content),
+    name: input.name,
+    summary: input.summary || null,
+    precondition: takesPrecondition ? (input.precondition ?? undefined) : undefined,
+    actor: actorOf(input),
+    content: kind === "doc" ? { markdown: MARKDOWN.decode(bytes) } : { bytes, mime },
+    kind,
+    blank: input.blank,
   };
 }

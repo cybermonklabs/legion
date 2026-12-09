@@ -208,7 +208,7 @@ owner_cases_git() {
 #     question (owner_cases_arm) questions.txt, owner-cases.ts's question.
 # A sub-owner's session (SKILL_SCENARIOS_REPLAY_SUB_OWNER, cmd_owner_cases_session) differs in its
 # claim alone: the stand-in holds the claim `sub-owner` of the task on the issue whose plan holds
-# it, under the agent the label's launch names (owner_cases_daemon, owner_cases_launch), that issue
+# it, under the agent the label's launch names (owner_cases_launch), that issue
 # at the phase planning and in_progress, as Legion holds an issue while a task stands at its parts;
 # the launch is the sub-owner's (owner_cases_launch), with the arm's guidance and roles as the
 # owner's; LEGION_ISSUE is that issue; the owner's texts are already in the checkout; and its one
@@ -217,7 +217,7 @@ owner_cases_git() {
 owner_cases_session() {
   local name=$1 kase arm entry owner tree kind project phase status port guidance='' texts=$R/texts thens=() starts=()
   local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
-  local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} issue role=architect task=- claimed
+  local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} issue role=architect task=- claimed claim=()
   IFS=- read -r kase arm _ <<<"$2"
   owner_cases_arm "$arm"
   entry=$(owner_cases_entry "$kase")
@@ -237,12 +237,16 @@ owner_cases_session() {
   if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
   claimed=$phase
   [ -z "$sub" ] || claimed=planning
+  # A sub-owner's claim names its task and the file of the agent the label's launch names, which
+  # owner_cases_launch writes: the launch request names the stand-in's URL, so the stand-in starts
+  # first and reads the file when the pane registers, after the launch.
+  [ "$task" = - ] || claim=(--task "$task" --agent-file "$R/texts/agent")
   jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" --arg issue "$issue" --arg sub "$sub" '
     [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
     + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]
     | if $sub == "" then . else map(if .key == $issue then . + {phase: "planning", status: "in_progress"} else . end) end' >"$texts/issues.json"
-  owner_cases_daemon "${project,,}" "$issue" "$role" "$task" "$owner_cases_repo" "$owner_cases_branch" "$claimed" \
-    --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch"
+  owner_daemon "${project,,}" "$issue" "$role" "$owner_cases_repo" "$owner_cases_branch" "$claimed" \
+    --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch" "${claim[@]}"
   base_env
   standins
   pod_standins
@@ -274,24 +278,7 @@ owner_cases_session() {
   fi
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
-  launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "${starts[@]}" -- "${thens[@]}"
-}
-
-# owner_cases_daemon PROJECT ISSUE ROLE TASK REPOSITORY BRANCH PHASE ARG... copies rig.sh
-# owner_daemon's body, with the claim's role ROLE and, for a sub-owner's claim, its task TASK (`-`
-# for none, given to the stand-in as `--task`) and `--agent-file $R/texts/agent`, the agent the
-# label's launch names, which owner_cases_launch writes: the launch request names the stand-in's
-# URL, so the stand-in starts first and reads the file when the pane registers, after the launch.
-# A change to one body is made in both.
-owner_cases_daemon() {
-  local claim=()
-  [ "$4" = - ] || claim=(--task "$4" --agent-file "$R/texts/agent")
-  mkdir -p "$R/secrets"
-  chmod 0700 "$R/secrets"
-  (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$1" "$2" "$3" "${@:5}" "${claim[@]}"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
+  launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "${starts[@]}" -- "${thens[@]}"
 }
 
 # owner_cases_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes
@@ -303,10 +290,12 @@ owner_cases_daemon() {
 # composer reads it, the request owner-only as owner_launch keeps it, since it can name the batch's
 # NATS URL; jq reads the request on its stdin, never from argv. A sub-owner's answer names the
 # agent its claim is of (SubOwnerLaunchAnswer `agent`), which it writes to $R/texts/agent, the
-# stand-in's --agent-file (owner_cases_daemon), and an answer that names none is a rig error, named
+# stand-in's --agent-file (owner_cases_session), and an answer that names none is a rig error, named
 # by the answer's file and its fields.
-# owner_launch takes neither, so its lines from launch_request to launch_env copy owner_launch's
-# body, the jq that adds them put into its pipe, and a change to one body is made in both.
+# owner_launch takes neither, so its lines from launch_request to the pane's
+# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds them put into its
+# pipe and a sub-owner's read of its agent put after the label's launch, and a change to one body
+# is made in both.
 owner_cases_launch() {
   local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-} sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-}
   if [ -z "$roles" ] && [ -z "$sub" ]; then
@@ -326,6 +315,8 @@ owner_cases_launch() {
       fail "the sub-owner's launch answer $R/texts/launch-answer.json names no agent (its fields: $(jq -r 'keys | join(", ")' "$R/texts/launch-answer.json"))"
   fi
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
+  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
+    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
 # owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:

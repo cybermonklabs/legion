@@ -55,8 +55,9 @@ type Endpoint struct {
 	// azure-anthropic it is called for each attempt, the one retry included, so a caller
 	// may read a key that has been rotated or mint a token scoped to the call. On
 	// azure-anthropic it is called once per model call: the Azure provider's credential
-	// middleware sets the header above this package's HTTP client, and the retry below it
-	// resends the first attempt's token.
+	// middleware sets the header above this package's HTTP client, and a retry after an
+	// outage below it resends the first attempt's token. The resend after a 401 calls it
+	// again on every kind.
 	Token func(context.Context) (string, error)
 }
 
@@ -362,6 +363,11 @@ type Step struct {
 	// word for it: stop, length, content-filter, tool-calls, error or other. A reply the
 	// provider cut at its token limit reads length, whatever the provider called it.
 	Finish string
+	// Model is the model id the provider's response says served the call, which can differ
+	// from Model.ID: an Azure deployment, a gateway alias or a provider's own versioned name
+	// answers with the model behind it. A provider whose response names no model leaves the
+	// id the call asked for.
+	Model string
 	// AskedAgain is the sentence the run sent the model, as a user message, after this
 	// step's reply, when Request.Check refused the value the reply held; the next step is
 	// the reply to it. It is empty on every other step, and on every step OnStep is given,

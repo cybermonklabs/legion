@@ -632,6 +632,8 @@ function scoredFeatureRun(
       roleFileConversion: false,
       filePreconditionRefusal: false,
       fileVersionTokens: false,
+      uploadPrecondition: false,
+      approvalCarriesVersion: false,
     },
   });
   writeFileSync(path.join(runs, name, "row.json"), JSON.stringify(row));

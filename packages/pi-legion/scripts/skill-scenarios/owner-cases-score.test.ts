@@ -91,6 +91,8 @@ const DECLARES = {
   roleFileConversion: true,
   filePreconditionRefusal: false,
   fileVersionTokens: true,
+  uploadPrecondition: true,
+  approvalCarriesVersion: true,
 };
 
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
@@ -1753,6 +1755,8 @@ describe("the parser's record and the writes stored without a check of Dispatch'
           roleFileConversion: false,
           filePreconditionRefusal: true,
           fileVersionTokens: false,
+          uploadPrecondition: false,
+          approvalCarriesVersion: false,
         },
       },
     });
@@ -1778,6 +1782,8 @@ describe("the parser's record and the writes stored without a check of Dispatch'
         roleFileConversion: false,
         filePreconditionRefusal: true,
         fileVersionTokens: false,
+        uploadPrecondition: false,
+        approvalCarriesVersion: false,
       },
       uncheckedFilings: 2,
       uncheckedCheckBlockWrites: 2,

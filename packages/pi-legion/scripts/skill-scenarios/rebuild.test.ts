@@ -96,6 +96,7 @@ const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
  * by the test rather than in its source. The Shannon entropy of its characters is 3.77 bits, above
  * the rule's bound of 3 (gitleaks v8.30.1), so every scan refuses it. */
 const plantedHash = createHash("sha256").update("a token the rebuild tests plant");
+// fixture-secret-next-line: fixed above github-pat's entropy bound, since the rows "rebuild stages no case that holds a credential shape" and the other credential-scan rows of this file need the leak guard to refuse it, and a random draw can fall below that bound
 const plantedToken = `ghp_${plantedHash.digest("hex").slice(0, 36)}`;
 const escapedToken = plantedToken.replace(/^g/, "\\u0067");
 const wordBoundedPlantedShape = /\bghp_[A-Za-z0-9]{36}\b/;
@@ -2435,7 +2436,7 @@ test("rebuild records each Dispatch read of the agent in dispatch-reads.jsonl", 
 /** The dispatch command's own source, which an agent's shell runs through its plugin's bundle. */
 const dispatchCli = path.resolve(import.meta.dir, "../../../envoy-client/bin/dispatch.ts");
 
-type CliRun = { args: string[]; code: number; stdout: string };
+type CliRun = { args: string[]; code: number; stdout: string; stderr: string };
 
 /** Each `dispatch` command run as the agent of a staged case runs it: in its checkout, with its
  * environment and the host settings its plugin gives its shell, `stdin` its standard input, as the
@@ -2458,10 +2459,14 @@ async function agentDispatch(
         const proc = Bun.spawn([process.execPath, ${JSON.stringify(dispatchCli)}, ...args], {
           stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
           stdout: "pipe",
-          stderr: "inherit",
+          stderr: "pipe",
         });
-        const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-        runs.push({ args, code, stdout });
+        const [code, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        runs.push({ args, code, stdout, stderr });
       }
       await Bun.write(${JSON.stringify(results)}, JSON.stringify(runs));
       `,
@@ -3010,6 +3015,8 @@ for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
             roleFileConversion: false,
             filePreconditionRefusal: true,
             fileVersionTokens: false,
+            uploadPrecondition: true,
+            approvalCarriesVersion: false,
           },
         }
       );
@@ -3511,6 +3518,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
   let session = "";
   const answered: { status: number; asOf: string | null; body: unknown }[] = [];
   const runs: number[][] = [];
+  const diagnostics: CliRun[][] = [];
   const { run } = await stagePlanningRun(async (cwd, agent) => {
     session = agent.SKILL_REBUILD_SESSION_ID ?? "";
     for (const who of [session, "ses-other"]) {
@@ -3529,6 +3537,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
         who
       );
       runs.push(cli.map(({ code }) => code));
+      diagnostics.push(cli);
     }
   });
   expect(session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -3575,7 +3584,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
     "asks",
   ]);
   // The dispatch CLI reads both at the cut its whoami names, as the run's own session.
-  expect(runs[0]).toEqual([0, 0]);
+  expect(runs[0], JSON.stringify(diagnostics[0])).toEqual([0, 0]);
   const rows = (await readRows(run)).map((row) => DispatchReadLine.parse(row));
   const of = (who: string) =>
     rows
@@ -3583,7 +3592,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
-    `/api/v1/agents/${who}/answers?${atTheCut}`,
+    `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
     [...reads(session), ...cliReads(session)].map((read) => ({
@@ -4408,6 +4417,7 @@ withGo.describe("a legion built from this checkout", () => {
     // A Dispatch agent token of the shape Dispatch writes one, `dsp_` and 43 URL-safe base64
     // characters: a hash's, fixed, so that no draw decides what the scan reads.
     const agentHash = createHash("sha256").update("an agent token the rebuild tests plant");
+    // fixture-secret-next-line: fixed, since this row needs the credentials scan to refuse a Dispatch agent token past the report's 40 lines, and a random draw could decide what the scan reads
     const agentToken = `dsp_${agentHash.digest("base64url")}`;
     const lines = Array.from({ length: 41 }, (_, line) => `Line ${line}: ${plantedToken}`);
     const many = fixture([...lines, `The agent's token is ${agentToken} for now.`].join("\n"));

@@ -13,9 +13,17 @@
 // (SkillScenariosAskState), and answers the position a single comment read gives its anchor's
 // block through that read's own step (SkillScenariosAnchorPosition).
 //
-// Three steps a commit's api package declares in more than one way are each a glue of its own,
+// Seven steps a commit's api package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
-// (dispatch-blocks-glue.ts). The input glue reads the bodies of the routes whose input type a
+// (dispatch-blocks-glue.ts).
+// The role-name glue holds the refusal of a file or an image under a role document's name:
+// dispatch-blocks-api-with-role-name.go (fileUnderRoleNameRefusal) or
+// dispatch-blocks-api-without-role-name.go (none); each defines SkillScenariosRoleNameRefusal.
+// The upload-precondition glue reads artifactUploadInput's precondition where it declares one:
+// dispatch-blocks-api-with-upload-precondition.go (the member) or
+// dispatch-blocks-api-without-upload-precondition.go (none); each defines
+// skillScenariosUploadPrecondition, which SkillScenariosReadUpload calls.
+// The input glue reads the bodies of the routes whose input type a
 // commit may not name: dispatch-blocks-api-with-input-types.go, into each route's own type, or
 // dispatch-blocks-api-without-input-types.go, into a map of the body's members, for a commit whose
 // handlers read them into types declared inside themselves; each defines skillScenariosReadInput,
@@ -27,14 +35,21 @@
 // The blank-upload glue holds the upload route's refusals of a write with no content:
 // dispatch-blocks-api-with-blank-refusals.go (createRoleNameRefusal,
 // blankWriteToADocumentThatExists) or dispatch-blocks-api-without-blank-refusals.go (neither);
-// each defines SkillScenariosCreateRoleName and SkillScenariosBlankWrite.
+// each defines SkillScenariosCreateRoleName and SkillScenariosBlankWrite. The document-text glue
+// holds the upload route's refusal of the text it would store as a markdown document:
+// dispatch-blocks-api-with-document-text.go (documentTextRefusal) or
+// dispatch-blocks-api-without-document-text.go (none, for a commit whose handler refuses such text
+// by no function of its own); each defines skillScenariosDocumentText, which
+// SkillScenariosReadUpload calls.
 
 package api
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,12 +152,6 @@ func SkillScenariosReadBody(route string, body []byte) (int, []byte, bool, error
 		err = decodeJSON(request, new(createMessageInput))
 	case "POST /api/v1/issues/{key}/comments":
 		err = decodeJSON(request, new(commentInput))
-	case "POST /api/v1/issues/{key}/artifacts":
-		answer := httptest.NewRecorder()
-		if _, read := (&server{}).jsonArtifactUpload(answer, request); !read {
-			return answer.Code, answer.Body.Bytes(), false, nil
-		}
-		return 0, nil, false, nil
 	case "POST /api/v1/artifacts/{id}/approval-requests":
 		// decodeOptionalJSON: a request with no body reads as none.
 		if len(body) == 0 {
@@ -160,6 +169,114 @@ func SkillScenariosReadBody(route string, body []byte) (int, []byte, bool, error
 		return status, refusal, untyped, nil
 	}
 	return 0, nil, untyped, nil
+}
+
+// SkillScenariosUpload is what POST /api/v1/issues/{key}/artifacts reads of an upload before it
+// stores it: the fields its JSON or multipart reader leaves, as that reader decoded them, the
+// precondition through the upload-precondition glue's form (skillScenariosUploadPrecondition),
+// nil where the served input declares none, what artifactKind stores the upload as, and what the
+// route then refuses of the upload's text.
+type SkillScenariosUpload struct {
+	Name         string                  `json:"name"`
+	Content      []byte                  `json:"content"`
+	Summary      string                  `json:"summary"`
+	Actor        *model.Actor            `json:"actor"`
+	Precondition *model.EditPrecondition `json:"precondition"`
+	Blank        bool                    `json:"blank"`
+	// SizeRefusal is the route's refusal of content past maxArtifactBlobSize, which it makes after
+	// its check of the name and before it reads the content type; nil for none.
+	SizeRefusal *skillScenariosRefused `json:"sizeRefusal"`
+	// Stored is nil where Go does not parse the upload's content type, which the route refuses
+	// after its check of the name.
+	Stored *skillScenariosStored `json:"stored"`
+	// TextRefusal is the status and the body of the route's refusal of the upload's text once
+	// artifactKind has read it, before it stores anything: a markdown document's through the
+	// document-text glue's form (skillScenariosDocumentText), a file's or an image's Content-Type
+	// through unstorableText, as the route calls it; nil for none, and where Stored is nil.
+	TextRefusal *skillScenariosRefused `json:"textRefusal"`
+}
+
+// skillScenariosStored is what artifactKind gives an upload: its kind, and the type a file or an
+// image is stored and served under.
+type skillScenariosStored struct {
+	Kind string `json:"kind"`
+	Type string `json:"type"`
+}
+
+// skillScenariosRefused is a refusal as SkillScenariosRefusal answers it: its status and its body.
+type skillScenariosRefused struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body"`
+}
+
+// SkillScenariosReadUpload is what POST /api/v1/issues/{key}/artifacts reads of body, sent under
+// contentType with the URL query query, as uploadArtifactFor reads it: through the reader its
+// mime.ParseMediaType of contentType chooses, and whether that is the multipart reader; or the
+// status and the body of the refusal that reader makes of body, or the route of an input type
+// neither reader reads. Of a read upload whose content type Go parses, it answers the refusal the
+// route makes of its text after artifactKind (storeUpload): a markdown document's, for its text,
+// or a file's or an image's, for its Content-Type. An upload the route so refuses, or refuses by
+// its size or its content type, holds no content.
+func SkillScenariosReadUpload(contentType string, body []byte, query string) (*SkillScenariosUpload, bool, int, []byte) {
+	request := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
+	request.Header.Set("Content-Type", contentType)
+	answer := httptest.NewRecorder()
+	// The route's bound of what its readers read, so a body past it is their refusal.
+	request.Body = http.MaxBytesReader(answer, request.Body, maxArtifactBlobSize+(1<<20))
+	var input artifactUploadInput
+	read, multipart := false, false
+	switch requestType, _, err := mime.ParseMediaType(contentType); {
+	case err == nil && requestType == "application/json":
+		input, read = (&server{}).jsonArtifactUpload(answer, request)
+	case err == nil && requestType == "multipart/form-data":
+		multipart = true
+		input, read = (&server{}).multipartArtifactUpload(answer, request)
+	default:
+		// The route's own refusal of such an input type, which it makes before it reads the body.
+		(&server{}).uploadArtifactFor(answer, request, artifactTarget{})
+	}
+	if !read {
+		return nil, multipart, answer.Code, answer.Body.Bytes()
+	}
+	upload := &SkillScenariosUpload{
+		Name: input.name, Content: input.content, Summary: input.summary, Actor: input.supplied,
+		Precondition: skillScenariosUploadPrecondition(input), Blank: input.blank,
+	}
+	if len(input.content) > maxArtifactBlobSize {
+		status, answered := SkillScenariosRefusal(errUploadTooLarge)
+		upload.SizeRefusal = &skillScenariosRefused{Status: status, Body: answered}
+	}
+	if mediaType, _, err := mime.ParseMediaType(input.contentType); err == nil {
+		kind, storedType := artifactKind(mediaType, input.contentType, input.content)
+		upload.Stored = &skillScenariosStored{Kind: kind, Type: storedType}
+		var refused error
+		if kind == "doc" {
+			inHandler, refusal := skillScenariosDocumentText(input.content, multipart)
+			refused = refusal
+			if inHandler {
+				// This condition guarantees the handler refuses before it reaches a store. Its
+				// caller is already resolved, as it is behind the route's keyed layer.
+				retry := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
+				retry.Header.Set("Content-Type", contentType)
+				retry = retry.WithContext(context.WithValue(retry.Context(), resolvedCallerKey{}, resolvedCaller{human: true}))
+				answer := httptest.NewRecorder()
+				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
+				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}
+			}
+		} else if refusal := unstorableText("file Content-Type", input.contentType); refusal != nil {
+			refused = refusal
+		}
+		if refused != nil {
+			status, answered := SkillScenariosRefusal(refused)
+			upload.TextRefusal = &skillScenariosRefused{Status: status, Body: answered}
+		}
+	}
+	// The stand-in reads no content of an upload the route refuses past its reader
+	// (upload-input.ts), so the program answers none.
+	if upload.SizeRefusal != nil || upload.Stored == nil || upload.TextRefusal != nil {
+		upload.Content = nil
+	}
+	return upload, multipart, 0, nil
 }
 
 // SkillScenariosEventQuery is the refusal GET /api/v1/issues/{key}/events makes of query, its

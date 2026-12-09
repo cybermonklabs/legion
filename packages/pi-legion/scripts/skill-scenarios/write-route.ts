@@ -90,7 +90,7 @@ export function parserRefused({ status, body }: ParserRefusal): Refused {
 
 /** The actor a write names in its body (every write of the CLI names one), else the one the CLI's
  *  `toolActor` (dispatch-commands/command-context.ts) names for a host that names no session. */
-export const UNKNOWN_ACTOR: Json = { kind: "session", id: "unknown" };
+const UNKNOWN_ACTOR: Json = { kind: "session", id: "unknown" };
 
 export function actorOf(body: Json): Json {
   return isJson(body.actor) ? body.actor : UNKNOWN_ACTOR;

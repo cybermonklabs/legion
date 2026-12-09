@@ -43,6 +43,20 @@ export function fileRowLimit(...waits: readonly Wait[]): number {
 }
 
 /**
+ * One shared parser-build allowance for a row or hook. It covers a kept-build wait, fetching
+ * from this repository or the public one, checking out the commit, and cold Go builds.
+ * The parser and any independent oracle share it. A holder dying late does not reset the clock.
+ * rowWithLimit adds 65,000 ms, so the 965,000 ms guard stays below CI's 1,295,000 ms room
+ * for one hang and exceeds twice the slowest measured cold whole-file run, 423 s, both
+ * builds included.
+ * This package's package.json guard note gives the readings and command.
+ */
+export const PARSER_BUILD: Wait = {
+  part: "a parser checkout, kept-build wait or cold Go build",
+  boundMs: 900_000,
+};
+
+/**
  * A step of rig.sh run as a process of its own (a `bash -c` of its functions, or `rig.sh
  * <command>`). The slowest step measured, a build of a run's fixture, took 22 to 59 s in 18 of 20
  * runs at 1-minute loads of 436 to 621 on the devbox, and passed 60 s in the other two; it took

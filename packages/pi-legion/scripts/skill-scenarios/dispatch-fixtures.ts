@@ -2,11 +2,13 @@
 // owner-cases-rig.test.ts, owner-cases-score.test.ts, replay-writes.test.ts), so their worlds name
 // each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser),
 // named as built from the commit a test's case asks for (parserFor, parserProgramFor).
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { caseBlockSchema } from "./block-schema";
+import { gitEnvironment, PUBLIC_ORIGIN } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -35,11 +37,10 @@ let repository: DispatchBlocks | undefined;
  * process it starts as SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's build
  * where the test's own process has it, else dispatch-blocks.go built from this repository's
  * packages/envoy at this repository's commit, in place of the commit a case's parser is built at.
- * A checkout whose packages/envoy and the program's sources (SOURCE_FILES) git holds as committed
- * keeps the build in KEPT_PARSERS (keptDispatchBlocks), so the --parallel workers of a run, and the
- * runs after it, share one build of the commit; one that holds a change git has not committed
- * builds in a directory of its own, which goes with the process, so no test opens a build of other
- * sources than the ones it runs on. */
+ * A build stays in KEPT_PARSERS (keptDispatchBlocks), so parallel workers and later runs share it.
+ * An uncommitted change of packages/envoy or SOURCE_FILES adds a digest to the build's key,
+ * including untracked files, so a dirty checkout never opens the committed tree's build or
+ * another dirty tree's build. The binary still names the repository's actual commit. */
 export function repositoryParser(): DispatchBlocks {
   if (repository !== undefined) return repository;
   const given = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
@@ -47,21 +48,86 @@ export function repositoryParser(): DispatchBlocks {
     repository = openDispatchBlocks(given);
     return repository;
   }
-  const git = (...args: string[]) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd: ENVOY_MODULE });
-    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} exited ${result.exitCode}`);
-    return result.stdout.toString().trim();
-  };
-  const commit = git("rev-parse", "HEAD");
-  const build = (binary: string) => buildDispatchBlocks(ENVOY_MODULE, commit, binary);
-  if (git("status", "--porcelain", "--", ENVOY_MODULE, ...SOURCE_FILES) === "") {
-    repository = keptDispatchBlocks(KEPT_PARSERS, commit, build);
-    return repository;
-  }
-  const directory = mkdtempSync(path.join(os.tmpdir(), "dispatch-blocks-tests-"));
-  process.on("exit", () => rmSync(directory, { recursive: true, force: true }));
-  repository = build(path.join(directory, "dispatch-blocks"));
+  const { commit, key } = parserCheckoutKey(ENVOY_MODULE, SOURCE_FILES);
+  repository = keptDispatchBlocks(KEPT_PARSERS, key, (binary) =>
+    buildDispatchBlocks(ENVOY_MODULE, commit, binary)
+  );
   return repository;
+}
+
+/** The real commit and kept-build key of a parser checkout. Tracked changes, including staged
+ * ones, and untracked source files distinguish dirty trees without a disposable build directory. */
+export function parserCheckoutKey(module: string, sources: readonly string[]) {
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: module, env: gitEnvironment });
+    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} exited ${result.exitCode}`);
+    return result.stdout.toString();
+  };
+  const commit = git("rev-parse", "HEAD").trim();
+  const paths = [module, ...sources];
+  let key = commit;
+  if (git("status", "--porcelain", "--", ...paths) !== "") {
+    const digest = createHash("sha256").update(
+      git("diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--", ...paths)
+    );
+    const untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", ...paths);
+    for (const file of untracked.split("\0").filter(Boolean).sort()) {
+      digest
+        .update("\0")
+        .update(file)
+        .update("\0")
+        .update(readFileSync(path.resolve(module, file)));
+    }
+    key = `${commit}-dirty-${digest.digest("hex")}`;
+  }
+  return { commit, key };
+}
+
+/** A detached checkout of a served commit: from this repository when it holds the commit, else
+ * from the public origin. Both origins are injectable so shallow-checkout tests need no network.
+ * The caller owns directory. Synchronous git keeps the checkout inside a kept build's lock. */
+export function checkoutServed(
+  commit: string,
+  directory: string,
+  repository = path.resolve(ENVOY_MODULE, "../.."),
+  fallback = PUBLIC_ORIGIN
+): void {
+  const env = { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file:https" };
+  const git = (cwd: string, ...args: string[]) =>
+    spawnWithin(
+      { part: `served parser git ${args[0]}`, boundMs: Number.POSITIVE_INFINITY },
+      ["git", "-c", "core.hooksPath=/dev/null", ...args],
+      { cwd, env }
+    );
+  const held = git(repository, "cat-file", "-e", `${commit}^{commit}`).exitCode === 0;
+  mkdirSync(directory);
+  for (const args of [
+    ["init", "--quiet", "--template="],
+    ["fetch", "--quiet", "--depth=1", "--no-tags", held ? repository : fallback, commit],
+    ["checkout", "--quiet", "--detach", commit],
+  ]) {
+    const result = git(directory, ...args);
+    if (result.exitCode !== 0)
+      throw new Error(
+        `git ${args[0]} exited ${result.exitCode}: ${result.stderr.toString().trim()}`
+      );
+  }
+}
+
+const servedParsers = new Map<string, DispatchBlocks>();
+
+/** A real parser of a served commit, shared through KEPT_PARSERS. Only a missing build needs a
+ * checkout, made under directory from the calling test file's temporary-directory fixture. */
+export function servedParser(commit: string, directory: string): DispatchBlocks {
+  const held = servedParsers.get(commit);
+  if (held !== undefined) return held;
+  const parser = keptDispatchBlocks(KEPT_PARSERS, commit, (binary) => {
+    const checkout = path.join(directory, "checkout");
+    checkoutServed(commit, checkout);
+    buildDispatchBlocks(path.join(checkout, "packages/envoy"), commit, binary);
+  });
+  servedParsers.set(commit, parser);
+  return parser;
 }
 
 /** The tests' parser (repositoryParser) named as built from `commit`: a test's case asks for a
@@ -253,12 +319,14 @@ export type Sent = {
 /** Each test write carries its own Idempotency-Key. */
 let sentWrites = 0;
 
-/** Sends JSON, raw bytes or multipart through the replay's write entry point. */
+/** Sends JSON, raw bytes or multipart through the replay's write entry point, under `contentType`
+ *  where given, else the type its encoding gives. */
 export async function send(
   writes: ReplayWrites,
   method: string,
   route: string,
-  input: unknown
+  input: unknown,
+  contentType?: string
 ): Promise<Sent> {
   const encoded = input instanceof FormData ? new Response(input) : undefined;
   const sentKey = `key-${++sentWrites}`;
@@ -267,7 +335,7 @@ export async function send(
     url: new URL(route, "http://127.0.0.1"),
     headers: new Headers({
       [IDEMPOTENCY_KEY_HEADER]: sentKey,
-      "content-type": encoded?.headers.get("content-type") ?? "application/json",
+      "content-type": contentType ?? encoded?.headers.get("content-type") ?? "application/json",
     }),
     bytes:
       input instanceof Uint8Array

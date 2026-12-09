@@ -1,7 +1,7 @@
 // register_plan of daemon-standin.ts as the rig runs it: a real process on a port of its own, with a
 // stub Dispatch and a planted label checkout whose `label-texts.sh` is a stub of the entry. Each row
 // starts its own stand-in and reads what it answered and what it wrote to its log.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -25,15 +25,26 @@ import {
   type Standin,
   withStandin,
 } from "./daemon-standin-harness";
-import { isRefusal } from "./dispatch-blocks";
+import { type DispatchBlocks, isRefusal } from "./dispatch-blocks";
 import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { StandInFault } from "./owner-cases-contracts";
 import { ReplayWrites } from "./replay-writes";
 import { worldIssueKey } from "./rig-world";
 import { PlanRequest } from "./scored-runs-contracts";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 setDefaultTimeout(60_000);
+
+/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
+ *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
+ *  A run that selects no row of this file builds nothing. */
+let parser: DispatchBlocks;
+beforeAll(
+  ...rowWithLimit(() => {
+    parser = repositoryParser();
+  }, PARSER_BUILD)
+);
 
 const freshDir = temporaryDirectories("daemon-standin-plan");
 
@@ -49,7 +60,8 @@ interface SeenRequest {
  *  Dispatch's version read answers them
  *  (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`). With `documentStatus`, the document
  *  read is refused with that status; with `versionAnswer`, the version read answers what it
- *  returns at the time of the read. It records each request. */
+ *  returns at the time of the read; with `versionHeaders`, the version read carries them. It
+ *  records each request. */
 function stubDispatch(document: {
   readonly artifactId: string;
   readonly issue: string | null;
@@ -59,6 +71,7 @@ function stubDispatch(document: {
   readonly blocks: readonly Record<string, unknown>[];
   readonly documentStatus?: number;
   readonly versionAnswer?: () => Record<string, unknown>;
+  readonly versionHeaders?: Record<string, string>;
 }): { readonly server: Server<undefined>; readonly url: string; readonly seen: SeenRequest[] } {
   const seen: SeenRequest[] = [];
   const server = Bun.serve({
@@ -98,7 +111,8 @@ function stubDispatch(document: {
             number: document.version,
             named: false,
             blocks: document.blocks,
-          }
+          },
+          { headers: document.versionHeaders }
         );
       }
       return Response.json(
@@ -236,7 +250,6 @@ test("register_plan of a plan the run wrote through the replay's Dispatch is ans
   };
   writeFileSync(path.join(entryDir, "planted-answer.json"), JSON.stringify(planted));
   const at = "2026-01-01T00:00:00Z";
-  const parser = repositoryParser();
   const reads = [
     capturedAnswer(
       `/api/v1/issues/${worldIssueKey(8)}`,
@@ -418,6 +431,7 @@ async function withPlanCheck(
     readonly issue?: string | null;
     readonly documentStatus?: number;
     readonly versionAnswer?: () => Record<string, unknown>;
+    readonly versionHeaders?: Record<string, string>;
   },
   body: (context: {
     readonly registerPlan: (version: number) => Promise<Response>;
@@ -608,6 +622,30 @@ test("register_plan answers 502 for a version whose blocks it cannot read, and r
       }
       expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
       expect(planStatuses(standin)).toEqual([502, 502, 502, 502]);
+    }
+  );
+});
+
+// Catches: a stand-in that reads a stored file's bytes as the version's plan, here a file saved as
+// JSON that spells version 2 with its block under `Content-Disposition: attachment`, and runs the
+// label's check on it, where the label's client refuses such an answer unread and its route answers
+// 409 PLAN_VERSION_STORED_FILE (api/plan.go planAt).
+test("register_plan refuses a version Dispatch serves as a stored file's bytes 409 PLAN_VERSION_STORED_FILE, and runs no entry", async () => {
+  await withPlanCheck(
+    {
+      versionHeaders: {
+        "Content-Disposition": `attachment; filename="plan-v2.md"; filename*=UTF-8''plan-v2.md`,
+      },
+    },
+    async ({ registerPlan, standin, entryDir }) => {
+      writeFileSync(path.join(entryDir, "planted-answer.json"), RAN_ANYWAY);
+      const response = await registerPlan(2);
+      expect(response.status).toBe(409);
+      expect(LegionErrorResponse.parse(await response.json())).toMatchObject({
+        code: "PLAN_VERSION_STORED_FILE",
+      });
+      expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
+      expect(planStatuses(standin)).toEqual([409]);
     }
   );
 });
