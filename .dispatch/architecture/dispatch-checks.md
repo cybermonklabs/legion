@@ -1,7 +1,7 @@
 ---
 title: Dispatch checks and results
 parent: dispatch-server
-depends_on: {dispatch-documents: build, dispatch-issues: build, dispatch-github: build, dispatch-lib: build, dispatch-platform: build}
+depends_on: {dispatch-issues: build, dispatch-github: build, dispatch-legion: build, dispatch-lib: build, dispatch-platform: build, envoy-listener: build, daemon: runtime, pi-legion: runtime}
 paths:
   - packages/envoy/internal/dispatch/cireconcile
   - packages/envoy/internal/dispatch/evals
