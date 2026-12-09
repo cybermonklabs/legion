@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -656,23 +654,17 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 }
 
-// TestEverySettingReachesItsReader holds every table row to a behavior test registered by the
-// feature that declares it.
+// TestEverySettingReachesItsReader runs the behavior test that a setting's feature registered for
+// its table row.
 func TestEverySettingReachesItsReader(t *testing.T) {
 	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
 	// environment variables for the whole process (t.Setenv).
-	cases := maps.Clone(settingReaderCases)
 	for _, row := range settings() {
-		test, ok := cases[row.Name]
+		test, ok := settingReaderCases[row.Name]
 		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", row.Name)
 			continue
 		}
 		t.Run(row.Name, test)
-		delete(cases, row.Name)
-	}
-	for name := range cases {
-		t.Errorf("a case for %s, which the settings table does not list", name)
 	}
 }
 

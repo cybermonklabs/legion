@@ -152,7 +152,6 @@ go_test(
         "//packages/envoy/githubtest",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/logtest",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnkeys",
