@@ -23,12 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// KnownSessionRetention is how long a session stays known after its last registration, interest
-// change or clean stop: the envoy_known_sessions bucket's TTL, and the window a record's own
-// last_seen is read against (KnownSessions.Get). It is well past the 72 hours Envoy keeps a
-// session's messages, so a suspended Legion session that resumes under the same id is still known
-// when its queued messages are delivered. It is the same retention interval the interest reaper
-// uses for a stopped session's subscriptions (store.StoppedInterestRetention).
+// KnownSessionRetention is how long a session stays known after the last write of its record: a
+// registration, an interest change, a clean stop, or the sweep's touch of the record of a session
+// of the listener's machine that is not gone (knownSessionTouchAge). It is the
+// envoy_known_sessions bucket's TTL, and the window a record's own last_seen is read against
+// (KnownSessions.Get). It is well past the 72 hours Envoy keeps a session's messages, so a
+// suspended Legion session that resumes under the same id is still known when its queued messages
+// are delivered. It is the same retention interval the interest reaper uses for a stopped
+// session's subscriptions (store.StoppedInterestRetention).
 const KnownSessionRetention = store.StoppedInterestRetention
 
 // KnownSessionRefreshAge is how young a stored record must be for a write of the same content to
@@ -36,18 +38,31 @@ const KnownSessionRetention = store.StoppedInterestRetention
 // record is rewritten at most once per this, whatever the number of heartbeats and however many
 // listeners serve the session. A record's last_seen therefore lags the session's last heartbeat by
 // less than this, which nothing reads as liveness: the session entry (SessionBucket) is the store
-// that answers that.
+// that answers that. The sweep's touch moves last_seen too, once no write has moved it for
+// knownSessionTouchAge, so a session that is not gone stays known whether or not its heartbeat
+// rewrites its record.
 const KnownSessionRefreshAge = 10 * time.Minute
 
-// knownSessionSweepInterval is how often the store drops the records that have aged out of
-// KnownSessionRetention. One periodic pass is the whole expiry machinery here, rather than a timer
-// per record as the session registry arms (expiry.go): that registry holds the live sessions, a
-// few thousand at most, each with a deadline a read must not overshoot, while this store holds up
-// to ~100,000 records whose deadline is 30 days away and whose only readers are a publish count
-// and a send to a stopped session. 100,000 armed timers would cost more than the records do; a
-// read filters a record past its deadline out on its own (Get, MatchEach), so the pass is only
-// there to give the memory back, and an hour's delay in doing that changes no answer.
+// knownSessionSweepInterval is how often the store's sweep makes its pass (sweepUntilStopped): it
+// drops the records that have aged out of KnownSessionRetention, touches the records of this
+// machine's sessions that are due (touchDue), and collects the chunks no record names. One
+// periodic pass is the whole expiry machinery here, rather than a timer per record as the session
+// registry arms (expiry.go): that registry holds the live sessions, a few thousand at most, each
+// with a deadline a read must not overshoot, while this store holds up to ~100,000 records whose
+// deadline is 30 days away and whose only readers are a publish count and a send to a stopped
+// session. 100,000 armed timers would cost more than the records do; a read filters a record past
+// its deadline out on its own (Get, MatchEach), so the drop is only there to give the memory back,
+// and an hour's delay in doing that changes no answer. Nor does an hour's delay in a touch, which
+// comes a day after the record's last write and 29 days before the bucket's TTL removes it.
 const knownSessionSweepInterval = time.Hour
+
+// knownSessionTouchAge is how old a record's last_seen must be, in this listener's copy and at the
+// bucket's stream leader both, before the sweep touches it (touchDue): a day. The sweep makes a
+// pass every knownSessionSweepInterval, so the record of a session that is not gone and whose entry
+// names this listener's machine is written by the touch at most once a day by each listener
+// process of that machine, and while one runs the record lasts at least KnownSessionRetention less
+// this and one interval past the session's last heartbeat.
+const knownSessionTouchAge = 24 * time.Hour
 
 // knownBucketOpenWait bounds the one JetStream request that tells an attempt to open the bucket
 // whether this listener may open it, and so the whole of an attempt it may not: a bucket this
@@ -113,7 +128,7 @@ type KnownSession struct {
 	// beside the person or service (internal/ciphertoken's Caller.Principal and
 	// IdentityPrincipal), and empty for a credential that proves none, the shared token and an
 	// open /v1. The registration writes it (RecordRegistrationWithin), and every other write that
-	// carries none keeps the one the bucket holds (RecordWithin, TouchWithin).
+	// carries none keeps the one the bucket holds (RecordWithin, TouchWithin, the sweep's touch).
 	Principal string `json:"principal,omitempty"`
 	// PrincipalRecorded says Principal is a registration's, none included: every registration of
 	// this build sets it, and every other write keeps it with the principal. A listener of an
@@ -152,6 +167,9 @@ type knownSessionsOpts struct {
 	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
 	// scan idle timeout. No deployment sets it.
 	watch []kvwatch.Option
+	// touches are the sessions whose records the sweep touches (WithKnownSessionTouches), none
+	// unless the listener passes them.
+	touches KnownSessionTouches
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -169,30 +187,41 @@ func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 }
 
 // WithKnownSessionClock sets the clock the store stamps each record's last_seen with and reads
-// both the refresh age and the retention against; time.Now unless a test sets it. One clock drives
-// all three, so a test that drives heartbeats through the listener's own write path controls the
-// throttle with it. The cache watcher's stale bound is measured on its own clock (kvwatch.WithNow).
-// The background repair's waits and the sweep and marker-pass ticks run on the store's timer
-// clock instead, the wall clock unless a test sets a fake (WithKnownSessionTimers).
+// the refresh age, the sweep's touch age (knownSessionTouchAge) and the retention against;
+// time.Now unless a test sets it. One clock drives all of them, so a test that drives heartbeats
+// through the listener's own write path controls the throttle with it. The cache watcher's stale
+// bound is measured on its own clock (kvwatch.WithNow). The background repair's waits and the
+// sweep and marker-pass ticks run on the store's timer clock instead, the wall clock unless a test
+// sets a fake (WithKnownSessionTimers).
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
 }
 
-// WithKnownSessionTimers sets the repair waits and sweep and marker-pass ticks
-// without changing record timestamps. The listener passes none.
+// WithKnownSessionTimers sets the clock the store's timers run on: the background repair's waits
+// (repairUntilStopped) and the sweep's hourly and marker-pass ticks (sweepUntilStopped), the wall
+// clock unless a test sets a fake it moves itself rather than wait an hour. It changes no record's
+// time, which the store's clock stamps (WithKnownSessionClock). The listener passes none.
 func WithKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.clock = c }
 }
 
-// KnownSessionTouches supplies this machine's sessions and their completed first read.
+// KnownSessionTouches are the sessions whose known-session records the store's sweep touches
+// (WithKnownSessionTouches). Sessions answers the ids of the sessions that are not gone and whose
+// entry names this listener's machine. Ready waits for the session copy's first completed read,
+// and answers ctx's error once ctx ends first: the sweep's start pass waits for it beside the
+// store's own first read, so the pass after a start judges every session of the machine. Either
+// may be nil: no Sessions touches nothing, and no Ready waits for nothing.
 type KnownSessionTouches struct {
 	Sessions func() []string
 	Ready    func(context.Context) error
 }
 
-// WithKnownSessionTouches supplies the sessions whose records the sweep may touch.
+// WithKnownSessionTouches sets the sessions whose records the store's sweep touches once a day
+// (touchDue), so a session that is not gone stays known however long its registration writes
+// nothing. The listener passes its session copy's (cmd/listener's knownTouchSessions). A store
+// opened without it touches nothing, and its start pass waits for its own first read alone.
 func WithKnownSessionTouches(touches KnownSessionTouches) KnownSessionsOption {
-	return func(o *knownSessionsOpts) {}
+	return func(o *knownSessionsOpts) { o.touches = touches }
 }
 
 // KnownSessionCounters names the writes made by the sweep's two paths.
@@ -284,6 +313,9 @@ type KnownSessions struct {
 	retryMax         time.Duration
 	watchOptions     []kvwatch.Option
 	chunkBarrierWait time.Duration
+	// touches are the sessions whose records the sweep touches (touchDue), none unless the
+	// listener passed them (WithKnownSessionTouches).
+	touches KnownSessionTouches
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -354,6 +386,10 @@ type KnownSessions struct {
 	// that found no bucket open (Rewatch), as the legion agent registry's retry is woken
 	// (cmd/listener/legion_agents.go).
 	wake chan struct{}
+	// firstRead is closed by the first read of the bucket that reached its end
+	// (knownCache.CompleteRead), whichever watcher made it and whenever the bucket opened, under
+	// mu, which makes the close once. The sweep's start pass waits for it (awaitStart).
+	firstRead chan struct{}
 	// stopped ends the sweep goroutine and the background repair; stopOnce closes it once,
 	// whichever of StopWatch and EndWatch comes first.
 	stopped  chan struct{}
@@ -373,11 +409,13 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		retryFirst:   opts.retryFirst,
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
+		touches:      opts.touches,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
 		conn:         conn,
 		wake:         make(chan struct{}, 1),
+		firstRead:    make(chan struct{}),
 		stopped:      make(chan struct{}),
 	}
 	s.records = kvwatch.NewCopy(kvwatch.Rows[knownRow]{
@@ -406,7 +444,8 @@ func (s *KnownSessions) keepUnknown(key string, unknown map[string]json.RawMessa
 
 // OpenKnownSessions opens the envoy_known_sessions bucket, creating it with a 30-day TTL
 // (KnownSessionRetention) on file storage, and starts the watcher that keeps its records in
-// memory and the sweep that gives back the memory of the records that aged out.
+// memory and the sweep (sweepUntilStopped) that gives back the memory of the records that aged
+// out and touches the records of the sessions WithKnownSessionTouches names.
 //
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
@@ -985,7 +1024,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 	kv, epoch := watcher.Handle()
 	if admission != nil {
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record, buf, unknown, held.stored(), func(value []byte) (uint64, error) {
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(value []byte) (uint64, error) {
 			return kv.Update(record.SessionID, value, admission.revision)
 		})
 		if err != nil {
@@ -1012,7 +1051,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return kv.Update(record.SessionID, value, stored.Revision)
 		}
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record, buf, unknown, held.stored(), head)
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head)
 		if err != nil {
 			return err
 		}
@@ -1026,13 +1065,14 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 }
 
-// writeRecord writes record, encoded as buf, under its session id through kv with head, the write
+// writeRecord writes record, encoded as buf, under key through kv with head, the write
 // of the record's head - a compare-and-swap, or a put (kvchunk.Write) - and replaced the layout of
 // the record head replaces, and puts a record the bucket stored in the copy, with unknown, the
 // keys of it this build does not name that buf carries (store.EncodeKeeping). A head the bucket
 // refused as a compare-and-swap another write beat stores nothing, and is Written.Stored false
 // with no error.
-func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, record KnownSession, buf []byte,
+// key is separate from the record's SessionID so a touch keeps a copied record's stored fields.
+func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
 	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(value []byte) (uint64, error)) (kvchunk.Written, error) {
 	// A chunked record's manifest carries the record with the topics it can fit in place of its
 	// full list (store.ChunkedRecordView), which a listener of an earlier build reads as this
@@ -1045,7 +1085,7 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, record.SessionID, buf, view, s.ownLayout(record.SessionID, replaced), head, s.now, s.logger(), knownRecord, nil)
+	written, err := kvchunk.Write(ctx, kv, key, buf, view, s.ownLayout(key, replaced), head, s.now, s.logger(), knownRecord, nil)
 	if err != nil || !written.Stored {
 		return written, err
 	}
@@ -1058,8 +1098,8 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 	// write of the key. A write through a handle on a bucket since recreated is dropped there too.
 	// A record the copy takes holds the keys this write carried.
 	s.mu.Lock()
-	if s.records.Put(watcher, epoch, record.SessionID, newKnownRow(record, written.Layout), written.Revision) == kvwatch.Applied {
-		s.keepUnknown(record.SessionID, unknown)
+	if s.records.Put(watcher, epoch, key, newKnownRow(record, written.Layout), written.Revision) == kvwatch.Applied {
+		s.keepUnknown(key, unknown)
 	}
 	s.mu.Unlock()
 	return written, nil
@@ -1210,13 +1250,16 @@ func (s *KnownSessions) cutoff() int64 {
 	return s.now().Add(-KnownSessionRetention).UnixMilli()
 }
 
-// sweepUntilStopped runs the store's two periodic passes until the store is stopped. Every hour:
-// the sweep of the records that aged out, then the collection of the chunks no record names
-// (collectChunks). Every kvchunk.MarkerGrace: the purge of the chunk markers past that grace
-// (purgeChunkMarkers), so the bucket holds a chunk key's marker for at most two of those periods
-// rather than for its 30-day MaxAge. Each tick arms its successor once its pass
-// finishes. Each bucket call waits no longer than the store's stop. A pass that failed is logged,
-// and the next pass tries again.
+// sweepUntilStopped runs the store's periodic passes until the store is stopped. The sweep's pass
+// (pass) runs once after the start, when the store's first read of its bucket and the session
+// copy's (KnownSessionTouches.Ready) have each completed (awaitStart), and every hour. Every
+// kvchunk.MarkerGrace: the purge of the chunk markers past that grace (purgeChunkMarkers), so the
+// bucket holds a chunk key's marker for at most two of those periods rather than for its 30-day
+// MaxAge. Each tick arms its successor once its pass finishes. The start pass arms nothing and
+// waits on a goroutine of its own, so a bucket that never opens, or a session copy whose first read
+// never completes, holds back no hourly pass and no marker pass; that goroutine ends with this one.
+// Each bucket call, and each wait of the start, waits no longer than the store's stop. A pass that
+// failed is logged, and the next pass tries again.
 func (s *KnownSessions) sweepUntilStopped() {
 	clk := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real())
 	ticker := envoyclock.NewTicker(clk, knownSessionSweepInterval, false)
@@ -1225,17 +1268,19 @@ func (s *KnownSessions) sweepUntilStopped() {
 	defer markerTicker.Stop()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
+	started := make(chan struct{})
+	go s.awaitStart(ctx, started)
 	for {
 		select {
 		case <-s.stopped:
 			return
+		case <-started:
+			// The start pass runs once: a nil channel is never ready again.
+			started = nil
+			s.pass(ctx)
 		case <-ticker.C():
 			ticker.Took()
-			s.sweep()
-			if collected, err := s.collectChunks(ctx); err != nil {
-				s.logger().Warn("the known-session store could not collect the chunks no record names",
-					slog.Int("chunks_collected", collected), slog.String("error", err.Error()))
-			}
+			s.pass(ctx)
 			ticker.Next()
 		case <-markerTicker.C():
 			markerTicker.Took()
@@ -1245,11 +1290,51 @@ func (s *KnownSessions) sweepUntilStopped() {
 	}
 }
 
+// awaitStart closes start once the store's first read of its bucket has completed, whenever the
+// bucket opens, and the session copy's first read has too (KnownSessionTouches.Ready), for the
+// sweep's start pass. The store's read is the one that first reached its end (firstRead), and the
+// wait goes on until the copy can be served (kvwatch.Watcher.WaitComplete), so the start pass's
+// collection judges a copy that follows its bucket. WaitForCacheReady is not that wait: it
+// answers nil at once while the bucket is not open, and the start pass would judge an empty copy.
+// Every wait ends with ctx, the sweep's own; a wait that fails short of it - a watcher that ended
+// or stopped, Ready's own error - leaves the touches to the hourly passes, and closes nothing.
+func (s *KnownSessions) awaitStart(ctx context.Context, start chan<- struct{}) {
+	select {
+	case <-s.firstRead:
+	case <-ctx.Done():
+		return
+	}
+	if s.watch().WaitComplete(ctx) != nil {
+		return
+	}
+	if ready := s.touches.Ready; ready != nil && ready(ctx) != nil {
+		return
+	}
+	close(start)
+}
+
+// pass is one pass of the sweep: the drop of the records that aged out (sweep), then the touches of
+// the records of this machine's sessions that are due (touchDue), then the collection of the chunks
+// no record names (collectChunks). A pass whose ctx ended, the store's stop, ends where it is.
+func (s *KnownSessions) pass(ctx context.Context) {
+	s.sweep()
+	s.touchDue(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if collected, err := s.collectChunks(ctx); err != nil {
+		s.logger().Warn("the known-session store could not collect the chunks no record names",
+			slog.Int("chunks_collected", collected), slog.String("error", err.Error()))
+	}
+}
+
 // sweep drops every record that has aged out of KnownSessionRetention, giving back the strings and
 // topic lists it held, the keys of it this build does not name, and the index nodes its topics
 // alone kept. The bucket's TTL removes such a record with no record of the removal a watcher
 // delivers, so nothing else would ever drop it. The copy keeps the key's revision in its fence
-// (kvwatch.Copy.Remove) until a completed read finds the bucket no longer holds the key.
+// (kvwatch.Copy.Remove) until a completed read finds the bucket no longer holds the key. It writes
+// nothing to the bucket: the touches that follow it in the pass are the sweep's only record writes
+// (touchDue).
 func (s *KnownSessions) sweep() {
 	cutoff := s.cutoff()
 	s.mu.Lock()
@@ -1261,4 +1346,84 @@ func (s *KnownSessions) sweep() {
 			delete(s.unknown, key)
 		}
 	}
+}
+
+// touchDue touches, one after another, the record of each session KnownSessionTouches.Sessions
+// answers whose record this listener's copy holds with a last_seen knownSessionTouchAge old or
+// older (touch), so a session that is not gone stays known however long its registration writes
+// nothing. The copy only picks the records to read: what each touch writes is read from the
+// bucket's stream leader. A touch that failed is counted, and the pass logs the count in one WARN
+// line, not a line for each session; the next pass tries each again. A touch that failed on ctx's
+// end, the store's stop, ends the touches. A store opened without touches, and one whose bucket is
+// not open, touches nothing.
+func (s *KnownSessions) touchDue(ctx context.Context) {
+	watcher := s.watch()
+	if watcher == nil || s.touches.Sessions == nil {
+		return
+	}
+	failed := 0
+	var last error
+	for _, sessionID := range s.touches.Sessions() {
+		now := s.now()
+		if held, ok := s.cached(sessionID); !ok || now.UnixMilli()-held.LastSeen < knownSessionTouchAge.Milliseconds() {
+			continue
+		}
+		if err := s.touch(ctx, watcher, sessionID, now); err != nil {
+			failed++
+			last = err
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	if failed > 0 {
+		s.logger().Warn("the known-session store could not touch the records of some of this machine's sessions; the next pass tries them again",
+			slog.Int("touches_failed", failed), slog.String("error", last.Error()))
+	}
+}
+
+// touch writes sessionID's record again with last_seen moved to now, as the bucket's stream
+// leader holds it rather than as this listener's copy does: a copy behind another listener's write
+// would put an older record back, its principal with it. The record is read from the leader
+// (bus.KeyValue.ReadFromLeader) and, stored in chunks, joined from the leader's chunks
+// (kvchunk.Read), so every topic, the principal and whether a registration recorded it, and every
+// key this build does not name (store.DecodeKeeping) are written as the leader holds them. A key
+// the leader holds no record of, and a record the leader holds younger than knownSessionTouchAge,
+// are left as they are. The write is one compare-and-swap at the revision read, through
+// writeRecord with the layout read as the one it replaces: a write another one beat is the other
+// write's record, kept as it landed with no retry and no error. A leader read that did not answer,
+// and a record no reader can join (kvchunk.ErrDamaged), are the error.
+func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, now time.Time) error {
+	kv, epoch := watcher.Handle()
+	stored, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("session: touch the known-session record of %s: %w", sessionID, err)
+	}
+	if stored.Kind != bus.LeaderPut {
+		return nil
+	}
+	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return nil
+	case err != nil:
+		return fmt.Errorf("session: touch the known-session record of %s: read it whole: %w", sessionID, err)
+	}
+	var record KnownSession
+	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+	if err != nil {
+		return fmt.Errorf("session: touch the known-session record of %s: decode it: %w", sessionID, err)
+	}
+	if now.UnixMilli()-record.LastSeen < knownSessionTouchAge.Milliseconds() {
+		return nil
+	}
+	record.LastSeen = now.UnixMilli()
+	buf, err := store.EncodeKeeping(record, unknown)
+	if err != nil {
+		return err
+	}
+	_, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(value []byte) (uint64, error) {
+		return kv.Update(sessionID, value, revision)
+	})
+	return err
 }

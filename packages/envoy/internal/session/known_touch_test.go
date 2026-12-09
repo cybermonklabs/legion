@@ -233,6 +233,8 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	old := KnownSession{SessionID: "ses_leader_touch", Title: "copy", Topics: []string{"notifications.team.copy"}, LastSeen: r.clock.Now().Add(-26 * time.Hour).UnixMilli(), Principal: "copy@example.com", PrincipalRecorded: true}
 	r.put(t, old)
 	leader := old
+	// A record copied under another key keeps its stored fields, including its original id.
+	leader.SessionID = "ses_touch_source"
 	leader.Title, leader.Topics, leader.Capabilities, leader.Principal = "leader", []string{"notifications.team.leader"}, []string{"write"}, "leader@example.com"
 	leader.LastSeen = r.clock.Now().Add(-25 * time.Hour).UnixMilli()
 	value, err := json.Marshal(leader)
@@ -248,7 +250,7 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revision, err := r.kv.Put(leader.SessionID, value)
+	revision, err := r.kv.Put(old.SessionID, value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +262,10 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	r.pass(t)
 	got := r.requireTouched(t, old.SessionID, revision)
 	leader.LastSeen = r.clock.Now().UnixMilli()
-	if !reflect.DeepEqual(got, leader) {
-		t.Fatalf("touch = %+v; want the leader's record %+v", got, leader)
+	readView := leader
+	readView.SessionID = old.SessionID // Read answers the requested key as the session id.
+	if !reflect.DeepEqual(got, readView) {
+		t.Fatalf("touch = %+v; want the leader's record %+v", got, readView)
 	}
 	entry, err := r.kv.Get(old.SessionID)
 	if err != nil {
@@ -275,6 +279,9 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	delete(kept, "last_seen")
 	if !reflect.DeepEqual(kept, fields) {
 		t.Fatalf("touch changed fields other than last_seen: got %s; want %s", entry.Value(), value)
+	}
+	if _, found := r.known.Get(leader.SessionID); found {
+		t.Fatal("touch installed the record under its stored id instead of its bucket key")
 	}
 }
 
@@ -475,7 +482,22 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	r.known.mu.Unlock()
 	r.clock.set(r.clock.Now().Add(25 * time.Hour))
 	r.pass(t)
-	got := r.requireTouched(t, "ses_touch_chunks", entry.Revision())
+	r.requireTouched(t, "ses_touch_chunks", entry.Revision())
+	// Read answers a record in chunks from its manifest, which leaves out the topics it could not
+	// fit, so the topics are read from the record the leader stores: its head and each chunk.
+	kv := r.known.watch().KV()
+	head, err := kv.ReadFromLeader(testwait.Context(t), "ses_touch_chunks")
+	if err != nil || head.Kind != bus.LeaderPut {
+		t.Fatalf("leader head after the touch = %+v, %v; want the record's head", head, err)
+	}
+	value, _, _, err := kvchunk.Read(testwait.Context(t), kv, "ses_touch_chunks", head.Value, head.Revision)
+	if err != nil {
+		t.Fatalf("join the leader's record after the touch: %v", err)
+	}
+	var got KnownSession
+	if err := json.Unmarshal(value, &got); err != nil {
+		t.Fatal(err)
+	}
 	if !slices.Equal(got.Topics, topics) || got.Principal != "chunks@example.com" || !got.PrincipalRecorded {
 		t.Fatalf("touch lost the leader's chunked record: topics %d, principal %q, recorded %t; want %d topics and its principal", len(got.Topics), got.Principal, got.PrincipalRecorded, len(topics))
 	}

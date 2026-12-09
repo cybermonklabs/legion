@@ -777,7 +777,11 @@ func (r *SessionRegistry) WaitForCacheReady(ctx context.Context) error {
 	return r.watcher.WaitReady(ctx)
 }
 
-// WaitForCompleteRead waits until the watcher has delivered every record in a read.
+// WaitForCompleteRead blocks until a read of the watcher has delivered every session
+// (kvwatch.Watcher.WaitComplete), or until ctx is done. A scan that timed out, which releases
+// WaitForCacheReady, does not release it, so a caller that must judge every session - the
+// known-session store's start pass (cmd/listener's knownTouchSessions) - waits on this. A watcher
+// that ended or stopped ends it with its own error.
 func (r *SessionRegistry) WaitForCompleteRead(ctx context.Context) error {
 	return r.watcher.WaitComplete(ctx)
 }

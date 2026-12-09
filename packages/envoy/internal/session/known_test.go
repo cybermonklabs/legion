@@ -210,9 +210,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 // holdingRegistry it writes the field under openMu, which every read of the known store's watcher
 // takes, and it waits until the replacement's own first read has completed, so a delivery the gate
 // meets after that is of a write the test makes.
-func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holdingCache) {
+func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnown(t, now)
+	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
 	previous := known.watch()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -250,7 +250,14 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
 	// through knownClock's lock.
 	clock := &knownClock{at: time.Now()}
-	known, cache := observedKnown(t, clock.Now)
+	// Keep automatic passes from removing the record before the expiry filters are tested:
+	// the timer clock does not advance, and the session read holds back the start pass.
+	known, cache := observedKnown(t, clock.Now,
+		WithKnownSessionTimers(clocktest.New(clock.Now())),
+		WithKnownSessionTouches(KnownSessionTouches{Ready: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}))
 	delivered := cache.holdApply(t, "ses_old")
 	delivered.open()
 	if err := known.RecordWithin(context.Background(), KnownSession{
