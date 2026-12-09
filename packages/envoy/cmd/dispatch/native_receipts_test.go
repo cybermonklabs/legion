@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Boot the real production emitter, make an installation request, drain it, then
-// run the documented direct-binary reader on those receipts and the shared inputs.
+// Boot dispatchd-test, whose receipt emitter is the production build's own code, make an
+// installation request, drain it, then run the documented direct-binary reader on those receipts
+// and the shared inputs.
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -40,7 +41,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 		coreUsed: 1, coreLimit: 5000, graphQLUsed: 1, graphQLLimit: 5000,
 		permissions: map[string]string{"metadata": "read", "contents": "read", "pull_requests": "read"}})
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit), Env: githubAppEnv(t, base),
+		Binary: stampedDispatchdTest(t, "dispatchd-test-nats-down", natsDownCommit), Env: githubAppEnv(t, base),
 	})
 	process.waitHealthy(t)
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
