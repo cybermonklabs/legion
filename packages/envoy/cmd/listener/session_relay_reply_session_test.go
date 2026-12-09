@@ -1031,6 +1031,29 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+			return
+		default:
+		}
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			select {
+			case <-done:
+			default:
+				t.Errorf("the relay loop did not stop after cancellation in cleanup")
+			}
+		}
+	})
 	go func() {
 		defer close(done)
 		rig.relays.relayNATS(ctx, &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}})

@@ -93,7 +93,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	first, _ := rig.storeEvent(t, agent)
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	requireFrames(t, standIn.receive(t, 1), first)
 	waitFor(t, "the relay's restart to have let go of its turn", func() bool { return len(rig.relays.restarts) == 0 })
 
 	hub.Cut()
@@ -109,13 +109,11 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	waitFor(t, "the relay to restart after the session-consumer reconnect", func() bool {
 		return len(rig.relays.restarts) == 1 || strings.Contains(since(), interestsUnread)
 	})
-	infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelInfo()
-	if _, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID); err != nil {
+	if _, err := rig.deps.consumers.consumers.Info(testnats.Context(t), sessionID); err != nil {
 		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
 	}
-	// The cut holds a while longer, so a restart that fails on the main connection has long
-	// failed before it is let back.
+	// This span bounds what the negative checks below read while the main connection is down;
+	// the later reconnect does not prove when a failing read would have run.
 	time.Sleep(500 * time.Millisecond)
 	if client.Connected() {
 		t.Fatal("the main connection is back while the proxy is cut")
@@ -141,14 +139,10 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	}
 	back := client.Connection().StatusChanged(natsgo.CONNECTED)
 	hub.Restore()
-	select {
-	case <-back:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the main connection did not reconnect within 30 s of the proxy's restore")
-	}
+	testwait.Receive(t, "the main connection to reconnect after the proxy's restore", back)
 	reconnectedAt := time.Now()
-	frame := standIn.collect(t, 1, 10*time.Second)[0]
-	// Read when collect hands the frame on, which is no earlier than its arrival, so the bound
+	frame := standIn.receive(t, 1)[0]
+	// Read when receive hands the frame on, which is no earlier than its arrival, so the bound
 	// below holds a late frame no less than an arrival stamp would.
 	took := time.Since(reconnectedAt)
 	requireFrames(t, []relayedFrame{frame}, second)
