@@ -324,6 +324,7 @@ GROUPS = [
         "TestDispatchClientSendUsesListenerWireContract",
         "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
         "TestDurableConsumerRestart",
+        "TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject",
         "TestEachActReadsTheRecordInBothDirections",
         "TestEachExitOfTheSendRouteWakesAsToday",
         "TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart",
