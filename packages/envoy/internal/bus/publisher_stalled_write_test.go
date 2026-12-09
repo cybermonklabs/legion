@@ -24,6 +24,7 @@ import (
 // exact size and the server's bound while the same connection's lock remains held.
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	t.Parallel()
+	fmt.Println("FORCED P413-stalled-delay")
 	client, hold := heldHandshakeClient(t, WithConnectInBackground())
 	conn := client.Connection()
 	testwait.Until(t, "the background connection to report its payload limit", func() (bool, bool) {
@@ -40,6 +41,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	}
 	hold.HoldWriteLockUnfrozen(t, conn)
 	got := testnats.Answers(t, "the oversized-envelope diagnostic", func() error {
+		time.Sleep(1200 * time.Millisecond)
 		return client.refused(refusal, &nats.Msg{Subject: "testbus.too-large", Data: payload})
 	})[0]
 	testnats.RequireLockHeld(t, conn)
