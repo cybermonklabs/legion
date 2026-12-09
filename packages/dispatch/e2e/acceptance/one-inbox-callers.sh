@@ -477,7 +477,9 @@ readonly caller_trees=(packages/dispatch/web/src packages/envoy-client/src packa
 #   which reads GET /api/v1/inbox and GET /api/v1/me/replies for a present-time read where
 #   GET /api/v1/me/inbox answers no route, or reads GET /api/v1/inbox with the same as_of where
 #   a historical GET /api/v1/asks/open with neither project nor author_session is refused
-#   400 AUTHOR_SESSION_OR_PROJECT_REQUIRED.
+#   400 AUTHOR_SESSION_OR_PROJECT_REQUIRED, or where a historical read's credential acts for no
+#   person (whoami names no owner), so no viewer can be named and Dispatch's own person-scope
+#   refusal must reach the command without reading present-time data.
 # Each one's test answers the reads it makes as a server of the release before answers them, so it
 # names them and calls nothing: it is a file of its own, which holds that test alone, spared by its
 # exact path and deleted with its fallback (web/src/api/open-asks-release-before.test.ts,

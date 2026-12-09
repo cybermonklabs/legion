@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'Inbox responses retain the published `InboxRow`, `InboxIssue` and `InboxDocument` schema names. `GET /api/v1/asks/open` retains its `OpenAsksResponse` declaration; the opt-in thread types specialize the existing response and row types without changing either runtime response.'
+body: 'Inbox responses retain the published `InboxRow`, `InboxIssue` and `InboxDocument` schema names and public export inventory. `GET /api/v1/asks/open` retains its `OpenAsksResponse` declaration; the opt-in thread types specialize the existing response and row types without changing either runtime response.'
 time: 2026-12-08T18:38:14Z
 custom:
     Issue: pr4182

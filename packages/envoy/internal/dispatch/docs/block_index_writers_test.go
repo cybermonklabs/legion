@@ -1003,6 +1003,10 @@ var indexPasses = map[string]string{
 	"docs/approval_ask.go#rewriteApprovalAsk":          "the rewording a request or a version move wrote and the ask.edited it appended",
 	"docs/decided_wording.go#restoreWordings":          "the decided wording the restore wrote back",
 	"cmd/dispatch-seed/write_items.go#stateAtSentinel": "the seed's own plan",
+	// Authorship is queued from the comment or message its caller stored, using that write's
+	// actor, node, time and event. Participation supplies a person's canonical node first; a
+	// session's authorship writes its insert-only session and proved-owner nodes.
+	"inboxwrite/record.go#QueueAuthored": "the comment or message its caller stored, its author, node and time, and the event that recorded it",
 	// The one writer of the threads a person takes part in and of what reaches them there: it reads
 	// the write its caller stored, the thread that write's head pointer tuples name, and who takes
 	// part in that thread - the participates_in tuples into its root, and the login of each
@@ -1015,7 +1019,7 @@ var indexPasses = map[string]string{
 	// writer's own row stands at once its upsert ran is that write's own result, which the same
 	// statement states as the writer's read_through (graphstore.MarkArm), as a route states the
 	// mark its statement stored.
-	"inboxwrite/record.go#Queue":        "the write its caller stored and the event that recorded it, the person an ask it creates waits on, the thread's participates_in tuples, the rows of the thread the marker test passes, the read mark its own upsert left its writer's row at, and the mentions tuples its caller's index states",
+	"inboxwrite/record.go#queue":        "the write its caller stored and the event that recorded it, the person an ask it creates waits on, the thread's participates_in tuples, the rows of the thread the marker test passes, the read mark its own upsert left its writer's row at, and the mentions tuples its caller's index states",
 	"inboxwrite/thread.go#queueKeepRow": "the writer's own row of the thread, as its own upsert leaves it, and the read mark that row stands at",
 	// The clear of the Agent dismissals a session's reply ends, as migration 20261105093507's
 	// trigger ends them: it takes the root the reply climbed to `for key share`, then reads the

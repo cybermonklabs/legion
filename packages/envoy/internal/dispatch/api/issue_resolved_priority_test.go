@@ -362,8 +362,8 @@ const prioritiesGraphPath = "/api/v1/priorities"
 // resolvedShapes are the response shapes of the plan's decision 3: each carries an issue's own
 // priority, and the inventory fails when it finds fewer.
 var resolvedShapes = []string{
-	"ArchitectureTreeIssue", "ClaimedIssue", "DeliveryPR", "Issue", "IssueDetails",
-	"IssueSummary", "LegionBoardCard", "MyReplyRow", "OpenAsk", "OpenAskRow",
+	"ArchitectureTreeIssue", "ClaimedIssue", "DeliveryPR", "InboxRow", "Issue", "IssueDetails",
+	"IssueSummary", "LegionBoardCard", "MyReplyRow", "OpenAsk",
 }
 
 // responseShapes answers each component schema of document name that the response of one of its

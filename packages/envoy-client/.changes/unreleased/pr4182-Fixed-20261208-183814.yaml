@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'The Inbox command uses the published `InboxRow` contract for its full-card rows, including reads from the previous release. Compact open-ask helpers and opt-in thread reads keep their existing behavior.'
+body: 'The Inbox command uses the published `InboxRow` contract for its full-card rows, including reads from the previous release. At a historical cut, a credential with no person owner reaches the cut-safe Inbox route and preserves Dispatch''s structured scope refusal. Compact open-ask helpers and opt-in thread reads keep their existing behavior.'
 time: 2026-12-08T18:38:14Z
 custom:
     Issue: pr4182

@@ -496,49 +496,74 @@ function formatInboxSummary(
 }
 
 /**
+ * Why `dispatch inbox` reads as the command of the release before read
+ * (`inboxReadOfTheReleaseBefore`). `refused` carries the failure of the one read, which is read
+ * past only where it is the answer of a server of the release before. `ownerless` is a read at a
+ * cut whose credential acts for no person (`whoamiPerson` answers null), so the read at a cut has
+ * no viewer to name.
+ * kept for one release: dispatch-inbox-fallback
+ */
+type RefusedRead = { readonly refused: unknown };
+type OwnerlessRead = { readonly ownerless: true };
+
+/**
  * The rows of the one read's `state` that `dispatch inbox` prints - the asks of `inbox`, the
- * threads of `unread` - read as the command read them before the one read, where `error` is the
- * answer `GET /api/v1/me/inbox?state=<state>` got from a Dispatch without that route: the asks
- * that wait on the caller from `GET /api/v1/inbox?assignee=me`, and the threads from
- * `GET /api/v1/me/replies?kind=reply,agent`, which a server of the release before answers as it
- * answered that release's command. The plugins release from main as this merges while Dispatch's
- * own server is deployed by hand later, so for a while the command runs against such a server.
- * The one read is asked once (`DispatchClient.meInbox`), so the answer of no route reaches here
- * as it came (`isNoRoute`), and the command waits for no roll: every build serves the two routes
- * read here.
+ * threads of `unread` - read as the command read them before the one read.
+ *
+ * For a `refused` read, the error is the answer `GET /api/v1/me/inbox?state=<state>` got from a
+ * Dispatch without that route: the asks that wait on the caller are read from
+ * `GET /api/v1/inbox?assignee=me`, and the threads from `GET /api/v1/me/replies?kind=reply,agent`,
+ * which a server of the release before answers as it answered that release's command. The plugins
+ * release from main as this merges while Dispatch's own server is deployed by hand later, so for a
+ * while the command runs against such a server. The one read is asked once
+ * (`DispatchClient.meInbox`), so the answer of no route reaches here as it came (`isNoRoute`), and
+ * the command waits for no roll: every build serves the two routes read here.
  *
  * At a cut the command reads its asks from `GET /api/v1/asks/open?waiting_on=<viewer>&thread=1`
  * instead, which a server of the release before refuses with
  * `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED`: it reads the open asks of one session or one project
- * only. Where `error` is that refusal, the asks are read as that release's command read them at a
- * cut, from `GET /api/v1/inbox?assignee=me` with the same `as_of` (`cut.asOf`), by the same
- * client, and `cut` is told the cut and the fields that answer names, as a read of the client's
- * own tells it (`readOfTheReleaseBefore`). Any other failure is thrown as it came, and nothing is
- * read.
+ * only. Where a `refused` read's error is that refusal, the asks are read as that release's
+ * command read them at a cut, from `GET /api/v1/inbox?assignee=me` with the same `as_of`
+ * (`cut.asOf`), by the same client. Any other failure of a `refused` read is thrown as it came,
+ * and nothing is read.
+ *
+ * An `ownerless` read is made at a cut alone, and reads that same route at that same `as_of`: with
+ * no person to name as the viewer, Dispatch judges whom `assignee=me` names, and a refusal it
+ * answers reaches the caller as it came. Either read at a cut tells `cut` the cut and the fields
+ * the answer names, as a read of the client's own tells it (`readOfTheReleaseBefore`).
  * kept for one release: dispatch-inbox-fallback
  */
 function inboxReadOfTheReleaseBefore(
   client: DispatchClient,
   state: "inbox",
-  error: unknown,
+  read: RefusedRead,
   cut?: ReadCut
 ): Promise<InboxRow[]>;
 function inboxReadOfTheReleaseBefore(
   client: DispatchClient,
+  state: "inbox",
+  read: OwnerlessRead,
+  cut: ReadCut
+): Promise<InboxRow[]>;
+function inboxReadOfTheReleaseBefore(
+  client: DispatchClient,
   state: "unread",
-  error: unknown
+  read: RefusedRead
 ): Promise<MyReplyRow[]>;
 async function inboxReadOfTheReleaseBefore(
   client: DispatchClient,
   state: "inbox" | "unread",
-  error: unknown,
+  read: RefusedRead | OwnerlessRead,
   cut?: ReadCut
 ): Promise<InboxRow[] | MyReplyRow[]> {
-  const ofTheReleaseBefore =
-    cut === undefined
-      ? isNoRoute(error)
-      : dispatchAnswered(error, 400) && error.code === "AUTHOR_SESSION_OR_PROJECT_REQUIRED";
-  if (!ofTheReleaseBefore) throw error;
+  if ("refused" in read) {
+    const error = read.refused;
+    const ofTheReleaseBefore =
+      cut === undefined
+        ? isNoRoute(error)
+        : dispatchAnswered(error, 400) && error.code === "AUTHOR_SESSION_OR_PROJECT_REQUIRED";
+    if (!ofTheReleaseBefore) throw error;
+  }
   if (state === "inbox") {
     const query = new URLSearchParams({ assignee: "me" });
     if (cut !== undefined) query.set("as_of", cut.asOf);
@@ -604,11 +629,6 @@ export async function inboxCommand(
   } = context;
   const client = context.newClient();
   const viewer = whoamiPerson(identity);
-  if (cut !== undefined && viewer === null) {
-    throw new Error(
-      "dispatch inbox at a cut requires a credential that acts for a person (whoami named no owner)."
-    );
-  }
   // The three reads at once: they depend on nothing of each other, and the credential list is
   // the slow one, since Dispatch relays it to the secrets broker. Whoami was read before them
   // (`readAtCut`). At a cut the two side reads are left out: their routes hold no history.
@@ -619,7 +639,7 @@ export async function inboxCommand(
           client.meInbox("unread").then(
             meInboxThreads,
             // kept for one release: dispatch-inbox-fallback
-            (error: unknown) => inboxReadOfTheReleaseBefore(client, "unread", error)
+            (error: unknown) => inboxReadOfTheReleaseBefore(client, "unread", { refused: error })
           )
         )
       : undefined;
@@ -634,13 +654,16 @@ export async function inboxCommand(
       asks = await client.openAsksWaitingOn(viewer, cut).then(
         (answer) => answer.asks ?? [],
         // kept for one release: dispatch-inbox-fallback
-        (error: unknown) => inboxReadOfTheReleaseBefore(client, "inbox", error, cut)
+        (error: unknown) => inboxReadOfTheReleaseBefore(client, "inbox", { refused: error }, cut)
       );
+    } else if (cut !== undefined) {
+      // kept for one release: dispatch-inbox-fallback
+      asks = await inboxReadOfTheReleaseBefore(client, "inbox", { ownerless: true }, cut);
     } else {
       asks = await client.meInbox("inbox").then(
         meInboxAsks,
         // kept for one release: dispatch-inbox-fallback
-        (error: unknown) => inboxReadOfTheReleaseBefore(client, "inbox", error)
+        (error: unknown) => inboxReadOfTheReleaseBefore(client, "inbox", { refused: error })
       );
     }
   } catch (error) {

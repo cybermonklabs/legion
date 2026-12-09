@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -91,13 +93,18 @@ func sendTargetedMessage(t *testing.T, database *store.Store, key, session strin
 	if err := people.Record(context.Background(), "alice"); err != nil {
 		t.Fatalf("record alice: %v", err)
 	}
+	accountTokenFile := filepath.Join(t.TempDir(), "envoy-account-token")
+	if err := os.WriteFile(accountTokenFile, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write Dispatch's test account token: %v", err)
+	}
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:     database,
-		Identity:  identity.HeaderIdentity{People: people},
-		ServerURL: "https://dispatch.example",
-		EnvoyURL:  listener.URL,
-		Docs:      documents,
-		Events:    broker,
+		Store:                 database,
+		Identity:              identity.HeaderIdentity{People: people},
+		ServerURL:             "https://dispatch.example",
+		EnvoyURL:              listener.URL,
+		EnvoyAccountTokenFile: accountTokenFile,
+		Docs:                  documents,
+		Events:                broker,
 	})
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
