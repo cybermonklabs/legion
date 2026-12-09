@@ -164,7 +164,6 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repo = strings.ToLower(repo)
 	if !slices.Contains(s.deps.MergeWindowRepos, repo) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
 		return
