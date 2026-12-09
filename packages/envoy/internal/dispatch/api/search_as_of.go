@@ -1211,7 +1211,7 @@ func searchAsOfEntryIssueAtCut(cut string) string {
 // In the statement of one project (meaningOneProject) the map keeps an ask with an issue only where
 // that issue's present project is $2 (searchAsOfAsksOfProject), which is its project at every cut
 // (searchAsOfIssueProject), so an ask whose issue exists at the cut passes here with no read of its
-// project. The walk reads only the windows of $2 (searchAsOfWindows, x.project_key = $2), and an
+// project. The walk reads only the windows of $2 (searchAsOfWindows, e.project_key = $2), and an
 // ask with an issue is walked only in a search of its issue's present project:
 //
 //   - An ask window's embeddings.project_key is coalesce(i.project_key, a.project_key): its ask's

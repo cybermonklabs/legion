@@ -285,9 +285,9 @@ var errPurgeRolledBack = errors.New("the row rolls the switch back")
 //
 // Dispatch's side of each row, the list it writes and when, is
 // TestDispatchWritesTheKeyListAtEveryWriteAndReconcile's (internal/dispatch/access). The negative
-// control is today's view, which takes a key out of its held set at a complete read that does not
-// find it and reads no key list: running_listener and new_listener answer PRIV public after the
-// purge, and a view that ignores the list fails new_listener.
+// control is a view that removes a held key when a complete read does not find it and reads no
+// key list: running_listener and new_listener would answer PRIV public after the purge.
+// A view that ignores the list also fails new_listener.
 func TestAPurgedPrivateProjectsBucketAnswersUnknownNeverPublic(t *testing.T) {
 	t.Parallel()
 	var privateRefusal *httptest.ResponseRecorder
