@@ -34,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -756,12 +755,7 @@ func newTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v2 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}
