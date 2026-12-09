@@ -340,6 +340,18 @@ function sameRowContent(one: RefPickerRow, other: RefPickerRow | undefined): boo
   );
 }
 
+function sameRowsThrough(
+  rows: readonly RefPickerRow[],
+  previous: readonly RefPickerRow[],
+  last: number
+): boolean {
+  for (let index = 0; index <= last; index++) {
+    const row = rows[index];
+    if (row === undefined || !sameRowContent(row, previous[index])) return false;
+  }
+  return true;
+}
+
 /**
  * The reference picker's flat list. The host owns the field and applies each insertion.
  */
@@ -392,17 +404,10 @@ export function RefPickerList({
       previous.index === activeIndex &&
       previous.tooltips === tooltips &&
       previous.words.parts.blocks.control === words.parts.blocks.control &&
-      previous.words.parts.documents.control === words.parts.documents.control
+      previous.words.parts.documents.control === words.parts.documents.control &&
+      sameRowsThrough(picker.rows, previous.rows, activeIndex)
     ) {
-      let unchanged = true;
-      for (let index = 0; index <= activeIndex; index++) {
-        const row = picker.rows[index];
-        if (row === undefined || !sameRowContent(row, previous.rows[index])) {
-          unchanged = false;
-          break;
-        }
-      }
-      if (unchanged) return;
+      return;
     }
     placed.current = {
       activeId: picker.activeId,

@@ -220,10 +220,10 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
     await test.step("native picker and textarea layout on the no-tooltip issue page", async () => {
       await withIssuePage(alice, "alice");
       await gotoIssue(page, `/issues/${issueKey}/conversation`);
-      const form = composerForm(page);
-      const field = composerField(page);
-      await expect(form).toHaveCount(1);
-      await expect(field).toHaveCount(1);
+      const layoutForm = composerForm(page);
+      const layoutField = composerField(page);
+      await expect(layoutForm).toHaveCount(1);
+      await expect(layoutField).toHaveCount(1);
       const seen = Date.now() - 5_000;
       const sessions = ["alpha", "beta", "gamma", "delta"].map((name, index) => ({
         ...listedSession(`019b6400-0000-7000-8000-00000000000${index}`, `Picker ${name}`),
@@ -232,22 +232,24 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
         roles: [],
       }));
       await setLiveSessions(sessions);
-      const layoutList = await openRefPicker(field, "@p");
+      const layoutList = await openRefPicker(layoutField, "@p");
       await expect
         .poll(async () =>
           (await pickerRows(layoutList)).filter((row) => row.startsWith("Agents: "))
         )
         .toEqual(sessions.map((session) => `Agents: ${session.title}`));
-      await expect(form.getByRole("textbox", { exact: true, name: "Comment" })).toHaveCount(1);
+      await expect(layoutForm.getByRole("textbox", { exact: true, name: "Comment" })).toHaveCount(
+        1
+      );
       await expect(page.getByRole("listbox")).toHaveCount(1);
       await expect(layoutList).toHaveAttribute("id", /\S/u);
-      await expect(field).toHaveAttribute(
+      await expect(layoutField).toHaveAttribute(
         "aria-controls",
         (await layoutList.getAttribute("id")) ?? ""
       );
       const firstId = `ref-picker-agent-${sessions[0]?.session_id}`;
       const secondId = `ref-picker-agent-${sessions[1]?.session_id}`;
-      await expectPickerSelection(field, layoutList, firstId, 0);
+      await expectPickerSelection(layoutField, layoutList, firstId, 0);
       // NoTooltips draws the session id and directory on screen, rather than in a title.
       const first = layoutList.getByRole("option").nth(0);
       await expect(first).not.toHaveAttribute("title");
@@ -255,43 +257,44 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
         sessions[0]?.session_id ?? ""
       );
       await nextFrames(page);
-      const minimum = await mentionFieldGeometry(field);
+      const minimum = await mentionFieldGeometry(layoutField);
       expect(minimum.height).toBeGreaterThan(0);
       expect(minimum.height).toBeLessThan(50);
       expect(minimum.maxHeight).toBe(150);
 
-      const probe = await measureMentionLayout(field);
+      const probe = await measureMentionLayout(layoutField);
       try {
         // Calibrate the scope with a real selection change before counting unchanged typing.
-        await field.press("ArrowDown");
+        await layoutField.press("ArrowDown");
         const moved = await probe.read();
         expect(moved.optionLayouts).toBeGreaterThan(0);
-        await expectPickerSelection(field, layoutList, secondId, 1);
-        await field.press("ArrowUp");
-        await expectPickerSelection(field, layoutList, firstId, 0);
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
+        await layoutField.press("ArrowUp");
+        await expectPickerSelection(layoutField, layoutList, firstId, 0);
         await nextFrames(page);
         await probe.reset();
-        await field.pressSequentially("icker");
+        await layoutField.pressSequentially("icker");
         await nextFrames(page);
         const typing = await probe.read();
-        await expect(field).toHaveValue("@picker");
+        await expect(layoutField).toHaveValue("@picker");
         await expect
           .poll(() => pickerRows(layoutList))
           .toEqual(sessions.map((session) => `Agents: ${session.title}`));
-        await expectPickerSelection(field, layoutList, firstId, 0);
+        await expectPickerSelection(layoutField, layoutList, firstId, 0);
         expect(typing.scrollReads).toBeGreaterThanOrEqual("icker".length);
         // Both product assertions run in the runtime-only negative control.
         expect.soft(typing.optionLayouts, "unchanged prefix repeats no picker placement").toBe(0);
         expect.soft(typing.autoWrites, "minimum-height typing needs no destructive reset").toBe(0);
         expect.soft(typing.heightWrites, "minimum-height typing writes no height").toBe(0);
         expect.soft(typing.resetReads, "minimum-height typing reads at the held height").toBe(0);
-        expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
 
-        await field.press("ArrowDown");
-        await expectPickerSelection(field, layoutList, secondId, 1);
+        await layoutField.press("ArrowDown");
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
         const before = await selectedPickerGeometry(layoutList);
         expect(before.scrollTop).toBe(0);
         expect(before.portHeight).toBeGreaterThan(0);
+        // The list's existing max-h-52 caps its scrollport at 208px.
         expect(before.portHeight).toBeLessThanOrEqual(208);
         const directory = `/workspaces/${"variable-height-directory/".repeat(100)}`;
         await probe.reset();
@@ -300,7 +303,7 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
         );
         await expect(first).toContainText(directory);
         // The preceding row changes height, not identity or order. No test action scrolls it.
-        await expectPickerSelection(field, layoutList, secondId, 1);
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
         const after = await selectedPickerGeometry(layoutList);
         expect(after.prefixHeight - before.prefixHeight).toBeGreaterThan(before.portHeight);
         expect(after.scrollTop).toBeGreaterThan(before.scrollTop);
@@ -308,15 +311,15 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
         const refreshed = await probe.read();
         expect(refreshed.optionLayouts).toBeGreaterThan(0);
 
-        await field.press("Escape");
+        await layoutField.press("Escape");
         await expect(layoutList).toHaveCount(0);
         const longDraft = "A draft line that must wrap. ".repeat(250);
         await probe.reset();
-        await field.fill(longDraft);
+        await layoutField.fill(longDraft);
         await nextFrames(page);
         const growth = await probe.read();
-        const grown = await mentionFieldGeometry(field);
-        await expect(field).toHaveValue(longDraft);
+        const grown = await mentionFieldGeometry(layoutField);
+        await expect(layoutField).toHaveValue(longDraft);
         expect(grown.inlineHeight).toBe("150px");
         expect(grown.height).toBe(150);
         expect(grown.scrollHeight).toBeGreaterThan(grown.clientHeight);
@@ -324,22 +327,22 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
         expect(growth.resetReads).toBeGreaterThan(0);
 
         // Deletion restores the natural minimum. A send then exercises the host's empty write.
-        await field.press("ControlOrMeta+A");
-        await field.press("Backspace");
+        await layoutField.press("ControlOrMeta+A");
+        await layoutField.press("Backspace");
         await nextFrames(page);
-        await expect(field).toHaveValue("");
-        expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
+        await expect(layoutField).toHaveValue("");
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
         await probe.reset();
-        await field.pressSequentially("ok");
+        await layoutField.pressSequentially("ok");
         await nextFrames(page);
         const short = await probe.read();
-        await expect(field).toHaveValue("ok");
+        await expect(layoutField).toHaveValue("ok");
         expect.soft(short.autoWrites, "typing after shrink needs no destructive reset").toBe(0);
         expect.soft(short.heightWrites, "typing after shrink writes no height").toBe(0);
-        await form.getByRole("button", { exact: true, name: "Send" }).click();
-        await expect(field).toHaveValue("");
+        await layoutForm.getByRole("button", { exact: true, name: "Send" }).click();
+        await expect(layoutField).toHaveValue("");
         await nextFrames(page);
-        expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
         await test.info().attach("mention-layout.json", {
           body: JSON.stringify({
             after,

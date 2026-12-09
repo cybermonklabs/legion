@@ -1,4 +1,5 @@
 import { expect, type Locator } from "@playwright/test";
+import { highlightedRow } from "./ref-picker";
 
 interface LayoutReads {
   optionLayouts: number;
@@ -163,5 +164,5 @@ export async function expectPickerSelection(
 ) {
   await expect(field).toHaveAttribute("aria-activedescendant", id);
   await expect.poll(() => selectedPickerGeometry(list)).toMatchObject({ id, index, visible: true });
-  await expect(list.locator('[role="option"][aria-selected="true"]')).toBeInViewport({ ratio: 1 });
+  await expect(highlightedRow(list)).toBeInViewport({ ratio: 1 });
 }
