@@ -71,7 +71,7 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"writer-missing-held-case.seed":                    {check: "c-one-writer", fail: []string{"writer-compatibility"}, pass: []string{"seed-fault-observed"}, seed: "writer-missing-held-case"},
 	"judged-applied-key.patch":                         {check: "c-judged-type", fail: []string{"judged-consumers"}},
 	"judged-false-string.patch":                        {check: "c-judged-type", fail: []string{"judged-applied-types"}},
-	"redaction-request-reason.patch":                   {check: "c-caller-text", fail: []string{"redaction-request-reason"}, pass: []string{"redaction-release-values"}},
+	"redaction-request-reason.patch":                   {check: "c-caller-text", fail: []string{"redaction-request-reason", "redaction-log-lines"}, pass: []string{"redaction-release-values"}},
 	"redaction-legacy-raw.patch":                       {check: "c-caller-text", fail: []string{"redaction-legacy-raw"}},
 	"redaction-rewrite-authority.patch":                {check: "c-caller-text", fail: []string{"authority-unchanged"}},
 	"facts-pool-read.patch":                            {check: "c-frozen-facts", fail: []string{"facts-at-append"}},

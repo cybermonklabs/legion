@@ -189,8 +189,8 @@ The scenario reads the stored detail and facts, the grant-log API, the grant-log
 One legacy credential crosses a 4-MiB fragment cut of an exported row.
 The original signed request, authority reason, canonical record, its hash and its events must not change.
 Evidence records counts and booleans only, never the synthetic values.
-Skipping request-reason redaction must fail `redaction-request-reason` through its grant-log line case.
-The API's facts were already redacted when frozen.
+Skipping request-reason redaction must fail `redaction-request-reason` through its grant-log line case, and `redaction-log-lines` (the `broker: grant log` line).
+The grant-log API and the `broker: grant log` line both pass through the one grant-log projector, but the API's facts were already redacted when frozen, so the API case does not see this mutant.
 The request-reason control declares `# scenario: head` and so runs the whole redaction scenario, the export and the authority comparison included.
 Returning legacy raw detail unchanged must fail `redaction-legacy-raw`.
 Redacting the stored request reason must fail `authority-unchanged`.

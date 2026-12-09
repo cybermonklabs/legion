@@ -4,11 +4,12 @@
 # must pass: source-one-writer
 # must pass: release-no-value-session
 # must pass: release-no-value-airlock
-# Keep the pool-owned row independent of the uncommitted grant's foreign key.
-# This exposes the orphan at the forced decision COMMIT failure, not a lock timeout.
 --- a/packages/envoy/internal/cipher/requests/machine_state.go
 +++ b/packages/envoy/internal/cipher/requests/machine_state.go
-@@ -2917,6 +2917,25 @@
+@@ -2914,9 +2914,22 @@
+ 		judged = who.judgedRow(next)
+ 		events = append(events, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, GrantID: grantID, Actor: who.actor(), Judged: judged})
+ 	}
 -	if err := store.AppendAudit(ctx, tx, nil, events...); err != nil {
 +	auditTx := tx
 +	if !who.isJudge() {
@@ -17,12 +18,6 @@
 +			return Decision{}, false, err
 +		}
 +		defer auditTx.Rollback(ctx)
-+		for i, event := range events {
-+			if decided, ok := event.(audit.RequestDecided); ok {
-+				decided.GrantID = ""
-+				events[i] = decided
-+			}
-+		}
 +	}
 +	if err := store.AppendAudit(ctx, auditTx, nil, events...); err != nil {
  		return Decision{}, false, err
