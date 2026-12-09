@@ -1,5 +1,11 @@
 name: CI job dispatch-multiprocess
 
+# Temporary proof only; NEVER MERGE this instrumentation.
+# ci.yaml calls only dispatch-migration-locks, without a changes job or ci-ok report, and that job
+# runs only the M11 negative control. This native Go proof does not prove Bazel or required-job
+# accounting.
+# The comments below describe the canonical caller, not this temporary caller.
+#
 # The steps of two jobs, `.github/workflows/ci.yaml#dispatch-multiprocess` and
 # `.github/workflows/ci.yaml#dispatch-migration-locks`, in one file.
 # ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
@@ -31,9 +37,11 @@ on:
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends. Empty only for this temporary
+          proof-only manual caller, which has no changes job and reports no ci-ok.
         type: string
-        required: true
+        required: false
+        default: ""
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -160,10 +168,6 @@ jobs:
       # The server the check makes and drops its own databases on, as the superuser postgres, which
       # its event triggers need.
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: dispatch-migration-locks/dispatch-migration-locks
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/dispatch-migration-locks:dispatch-migration-locks_test
-        //.github/ci/jobs:dispatch-migration-locks_steps
     steps:
       # This commit alone, then main's history and the release tags with none of their files, as
       # dispatch-two-builds checks out and fetches them: that job's comment in
@@ -239,11 +243,8 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: dispatch-migration-locks
-          export-go-env: 'true'
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       - name: Build the migration lock check
         id: build
         run: go build -o "$RUNNER_TEMP/dispatch-migration-locks" ./cmd/dispatch-migration-locks
@@ -256,17 +257,23 @@ jobs:
       - name: Check each forward migration the change adds
         run: |
           "$RUNNER_TEMP/dispatch-migration-locks" check --repository "$GITHUB_WORKSPACE" --database-url "$DISPATCH_TEST_DATABASE_URL" --summary "$GITHUB_STEP_SUMMARY"
-      # The check's own tests, on this job's service. They run after a failed check too, so a
-      # change to the check and to a migration gets both verdicts.
-      - name: Test the migration lock check
+      # Temporary proof only; NEVER MERGE. Full TestTheControls baselines surround M11, whose run
+      # selects its two rows; no extra package-wide suite runs here. The driver requires strict
+      # inventories, all five verdicts, exact diagnostics, source hashes and restored original bytes.
+      # M11 makes the typed reader ignore the migration's SET lock_timeout.
+      - name: Prove the lock_timeout negative control
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: ./.github/actions/bazel-test
+        run: python3 ../../.github/scripts/dispatch-migration-locks-negative-controls.py --binary "$RUNNER_TEMP/dispatch-migration-locks"
+        working-directory: packages/envoy
+
+      - name: Upload the temporary negative-control proof
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          workflow: ${{ job.workflow_file_path }}
-          job: dispatch-migration-locks
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: dispatch-migration-locks
-          flags: --test_timeout=1800
+          name: dispatch-migration-locks-negative-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-migration-locks-negative-controls/
+          if-no-files-found: error
+          retention-days: 7
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
@@ -277,7 +284,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-migration-locks
