@@ -462,12 +462,14 @@ jobs:
   # TestPGDisk — followed by internal/api's stamped merge-order shape gate (daemon-go/merge-order,
   # BAZEL_UNIT_2).
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-question-pipelines-packages-run-under-the-race-detector
-  # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout: the
-  # setup, 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in
-  # place of its 9 s; the race step's 470 s there and its --test_timeout of 15 minutes, 4.6 times
-  # launcher's 195.9 s under the detector; the connections report's minute; the fetch's 3 and the
-  # merge-order gate's 8, its cold build and its 60 s: 1.5 + 5 + 7.8 + 15 + 1 + 3 + 8 = 41.3,
-  # under 45, the most a new job may hold.
+  # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout, measured
+  # when the race step ran four packages (intake, launcher, sessionproxy and shimwire): the setup,
+  # 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in place of its
+  # 9 s; the race step's 470 s there and its --test_timeout of 15 minutes, 4.6 times launcher's
+  # 195.9 s under the detector; the connections report's minute; the fetch's 3 and the merge-order
+  # gate's 8, its cold build and its 60 s: 1.5 + 5 + 7.8 + 15 + 1 + 3 + 8 = 41.3, under 45, the most
+  # a new job may hold. answer_test, answerloop_test and ghtool_test, added to the race step later,
+  # are outside that measurement.
   daemon-go-race-rest:
     name: daemon-go-race (rest and merge-order share)
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
