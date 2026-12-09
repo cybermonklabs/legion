@@ -29,7 +29,8 @@ import (
 // not a transaction id, and what Register answers is its context's end, not the refusal.
 func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.T) {
 	t.Parallel()
-	storetest.LinkRows(t, "", func(t *testing.T, frozen bool) {
+	storetest.LinkRows(t, func(t *testing.T, frozen bool) {
+		t.Parallel()
 		database := storetest.Open(t)
 		mustRegister(t, database, "c1", "K9")
 		gate := storetest.NewStatementGate()
@@ -39,13 +40,9 @@ func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.
 		defer cancel()
 		// Written on Register's goroutine at the rollback, before Register answers, and read once
 		// it has.
-		var held *pgx.Conn
-		var opened storetest.Backend
-		var locked bool
-		var lockErr error
+		var atRollback registryRollback
 		gate.Arm(storetest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
-			held, opened = conn, storetest.ReadBackend(database, conn.PgConn().PID())
-			locked, lockErr = holdsRegistryLock(database, conn.PgConn().PID())
+			atRollback = readRegistryRollback(database, conn)
 			if frozen {
 				link.Freeze()
 			}
@@ -71,15 +68,13 @@ func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.
 			// ends with the row.
 			t.Cleanup(func() { _ = got.registration.Deregister(context.Background()) })
 		}
-		if held == nil {
+		if atRollback.conn == nil {
 			t.Fatalf("Register answered %v with no rollback started", got.err)
 		}
-		if opened.Err != nil || lockErr != nil || !opened.There || opened.State != "idle in transaction" || !locked {
-			t.Fatalf("at its rollback the admission's backend read %+v, the registry's lock held %t (%v); want it idle in transaction, holding the registry's lock", opened, locked, lockErr)
-		}
+		atRollback.require(t, "the admission's")
 		if !errors.Is(got.err, context.Canceled) {
 			t.Fatalf("Register answered %v; want its context's cancellation, which cmd/dispatch reads as a clean stop", got.err)
 		}
-		storetest.RequireUnsentRollback(t, database, gate, held, "the refused admission's rollback")
+		storetest.RequireUnsentRollback(t, database, gate, atRollback.conn, "the refused admission's rollback")
 	})
 }

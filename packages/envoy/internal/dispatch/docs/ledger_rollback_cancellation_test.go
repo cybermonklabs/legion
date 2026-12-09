@@ -16,13 +16,11 @@ import (
 // with the route's transaction open and holding the probe row its first step wrote. The row runs
 // with the store's link frozen at the rollback (storetest.LinkedStore), as a database that stops
 // answering while a shutdown waits for the route, and with it carrying bytes, as a row of
-// storetest.CancelAtRollback. A rollback on a context the caller cannot end waits at the freeze
-// until the test ends, so the frozen row fails at the shared wait, and the carrying row fails on
-// how the rollback ended: the database answers it, where the caller's cancellation must end it
-// unsent.
+// storetest.CancelAtRollback.
 func TestLedgerRollbackHonorsCallerCancellation(t *testing.T) {
 	t.Parallel()
-	storetest.LinkRows(t, "", func(t *testing.T, frozen bool) {
+	storetest.LinkRows(t, func(t *testing.T, frozen bool) {
+		t.Parallel()
 		// The callbacks that ran, written on the call's goroutine before it answers, and read once
 		// it has.
 		var ran []int

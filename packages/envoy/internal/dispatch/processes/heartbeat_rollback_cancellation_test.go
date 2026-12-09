@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,8 +28,11 @@ import (
 // on a call the test makes, what answers is Deregister's join of it, and what it holds at its
 // rollback is the registry's lock, not a transaction id.
 func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
-	t.Parallel()
-	storetest.LinkRows(t, "", func(t *testing.T, frozen bool) {
+	// Not parallel: the beat's statements before its rollback must finish inside heartbeatTimeout,
+	// 2 s on the wall clock, for the stop at the rollback to end the beat's context before that
+	// bound does, and the parallel tests' load could make them miss it on a correct product. Its
+	// two rows run one after the other for the same reason.
+	storetest.LinkRows(t, func(t *testing.T, frozen bool) {
 		database := storetest.Open(t)
 		gate := storetest.NewStatementGate()
 		through, link := storetest.LinkedStore(t, database, gate)
@@ -44,10 +46,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 		})
 		// Written on the heartbeat's goroutine at the rollback, before it stops, and read once
 		// reached is closed.
-		var held *pgx.Conn
-		var opened storetest.Backend
-		var locked bool
-		var lockErr error
+		var atRollback registryRollback
 		reached := make(chan struct{})
 		gate.Arm(storetest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
 			if frozen {
@@ -58,8 +57,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 			// end first, with context.DeadlineExceeded, while those reads run. Deregister then
 			// waits for the heartbeat to stop.
 			registration.stop()
-			held, opened = conn, storetest.ReadBackend(database, conn.PgConn().PID())
-			locked, lockErr = holdsRegistryLock(database, conn.PgConn().PID())
+			atRollback = readRegistryRollback(database, conn)
 			close(reached)
 		})
 		var done chan struct{}
@@ -77,9 +75,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 		fake.AwaitArmedAt(t, "the heartbeat's first tick", tick)
 		fake.Set(tick)
 		testwait.Receive(t, "the heartbeat of the lapsed row to reach its rollback", reached)
-		if opened.Err != nil || lockErr != nil || !opened.There || opened.State != "idle in transaction" || !locked {
-			t.Fatalf("at its rollback the heartbeat's backend read %+v, the registry's lock held %t (%v); want it idle in transaction, holding the registry's lock", opened, locked, lockErr)
-		}
+		atRollback.require(t, "the heartbeat's")
 		// With the link frozen, Deregister's own statement takes a context that has already
 		// ended, so what can hold Deregister is its join of the heartbeat alone.
 		deregistering := context.Background()
@@ -95,7 +91,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 			deregistered <- registration.Deregister(deregistering)
 		}()
 		deregisterErr := testwait.Receive(t, "Deregister to join the heartbeat stopped at its rollback, and return", deregistered)
-		storetest.RequireUnsentRollback(t, database, gate, held, "the heartbeat's rollback")
+		storetest.RequireUnsentRollback(t, database, gate, atRollback.conn, "the heartbeat's rollback")
 		refusal := testwait.Receive(t, "the heartbeat's refusal", registration.Lost())
 		if !errors.Is(refusal, ErrKeySetMismatch) || !strings.Contains(refusal.Error(), peer) {
 			t.Fatalf("the heartbeat reported %v; want ErrKeySetMismatch naming the peer %s", refusal, peer)
@@ -113,19 +109,4 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 			t.Error("the deregistered process's row is still in the registry")
 		}
 	})
-}
-
-// holdsRegistryLock reads whether backend pid holds the registry's lock (registryLock), on
-// database's own connection, which no link carries. It takes no *testing.T, since it runs on the
-// goroutine of a rollback a storetest.StatementGate holds. A lock on one bigint key shows its high
-// half as classid and its low half as objid, with objsubid 1.
-func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
-	var locked bool
-	err := database.Pool.QueryRow(context.Background(), `
-		select exists (
-			select from pg_locks
-			 where pid = $1 and locktype = 'advisory' and granted and objsubid = 1
-			   and database = (select oid from pg_database where datname = current_database())
-			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), registryLock).Scan(&locked)
-	return locked, err
 }

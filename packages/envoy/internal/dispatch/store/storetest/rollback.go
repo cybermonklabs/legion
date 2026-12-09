@@ -15,24 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// LinkRows runs row twice, each time as a parallel subtest of t: with frozen set, where row
-// freezes its link (LinkedStore) at the rollback it stops at, and with frozen unset, where it
-// leaves the link carrying bytes. Each subtest is named for how the link stands, after site and a
-// comma where site is set.
-func LinkRows(t *testing.T, site string, row func(t *testing.T, frozen bool)) {
+// LinkRows runs row twice, each time as a subtest of t: with frozen unset, where row leaves its
+// link (LinkedStore) carrying bytes, and then with frozen set, where it freezes the link at the
+// rollback it stops at. Each subtest is named for how the link stands. A row that runs beside the
+// others calls t.Parallel itself. The carrying row runs first because on a defect a frozen row
+// waits until every wait gives up (testwait.GiveUpAt), and a row run after that fails at its first
+// wait rather than by its own check.
+func LinkRows(t *testing.T, row func(t *testing.T, frozen bool)) {
 	t.Helper()
-	for _, frozen := range []bool{true, false} {
+	for _, frozen := range []bool{false, true} {
 		name := "the database answering"
 		if frozen {
 			name = "the link frozen at the rollback"
 		}
-		if site != "" {
-			name = site + ", " + name
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			row(t, frozen)
-		})
+		t.Run(name, func(t *testing.T) { row(t, frozen) })
 	}
 }
 
@@ -96,7 +92,7 @@ func CancelAtRollback(t *testing.T, frozen bool, start func(t *testing.T, databa
 	if held == nil {
 		t.Fatalf("the call answered %v with no rollback started", err)
 	}
-	if opened.Err != nil || !opened.There || opened.State != "idle in transaction" || !opened.Xid {
+	if !opened.IdleInTransaction() || !opened.Xid {
 		t.Fatalf("at its rollback the transaction's backend read %+v; want it idle in transaction, with a transaction id", opened)
 	}
 	if !transaction.Refused(err) {
@@ -120,9 +116,10 @@ func CancelAtRollback(t *testing.T, frozen bool, start func(t *testing.T, databa
 // one does whose context ended before pgx sent any of it: with context.Canceled, and safe to retry,
 // since nothing of it was sent (pgconn.SafeToRetry); with conn, the connection it was to be sent
 // on, closed, as pgx closes a connection whose transaction it could not end; and with the backend
-// conn held on database's database gone (AwaitBackendGone), so its transaction has ended. Closing
-// conn closes its socket whether or not a link carrying it is frozen, so the backend ends either
-// way.
+// conn held on database's database gone, so its transaction has ended: it waits until a read of
+// that backend on database's own connection (ReadBackend) succeeds and finds it no longer there.
+// Closing conn closes its socket whether or not a link carrying it is frozen, so the backend ends
+// either way.
 func RequireUnsentRollback(t testing.TB, database *store.Store, gate *StatementGate, conn *pgx.Conn, what string) {
 	t.Helper()
 	rolledBack := testwait.Receive(t, what+" to end", gate.RolledBack())
@@ -132,7 +129,11 @@ func RequireUnsentRollback(t testing.TB, database *store.Store, gate *StatementG
 	if !conn.IsClosed() {
 		t.Fatalf("the connection of %s, which met its context's cancellation, is still open", what)
 	}
-	AwaitBackendGone(t, database, conn.PgConn().PID())
+	pid := conn.PgConn().PID()
+	testwait.Until(t, "the backend that held the transaction to end", func() (Backend, bool) {
+		backend := ReadBackend(database, pid)
+		return backend, backend.Err == nil && !backend.There
+	})
 }
 
 // Backend is what pg_stat_activity shows of one backend of a test's own database: whether it is
@@ -142,6 +143,12 @@ type Backend struct {
 	State string
 	Xid   bool
 	Err   error
+}
+
+// IdleInTransaction is whether the read succeeded and found the backend there, idle in an open
+// transaction that no failed statement has aborted.
+func (b Backend) IdleInTransaction() bool {
+	return b.Err == nil && b.There && b.State == "idle in transaction"
 }
 
 // ReadBackend reads backend pid's state on database's own connection, which no link carries. It
@@ -160,14 +167,4 @@ func ReadBackend(database *store.Store, pid uint32) Backend {
 		backend.There = true
 	}
 	return backend
-}
-
-// AwaitBackendGone waits until backend pid, which held a transaction, has ended: a read of it on
-// database's own connection (ReadBackend) succeeds and finds it no longer there.
-func AwaitBackendGone(t testing.TB, database *store.Store, pid uint32) {
-	t.Helper()
-	testwait.Until(t, "the backend that held the transaction to end", func() (Backend, bool) {
-		backend := ReadBackend(database, pid)
-		return backend, backend.Err == nil && !backend.There
-	})
 }

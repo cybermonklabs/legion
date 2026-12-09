@@ -194,7 +194,7 @@ func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 	id := commitComment(t, database, hand.broker, textversionstest.Issue).id
 	hand.first.Wake()
 	held := testwait.Receive(t, "the holder's batch of the next event to reach its move of the cursor", reached)
-	if opened := storetest.ReadBackend(database, held.PgConn().PID()); opened.Err != nil || !opened.There || opened.State != "idle in transaction" || !opened.Xid {
+	if opened := storetest.ReadBackend(database, held.PgConn().PID()); !opened.IdleInTransaction() || !opened.Xid {
 		t.Fatalf("at its move of the cursor the batch's backend read %+v; want it idle in transaction, with a transaction id", opened)
 	}
 
