@@ -5,4 +5,4 @@ body: |-
   It also lists the document in the Inbox reading pane as a rendered surface.
 time: 2026-12-04T16:12:16Z
 custom:
-    Issue: INFRA-7750
+    Issue: pr7106

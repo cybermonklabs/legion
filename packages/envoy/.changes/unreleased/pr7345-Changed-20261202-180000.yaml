@@ -12,4 +12,4 @@ body: |-
   note of each commit and a speculative local transaction.
 time: 2026-12-02T18:00:00Z
 custom:
-    Issue: INFRA-7451
+    Issue: pr7345
