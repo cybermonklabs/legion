@@ -420,7 +420,7 @@ export class PiOrderDriver implements HostDriver {
     return Promise.resolve();
   }
 
-  async write(): Promise<void> {
+  async write(notify = true): Promise<void> {
     const process = this.#live;
     // Only the native host's actual queue can produce a row; an accept or a returned input
     // handler promise is not evidence. A withdrawn or already-taken item is absent.
@@ -437,7 +437,12 @@ export class PiOrderDriver implements HostDriver {
     process.entries.push({ type: "message", message });
     this.#persist(process);
     this.#written++;
-    await this.#emit(process, "message_end", { message });
+    if (notify) await this.#emit(process, "message_end", { message });
+  }
+  /** The host saves its tagged row, then dies before message_end can save the plugin's write. */
+  async unsavedWrite(): Promise<void> {
+    await this.write(false);
+    await this.restart();
   }
   hostHandoffComplete(): Promise<void> {
     this.#live.inputs.find((input) => !input.answered)?.answer({ handled: "prompt" });

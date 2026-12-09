@@ -45,6 +45,24 @@ describe("Oh My Pi attempt-order cell cover", () => {
   }
 });
 
+test("a tagged write whose save death interrupts is restored before a Stop and confirmed at startup", async () => {
+  const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
+  const order = labelledOrder(variant, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "unsaved-write@0.1",
+    "stop@1.1",
+    "stop-answer@1.1",
+  ]);
+  const result = await runOrder(order, await PiOrderDriver.start("plain"));
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written", stored: "none" },
+  });
+});
+
 describe("Oh My Pi native confirmation ownership witnesses", () => {
   const accepted = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
   for (const [name, labels] of [

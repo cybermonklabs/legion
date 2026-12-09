@@ -35,8 +35,10 @@
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
+import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { inboxUserUUID } from "./legion-inbox"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
 import { readStateFile } from "./state-file"
 
@@ -199,10 +201,27 @@ export interface UserTurnState {
   withdrawalUnnamed(key: string): void
 }
 
+/** Restored plain reservations whose native write still needs evidence. Commands have their
+ *  own saved outcome, and withdrawals must finish their Stop answer, not a write receipt. */
+export function restoredNativeCandidates(
+  restored: UserTurnStateFile,
+): readonly { readonly key: string; readonly messageId: string }[] {
+  const commands = new Set(restored.commands.map(([key]) => key))
+  const withdrawn = new Set(restored.withdrawn?.map(([key]) => key))
+  const candidates: { key: string; messageId: string }[] = []
+  for (const [key, status] of restored.receipt_states ?? []) {
+    if (status !== "reserved" || commands.has(key) || withdrawn.has(key)) continue
+    const parsed = parseAttemptKey(key)
+    if (parsed !== undefined) candidates.push({ key, messageId: parsed.messageId })
+  }
+  return candidates
+}
+
 export function userTurnState(
   file: string,
   restored: UserTurnStateFile,
   now: () => number = () => Date.now(),
+  nativeRows?: ReadonlySet<string>,
 ): UserTurnState {
   const handled = new Set(restored.handled)
   const commands = new Map<string, CommandReceipt>(
@@ -213,6 +232,14 @@ export function userTurnState(
   )
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
   const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
+  // A restored row identifies only the message, not its attempt. Keep this evidence in memory
+  // until Dispatch authorizes that attempt through recovery; do not save it as an exact write.
+  const recoverNative = new Set<string>()
+  if (nativeRows !== undefined) {
+    for (const { key, messageId } of restoredNativeCandidates(restored)) {
+      if (nativeRows.has(inboxUserUUID(messageId))) recoverNative.add(key)
+    }
+  }
   const hostQueued = new Set(restored.host_queued ?? [])
   /** Each withdrawal by its attempt key: the reason the Stop gave, and when this process recorded
    *  it, for one this process recorded (`stopAnswerDue`). One read back from the file has no
@@ -397,7 +424,9 @@ export function userTurnState(
     confirmReceipt,
     confirmRefusal: confirm,
     receiptConfirmed: (key) => receipts.get(key) === "confirmed",
-    nativeWritten: (key) => receipts.get(key) === "written",
+    nativeWritten: (key) =>
+      receipts.get(key) === "written" ||
+      (receipts.get(key) === "reserved" && recoverNative.has(key)),
     recordNativeWrite(key) {
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
       receipts.set(key, "written")

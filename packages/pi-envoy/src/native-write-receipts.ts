@@ -17,9 +17,12 @@ import {
   type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn";
 import {
+  firstHandledPositions,
   handledAttemptKey,
+  handledAttempts,
   parseAttemptKey,
   requestedWriteReceipts,
+  userTurnMessageTag,
   WRITE_RESERVATION_ENTRY,
   writtenUserTurnAttempts,
 } from "@legion/pi-shared/dispatch-user-turn";
@@ -283,8 +286,6 @@ export class NativeWriteReceipts {
       }
       this.track(receipt);
     }
-    // Only live message bodies may be inspected. All metadata, including records before the
-    // compaction cut and on other branches, was restored above.
     const custom = entries.filter(
       (entry) =>
         typeof entry === "object" && entry !== null && "type" in entry && entry.type === "custom"
@@ -302,6 +303,69 @@ export class NativeWriteReceipts {
         receipt.recoverNative = true;
         this.track(receipt);
       }
+    }
+    // Older entries can be cold: role is hot, but reading tag can decompress an old block.
+    // Open them only for restored attempts still missing native evidence, newest first, and no
+    // further back than the message's first handled record: the plugin records an attempt handled
+    // before it hands any attempt of the message to Oh My Pi, so no older row is its write. The
+    // walk ends once every candidate is found or passed. No scan reads message content.
+    const candidates = new Map<string, Receipt[]>();
+    for (const key of handledAttempts(custom)) {
+      const parsed = parseAttemptKey(key);
+      if (parsed === undefined) continue;
+      const receipt = this.receipts.get(
+        commandAddressKey({
+          session_id: session,
+          message_id: parsed.messageId,
+          attempt: parsed.attempt,
+        })
+      );
+      if (
+        receipt === undefined ||
+        !receipt.restored ||
+        this.written(receipt.address) ||
+        !(
+          (receipt.state === "reserved" && reservations.has(key)) ||
+          (receipt.state === "accepted" &&
+            this.nativeAttempt(session, parsed.messageId) === receipt)
+        )
+      )
+        continue;
+      const pending = candidates.get(parsed.messageId);
+      if (pending === undefined) candidates.set(parsed.messageId, [receipt]);
+      else pending.push(receipt);
+    }
+    if (candidates.size === 0) return;
+    const firstHandled = firstHandledPositions(entries);
+    // Each candidate's lower bound, nearest the end first, so the walk drops them in order.
+    const bounds = [...candidates.keys()]
+      .map((messageId) => ({ messageId, from: firstHandled.get(messageId) ?? entries.length }))
+      .sort((left, right) => right.from - left.from);
+    const liveEntries = new Set(live);
+    let next = 0;
+    for (let index = entries.length - 1; index >= 0 && candidates.size > 0; index--) {
+      for (
+        let bound = bounds[next];
+        bound !== undefined && bound.from > index;
+        bound = bounds[++next]
+      )
+        candidates.delete(bound.messageId);
+      if (candidates.size === 0) break;
+      const entry = entries[index];
+      if (liveEntries.has(entry)) continue;
+      const tag = userTurnMessageTag(entry);
+      if (tag === undefined) continue;
+      const pending = candidates.get(tag);
+      if (pending === undefined) continue;
+      for (const receipt of pending) {
+        if (receipt.state === "accepted") this.seen(receipt.address);
+        else {
+          // The tag names only the message. Dispatch's recovery must authorize this attempt.
+          receipt.recoverNative = true;
+          this.track(receipt);
+        }
+      }
+      candidates.delete(tag);
     }
   }
 

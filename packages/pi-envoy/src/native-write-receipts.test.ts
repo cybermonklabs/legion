@@ -12,6 +12,7 @@ import {
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
 } from "@legion/pi-shared/accept-user-turn";
+import { liveContext } from "@legion/pi-shared/delivery-pictures";
 import {
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
@@ -233,6 +234,143 @@ test("a restored legacy native row is not a Stop candidate or withdrawable while
   await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
   expect(requests).toEqual(["recover", "written"]);
   expect(warnings).toEqual([]);
+});
+
+// The Send's tagged row can stand before the transcript's latest compaction, where the live
+// context no longer holds it, as it does once a restart finds a session compacted after Oh My Pi
+// wrote the Send and before the process that handed it recorded the write. The restore still
+// reads the row's role and tag: the Send counts as written, no Stop withdraws it, and only
+// recovery, which names the attempt Dispatch holds, authorizes its receipt.
+test("a restored Send whose tagged row stands before a compaction is no Stop candidate and is confirmed only through recovery", async () => {
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const requests: string[] = [];
+  const records: unknown[] = [];
+  const warnings: unknown[] = [];
+  const client = {
+    recoverMessageDelivery: async () => {
+      requests.push("recover");
+      return {
+        message_id: MESSAGE,
+        body: "stored words",
+        delivery: "steer",
+        write_receipt: "pending",
+      };
+    },
+    confirmMessageDeliveryWritten: async () => {
+      requests.push("written");
+    },
+  } as unknown as DispatchClient;
+  const receipts = new NativeWriteReceipts({
+    env: { DISPATCH_STATE_DIR: stateRoots() },
+    dispatch: async () => client,
+    append: (_session, type, data) => {
+      if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
+      return true;
+    },
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => {
+      throw new Error("a written Send cannot owe a withdrawal answer");
+    },
+    warn: (error) => warnings.push(error),
+  });
+  const entries = [
+    customEntry(HANDLED_ATTEMPT_ENTRY, { message_id: MESSAGE, attempt: 1 }),
+    customEntry(WRITE_RESERVATION_ENTRY, { message_id: MESSAGE, attempt: 1, requested: true }),
+    {
+      type: "message",
+      message: {
+        role: "user",
+        get tag(): never {
+          throw new Error("the scan passed the last unresolved candidate");
+        },
+        get content(): never {
+          throw new Error("the scan read old content");
+        },
+      },
+    },
+    {
+      type: "message",
+      id: "send",
+      message: {
+        role: "user",
+        tag: MESSAGE,
+        get content(): never {
+          throw new Error("the scan read the candidate's content");
+        },
+      },
+    },
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        get tag(): never {
+          throw new Error("the scan read an assistant's cold tag");
+        },
+        get content(): never {
+          throw new Error("the scan read an assistant's content");
+        },
+      },
+    },
+    { type: "message", id: "kept", message: { role: "assistant", content: "a later reply" } },
+    { type: "compaction", id: "cut", firstKeptEntryId: "kept", summary: "the Send and before" },
+  ];
+  receipts.restore(SESSION, entries, liveContext(entries));
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([]);
+  expect(receipts.written(address)).toBe(true);
+  expect(receipts.withdraw(address)).toBe(false);
+  expect(receipts.withdrawn(address)).toBe(false);
+  expect(records).toEqual([]);
+  receipts.flush();
+  await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
+  expect(requests).toEqual(["recover", "written"]);
+  expect(receipts.confirmed(address)).toBe(true);
+  expect(records).toEqual([
+    { ...address, state: "written" },
+    { ...address, state: "confirmed" },
+  ]);
+  expect(warnings).toEqual([]);
+});
+
+// A crash before Oh My Pi wrote the Send leaves a candidate with no tagged row. The plugin records
+// a message's handled attempt before it hands any attempt of that message to Oh My Pi, so no row
+// older than that message's first handled record can be its write: the scan stops there and never
+// reads an older cold row's tag.
+test("a restored Send never written stays a Stop candidate, and the scan reads no row older than its first handled record", () => {
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const receipts = new NativeWriteReceipts({
+    env: { DISPATCH_STATE_DIR: stateRoots() },
+    dispatch: async () => undefined,
+    append: () => true,
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => undefined,
+    warn: (error) => {
+      throw error;
+    },
+  });
+  const entries = [
+    {
+      type: "message",
+      message: {
+        role: "user",
+        get tag(): never {
+          throw new Error("the scan read a row older than the message's first handled record");
+        },
+        get content(): never {
+          throw new Error("the scan read old content");
+        },
+      },
+    },
+    customEntry(HANDLED_ATTEMPT_ENTRY, { message_id: MESSAGE, attempt: 1 }),
+    customEntry(WRITE_RESERVATION_ENTRY, { message_id: MESSAGE, attempt: 1, requested: true }),
+    { type: "message", id: "other", message: { role: "user", tag: "another message" } },
+    { type: "message", id: "kept", message: { role: "assistant", content: "a later reply" } },
+    { type: "compaction", id: "cut", firstKeptEntryId: "kept", summary: "the session before" },
+  ];
+  receipts.restore(SESSION, entries, liveContext(entries));
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([address]);
+  expect(receipts.written(address)).toBe(false);
 });
 
 // A Stop's withdrawal is on disk before the receipt reads as withdrawn, and a withdrawal whose

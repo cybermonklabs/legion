@@ -72,6 +72,8 @@ export const ATTEMPT_STATES = {
   "command-interrupted": "A restart interrupted a started command with no known result.",
   "restored-unwritten-no-live-hold":
     "The restored Send has no saved native write, command result or hold by the live host.",
+  "restored-written-unsaved":
+    "The host wrote the restored Send's tagged row into its transcript, and the process died before the plugin saved the write.",
   "codex-held-unwritten":
     "Codex already holds the queued Send, whose native write is still unconfirmed.",
   "handled-live-written-or-withdrawn":
@@ -172,6 +174,8 @@ export const ATTEMPT_EVENTS = {
   answer: "Dispatch releases a committed accept's answer to its sending process.",
   recover: "Dispatch releases the first held recover answer, computed at request arrival.",
   write: "The host attempts to write the Send it holds into its transcript.",
+  "unsaved-write":
+    "The host writes the Send it holds into its transcript, and the process dies before the plugin saves that write; a new process restores the same directory.",
   reply:
     "Dispatch commits one individually named reply or write-receipt request, leaving its answer held.",
   restart:
@@ -1115,6 +1119,7 @@ export const ORDER_EVENTS = [
   "stop",
   "stop-answer",
   "write",
+  "unsaved-write",
   "handoff-complete",
   "command-start",
   "command-result",
@@ -1461,7 +1466,17 @@ export const IMPOSSIBLE_ORDERS: readonly ImpossibleOrder[] = [
     hosts: all,
     kinds: ["command"],
     reason: "A slash Send uses command start/result rather than a native user-row handoff.",
-    excludes: (_before, step) => step.event === "write" || step.event === "handoff-complete",
+    excludes: (_before, step) =>
+      step.event === "write" || step.event === "unsaved-write" || step.event === "handoff-complete",
+  },
+  {
+    key: "unsaved-write-needs-a-held-send",
+    hosts: all,
+    kinds: ["plain"],
+    reason:
+      "A death can interrupt only the save of a write the host made, and the host writes only a Send it holds and no Stop withdrew.",
+    excludes: (before, step) =>
+      step.event === "unsaved-write" && (!before.ready || before.withdrawn),
   },
   {
     key: "codex-never-executes-slash",
@@ -1530,6 +1545,19 @@ export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): O
   for (const event of ["stop", "write", "command-start", "command-result"] as const) {
     if ((state.used & gateBits[event]) === 0) candidates.push({ event, generation, occurrence: 1 });
   }
+  // A write the process's death interrupts before the plugin saves it is the generation's restart
+  // and its native write together. It is enumerated where the restored process reads the write
+  // back from the host's own transcript, by the Send's tagged row, before any Stop: Claude Code's
+  // bridge writes the row with the Send's message id as its uuid, and Oh My Pi tags the message
+  // with that id. A bound, not an impossibility claim: a Claude Code terminal prompt's row carries
+  // Claude Code's own uuid and no tag, so nothing restored reads that write back, and Codex reads
+  // its marked row by a rule of its own (`hostWrote`, `packages/claude-envoy/src/codex/`).
+  if (
+    generation === 0 &&
+    (state.used & gateBits.write) === 0 &&
+    (variant.host === "pi" || (variant.host === "claude" && variant.mode === "bridge"))
+  )
+    candidates.push({ event: "unsaved-write", generation, occurrence: 1 });
   if (state.handoffs[generation] < 1)
     candidates.push({ event: "handoff-complete", generation, occurrence: 1 });
   if (state.stopAnswerPending && state.stopGeneration === generation)
@@ -1565,6 +1593,32 @@ export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): O
     else excluded.push({ key: rule.key, reason: rule.reason, step });
   }
   return { steps, excluded };
+}
+
+/** The process dies and a new one restores the same directory: dead owners and host gates are
+ *  abandoned, and arrived HTTP requests are retained. */
+function restartProcess(state: OrderModelState, variant: OrderVariant): void {
+  state.generation = 1;
+  state.queue = [];
+  state.owner = false;
+  state.passHolds = false;
+  state.ready = false;
+  state.frameHolds = false;
+  state.unacceptedPathTaken = false;
+  state.hostHandoffComplete = false;
+  state.stopAnswerPending = false;
+  if (state.withdrawn) state.stopDue = true;
+  // Claude Code saves that a command started, never its result: its restart answers the
+  // command as interrupted. The old process's result request can still commit first.
+  if (
+    state.command === "running" ||
+    (variant.host === "claude" && state.command === "ran" && !state.commandAnswered)
+  )
+    state.command = "unknown";
+  state.restoredCommand = state.command !== "none" && !state.commandAnswered;
+  // Oh My Pi's `session_start` restores, then at once runs the work its heartbeat runs: one
+  // pass's walk that is the restart's own effect, not one of the bounded passes.
+  if (variant.host === "pi") recoveryPass(state, variant);
 }
 
 /** A pure transition; request snapshots are captured at arrival, not answer release. */
@@ -1629,27 +1683,7 @@ export function advanceOrderState(
       recoveryPass(state, variant);
       break;
     case "restart":
-      state.generation = 1;
-      state.queue = [];
-      state.owner = false;
-      state.passHolds = false;
-      state.ready = false;
-      state.frameHolds = false;
-      state.unacceptedPathTaken = false;
-      state.hostHandoffComplete = false;
-      state.stopAnswerPending = false;
-      if (state.withdrawn) state.stopDue = true;
-      // Claude Code saves that a command started, never its result: its restart answers the
-      // command as interrupted. The old process's result request can still commit first.
-      if (
-        state.command === "running" ||
-        (variant.host === "claude" && state.command === "ran" && !state.commandAnswered)
-      )
-        state.command = "unknown";
-      state.restoredCommand = state.command !== "none" && !state.commandAnswered;
-      // Oh My Pi's `session_start` restores, then at once runs the work its heartbeat runs: one
-      // pass's walk that is the restart's own effect, not one of the bounded passes.
-      if (variant.host === "pi") recoveryPass(state, variant);
+      restartProcess(state, variant);
       break;
     case "stop": {
       state.used |= gateBits.stop;
@@ -1692,6 +1726,14 @@ export function advanceOrderState(
         state.written = true;
         state.queue.push("written");
       }
+      break;
+    case "unsaved-write":
+      state.used |= gateBits.write;
+      // The host wrote the Send's tagged row, and neither the plugin's record of the write nor its
+      // receipt outlived the process: no receipt is queued, and the restored process reads the
+      // row back from the host's own transcript before anything else reads its saved state.
+      if (state.ready && !state.withdrawn && !state.written) state.written = true;
+      restartProcess(state, variant);
       break;
     case "handoff-complete":
       state.handoffs[state.generation]++;
@@ -1900,6 +1942,7 @@ const modelStateEvents = {
     "restart",
     "stop-answer",
     "stop",
+    "unsaved-write",
     "write",
   ],
   answered: [
@@ -2014,6 +2057,8 @@ const effects: Record<OrderEvent, string> = {
     "Record only the actual stopped agent-stream answer's named withdrawals, preserving Not run.",
   write:
     "Attempt native progress even after Stop; never write a withdrawn Send, and write every other plain Send once.",
+  "unsaved-write":
+    "Read the Send's tagged row back from the host's own transcript at the restore, before any Stop: the Send counts as written, no Stop withdraws or names it, no frame hands it over again, and recovery confirms its write.",
   "handoff-complete":
     "Finish the actual host handoff separately from native transcript evidence; the bridge's taken answer follows its write and confirmation. Oh My Pi's frame claim ended already, when its handoff work returned.",
   "command-start":
@@ -2031,13 +2076,15 @@ const effects: Record<OrderEvent, string> = {
     "Release only this named HTTP answer to its still-live sender; a commit need not have an answer.",
 };
 /**
- * The `/order` cells only one host's variants reach, where the rule below lists more: a
- * Codex refusal reply before the Send is ready, and the Stop answer of a Claude mod's live
- * prompt, which the Stop does not withdraw.
+ * The `/order` cells fewer hosts' variants reach than the rule below lists: a Codex refusal
+ * reply before the Send is ready, the Stop answer of a Claude mod's live prompt, which the Stop
+ * does not withdraw, and a write the process's death interrupts before the plugin saves it, which
+ * the orders hold only for Claude Code's bridge and Oh My Pi (`nextOrderSteps`).
  */
 const orderCellHosts: Readonly<Partial<Record<string, readonly AttemptHost[]>>> = {
   "accept-open/reply": codex,
   "accepted/stop-answer": claude,
+  "accepted/unsaved-write": ["claude", "pi"],
   "restored-unwritten-no-live-hold/reply": codex,
 };
 export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelStateEvents).flatMap(
@@ -2094,6 +2141,24 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "A Stop withdraws a restored Send with no saved write, durable command start or result, or live host hold; its answer names the Send and Dispatch records Not run.",
     codePaths: [],
     tests: [],
+  },
+  {
+    key: "restored-written-unsaved/stop",
+    state: "restored-written-unsaved",
+    event: "stop",
+    hosts: ["claude", "pi"],
+    outcome:
+      "Claude Code's bridge and Oh My Pi read the restored Send's tagged row before Stop. The Send counts as written even if the plugin never saved its write: Stop neither withdraws nor names it, no frame hands it over again, and recovery confirms it. The bridge's row names no attempt, so Dispatch must authorize that attempt first. An unreadable transcript proves no Send unwritten. Codex keeps its own rule; a Claude Code terminal prompt has no tag.",
+    codePaths: [
+      "restoreTurns",
+      "readClaudeNativeUserRows",
+      "userTurnState",
+      "NativeWriteReceipts.restore",
+      "writtenUserTurnAttempts",
+    ],
+    tests: [
+      "a write whose save the process's death interrupts counts as written after the restart: the Stop names it not, and recovery confirms it",
+    ],
   },
   {
     key: "codex-held-unwritten/admission-unavailable-recovery",
@@ -2259,7 +2324,7 @@ export function modelExpectation(state: OrderModelState): AttemptExpectation {
   };
 }
 const outcomeCells: Record<StoredOutcome, readonly string[]> = {
-  none: ["reserved/recover-200-unwritten", "written/heartbeat"],
+  none: ["reserved/recover-200-unwritten", "written/heartbeat", "restored-written-unsaved/stop"],
   withdrawn: [
     "restored-unwritten-no-live-hold/stop",
     "withdrawn-stop-answer-recorded/frame-or-recovery-after-restart",

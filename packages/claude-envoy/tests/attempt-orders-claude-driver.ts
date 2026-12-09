@@ -45,7 +45,8 @@
  */
 
 import { jest } from "bun:test"
-import { readFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamInterruptAnswer,
@@ -80,6 +81,7 @@ import type {
   ModWithdrawal,
 } from "../hooks/mod-protocol"
 import { type ClaudeStop, createClaudeStop } from "../src/claude-stop"
+import { readClaudeNativeUserRows } from "../src/claude-transcript"
 import {
   type ChannelDelivery,
   type ChannelDeliveryPath,
@@ -88,12 +90,14 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
 } from "../src/envoy-channel-server"
+import { inboxUserUUID } from "../src/legion-inbox"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
 import {
   readUserTurnState,
+  restoredNativeCandidates,
   type UserTurnState,
   userTurnState,
   userTurnStateFile,
@@ -467,6 +471,10 @@ export class ClaudeOrderDriver implements HostDriver {
     try {
       resetUserTurnAcceptsForTests()
       const driver = new ClaudeOrderDriver(variant, directory)
+      // A live Claude session already has a native transcript, even before this Send arrives.
+      const transcript = join(directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
+      mkdirSync(dirname(transcript), { recursive: true })
+      appendFileSync(transcript, "")
       driver.#processes.push(await driver.#startProcess())
       return driver
     } catch (error) {
@@ -500,7 +508,12 @@ export class ClaudeOrderDriver implements HostDriver {
   async #startProcess(): Promise<ClaudeProcess> {
     const generation = this.dispatch.generation
     const file = userTurnStateFile(this.#directory, SESSION)
-    const state = userTurnState(file, await readUserTurnState(file), () => this.#now)
+    const restored = await readUserTurnState(file)
+    const nativeRows =
+      this.mode === "bridge" && restoredNativeCandidates(restored).length > 0
+        ? await readClaudeNativeUserRows(join(this.#directory, "claude-config"), SESSION)
+        : undefined
+    const state = userTurnState(file, restored, () => this.#now, nativeRows)
     // This process's own fetch: a request it sent before a restart never wakes the next one.
     const processFetch = this.dispatch.fetch
     const warnings: string[] = []
@@ -689,8 +702,27 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  #take(line: InboxLine): void {
+  /** The host's row outlives the process, but its taken answer never reaches the plugin. */
+  async unsavedWrite(): Promise<void> {
+    if (this.mode !== "bridge") throw new Error("A terminal prompt has no tagged native row")
+    const line = this.#live.lines.find((held) => !held.call.answered)
+    if (line === undefined) throw new Error("The bridge holds no Send to write before death")
+    this.#recordBridgeWrite(line)
+    await this.restart()
+  }
+
+  #recordBridgeWrite(line: InboxLine): void {
+    const file = join(this.#directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
+    mkdirSync(dirname(file), { recursive: true })
+    appendFileSync(
+      file,
+      `${JSON.stringify({ type: "user", uuid: inboxUserUUID(line.messageId), message: { role: "user" } })}\n`,
+    )
     this.#written += 1
+  }
+
+  #take(line: InboxLine): void {
+    this.#recordBridgeWrite(line)
     line.call.answer("taken")
   }
 

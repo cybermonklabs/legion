@@ -80,6 +80,26 @@ for (const variant of CLAUDE_ORDER_VARIANTS) {
   })
 }
 
+test("a bridge write whose save death interrupts is restored before a Stop and confirmed by recovery", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "unsaved-write@0.1",
+    "stop@1.1",
+    "stop-answer@1.1",
+    "pass@1.1",
+    "recover(1/recover/1)",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written", stored: "none" },
+  })
+})
+
 for (const mode of ["bridge", "mod-prompt"] as const) {
   test(`a Stop leaves a duplicate queued frame of a written or mod-held Send taken (${mode})`, async () => {
     const variant = { kind: "plain", mode } as const

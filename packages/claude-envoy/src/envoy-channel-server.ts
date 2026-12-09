@@ -146,6 +146,7 @@ import {
   type StopQueueMark,
   type StopWithdrawal,
 } from "./claude-stop"
+import { readClaudeNativeUserRows } from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -221,6 +222,7 @@ import {
   HANDLED_ATTEMPTS_MAX,
   pruneStaleSessionTurns,
   readUserTurnState,
+  restoredNativeCandidates,
   type UserTurnState,
   userTurnState,
   userTurnStateFile,
@@ -504,6 +506,9 @@ export interface ChannelSessionOptions {
    * Omitted, every frame arrives as the card it renders as.
    */
   readonly router?: (state: UserTurnState, reply: UserTurnRouterOptions["reply"]) => UserTurnRouter
+  /** A bridge's native transcript user UUIDs. Restore reads them before publishing routing,
+   *  so a Stop cannot withdraw a Send already present there. Other hosts keep their own rule. */
+  readonly nativeUserRows?: (sessionId: string) => Promise<ReadonlySet<string>>
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -2074,7 +2079,21 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return undefined
     })
     if (restored === undefined) return
-    const state = userTurnState(file, restored)
+    let nativeRows: ReadonlySet<string> | undefined
+    if (options.nativeUserRows !== undefined && restoredNativeCandidates(restored).length > 0) {
+      try {
+        nativeRows = await options.nativeUserRows(identity.id)
+      } catch (error) {
+        // Fail closed just as for unreadable turn state: no router, so no restored reservation
+        // is withdrawable or handed to the host. An unreadable transcript cannot prove a Send
+        // unwritten. Returning cards is safer than withdrawing a Send the session may have.
+        sessionStderr(
+          `envoy-channel: could not read native writes from this session's transcript (${messageFor(error)}); its messages arrive as cards\n`,
+        )
+        return
+      }
+    }
+    const state = userTurnState(file, restored, undefined, nativeRows)
     routing = { router: options.router(state, reply), state }
     void routing.router.recover()
   }
@@ -4230,6 +4249,20 @@ export async function runEnvoyChannelServer(): Promise<void> {
         },
         capabilities,
         router,
+        ...(inbox === undefined
+          ? {}
+          : {
+              nativeUserRows: (sessionId: string) =>
+                readClaudeNativeUserRows(
+                  configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+                  configuredValue(overrideSessionId) === undefined
+                    ? sessionId
+                    : (modLink?.sessionId() ??
+                        claudeSessionId({
+                          CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+                        })),
+                ),
+            }),
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,

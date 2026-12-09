@@ -79,17 +79,23 @@ export function parseAttemptKey(
 }
 
 /** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
- *  holds, in the order written. */
+ *  holds, in the order written, with its position among `entries`. */
 function handledRecords(
   entries: readonly unknown[],
   customType = HANDLED_ATTEMPT_ENTRY
-): { readonly messageId: string; readonly attempt: number; readonly data: object }[] {
+): {
+  readonly messageId: string;
+  readonly attempt: number;
+  readonly data: object;
+  readonly index: number;
+}[] {
   const records: {
     readonly messageId: string;
     readonly attempt: number;
     readonly data: object;
+    readonly index: number;
   }[] = [];
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     if (typeof entry !== "object" || entry === null) continue;
     if (!("type" in entry) || entry.type !== "custom") continue;
     if (!("customType" in entry) || entry.customType !== customType) continue;
@@ -97,9 +103,20 @@ function handledRecords(
     const { data } = entry;
     if (!("message_id" in data) || typeof data.message_id !== "string") continue;
     if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    records.push({ attempt: data.attempt, messageId: data.message_id, data });
+    records.push({ attempt: data.attempt, messageId: data.message_id, data, index });
   }
   return records;
+}
+
+/** Where among `entries` each message's first handled record stands (`HANDLED_ATTEMPT_ENTRY`).
+ *  A host records the attempt handled before it hands the Send over, so no native row of the
+ *  message stands before that position. */
+export function firstHandledPositions(entries: readonly unknown[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  for (const { messageId, index } of handledRecords(entries)) {
+    if (!positions.has(messageId)) positions.set(messageId, index);
+  }
+  return positions;
 }
 
 /** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
@@ -115,6 +132,19 @@ export function handledMessages(entries: readonly unknown[]): Set<string> {
   return new Set(handledRecords(entries).map(({ messageId }) => messageId));
 }
 
+/** Reads only a native message's role and Dispatch tag, never its content. Read the role first:
+ *  Oh My Pi keeps it hot on cold entries, whereas reading a tag can materialize an old block. */
+export function userTurnMessageTag(entry: unknown): string | undefined {
+  if (typeof entry !== "object" || entry === null || !("type" in entry) || entry.type !== "message")
+    return undefined;
+  if (!("message" in entry) || typeof entry.message !== "object" || entry.message === null)
+    return undefined;
+  const message = entry.message;
+  if (!("role" in message) || (message.role !== "user" && message.role !== "custom"))
+    return undefined;
+  return "tag" in message && typeof message.tag === "string" ? message.tag : undefined;
+}
+
 /** Attempts whose native messages carry their exact Dispatch tag. A handled marker alone
  *  proves no write. Restores use this to repeat a positive receipt lost before process death. */
 export function writtenUserTurnAttempts(
@@ -122,18 +152,8 @@ export function writtenUserTurnAttempts(
 ): { readonly messageId: string; readonly attempt: number }[] {
   const written = new Set<string>();
   for (const entry of entries) {
-    if (
-      typeof entry !== "object" ||
-      entry === null ||
-      !("type" in entry) ||
-      entry.type !== "message"
-    )
-      continue;
-    if (!("message" in entry) || typeof entry.message !== "object" || entry.message === null)
-      continue;
-    const message = entry.message;
-    if (!("role" in message) || (message.role !== "user" && message.role !== "custom")) continue;
-    if ("tag" in message && typeof message.tag === "string") written.add(message.tag);
+    const tag = userTurnMessageTag(entry);
+    if (tag !== undefined) written.add(tag);
   }
   const attempts: { readonly messageId: string; readonly attempt: number }[] = [];
   for (const { messageId, attempt } of handledRecords(entries)) {

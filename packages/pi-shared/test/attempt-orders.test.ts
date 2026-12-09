@@ -440,6 +440,66 @@ test("an unsent Stop answer becomes a Stop error, not a silently recorded withdr
   }
 });
 
+// The host writes the tagged row of the Send it holds, and the process dies before the plugin
+// saves that write. The restarted process reads the row back from the host's own transcript
+// before any Stop can withdraw the Send, so the Send counts as written: the Stop withdraws and
+// names nothing, no frame hands the Send over again, and recovery confirms its write. Claude
+// Code's recovery asks Dispatch which attempt it is first, since the bridge's row names the
+// message and no attempt; Oh My Pi's startup recovery confirms the attempt its saved acceptance
+// names. Where the restore cannot read the write back, the order is not enumerated: a Claude Code
+// terminal prompt's row carries no tag, and Codex reads its marked row by a rule of its own.
+test("a write whose save the process's death interrupts counts as written after the restart: the Stop names it not, and recovery confirms it", () => {
+  for (const [host, mode, events, recovered] of [
+    ["claude", "bridge", ["pass", "recover"], ["1/recover/1", "1/written/1"]],
+    ["pi", "not-applicable", ["pass"], ["1/written/1"]],
+  ] as const) {
+    const { order, variant } = scenario(
+      ["frame", "accept", "answer", "unsaved-write", "stop", "stop-answer", ...events],
+      host,
+      "plain",
+      mode
+    );
+    const state = order.reduce(
+      (state, step) => advanceOrderState(state, step, variant),
+      initialOrderState()
+    );
+    expect({
+      host,
+      written: state.written,
+      withdrawn: state.withdrawn,
+      stored: state.stored,
+    }).toEqual({ host, written: true, withdrawn: false, stored: "none" });
+    expect({
+      host,
+      recovered: referenceArrivals(order, variant).filter(
+        (key) => key.startsWith("1/") && !key.includes("stop-answer")
+      ),
+    }).toEqual({ host, recovered: [...recovered] });
+    expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+      sees: "delivered",
+      written: 1,
+      replyPosts: 0,
+      dispatch: { writeReceipt: "written", stored: "none" },
+    });
+  }
+  for (const [host, kind, mode] of [
+    ["claude", "plain", "mod-prompt"],
+    ["claude", "command", "bridge"],
+    ["codex", "plain", "not-applicable"],
+    ["pi", "command", "not-applicable"],
+  ] as const) {
+    const { order, variant } = scenario(["frame", "accept", "answer"], host, kind, mode);
+    const state = order.reduce(
+      (state, step) => advanceOrderState(state, step, variant),
+      initialOrderState()
+    );
+    expect({
+      variant,
+      unsaved: nextOrderSteps(state, variant).steps.some((step) => step.event === "unsaved-write"),
+    }).toEqual({ variant, unsaved: false });
+  }
+});
+
 test("queued, started and completed commands recover differently, and a started command is not an unstarted Stop candidate", () => {
   for (const host of ["claude", "pi"] as const) {
     for (const [middle, outcome, runs] of [
@@ -1674,6 +1734,11 @@ class ReferenceDriver implements HostDriver {
   }
   commandResult(): Promise<void> {
     this.#take("command-result");
+    return Promise.resolve();
+  }
+  unsavedWrite(): Promise<void> {
+    this.#take("unsaved-write");
+    this.#fetch = this.dispatch.fetch;
     return Promise.resolve();
   }
   restart(): Promise<void> {

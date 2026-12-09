@@ -832,6 +832,9 @@ export interface HostDriver {
   redeliver(): Promise<void>;
   stop(): Promise<void>;
   write(): Promise<void>;
+  /** Write the held Send's tagged row, then restart without notifying the plugin of the write.
+   *  Only the Claude bridge and Oh My Pi enumerate this crash point. */
+  unsavedWrite?(): Promise<void>;
   /** Release the real frame's native handoff return, separately from its transcript row. */
   hostHandoffComplete(): Promise<void>;
   commandStart(): Promise<void>;
@@ -949,6 +952,12 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           dispatch.restartProcess();
           await driver.restart();
           break;
+        case "unsaved-write":
+          if (driver.unsavedWrite === undefined)
+            throw new Error("The host has no unsaved-write gate");
+          dispatch.restartProcess();
+          await driver.unsavedWrite();
+          break;
         case "pass":
           await driver.recoverPass(step.occurrence);
           break;
@@ -1031,7 +1040,7 @@ export function orderSummary(generated: GeneratedOrders, ordersRun?: bigint | nu
       : `${ordersRun} orders run of ${generated.count}`;
   return [
     `${generated.host}/${generated.kind}/${generated.mode}: ${work}; ${generated.graph.length} reference states; graph/count ${generated.buildMs.toFixed(2)} ms`,
-    "Bounds: initial frame 1; live redelivery 1 per generation; restart 1; passes 1 before and 2 after restart; Stop 1; each native/command effect gate 1; each request commit/answer 1.",
+    "Bounds: initial frame 1; live redelivery 1 per generation; restart 1 (including a tagged write whose save death interrupts, on Claude's bridge and Oh My Pi); passes 1 before and 2 after restart; Stop 1; each native/command effect gate 1; each request commit/answer 1.",
     ...generated.excluded.map(
       (rule) => `${rule.key}: ${rule.count} rejected causal extensions — ${rule.reason}`
     ),

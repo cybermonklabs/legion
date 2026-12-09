@@ -904,6 +904,11 @@ A late native receipt corrects the outcome to delivered without writing another 
 A stored reply remains authoritative.
 
 For receipt-aware accepts, Claude records each native write before posting its receipt.
+If a process dies after the bridge's native write but before that record, the host's own transcript still proves that the session has the Send.
+Restore reads each unresolved reservation's tagged user UUID before publishing routing or allowing a Stop to withdraw it.
+That Send counts as written: no Stop names it, no frame hands it over again, and recovery confirms it only after Dispatch authorizes the attempt, since the row names only the message.
+If the transcript is missing or unreadable while a reservation needs that check, restore builds no router and messages arrive as cards, as for an unreadable turn-state file.
+With no such reservation, restore does not read the transcript.
 If the receipt fails after the Envoy frame was acknowledged, startup and heartbeat recovery retry it without another host handoff.
 This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
 Delivery and append observation share one pending confirmation and never repeat a successful confirmation.

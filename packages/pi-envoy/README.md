@@ -266,12 +266,16 @@ reads the `message.created` event and names that attempt first can prevent the p
 
 Acceptance reserves the attempt but does not prove that Pi wrote it.
 New plugins request optional write receipts.
-For a prompt or skill, only the native tagged `message_end`, or a tagged row in the restored live context, confirms a write.
+For a prompt or skill, the native tagged `message_end`, or its tagged row anywhere in the host's own transcript, proves a write even if the process died before the plugin saved it.
 The pre-accept handled marker and a successful typed-input queue call do not confirm one.
 A slash command that ran and printed nothing confirms delivery without a native user row or reply.
 `src/native-write-receipts.ts` binds that evidence to an accepted attempt, not every handled attempt of the same message.
-Restore reads custom receipt records on both sides of a compaction cut without opening old message bodies.
-Old transcripts with only a tag and a reservation must first recover that exact accepted attempt from Dispatch.
+Restore reads this evidence before any Stop can withdraw a restored Send, so the Stop neither withdraws nor names it and no frame hands it over again.
+It reads custom receipt records on both sides of a compaction cut, then scans live message roles and tags.
+For unresolved restored candidates only, it scans older rows newest first, reading role before tag.
+It stops at each candidate's first handled record, which the plugin writes before handing the Send to Oh My Pi, or once every candidate is found.
+It never reads message content; with no candidate it opens no older message.
+Old transcripts with only a tag and a reservation must first recover that exact accepted attempt from Dispatch before confirming its receipt.
 A refused attempt that kept its card cannot become a user turn through a later frame.
 An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
 After restart, that handled attempt first uses the dedicated recovery route.
