@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package metrics
 
 import (
@@ -110,33 +112,6 @@ func measuredReads() []measuredRead {
 	}
 }
 
-// measuredPlan is one plan of a reading: its name as the summary table prints it and benchtime's
-// reading of it.
-type measuredPlan struct {
-	name string
-	benchtime.PlanBuffers
-}
-
-// plansOf names the two plans of a reading in the order benchtime holds them.
-func plansOf(buffers benchtime.Buffers) []measuredPlan {
-	return []measuredPlan{{"custom", buffers.ForValues}, {"generic", buffers.Generic}}
-}
-
-// buffersNotBelow describes each plan under which the new statement's top node does not read fewer
-// shared buffers than main's text did, one line each, and none where it reads fewer under both:
-// the gate of TestStatementTimings, as benchtime.Runner.PairBuffers holds a pair of texts to it.
-func buffersNotBelow(name string, main, head benchtime.Buffers) []string {
-	var failures []string
-	mainPlans := plansOf(main)
-	for number, plan := range plansOf(head) {
-		if before := mainPlans[number]; plan.Shared() >= before.Shared() {
-			failures = append(failures, fmt.Sprintf("%s: under the %s plan the new statement reads %d shared buffers at its top node, not below main's %d",
-				name, plan.name, plan.Shared(), before.Shared()))
-		}
-	}
-	return failures
-}
-
 // logReading prints one plan of one statement as it was measured, with the place, the moment (UTC)
 // and the commit, and the whole plan under it.
 func logReading(t *testing.T, side, statement, place, commit string, plan measuredPlan) {
@@ -147,12 +122,13 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 }
 
 // TestStatementTimings measures the four statements of ReadIssues this change rewrites on the
-// seeded measurement database that DISPATCH_BENCH_DATABASE_URL names, which CI never sets. The
-// database is one that
-// cmd/dispatch-seed --scale 1 of main (6fe28d84) migrated and seeded, so it starts at main's
-// schema, holds about 1.25 million events and no issue_sessions; the test fails at once on a
-// database that already holds any of this change's tables or indexes. The commit it measures is
-// DISPATCH_BENCH_COMMIT. It runs once, in this order, and logs each line as it is measured:
+// seeded measurement database that DISPATCH_BENCH_DATABASE_URL names, which CI never sets; this
+// file builds only under the benchdb tag (go test -tags benchdb), and its gate is
+// statement_timing_gate_test.go's. The database is one that cmd/dispatch-seed --scale 1 of main
+// (6fe28d84) migrated and seeded, so it starts at main's schema, holds about 1.25 million events
+// and no issue_sessions; the test fails at once on a database that already holds any of this
+// change's tables or indexes. The commit it measures is DISPATCH_BENCH_COMMIT. It runs once,
+// in this order, and logs each line as it is measured:
 //
 //  1. The before side, on main's schema: the largest tree of the busiest project (the most issues
 //     by the parent chain over issues.parent_key, ties broken by the root's key), and main's four
@@ -564,8 +540,9 @@ type insertCostResult struct {
 
 // TestEventInsertCost (ca-insert-cost) measures what this change's trigger adds to the write of an
 // event, on the database TestStatementTimings leaves (or any database at this head's schema), which
-// DISPATCH_BENCH_DATABASE_URL names; CI never sets it. It needs pg_stat_statements with
-// pg_stat_statements.track = all, and fails with insertCostNeeds without it.
+// DISPATCH_BENCH_DATABASE_URL names; CI never sets it, and this file builds only under the benchdb
+// tag. It needs pg_stat_statements with pg_stat_statements.track = all, and fails with
+// insertCostNeeds without it.
 //
 // It writes events through events.Broker.Append itself, each in a transaction of its own that it
 // commits, on one issue of the busiest project (the one with the fewest events), in four cases of
@@ -941,26 +918,6 @@ func triggerState(enabled bool) string {
 	return "disabled"
 }
 
-// medianTime is the median of times, the mean of the two in the middle where their number is even.
-func medianTime(times []time.Duration) time.Duration {
-	sorted := slices.Clone(times)
-	slices.Sort(sorted)
-	middle := len(sorted) / 2
-	if len(sorted)%2 == 1 {
-		return sorted[middle]
-	}
-	return (sorted[middle-1] + sorted[middle]) / 2
-}
-
-// percentileTime is the nearest-rank percentile of times: the smallest time at or above percent of
-// them.
-func percentileTime(times []time.Duration, percent int) time.Duration {
-	sorted := slices.Clone(times)
-	slices.Sort(sorted)
-	rank := (percent*len(sorted) + 99) / 100
-	return sorted[max(rank, 1)-1]
-}
-
 // logInsertCost prints one case's readings: the Append and the Commit on the client, and the rows
 // of pg_stat_statements for the insert, the commit and each statement a trigger ran.
 func logInsertCost(t *testing.T, r insertCostResult, commit string) {
@@ -982,70 +939,5 @@ func logInsertCost(t *testing.T, r insertCostResult, commit string) {
 	for _, s := range r.trigger {
 		t.Logf("  a statement naming issue_sessions, pg_stat_statements (toplevel %t): %d calls, %.3f rows a call, %.2f shared buffers a call (%d hit, %d read), %d dirtied, %.4f ms mean:\n    %s",
 			s.toplevel, s.calls, s.rowsPerCall(), s.buffersPerCall(), s.hit, s.read, s.dirtied, s.meanExecutionMillisecond, normalizedSQL(s.query))
-	}
-}
-
-// The median and the 95th percentile the insert-cost table prints are the nearest-rank and the
-// middle ones: a list of 200 readings has its 95th percentile at the 190th, and its median is the
-// mean of the 100th and 101st.
-func TestInsertCostQuantiles(t *testing.T) {
-	t.Parallel()
-	times := make([]time.Duration, 0, 200)
-	for i := 200; i >= 1; i-- {
-		times = append(times, time.Duration(i)*time.Millisecond)
-	}
-	if got, want := medianTime(times), 100500*time.Microsecond; got != want {
-		t.Errorf("the median of 1..200 ms is %v, want %v", got, want)
-	}
-	if got, want := percentileTime(times, 95), 190*time.Millisecond; got != want {
-		t.Errorf("the 95th percentile of 1..200 ms is %v, want %v", got, want)
-	}
-	if got, want := medianTime(times[:3]), 199*time.Millisecond; got != want {
-		t.Errorf("the median of 200, 199, 198 ms is %v, want %v", got, want)
-	}
-	if got, want := percentileTime(times[:1], 95), 200*time.Millisecond; got != want {
-		t.Errorf("the 95th percentile of one reading is %v, want that reading, %v", got, want)
-	}
-	if times[0] != 200*time.Millisecond {
-		t.Errorf("the quantiles sorted their caller's list: it starts with %v", times[0])
-	}
-}
-
-// TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains holds TestStatementTimings' gate to
-// its words: the new statement must read fewer shared buffers at its top node than main's text
-// under each plan, so a plan where it reads as many, or more, is a failure of its own, and one plan
-// below main's does not cover the other. The controls are those readings: equal, above, and one
-// plan below with the other not, each of which must be reported.
-func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
-	t.Parallel()
-	reading := func(shared int64) benchtime.PlanBuffers { return benchtime.PlanBuffers{Hit: shared - 1, Read: 1} }
-	buffers := func(custom, generic int64) benchtime.Buffers {
-		return benchtime.Buffers{ForValues: reading(custom), Generic: reading(generic)}
-	}
-	main := buffers(289, 289)
-	if failures := buffersNotBelow("readStatusMarks", main, buffers(140, 145)); len(failures) != 0 {
-		t.Errorf("a statement reading 140 and 145 buffers against main's 289 is reported: %v", failures)
-	}
-	for _, control := range []struct {
-		name          string
-		head          benchtime.Buffers
-		failingPlans  []string
-		readingsBelow string
-	}{
-		{"as many buffers under both plans", buffers(289, 289), []string{"custom", "generic"}, "none"},
-		{"more buffers under both plans", buffers(300, 400), []string{"custom", "generic"}, "none"},
-		{"fewer under the custom plan alone", buffers(100, 289), []string{"generic"}, "the custom plan"},
-		{"fewer under the generic plan alone", buffers(289, 100), []string{"custom"}, "the generic plan"},
-	} {
-		failures := buffersNotBelow("readAskTurns", main, control.head)
-		if len(failures) != len(control.failingPlans) {
-			t.Errorf("%s (below main's under %s): %d plans are reported, want %d: %v", control.name, control.readingsBelow, len(failures), len(control.failingPlans), failures)
-			continue
-		}
-		for number, plan := range control.failingPlans {
-			if !strings.Contains(failures[number], "under the "+plan+" plan") {
-				t.Errorf("%s: failure %d is %q, want one for the %s plan", control.name, number+1, failures[number], plan)
-			}
-		}
 	}
 }

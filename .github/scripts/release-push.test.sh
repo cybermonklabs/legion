@@ -19,17 +19,21 @@
 # leaves a lost version's commit to a later unfinished run or starts a run for
 # it, bounded, against a stub gh;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
-# key;
+# key; for `release-push.sh push-pin`, which pushes the branch that moves the
+# two-build tests' previous build to a release (the pin's one commit, nothing
+# again on a re-run) with the deploy key, and refuses any other change, commit
+# or tag, and a message its leak guard refuses;
 # for `release-push.sh check-built`, which refuses a build no release may
 # publish, without a checkout or a credential; for
 # `release-push.sh extract-built`, which replaces a checkout's two built
 # directories with a checked build and refuses a bad one untouched; for
 # `release-push.sh handed`, which checks the version and the files a build job
 # hands a publish job and prints the release tag; for `release-push.sh
-# legion-targets`, with release.yaml's legion archive check and
-# go-release-notices.sh run over what it prints and refuses; for `release-push.sh
-# no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
+# legion-targets`, with release.yaml's legion archive check; for
+# the declared license checker's refusals; for
+# `release-push.sh no-credential`, the build job's tripwire; for
+# `release-push.sh fold-notes`, `fold-check` and `fold-orphans`, the changelog
+# fragments; and for
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job, and its gate: it names a version only once the image's
 # attestation verifies.
@@ -131,7 +135,6 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -1676,6 +1679,107 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
+echo "Case: push-pin pushes the pin branch, nothing on a re-run, and refuses any other change"
+# A checkout as release_publish's pin step leaves it: the released commit, tagged, and on it the
+# one commit that writes the pin file alone. The branch goes to git@github.com:<repo>.git, which
+# GIT_CONFIG_* rewrites to a local bare origin, as for push-tag. The commit carries one date, so a
+# second clone makes the same commit, as a re-run does.
+pp="$work/pp"
+git init -q --bare "$pp/origin.git"
+record_hook "$pp/origin.git"
+git init -q -b main "$pp/a"
+identity "$pp/a"
+pin_path=packages/envoy/scripts/dispatch-previous-build-commit.txt
+mkdir -p "$pp/a/packages/envoy/scripts"
+printf '%s\n%s\n' 0123456789abcdef0123456789abcdef01234567 \
+  0000000000000000000000000000000000000000000000000000000000000000 > "$pp/a/$pin_path"
+printf 'seed\n' > "$pp/a/README.md"
+git -C "$pp/a" add -A
+git -C "$pp/a" commit -q -m seed
+released=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v1.2.3
+pin_digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+pin_branch=refs/heads/release-pin/legion-envoy-v1.2.3
+# pin_commit <clone> [<first line>] [<message>]: the pin step's commit of the pin file alone.
+pin_commit() {
+  printf '%s\n%s\n' "${2:-$released}" "$pin_digest" > "$1/$pin_path"
+  git -C "$1" add "$pin_path"
+  GIT_AUTHOR_DATE=2026-12-01T00:00:00Z GIT_COMMITTER_DATE=2026-12-01T00:00:00Z \
+    git -C "$1" commit -q -m "${3:-build(envoy): the previous Dispatch build is legion-envoy-v1.2.3}"
+}
+# fresh <name>: another clone of the release checkout, at the released commit.
+fresh() {
+  git clone -q "$pp/a" "$pp/$1"
+  identity "$pp/$1"
+  git -C "$pp/$1" checkout -q --detach "$released"
+}
+push_pin() {
+  local clone=$1 tag=$2
+  shift 2
+  deploy_run "$clone" GITHUB_SHA="$released" "$@" -- push-pin "$tag"
+}
+branch_at() { git -C "$pp/origin.git" rev-parse -q --verify "$pin_branch" || echo none; }
+
+pin_commit "$pp/a"
+push_pin "$pp/a" legion-envoy-v1.2.3
+check "the pin's commit: exits 0" "$(is "$rc" 0)"
+check "the pin's commit: origin's release-pin/legion-envoy-v1.2.3 is that commit" \
+  "$(is "$(branch_at)" "$(git -C "$pp/a" rev-parse HEAD)")"
+check "the pin's commit: the key and the pinned host keys were owner-only while the push ran" \
+  "$(is "$seen" "600 key"$'\n'"600 known_hosts")"
+check "the pin's commit: nothing is left in TMPDIR" "$(is "$left" 0)"
+pushed=$(branch_at)
+push_pin "$pp/a" legion-envoy-v1.2.3
+check "the same commit again: exits 0, says so, and the branch stays where it was" \
+  "$(is "$rc|$(contains "$out" 'already holds')|$(branch_at)" "0|true|$pushed")"
+
+fresh rerun
+pin_commit "$pp/rerun"
+check "a re-run's pin commit: the same commit as the first run's" \
+  "$(is "$(git -C "$pp/rerun" rev-parse HEAD)" "$pushed")"
+push_pin "$pp/rerun" legion-envoy-v1.2.3
+check "a re-run's pin commit, which the branch holds: exits 0, says so, and the branch stays where it was" \
+  "$(is "$rc|$(contains "$out" 'already holds')|$(branch_at)" "0|true|$pushed")"
+
+# refused <what> <error>: the last push-pin exited 1 with <error>, pushed nothing, wrote no key
+# and left nothing in TMPDIR.
+refused() {
+  check "$1: exits 1, naming the fault" "$(is "$rc|$(contains "$out" "^::error::release-push.sh push-pin: $2")" "1|true")"
+  check "$1: the branch stays where it was, and no key was written" "$(is "$(branch_at)|$seen|$left" "$pushed||0")"
+}
+fresh other-file
+printf 'more\n' >> "$pp/other-file/README.md"
+git -C "$pp/other-file" add README.md
+pin_commit "$pp/other-file"
+push_pin "$pp/other-file" legion-envoy-v1.2.3
+refused "a pin commit that changes another file" "the pin's commit .* changes .*README.md"
+fresh other-commit
+pin_commit "$pp/other-commit" 0123456789abcdef0123456789abcdef01234567
+push_pin "$pp/other-commit" legion-envoy-v1.2.3
+refused "a pin naming another commit than the released one" ".* is not two lines, $released and a sha256"
+fresh two
+pin_commit "$pp/two"
+GIT_AUTHOR_DATE=2026-12-02T00:00:00Z GIT_COMMITTER_DATE=2026-12-02T00:00:00Z \
+  git -C "$pp/two" commit -q --allow-empty -m "one more"
+push_pin "$pp/two" legion-envoy-v1.2.3
+refused "two commits past the released one, the second empty" "HEAD is 2 commits past $released"
+fresh other-sha
+pin_commit "$pp/other-sha"
+push_pin "$pp/other-sha" legion-envoy-v1.2.3 GITHUB_SHA=0123456789abcdef0123456789abcdef01234567
+refused "a GITHUB_SHA the tag does not name" "tag legion-envoy-v1.2.3 names $released, not 0123456789abcdef0123456789abcdef01234567"
+push_pin "$pp/other-sha" pkg-v1.0.0
+refused "a tag that is no legion-envoy-v release" "the tag pkg-v1.0.0 is not legion-envoy-vX.Y.Z"
+fresh leaky
+pin_commit "$pp/leaky" "" "build(envoy): pin for $leak_host"
+push_pin "$pp/leaky" legion-envoy-v1.2.3 LEAK_REFUSE="$leak_host"
+refused "a commit message the private-name rules refuse" "this repository's private-name rules refused the pin branch push"
+check "a refused message: the refusal does not repeat it" "$(is "$(contains "$out" "$leak_host")" false)"
+fresh no-key
+pin_commit "$pp/no-key"
+push_pin "$pp/no-key" legion-envoy-v1.2.3 DEPLOY_KEY=
+refused "no DEPLOY_KEY" "DEPLOY_KEY"
+
+echo
 echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
 # Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
@@ -2035,8 +2139,8 @@ echo "Case: extract-built replaces the two directories with exactly a checked bu
 # A checkout whose two directories hold the seed build and an untracked file of their own, as a
 # job's checkout holds them once verify-build.sh has run. Neither directory is tracked: nothing
 # commits them. extract-built runs from a subdirectory of the checkout with the tar's path
-# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build and
-# ci.yaml's claude-envoy job run it.
+# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build
+# runs it.
 xa="$pb/x"
 mkdir -p "$xa/packages/claude-envoy"
 git init -q -b main "$xa"
@@ -2338,95 +2442,47 @@ check "no legion target: exits 1 with legion-targets' message, with no output" \
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$outputs" '1|true|')"
 
 echo
-echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
-# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; lint's notices step writes them on every pull request
-# the filter selects.)
-nf="$work/notices-empty"
-mkdir -p "$nf/.github/scripts"
-ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
-ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
-ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
-printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
-set +e
-out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
-rc=$?
-set -e
-check "an empty legion list: exits 1 with legion-targets' message, writing no notice" \
-  "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
-
-echo "Case: go-release-notices.sh refuses each failed target list read"
-# The go on PATH is a stub: a real go would stop on the fixture's packages/daemon, which holds no
-# go.mod, or be missing where CI's test job runs this harness, before its setup-go.
-mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
-cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
-#!/usr/bin/env bash
-printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
-printf 'notice\n' > "$1"
-NOTICES
-chmod +x "$nf/scripts/go-third-party-notices.sh"
-cat > "$nf/bin/go" <<'GO'
-#!/usr/bin/env bash
-printf 'go %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$*" >> "$CALLS"
-if [ "$GOOS/$GOARCH" = "$FAIL_BUILD" ]; then exit 1; fi
+echo "Case: a declared Go license checker failure preserves the previous notices without rebuilding"
+nf="$work/license-checker"
+checker_root="$nf/checker-host"
+mkdir -p "$checker_root/bin" "$nf/checker-module" "$nf/checker-path"
+printf 'module example.com/checker\nrequire (\n\tgithub.com/google/go-licenses/v2 v2.0.1\n)\n' > "$nf/checker-module/go.mod"
+cat > "$nf/checker-path/go" <<'GO'
+#!/bin/sh
+printf '%s\n' "$CHECKER_ROOT"
 GO
-chmod +x "$nf/bin/go"
-printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-printf '{"agent-secrets-client":[]}\n' > "$nf/.github/agent-secrets-client-targets.json"
-printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
-cat > "$nf/bin/jq" <<'JQ'
-#!/usr/bin/env bash
-# Match the loop's read, not the separate legion-targets read of the same file.
-if [ "$#" = 3 ] && [ "$3" = "$FAIL_TARGETS" ]; then exit 42; fi
-exec "$REAL_JQ" "$@"
-JQ
-chmod +x "$nf/bin/jq"
-for target_list in go-release-targets agent-secrets-client-targets envoy-infra-targets; do
+cat > "$checker_root/bin/go" <<'GO'
+#!/bin/sh
+case "$*" in
+  'env GOVERSION GOHOSTOS GOHOSTARCH') printf 'fixture-go\nlinux\namd64\n' ;;
+  'list -m -f --ignore={{.Path}}') printf '%s\n' --ignore=example.com/release ;;
+  *) printf '%s\n' "$*" >> "$CHECKER_GO_CALLS"; exit 99 ;;
+esac
+GO
+cat > "$nf/declared-checker" <<'CHECKER'
+#!/bin/sh
+echo "$0: fixture license refused" >&2
+exit 42
+CHECKER
+chmod +x "$nf/checker-path/go" "$checker_root/bin/go" "$nf/declared-checker"
+: > "$nf/checker-go.calls"
+printf 'previous notices\n' > "$nf/checked-notices"
+for checker in "$nf/declared-checker" "$nf/missing-checker"; do
   set +e
-  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" \
-    CALLS=/dev/null PATH="$nf/bin:$PATH" \
-    "$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>"$nf/err")
+  out=$(env PATH="$nf/checker-path:$PATH" CHECKER_ROOT="$checker_root" \
+    CHECKER_GO_CALLS="$nf/checker-go.calls" GO_LICENSES_MODULE="$nf/checker-module" \
+    GO_LICENSES_BIN="$checker" sh "$script_dir/../../scripts/go-third-party-notices.sh" \
+    "$nf/checked-notices" ./cmd/release 2>&1)
   rc=$?
   set -e
-  check "a failed $target_list read prints no notice summary (got $rc|$out)" \
-    "$(is "$rc|$out" '1|')"
-  check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
+  check "${checker##*/}: refuses the checker failure" \
+    "$(is "$rc|$(contains "$out" 'go-licenses check failed')" '1|true')"
+  check "${checker##*/}: propagates the checker's diagnostic" "$(contains "$out" "$checker")"
+  check "${checker##*/}: preserves the previous notices" \
+    "$(is "$(<"$nf/checked-notices")" 'previous notices')"
+  check "${checker##*/}: builds nothing" \
+    "$(is "$(<"$nf/checker-go.calls")" '')"
 done
-
-echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
-# Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
-# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
-# line's by the loop's export.
-printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-notices_build_run() {
-  local name=$1
-  shift
-  mkdir -p "$nf/$name"
-  nd=$(cd "$nf/$name" && pwd)
-  : > "$nf/$name.calls"
-  set +e
-  out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
-    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name")
-  rc=$?
-  set -e
-  calls=$(<"$nf/$name.calls")
-}
-legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
-notices_build_run notices-build
-check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
-    "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
-
-echo "Case: a failed legion build stops the script"
-notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64
-check "a failed darwin/arm64 build: exits non-zero printing nothing (got $rc|$out)" \
-  "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
-check "its last call is the failed build (calls: ${calls//$'\n'/; })" \
-  "$(is "${calls##*$'\n'}" "go 0 darwin arm64 $legion_build")"
-check "linux/amd64's notices are written, darwin/arm64's are not" \
-  "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
@@ -3176,4 +3232,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin and its leak guard, the leak guard over all seven of the other writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, the declared license checker's refusals, and the image read of release-envoy-listener.yaml's Determine latest step"

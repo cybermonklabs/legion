@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -99,11 +100,12 @@ type liveProof struct {
 // newLiveProof is newLiveProofOn over the broker liveNATSURLEnv names, which boot refuses to run
 // without. With no broker named, the test skips, naming script, the driver's own script that
 // starts one: a proof whose script owns a nats-server of its own is driven by that script alone.
+// On GitHub Actions it fails instead (testdb.SkipOutsideCI): a job that runs it starts the NATS.
 func newLiveProof(t *testing.T, script string) liveProof {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, script)
+		testdb.SkipOutsideCI(t, "%s is unset, so there is no NATS broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, script)
 	}
 	return newLiveProofOn(t, natsURL)
 }

@@ -40,9 +40,12 @@
 #   a line break between them included), is refused with the message that names the token to
 #   write, and so is a backticked text before in and a path; one further on in the sentence is
 #   not, which is the stated limit of that rule;
+# - a token counts wherever it stands under .github, every file there being read as plain text:
+#   one in a YAML workflow's comment, one in an action's .yml string, one in a shell heredoc, one
+#   in a Python docstring and one in a Dockerfile's comment are five tokens in five files;
 # - a file outside .github is not read, and ordinary text that names no path passes;
 # - a scan that finds no token fails rather than passing;
-# - and this repository's own .github passes.
+# - and this repository's own .github passes: each of its tokens resolves.
 #
 # This file is under .github, so the real scan reads it as text. Every token, line number and
 # backticked text a case needs is built at run time from bt, h and c below, so this file's own
@@ -693,6 +696,41 @@ EOF
 run_check "$root"
 check "while the same name right after the path is refused" \
   "$(refused 3 "write it as $(tok .github/workflows/ci.yaml no_such_output)")"
+
+echo "case: a token counts wherever it stands under .github: a comment, a string, a heredoc, a docstring"
+# Every other case's tokens stand in a Markdown note. Here each stands in another kind of file
+# that this repository's .github holds tokens in, so a scan that stopped reading one of those
+# kinds, or one of those places, counts fewer than five.
+root=$(fixture everywhere)
+cat > "$root/.github/workflows/report.yaml" <<EOF
+jobs:
+  report:
+    # The step runs $(tok packages/app/run.sh held_after_hash).
+    runs-on: ubuntu-24.04
+EOF
+mkdir -p "$root/.github/actions/report"
+cat > "$root/.github/actions/report/action.yml" <<EOF
+name: report
+description: "Reports what $(tok .github/workflows/ci.yaml yaml-held-after-hash) runs."
+EOF
+cat > "$root/.github/scripts/report.sh" <<EOF
+#!/usr/bin/env bash
+cat <<'NOTE'
+The config is read by $(tok "$app" TestReadsTheConfig).
+NOTE
+EOF
+cat > "$root/.github/scripts/report.py" <<EOF
+"""Reports what $(tok packages/app/tool.py reads) returns."""
+EOF
+cat > "$root/.github/docker/report.Dockerfile" <<EOF
+# The caller is $(tok "$app" runtime.Caller).
+FROM scratch
+EOF
+track "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and counts exactly the five tokens, one in each of the five files" \
+  "$(contains "$out" '^5 citation tokens in 5 of the [0-9]* text files under .github/')"
 
 echo "case: a file outside .github is not read"
 root=$(fixture outside)

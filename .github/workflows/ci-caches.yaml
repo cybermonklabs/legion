@@ -4,10 +4,8 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
 # A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: dispatch-builds`, the Dispatch builds alone after a release, or, with `only: bazel`, the
-# Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on any choice but
-# dispatch-builds, the Dispatch build jobs on main on any choice but bazel, and every other job on
-# `all` alone.
+# `only: bazel`, the Bazel caches and the Bazel input fills alone. No `paths:`. A push counts as
+# `all`: the Bazel jobs run on either choice, and every other job on `all` alone.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -16,15 +14,13 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job (the two Dispatch build jobs on main alone). dispatch-builds runs the
-          two Dispatch build jobs alone, as release_publish asks after a release. bazel runs the
-          Bazel fill alone (bazel-units,
-          bazel-repository, bazel, bazel-superseded), as the fill of a branch before a measured run
-          of ci.yaml there asks: that run must restore the go-*, elan, architecture-check and
-          spec-check entries from main, as a merge group does, so the fill saves none of them on the
-          branch.
+          all runs every job. bazel runs the Bazel fills alone: bazel-units, bazel-repository (the
+          repository and repository contents caches), go-modules (the Go module cache), bun-cache
+          (Bun's install cache), and bazel-superseded and input-fills-superseded, as the fill of a
+          branch before a measured run of ci.yaml there asks: that run must restore the go-*
+          entries from main, as a merge group does, so the fill saves none of them on the branch.
         type: choice
-        options: [all, dispatch-builds, bazel]
+        options: [all, bazel]
         default: all
 
 # One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
@@ -33,167 +29,19 @@ concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
-# Read-only, but for the four *-superseded jobs, which take `actions: write` to delete entries.
+# Read-only, but for the three *-superseded jobs, which take `actions: write` to delete entries.
 # why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
 permissions:
   contents: read
 
-# A go command falls through to the source on ANY error from proxy.golang.org, and checks the
-# bytes against go.sum (each ci-job-*.yaml file's env block says why).
+# One module host and the installed Go, as in every workflow that runs Bazel (R13): a go command
+# reads proxy.golang.org alone and fetches no toolchain.
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
 env:
-  GOPROXY: https://proxy.golang.org|direct
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
-  # go-daemon: typecheck's build on both legs, daemon-go's on the x86_64 leg.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
-  daemon:
-    if: (inputs.only || 'all') == 'all'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    # The limit this job carried while it filled go-notices too, whose build is the long one; no
-    # leg of the daemon build alone has been measured near it.
-    timeout-minutes: 90
-    outputs:
-      # The key each leg saved, under its architecture's name, for refill-superseded: a matrix
-      # job's outputs are combined from its legs, and one both legs set holds the last leg's.
-      go-daemon-x64: ${{ steps.saved.outputs.go-daemon-x64 }}
-      go-daemon-arm64: ${{ steps.saved.outputs.go-daemon-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # The newest entry of the family, which the builds below compile on.
-      # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-daemon
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-keeps-only-what-its-own-build-used
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-daemon-working-set"
-
-      # Both legs: typecheck is this family's one arm64 reader. Its darwin vet is left out.
-      - name: Build what typecheck builds of the daemon module
-        run: go vet -tags e2e ./...
-        working-directory: packages/daemon
-
-      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
-      # host-go reader is daemon-go's forced-order targets: the host `go test -tags odatrace -race
-      # ./internal/testnats/` that forced-order.sh runs takes from it the race standard library,
-      # the packages it shares with these five and their vet facts, and compiles the rest
-      # (nats-server, from a hooked copy in a directory of its own, and what imports it) itself. A
-      # fill of only what that `go test` shares leaves no vet facts (the reader then vetted 258
-      # packages, 9.1 s of CPU, in the pod), and the download it saves is not measured, so the
-      # fill stays the five packages' race build. The race units themselves are Bazel runs
-      # (--config=race), whose objects Bazel's caches hold.
-      - name: Build what daemon-go builds of the daemon module
-        if: runner.arch == 'X64'
-        run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
-        working-directory: packages/daemon
-
-      # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-daemon-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      # The key the save above wrote, as the job's outputs name it: RUNNER_ARCH is X64 or ARM64,
-      # lowercased here.
-      - name: Name the key this leg saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-daemon.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
-  # go-notices: lint's notices step, on lint's runner, its key naming the architecture first.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
-  notices:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04-arm
-    # The notices build is the long one: it writes the notices of, and cross-compiles, every
-    # release target of three modules on a cold module cache.
-    timeout-minutes: 90
-    outputs:
-      # The key this job saved, named by its architecture as the other fills' outputs are.
-      go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # The newest entry of the family, which the script below builds on, found as the daemon
-      # job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-notices
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/legion
-          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      # As the daemon job's step of this name: the script's builds mark what they use.
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
-
-      # lint's notices step's own script, not a copy of its loops, so a target lint gains is
-      # warmed here too.
-      - name: Write every Go release archive's third-party notices and cross-build the commands
-        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/legion
-          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
   # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
@@ -237,8 +85,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The two binaries envoy-e2e-local and envoy-session-stall build. envoy-go-build's darwin vet
-      # has a family of its own, go-envoy-darwin-vet.
+      # The listener and natsd, the two binaries the Envoy stacks start.
       - name: Build the listener and natsd of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
@@ -311,16 +158,12 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
-      # image is needed. The jobs that restore this entry run their tests as Bazel runs, whose
-      # test binaries Bazel's caches hold, so their host go reads this build's package objects
-      # (the commands cmdtest and go build make, go run, go vet, go list -export) and, in envoy-go's
-      # skips unit, the test binaries of the five packages database-skips.test.sh runs a go test on.
-      # Whether the three counted `go test -c` readers (internal/dispatch/api, specform and pmdoc)
-      # read the test variants it compiles is not measured. A fill of only what the readers read,
-      # a plain build of the module's packages and then those five test binaries, built from
-      # nothing in 450 s in the pod, saves a download nobody has measured, so the fill stays one
-      # `go test` of every package. No natslive build: envoy-go's natslive unit is a Bazel run
+      # Each test binary of the envoy module built and started; `-run '^$'` runs no test, so no
+      # Postgres or image is needed. ci-results.yaml's go-checks job restores this entry, and its
+      # go test of a package a spec check names reads that package's test binary. A fill of only
+      # what a reader reads, a plain build of the module's packages and then five test binaries,
+      # built from nothing in 450 s in the pod, saves a download nobody has measured, so the fill
+      # stays one `go test` of every package. No natslive build: the natslive tests are Bazel runs
       # (--config=natslive), and no reader's host go builds under that tag.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
@@ -331,7 +174,7 @@ jobs:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
       # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
       # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
-      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
+      # alone builds them, where the envoy-go jobs that ran those tests with the host go ran. The assignment
       # is a line of its own, so that under bash -e a failed read fails the step.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
@@ -363,315 +206,20 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-smoke: what the host go of ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one
-  # runner - the systemroots probe its smoke test builds and envoy-infra's provider plugin, both in
-  # the root go.work (the smoke and host tests are Bazel targets, whose objects Bazel's caches
-  # hold).
-  # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
-  envoy-smoke:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    # Cold: the three builds 232 s, the save 13 s (scratch run 45998597537). 30 is about seven
-    # times that.
-    timeout-minutes: 30
-    outputs:
-      # The key this job saved, named by family and architecture as the other fills' are.
-      go-envoy-smoke-x64: ${{ steps.saved.outputs.go-envoy-smoke-x64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # The newest entry of the family, found as the daemon job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-envoy-smoke
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-smoke-working-set"
-
-      # What envoy-smoke's host go builds, in the root go.work workspace: the static systemroots
-      # probe, as rdsbundle_test.go builds it (cmdtest: CGO_ENABLED=0, -buildvcs=false), and the
-      # envoy-infra provider plugin (pulumitest.Plugin and the schema check step). smoke_test and
-      # host_test themselves are rules_go targets, which Bazel's disk cache holds.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
-      - name: Build the systemroots probe and the envoy-infra plugin
-        run: |
-          (cd packages/envoy && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/systemroots" ./internal/smoke/systemroots)
-          (cd packages/envoy/infra && go build -o "$RUNNER_TEMP/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra)
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-smoke-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-envoy-smoke.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-envoy-smoke-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
-  # go-envoy-race: the race build of envoy's race-lane packages (the go test of the step below),
-  # and the program pg-connection-ceiling.sh runs, on ubuntu-24.04-arm, the lane's runner. What
-  # reads the race objects is the host go of the forced-order unit of envoy-go-race.
-  # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-  envoy-race:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04-arm
-    # Cold: the race build 143 s, modules 7 s, the sizing program 15 s (probe run 45779631560).
-    timeout-minutes: 20
-    outputs:
-      go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-envoy-race
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
-
-      # The race lane's packages, each test binary built and started as go test starts it, running
-      # no test. The lane's tests are Bazel runs (--config=race), whose objects Bazel's caches
-      # hold, so the host go of the lane reads two parts of this build:
-      # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
-      # race standard library, the packages it shares and their vet facts, for the `go test -tags
-      # odatrace -race` that forced-order.sh runs on hooktest and cmd/listener against a hooked
-      # copy of nats-server in a directory of its own (nats-server, and what imports it, compile
-      # there). A fill of only what that `go test` shares leaves no vet facts (the reader then
-      # vetted 896 packages, 39.1 s of CPU, in the pod), and the download it saves is not
-      # measured, so the fill is the lane's race build.
-      - name: Build what the envoy race lane builds
-        run: |
-          go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
-          go run ./internal/dispatch/store/cmd/connections
-        working-directory: packages/envoy
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-race-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-envoy-race.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-envoy-race-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
-  # go-envoy-darwin-vet: envoy-go-build's darwin vet, in a build cache directory of its own, on
-  # ubuntu-24.04, envoy-go-build's runner.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
-  envoy-darwin-vet:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    # The vet from nothing is the long case: 803 s on a devbox, 172 s at the median in
-    # envoy-go-checks, which held the vet then.
-    timeout-minutes: 30
-    outputs:
-      # The key this job saved, named by family and architecture as the other fills' are.
-      go-envoy-darwin-vet-x64: ${{ steps.saved.outputs.go-envoy-darwin-vet-x64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # The module cache the vet reads, from go-envoy's newest entry, as envoy-go-build has it.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      # The newest entry of the family, found as the daemon job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-envoy-darwin-vet
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/go-build-darwin
-          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      # As the daemon job's first step of the script, over the vet's own build cache.
-      - name: Mark the restored darwin build cache's entries unused until the vet uses them
-        env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
-
-      # envoy-go-build's vet, env and script as that step has them, so the entry holds each tag set
-      # it vets.
-      - name: Vet the envoy module for darwin, as envoy-go-build does
-        env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
-        run: |
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-        working-directory: packages/envoy
-
-      - name: Delete the darwin build cache's entries the vet did not use
-        env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/go-build-darwin
-          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-envoy-darwin-vet.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-envoy-darwin-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
-  # go-browser-binaries: what dispatch-browser.yaml's binaries job compiles, and nothing else.
-  # why: .github/ci-notes/ci-caches.md#the-go-browser-binaries-family
-  browser-binaries:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    # Cold: 138 s, the builds 98 s of it (run 45468247148, job 138708870226). 20 is about eight
-    # times that.
-    timeout-minutes: 20
-    outputs:
-      go-browser-binaries-x64: ${{ steps.saved.outputs.go-browser-binaries-x64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # The binaries job's Go: its restore-keys carry no Go version, and of the architecture only
-      # runner.arch, not the one whose Go setup-go installs (that Go's default GOARCH changes the
-      # key of every object), so rule 17 of check-workflow-files.sh holds this step's go-version-file,
-      # go-version, go-download-base-url and architecture to that job's, before each step the two
-      # jobs pair.
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-browser-binaries
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-browser-binaries-working-set"
-
-      # The binaries job's two steps' texts, in its directory (rule 17 of check-workflow-files.sh
-      # holds both sides to the texts ci_workflow_rules.py's BINARIES_FILLS gives).
-      - name: Build the binaries the browser suite runs, as the binaries job does
-        run: |
-          mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
-        working-directory: packages/envoy
-
-      - name: Read the connections each stack's Postgres must allow, as the binaries job does
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-browser-binaries-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-browser-binaries.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-browser-binaries-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries]
+    needs: [envoy, envoy-test]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { job: daemon, family: go-daemon, arch: x64 }
-          - { job: daemon, family: go-daemon, arch: arm64 }
-          - { job: notices, family: go-notices, arch: arm64 }
           - { job: envoy, family: go-envoy, arch: x64 }
           - { job: envoy, family: go-envoy, arch: arm64 }
           - { job: envoy-test, family: go-envoy-test, arch: x64 }
           - { job: envoy-test, family: go-envoy-test, arch: arm64 }
-          - { job: envoy-smoke, family: go-envoy-smoke, arch: x64 }
-          - { job: envoy-race, family: go-envoy-race, arch: arm64 }
-          - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
-          - { job: browser-binaries, family: go-browser-binaries, arch: x64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
@@ -697,327 +245,16 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh commit "$FAMILY"
 
-  # architecture-check-<os>-<arch>-go<version>-<hash>: the action restores and saves it itself.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  architecture-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    # The action takes seconds: 13 s with its own Go download and a cache miss, in ci.yaml's
-    # envoy-go-checks of run 43553309875, the job envoy-go-build was then a part of.
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the architecture-check action's cache and check main's notes
-        uses: ./.github/actions/architecture-check
-
-  # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  spec-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the spec-check action's cache and check main's spec files
-        uses: ./.github/actions/spec-check
-        with:
-          allow-empty: 'true'
-
-  # go-envoy-infra, on the infra module's Go, one leg per runner, its key carrying the hash of the
-  # module files it builds from.
-  # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
-  envoy-infra:
-    if: (inputs.only || 'all') == 'all'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    outputs:
-      # The key each leg looked up, and whether it filled it, under its architecture's name, for
-      # envoy-infra-superseded.
-      key-x64: ${{ steps.leg.outputs.key-x64 }}
-      filled-x64: ${{ steps.leg.outputs.filled-x64 }}
-      key-arm64: ${{ steps.leg.outputs.key-arm64 }}
-      filled-arm64: ${{ steps.leg.outputs.filled-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/infra/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      - id: go-envoy-infra
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
-          lookup-only: true
-
-      # The lookup's key and whether this leg fills it, as the job's outputs name them: RUNNER_ARCH
-      # is X64 or ARM64, lowercased here.
-      - name: Name this leg's key by its architecture
-        id: leg
-        env:
-          KEY: ${{ steps.go-envoy-infra.outputs.cache-primary-key }}
-          FILLED: ${{ steps.go-envoy-infra.outputs.cache-hit != 'true' }}
-        run: |
-          arch=${RUNNER_ARCH,,}
-          echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
-          echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
-
-      # The readers' host go builds, compiled and not run: both vets, and on the x86_64 leg the test
-      # binaries of release-envoy-infra.yaml's go test. envoy-infra-build's race tests and
-      # envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
-      - name: Build what envoy-infra-build and envoy-infra-go build
-        if: steps.go-envoy-infra.outputs.cache-hit != 'true'
-        run: |
-          flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
-          go vet -tags pulumilive,natslive ./...
-          while IFS= read -r flag; do
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-          if [ "$RUNNER_ARCH" = X64 ]; then
-            go test -c -o /dev/null ./...
-          fi
-        working-directory: packages/envoy/infra
-
-      # This fill builds from nothing, so it runs no `begin`/`end` pair, only the zips half of `end`.
-      - name: Delete the module zips
-        if: steps.go-envoy-infra.outputs.cache-hit != 'true'
-        run: .github/scripts/go-cache-working-set.sh zips
-
-      # Under the key the lookup computed, not a hashFiles() taken again: the build above can add
-      # checksums to the module files that key hashes.
-      # why: .github/ci-notes/ci-caches.md#why-a-lookups-save-takes-the-lookups-key
-      - if: steps.go-envoy-infra.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ steps.go-envoy-infra.outputs.cache-primary-key }}
-
-  # The go-envoy-infra entries the fill above superseded, deleted once it has saved the new one.
-  # why: .github/ci-notes/ci-caches.md#what-envoy-infra-superseded-deletes
-  envoy-infra-superseded:
-    needs: envoy-infra
-    if: needs.envoy-infra.outputs.filled-x64 == 'true' || needs.envoy-infra.outputs.filled-arm64 == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    permissions:
-      actions: write
-    steps:
-      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
-      # public, so the checkout needs no scope beyond the one the deletes need.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.envoy-infra.outputs[format('filled-{0}', matrix.arch)] == 'true'
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - name: Delete this ref's go-envoy-infra entries the new one supersedes
-        if: needs.envoy-infra.outputs[format('filled-{0}', matrix.arch)] == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          KEEP: ${{ needs.envoy-infra.outputs[format('key-{0}', matrix.arch)] }}
-          REF: ${{ github.ref }}
-        run: .github/scripts/cache-superseded.sh hash go-envoy-infra
-
-  # The two earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
-  # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
-  dispatch-builds:
-    # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
-    # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
-    if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
-    runs-on: ubuntu-24.04
-    # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22); two misses at most per run.
-    timeout-minutes: 30
-    outputs:
-      # The key of each build's entry, which dispatch-builds-superseded keeps.
-      previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
-      first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
-    steps:
-      # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      - uses: ./.github/actions/setup-bun
-
-      # dispatch-two-builds' step of this name, so the commit in the key is the one it restores.
-      - name: Resolve the previous build's commit
-        id: previous
-        run: |
-          commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-
-      - id: dispatch-previous
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
-          lookup-only: true
-
-      - name: Build the previous build
-        if: steps.dispatch-previous.outputs.cache-hit != 'true'
-        env:
-          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
-          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
-
-      - if: steps.dispatch-previous.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
-
-      # The pin, read out of dispatch-two-builds' env, where that job's resolve step also checks
-      # that the release's tag names it.
-      - name: Read the first-rollout build's commit from dispatch-two-builds' pin
-        id: first-rollout
-        run: |
-          commit=$(yq -r '.jobs["dispatch-two-builds"].env.FIRST_ROLLOUT_COMMIT' .github/workflows/ci-job-dispatch-two-builds.yaml)
-          if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::.github/workflows/ci-job-dispatch-two-builds.yaml's dispatch-two-builds job sets FIRST_ROLLOUT_COMMIT to '$commit', not a full commit sha"
-            exit 1
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-
-      - id: dispatch-first-rollout
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-first-rollout
-          key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
-          lookup-only: true
-
-      - name: Build the first-rollout build
-        if: steps.dispatch-first-rollout.outputs.cache-hit != 'true'
-        env:
-          FIRST_ROLLOUT_COMMIT: ${{ steps.first-rollout.outputs.commit }}
-          DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
-
-      - if: steps.dispatch-first-rollout.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-first-rollout
-          key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
-
-  # The entries of the two Dispatch builds this repository keeps no more.
-  # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
-  dispatch-builds-superseded:
-    needs: dispatch-builds
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.only != 'bazel' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        build: [previous, first-rollout]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    permissions:
-      actions: write
-    steps:
-      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
-      # public, so the checkout needs no scope beyond the one the deletes need.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.dispatch-builds.outputs[matrix.build] != ''
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - name: Delete this Dispatch build's entries older than main's, and every other ref's
-        if: needs.dispatch-builds.outputs[matrix.build] != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
-          REF: ${{ github.ref }}
-        run: .github/scripts/cache-superseded.sh build
-
-  # The elan home ci-job-formal-models.yaml's Lean legs and ci-results.yaml's job formal-models
-  # restore, keyed on the airlock model's Lean toolchain pin.
-  # why: .github/ci-notes/ci-caches.md#the-elan-home
-  elan:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04-arm
-    # One toolchain download and one build of the model on a miss; a run that finds the key
-    # costs the checkout alone.
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: elan-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
-          lookup-only: true
-
-      - if: steps.elan-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-elan
-
-      # The build is what downloads the toolchain lean-toolchain names, so the entry holds what
-      # formal-models will find rather than elan alone.
-      - name: Build the airlock Lean model
-        if: steps.elan-cache.outputs.cache-hit != 'true'
-        run: lake build
-        working-directory: packages/envoy/internal/cipher/proxyrules/lean
-
-      # Under the key the lookup computed, as every hashed key of this workflow is saved.
-      - if: steps.elan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/elan
-          key: ${{ steps.elan-cache.outputs.cache-primary-key }}
-
-  # The Bazel caches each job of ci.yaml restores through .github/actions/setup-bazel: one shared
-  # repository cache per OS and architecture (platforms), and one disk cache per job and
-  # architecture (matrix), read from the units the workflows write.
+  # The repository cache each Bazel job restores through .github/actions/setup-bazel: one shared
+  # entry per OS and architecture (platforms), one for each architecture
+  # .github/ci/configurations.json names and for ci.yaml's changes job. No fill saves a job's disk
+  # cache: a job reads the remote cache instead, and its disk cache holds only what its own actions
+  # make.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
-    if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
-      matrix: ${{ steps.units.outputs.matrix }}
       platforms: ${{ steps.units.outputs.platforms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1027,19 +264,14 @@ jobs:
             bazel
           persist-credentials: false
       - id: units
-        run: |
-          echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
-          echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
+        run: echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
-  # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # every configuration a job on that platform runs, then kept to what this fill used and saved
-  # under this commit (bazel/cache-fill.sh says how). Runs before bazel so the disk-cache legs
-  # restore this commit's repository cache rather than downloading in parallel on a cold fill or a
-  # dependency bump.
+  # One shared repository cache and repository contents cache per OS and architecture, analysed
+  # with --nobuild over //... and every configuration a job on that platform runs, then kept to
+  # what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units
-    if: inputs.only != 'dispatch-builds'
     strategy:
       fail-fast: false
       matrix:
@@ -1073,6 +305,7 @@ jobs:
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
           REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+          REPO_CONTENTS_CACHE: /tmp/legion-bazel/repo-contents-cache
         run: bazel/cache-fill.sh repository "$OS" "$ARCH"
       # setup-bazel's path, outside the runner's work directory: a container: job's restore (the
       # browser shard and alone jobs) hashes this same string into the entry's version, where it
@@ -1080,66 +313,17 @@ jobs:
       # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/legion-bazel/repository-cache
+          path: |
+            /tmp/legion-bazel/repository-cache
+            /tmp/legion-bazel/repo-contents-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-  # For each (job, architecture) pair that restores a disk cache, a build with no test of what the
-  # job runs with Bazel there, on the shared repository cache and the newest entry of its disk
-  # cache, which is then kept to what this build read or wrote and saved under this commit
-  # (bazel/cache-fill.sh says how). `!cancelled()` lets the disk fills still run on main's previous
-  # repository cache if one platform of bazel-repository failed.
-  bazel:
-    needs: [bazel-units, bazel-repository]
-    if: ${{ !cancelled() && inputs.only != 'dispatch-builds' && needs.bazel-units.result == 'success' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    # Not measured: a first fill builds every target of the job from nothing (envoy-go's legs,
-    # the race units), on one runner where the job's legs build their shares on several, and
-    # tests nothing; a later one mostly reads its restored entry. 45, the most a new job may
-    # hold: cold, the longest step that built and tested one unit's leg took 32.6 min
-    # (dispatch-two-builds-go, its tests the most of it). A fill this limit cancels saves nothing,
-    # so the restore keeps main's last good fill, as it does after a fill that fails.
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # bazel-superseded names this leg's entry by the matrix's OS and architecture, and the
-      # restore and the save below by the runner's: the two must be one.
-      - name: Check the runner is the OS and architecture the matrix names
-        env:
-          OS: ${{ matrix.os }}
-          ARCH: ${{ matrix.arch }}
-          RUNNER_LABEL: ${{ matrix.runner }}
-        run: |
-          if [ "$RUNNER_OS" != "$OS" ] || [ "$RUNNER_ARCH" != "$ARCH" ]; then
-            echo "::error::bazel/cache-fill.sh matrix names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
-            exit 1
-          fi
-      - uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ matrix.job }}
-      - name: Build what the job runs with Bazel, with no test, and keep what the build used
-        env:
-          JOB: ${{ matrix.job }}
-          RUNNER_LABEL: ${{ matrix.runner }}
-          DISK_CACHE: /tmp/legion-bazel/disk-cache
-        run: bazel/cache-fill.sh build "$JOB" "$RUNNER_LABEL"
-      # setup-bazel's path, outside the work directory, as bazel-repository's save says.
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/disk-cache
-          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
-
-  # The Bazel entries of this ref that the fills above superseded, each deleted once its platform's
-  # or job's new entry is saved, in a job of its own so the token that may delete caches is in no
-  # job that builds code. A platform or pair whose fill saved nothing keeps its old entries
+  # The repository cache entries of this ref that the fill above superseded, each deleted once its
+  # platform's new entry is saved, in a job of its own so the token that may delete caches is in no
+  # job that builds code. A platform whose fill saved nothing keeps its old entries
   # (cache-superseded.sh).
   bazel-superseded:
-    needs: [bazel-units, bazel-repository, bazel]
+    needs: [bazel-units, bazel-repository]
     if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -1154,17 +338,180 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - name: Delete this ref's Bazel entries of each platform and pair that its new ones supersede
+      - name: Delete this ref's repository cache entries of each platform that its new one supersedes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          MATRIX: ${{ needs.bazel-units.outputs.matrix }}
           PLATFORMS: ${{ needs.bazel-units.outputs.platforms }}
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          {
-            jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS"
-            jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' <<<"$MATRIX"
-          } | .github/scripts/cache-superseded.sh commit-batch bazel-
+          jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS" |
+            .github/scripts/cache-superseded.sh commit-batch bazel-repository-
+
+  # go-modules: the Go module cache setup-bazel restores into each Bazel job, one entry for both
+  # architectures (a module's files are the same on each), filled from nothing on a key no entry
+  # holds and saved under the lookup's key.
+  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
+  go-modules:
+    runs-on: ubuntu-24.04-arm
+    # Not measured: a cold fill downloads each module once and builds gcp_test's four tools.
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.go-modules.outputs.cache-primary-key }}
+      filled: ${{ steps.go-modules.outputs.cache-hit != 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-bazel's key and path, looked up only.
+      - id: go-modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/gomodcache
+          key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go') }}
+          lookup-only: true
+      - if: steps.go-modules.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-disk-cache: 'false'
+          restore-fills: 'false'
+      # The workspace's modules as check-go-work-sum.sh downloads them (with the go.mod of each
+      # version go work sync reads), each pinned release's, the three hooked forced-order runs'
+      # (the -server runs of packages/envoy/scripts/BUILD.bazel) and the four tools gcp_test's
+      # natslive tests install.
+      - name: Download the modules each host go and release build reads
+        if: steps.go-modules.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+          export PATH="$goroot/bin:$PATH"
+          .github/scripts/check-go-work-sum.sh
+          # A repository's file is under the output base, where the fetch puts it: the execution
+          # root's external/ holds only the repositories of the last command that ran actions.
+          output_base=$(bazel info output_base)
+          for repo in dispatch_previous_source dispatch_first_rollout_source; do
+            mkdir -p "$RUNNER_TEMP/$repo"
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            (cd "$RUNNER_TEMP/$repo" && go mod download)
+          done
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/daemon -server 2.15.3 ./internal/testnats/
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.10.29 ./internal/testnats/hooktest/
+          live=packages/envoy/infra/gcp/clusteredhub_live_test.go
+          mapfile -t tools < <(sed -n 's/^\t[A-Za-z]*Tool *= "\(.*@v.*\)"$/\1/p' "$live")
+          if [ "${#tools[@]}" != 4 ]; then
+            echo "::error::$live names ${#tools[@]} tools in its *Tool constants, and gcp_test installs four" >&2
+            exit 1
+          fi
+          for tool in "${tools[@]}"; do
+            GOWORK=off GOBIN="$RUNNER_TEMP/tools" go install "$tool"
+          done
+      - if: steps.go-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/gomodcache
+          key: ${{ steps.go-modules.outputs.cache-primary-key }}
+
+  # bun-cache: Bun's install cache that setup-bazel restores, which MODULE.bazel's bun_install and
+  # each release build read, one entry per architecture (Bun keeps each platform's optional
+  # packages), filled from nothing on a key no entry holds and saved under the lookup's key.
+  # why: .github/ci-notes/ci-caches.md#the-bun-install-cache
+  bun-cache:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    # Not measured: a cold fill installs three bun.lock files once each.
+    timeout-minutes: 30
+    outputs:
+      key-x64: ${{ steps.leg.outputs.key-x64 }}
+      filled-x64: ${{ steps.leg.outputs.filled-x64 }}
+      key-arm64: ${{ steps.leg.outputs.key-arm64 }}
+      filled-arm64: ${{ steps.leg.outputs.filled-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-bazel's key and path, looked up only.
+      - id: bun-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/bun-cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bun-version', 'bun.lock', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt') }}
+          lookup-only: true
+      # The lookup's key and whether this leg fills it, as the job's outputs name them: RUNNER_ARCH
+      # is X64 or ARM64, lowercased here.
+      - name: Name this leg's key by its architecture
+        id: leg
+        env:
+          KEY: ${{ steps.bun-cache.outputs.cache-primary-key }}
+          FILLED: ${{ steps.bun-cache.outputs.cache-hit != 'true' }}
+        run: |
+          arch=${RUNNER_ARCH,,}
+          echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
+          echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
+      - if: steps.bun-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-disk-cache: 'false'
+          restore-fills: 'false'
+      # bun_install's own install of the root bun.lock, then each pinned release's bun.lock with
+      # the same Bun, both into BUN_INSTALL_CACHE_DIR, which setup-bazel set to this path.
+      - name: Install the root bun.lock and each pinned release's into the cache
+        if: steps.bun-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          bazel fetch --repo=@bun_deps
+          # Under the output base, as the go-modules job reads its sources above.
+          output_base=$(bazel info output_base)
+          bun="$output_base/$(bazel cquery --output=files @bun//:bun)"
+          for repo in dispatch_previous_source dispatch_first_rollout_source; do
+            mkdir -p "$RUNNER_TEMP/$repo"
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            (cd "$RUNNER_TEMP/$repo" && "$bun" install --frozen-lockfile --ignore-scripts)
+          done
+      - if: steps.bun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/bun-cache
+          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
+
+  # The go-modules and bun-cache entries of this ref that a new fill above superseded, deleted once
+  # it has saved, in a job of its own so the token that may delete caches is in no job that builds.
+  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
+  input-fills-superseded:
+    needs: [go-modules, bun-cache]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { job: go-modules, family: go-modules, key: key, filled: filled }
+          - { job: bun-cache, family: bun-cache, key: key-x64, filled: filled-x64 }
+          - { job: bun-cache, family: bun-cache, key: key-arm64, filled: filled-arm64 }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
+      # public, so the checkout needs no scope beyond the one the deletes need.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs[matrix.job].outputs[matrix.filled] == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete this ref's entries of the family that the new one supersedes
+        if: needs[matrix.job].outputs[matrix.filled] == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAMILY: ${{ matrix.family }}
+          KEEP: ${{ needs[matrix.job].outputs[matrix.key] }}
+          REF: ${{ github.ref }}
+        run: .github/scripts/cache-superseded.sh hash "$FAMILY"

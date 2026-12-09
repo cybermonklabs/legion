@@ -21,6 +21,7 @@ on:
       - "packages/test-fixtures/package.json"
       - "packages/envoy/internal/dispatch/pmdoc/gen/package.json"
       - "docs/site/package.json"
+      - "scripts/package.json"
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
@@ -44,15 +45,20 @@ on:
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
+      - ".github/legion-release-stamps.json"
       # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
       # the worker image, which reads both (worker_image below).
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below).
-      - ".omp-pin"
+      # The worker image's remaining inputs (worker_image below), its pins' sources among them.
+      - ".github/ci-tools.yaml"
+      - "MODULE.bazel.lock"
+      - "tools/bazelci/pins/**"
+      - "tools/bazelci/cmd/bazel-pins/**"
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      - "tools/bazelci/cmd/release-go/main.go"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
@@ -110,7 +116,7 @@ env:
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/go/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
-    --patch-path .github/go-release-targets.json
+    --patch-path .github/go-release-targets.json --patch-path .github/legion-release-stamps.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/daemon/internal/prompts/go/
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
@@ -130,6 +136,7 @@ env:
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
+    .github/legion-release-stamps.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
@@ -196,17 +203,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-daemon, restored and never saved: .github/workflows/ci-caches.yaml fills that
-      # family on a push to main.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.version.outputs.skip != 'true'
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-
       # why: .github/ci-notes/release.md#what-the-legion-build-writes-and-why-it-is-static
       - name: Build legion
         if: steps.version.outputs.skip != 'true'
@@ -356,14 +352,10 @@ jobs:
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
 
+      # why: .github/ci-notes/release.md#why-the-envoy-plugins-manifest-names-the-packed-bundle
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
         run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
           jq '.omp.extensions = ["dist/envoy.js"]' \
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json

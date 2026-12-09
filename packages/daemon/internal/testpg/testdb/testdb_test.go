@@ -352,7 +352,7 @@ func TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff(t *testing.T) {
 func TestADSNThatSetsAPoolSizeReachesEveryReader(t *testing.T) {
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip(SkipMessage)
+		SkipOutsideCI(t, "%s", SkipMessage)
 	}
 	sized, err := url.Parse(dsn)
 	if err != nil {

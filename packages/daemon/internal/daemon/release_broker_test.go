@@ -3,8 +3,9 @@
 // the real secrets broker (packages/envoy's ciphertest rig, which holds POST
 // /v1/oauth/exchange/pod-sessions/release) through a proxy, with the daemon's store on the test
 // database and the operator's route wired as the daemon wires it. Each test skips without
-// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the daemon's test
-// job sets it and a skip would hide that it stopped (newBrokerRig).
+// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the rig fails
+// rather than skips, since the job that runs it sets the variable and a skip would hide that it
+// stopped.
 package daemon
 
 import (
@@ -62,18 +63,6 @@ const (
 	// releaseWarning is the Warn line of each release attempt the broker did not answer with a 200.
 	releaseWarning = "supervise: the secrets broker did not release a claim's session names; they stay held"
 )
-
-// newBrokerRig is ciphertest.NewRig with options, failing rather than skipping on GitHub Actions
-// when BROKER_TEST_DATABASE_URL is unset: the daemon-go-race-legs job of
-// .github/workflows/ci-job-daemon-go.yaml, whose race legs run internal/daemon, names its Postgres
-// service there, and a silent skip would let these tests stop running unnoticed.
-func newBrokerRig(t *testing.T, options ...ciphertest.Option) *ciphertest.Rig {
-	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the daemon-go-race-legs job of .github/workflows/ci-job-daemon-go.yaml names its Postgres service")
-	}
-	return ciphertest.NewRig(t, options...)
-}
 
 // releaseProxy stands between the daemon's agent-secrets client and the rig's broker: it passes
 // every call on, but answers a release itself with 503 while down is set, as a front door with no
@@ -183,7 +172,7 @@ type releaseRig struct {
 // frees. The broker's carry check answers that nothing is carried (enrollsEveryPod).
 func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 	t.Helper()
-	broker := newBrokerRig(t)
+	broker := ciphertest.NewRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 

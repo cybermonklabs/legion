@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "bun-manifest-fields_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bun-manifest-fields",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "bun-manifest-fields",
+    embed = [":bun-manifest-fields_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bun-manifest-fields_test",
+    srcs = ["main_test.go"],
+    data = [
+        # The field list's twin, and the root manifest with every workspace manifest it lists,
+        # whose top-level fields the test holds to the fields kept and dropped.
+        "//:bun_manifests",  # keep
+        "//bazel/bun:repositories.bzl",  # keep
+    ],
+    embed = [":bun-manifest-fields_lib"],
+)

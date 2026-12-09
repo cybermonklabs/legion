@@ -26,7 +26,7 @@ Once the binary has started the wrapper writes nothing to stdout or stderr, beca
 silence, because no test result may depend on the record. A binary that cannot be started at all
 is one line on stderr and exit 127, as a shell gives.
 
-Bazel runs it as `bazel test --run_under` (.github/actions/bazel-test's go-cpu-exec input), in
+Under Bazel it runs as `bazel test --run_under='//bazel/tools:with_tools <this> --bazel'`, in
 the form `<this> --bazel <test executable> <args...>`, for every test of the command, from the
 test's runfiles directory. There a Go test is rules_go's `<package>/<name>_/<name>`, and its row
 names the package of the target Bazel runs ($TEST_TARGET, `//<package>:<name>`) as its directory,

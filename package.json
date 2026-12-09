@@ -11,6 +11,9 @@
   "type": "module",
   "description": "Autonomous development swarm using Oh My Pi agents",
   "private": true,
+  "// guide-test-guards": [
+    "scripts/semantic-line-breaks.guides.test.ts gives each guide-checker run and the raw HTML parse a 120000ms guard so repository-wide guide reads and parsing are not limited by Bun's default test timeout."
+  ],
   "scripts": {
     "postinstall": "bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above); its OpenAPI aggregates and TypeScript modules were removed. Run `bun run gen:api` in packages/contracts before reading the Dispatch API outputs.' >&2; }",
     "dispatch:local": "cd packages/dispatch && bun run dispatch:local",
@@ -32,7 +35,8 @@
     "packages/dispatch/e2e",
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
-    "docs/site"
+    "docs/site",
+    "scripts"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",
@@ -56,26 +60,19 @@
     "y-protocols": "^1.0.7",
     "yjs": "^13.6.32"
   },
-  "dependencies": {
-    "@toon-format/toon": "^4.1.1",
-    "nats": "^2.29.2",
-    "zod": "4.3.6"
-  },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/dispatch-e2e": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
-    "@types/bun": "latest",
-    "@types/spdx-expression-parse": "3.0.0",
+    "@types/bun": "1.4.2",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-frontmatter": "2.0.1",
     "mdast-util-gfm": "3.1.0",
+    "mdast-util-to-string": "4.0.0",
     "micromark-extension-frontmatter": "2.0.0",
     "micromark-extension-gfm": "3.0.0",
     "prosemirror-model": "catalog:",
-    "spdx-expression-parse": "3.0.1",
-    "spdx-license-list": "6.12.0",
     "typescript": "^5.3.0"
   },
   "patchedDependencies": {

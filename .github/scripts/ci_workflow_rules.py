@@ -2,11 +2,10 @@
 12 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what every
 job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
 restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
-jobs that ci-ok's accounting reads, what ci-caches.yaml's browser-binaries fill must run, what a
-job that runs the results action may run go test with, and what
-.github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
-a change touched.
+jobs that ci-ok's accounting reads, what a job that runs the results action may run go test with,
+and what .github/workflows/ci-results.yaml, the workflow that reports CI results, with
+ci-results-push.yaml, which calls it, and the program checks of .dispatch/spec must hold. None of
+them reads which files a change touched.
 
 check() runs them all over the tree at the working directory, the repository root: the rules that
 hold the router (ROUTER_RULES) over ci.yaml and every workflow its jobs call, where ci.yaml holds
@@ -15,42 +14,38 @@ once for every rule that walks it. Each refusal is an Annotation naming the file
 check-workflow-files.sh prints each as a workflow command of its own.
 
 The readers below serve these rules: the loader that refuses a repeated key, the calls of a
-workflow, a step's label and conditions, the lines of a run: script that hold a go command, the
-directory a step runs in, what around a step can change what it compiles, and the first line a
-step's script differs from a pinned text in.
+workflow, and a step's label and conditions.
 """
 
 import json
-import os
 import re
 import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
-from itertools import product
 from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import (EMBEDDED, Evaluator, Refused, Unknown, Unresolved, input_enabled,
-                               interpolate, resolved_matrix, runs, text_of, workflow_inputs)
+from workflow_paths import (EMBEDDED, Evaluator, Refused, Unknown, Unresolved, interpolate, resolved_matrix, runs,
+                            text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
-# The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
+# The workflow that fills, on a push to main, the Go and Bazel cache families the jobs of WORKFLOW
+# and of the release and nightly workflows restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
-# The fill workflows rule 14 (check_cache_round_trip) holds to WORKFLOW's restores: CACHE_WORKFLOW,
-# one run at a time, and the changes job's changes-git entry, one run per commit, so that no
-# commit's entry waits for the Go fills or is lost to a newer push that replaced its run
-# (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores). Not every workflow that fills
-# a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs job.
-CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
+# The fill workflows rule 14 (check_cache_round_trip) holds to the restores that read them. Not
+# every workflow that fills a cache on a push: docs-pages.yaml saves go-docs from the build job it
+# shares with the docs job.
+CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
-# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
-# private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
-# test's fixture of another rule) is held to none of ROUTER_RULES.
+# The job of WORKFLOW that plans the run's requested targets into the shard, browser and lint jobs,
+# which every job but pr-title, private-names, changelog-fragments and cancel-started needs, and
+# which makes it the router: a ci.yaml without it (a test's fixture of another rule) is held to
+# none of ROUTER_RULES.
 ROUTER_JOB = "changes"
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
@@ -151,9 +146,9 @@ def called_workflows(document: dict) -> dict:
 
 def called_job_owners(callers: list, name: str) -> list:
     """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
-    job calls runs every job of it under that one. A file several call (ci-job-test.yaml, which
-    `test` and `tooling-checks` call with their own ids as `job:`) runs a job named for one of
-    them under that one alone, and any other job under every caller."""
+    job calls runs every job of it under that one. A file several call, each with its own id as
+    `job:`, runs a job named for one of them under that one alone, and any other job under every
+    caller."""
     return [name] if len(callers) > 1 and name in callers else list(callers)
 
 
@@ -195,116 +190,8 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def script_lines(text: str) -> list:
-    """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
-    comments and blank lines aside."""
-    stripped = (line.strip(" \t") for line in text.split("\n"))
-    return [line for line in stripped if line and not line.startswith("#")]
-
-
-GO_COMMAND = re.compile(r"\bgo\s+(?:-C\s+\S+\s+)?(?:test|vet|build|run|list|install|generate)\b")
-
-
-def go_lines(text: str) -> list:
-    """The lines of a run: script that hold a go command, stripped, comments aside."""
-    return [line for line in script_lines(text) if GO_COMMAND.search(line)]
-
-
-def run_default(holder: dict, key: str):
-    """The workflow's or a job's defaults.run.<key>, or None."""
-    return ((holder.get("defaults") or {}).get("run") or {}).get(key)
-
-
 def clean_dir(path: str) -> str:
     return path.strip().removeprefix("./").rstrip("/") or "."
-
-
-def step_workdir(document: dict, job: dict, step: dict) -> str:
-    """The directory a run: step runs in: its own working-directory, else the job's or the
-    workflow's defaults.run.working-directory, else the repository root."""
-    given = step.get("working-directory") or run_default(job, "working-directory") or run_default(document, "working-directory") or "."
-    return clean_dir(str(given))
-
-
-def job_up_to(job: dict, step: dict, including: bool = True) -> dict:
-    """The job as `step` sees it: its steps before that one, and with `including` that one too. A
-    step's write of $GITHUB_ENV or $GITHUB_PATH reaches only the steps after it, so a step later in
-    the job moves nothing `step` runs. The whole job where `step` is none of its steps."""
-    steps = job.get("steps") or []
-    at = next((i for i, s in enumerate(steps) if s is step), None)
-    return job if at is None else {**job, "steps": steps[:at + 1] if including else steps[:at]}
-
-
-# The env names a step of a rule 17 pair may run under, each one go compiles the same objects
-# with. GOPROXY says where a module's bytes come from, never which version, and enters no key;
-# both files set it in their workflow env. JOB_TIMEOUT_MINUTES is the job's timeout-minutes, which
-# .github/scripts/gh-read.sh's wait stays within, and go reads it nowhere. Any other name - GOFLAGS,
-# GOOS, GOARCH, CGO_ENABLED, or one this list has not weighed - is refused.
-GO_ENV_ALLOWED = frozenset({"GOPROXY", "JOB_TIMEOUT_MINUTES"})
-# A run: step that changes every later step's environment, which a go command reads beyond its line.
-ENV_WRITE = re.compile(r"\$\{?GITHUB_(?:ENV|PATH)\b|\bgo\s+env\s+-w\b")
-
-
-def env_reason(document: dict, job: dict, steps: list) -> str:
-    """The first env: block of the workflow, the job or one of the steps that can change what a go
-    command compiles (an expression, or a name outside GO_ENV_ALLOWED), or ''."""
-    blocks = [("the workflow's", document.get("env")), ("the job's", job.get("env"))]
-    blocks += [(f'step "{step_label(s)}"\'s', s.get("env")) for s in steps]
-    for where, env in blocks:
-        if env is not None and not isinstance(env, dict):
-            return f"{where} env is an expression"
-        for name in env or {}:
-            if name not in GO_ENV_ALLOWED:
-                return f"{where} env sets {name}"
-    return ""
-
-
-def job_reason(job: dict) -> str:
-    """The first step of the job whose run: writes $GITHUB_ENV or $GITHUB_PATH or runs `go env -w`,
-    which reach every later go command of the job without showing on its line, or ''. Read line by
-    line through script_lines, so a comment that names $GITHUB_ENV writes nothing."""
-    for step in job.get("steps") or []:
-        for line in script_lines(str(step.get("run", ""))):
-            written = ENV_WRITE.search(line)
-            if written:
-                return f'step "{step_label(step)}" runs `{written.group(0)}`, which every later step inherits'
-    return ""
-
-
-def shell_reason(document: dict, job: dict, steps: list) -> str:
-    """What runs the job's run: scripts other than GitHub's default bash does, unseen in the
-    script: a container: on the job, a defaults.run.shell of the workflow or the job, or a shell:
-    of one of the steps; or ''."""
-    if job.get("container") is not None:
-        return "the job runs in a container:"
-    for where, holder in (("the workflow's", document), ("the job's", job)):
-        if run_default(holder, "shell") is not None:
-            return f"{where} defaults.run.shell is `{run_default(holder, 'shell')}`"
-    for step in steps:
-        if step.get("shell") is not None:
-            return f'step "{step_label(step)}" runs under shell: `{step["shell"]}`'
-    return ""
-
-
-def around_reason(document: dict, job: dict, steps: list) -> str:
-    """The first thing outside a go command's line that can change what it compiles: an env:,
-    a step writing the job's environment, a shell or a container; or ''. `steps` are the steps
-    that may start it."""
-    return env_reason(document, job, steps) or job_reason(job) or shell_reason(document, job, steps)
-
-
-# A run of what bash splits words at, which the "spaces or tabs alone" reading compares lines by:
-# not Python's str.split(), which also splits at a no-break space bash reads as part of a word.
-BASH_BLANKS = re.compile(r"[ \t]+")
-# How much of a differing line a refusal quotes on each side of the difference.
-DIFFERENCE_CONTEXT = 40
-
-
-def excerpt(line: str, start: int, end: int) -> str:
-    """line[start:end], the part of a line that differs, with DIFFERENCE_CONTEXT characters on each
-    side and `...` where that cuts the line."""
-    low, high = max(0, start - DIFFERENCE_CONTEXT), min(len(line), end + DIFFERENCE_CONTEXT)
-    return f"{'...' if low else ''}{line[low:high]}{'...' if high < len(line) else ''}"
 
 
 def quoted(line: str) -> str:
@@ -313,52 +200,14 @@ def quoted(line: str) -> str:
     return f"`{line}`" if line.strip(" \t") else "a blank line"
 
 
-def held_character(part: str) -> str:
-    """What a refusal adds after quoting `part` of a step's line: the first character of it
-    outside printable ASCII and tab, which Python and bash may split, strip or read differently
-    (a \\r, a NBSP), or ''."""
-    odd = next((c for c in part if c not in "\t\n" and not " " <= c <= "~"), None)
-    return f", and holds the character U+{ord(odd):04X} there" if odd else ""
+def spelt(value) -> str:
+    """A value as the workflow spells it: YAML reads an unquoted true or false as a boolean, which
+    str() would name True or False."""
+    return str(value).lower() if isinstance(value, bool) else str(value).strip()
 
 
-def pin_difference(script: str, pinned: str) -> str:
-    """'' when a step's run: script is the pinned text, compared after trailing whitespace,
-    nothing parsed. Else the first line that differs, by its number in the script, in one of six
-    forms:
-      * `its line N, <the line>, is past the pinned text's last line`: the step's script goes on
-        where the pin has ended;
-      * `it ends before the pinned text's line N, <that line>`: the pin goes on where the script
-        has ended;
-      * `its line N differs from the pinned text's in spaces or tabs alone`, quoting neither;
-      * `its line N is a blank line where the pinned text's reads <its start>`, and
-      * `its line N reads <its start> where the pinned text's line is a blank line`, a blank line
-        being one of spaces and tabs alone, which backticks would show as nothing, and its start
-        the line's first 2 * DIFFERENCE_CONTEXT characters;
-      * else `its line N reads <part> where the pinned text's reads <part>`: both lines from the
-        first character that differs to the last, DIFFERENCE_CONTEXT characters either side.
-    The last two forms go on to name the first character of the step's part they quote outside
-    printable ASCII and tab, when it holds one (held_character)."""
-    have, want = script.rstrip().split("\n"), pinned.rstrip().split("\n")
-    if have == want:
-        return ""
-    i = next((i for i, (a, b) in enumerate(zip(have, want)) if a != b), min(len(have), len(want)))
-    if i == len(want):
-        return f"its line {i + 1}, {quoted(have[i])}, is past the pinned text's last line"
-    if i == len(have):
-        return f"it ends before the pinned text's line {i + 1}, {quoted(want[i])}"
-    line, pin = have[i], want[i]
-    if BASH_BLANKS.split(line.strip(" \t")) == BASH_BLANKS.split(pin.strip(" \t")):
-        return f"its line {i + 1} differs from the pinned text's in spaces or tabs alone"
-    if not line.strip(" \t"):
-        return (f"its line {i + 1} is a blank line where the pinned text's reads "
-                f"`{excerpt(pin, 0, DIFFERENCE_CONTEXT)}`")
-    if not pin.strip(" \t"):
-        return (f"its line {i + 1} reads `{excerpt(line, 0, DIFFERENCE_CONTEXT)}` where the pinned text's line "
-                f"is a blank line" + held_character(line[:2 * DIFFERENCE_CONTEXT]))
-    start = len(os.path.commonprefix([line, pin]))
-    same_end = len(os.path.commonprefix([line[start:][::-1], pin[start:][::-1]]))
-    return (f"its line {i + 1} reads `{excerpt(line, start, len(line) - same_end)}` where the pinned text's reads "
-            f"`{excerpt(pin, start, len(pin) - same_end)}`" + held_character(line[start:len(line) - same_end]))
+def if_spelt(step: dict) -> str:
+    return spelt(step["if"])
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
@@ -380,10 +229,9 @@ def comparison(left: str, right: str) -> str:
 PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
-PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
-                f"holds only the changes job's changes-git entry, which must land once per commit; a job that must "
+PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; a job that must "
                 f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
-                f"and in the daily scheduled run, which both select every job")
+                f"and in the daily scheduled run, which both run every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.
@@ -425,13 +273,10 @@ def ci_only_documents(documents: dict) -> dict:
     push trigger, and that reason carries to a called file only when ci.yaml is the only way
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
-    own has runs no caller starts at all. Both cases are in this repository today:
-    .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
-    to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
-    .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
-    other case: nothing else calls them and they run on workflow_call alone, so a push condition
-    in one of them decides nothing, as in ci.yaml."""
+    own has runs no caller starts at all. .github/workflows/docs-site.yaml, which docs-pages.yaml
+    calls on a push to main, and .github/workflows/worker-image.yaml, which release.yaml calls
+    twice, are such files. A file that ci.yaml alone calls, and that runs on workflow_call alone,
+    is the other case: a push condition in it decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:
@@ -482,8 +327,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # succeeded and hands the attempt that job's outputs again, so an `if:` testing only
 # `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
 # its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started` and `worker-image`) needs only the attempt half, so each job is asked for one
-# term and never for both.
+# (`cancel-started`) needs only the attempt half, so each job is asked for one term and never
+# for both.
 #
 # A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
 # because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped
@@ -561,27 +406,18 @@ def path_lines(value) -> list:
     return [line.strip() for line in str(value).splitlines() if line.strip()]
 
 
-# The actions that restore a cache entry, and those that save one: actions/cache restores, and
-# registers a post-job save. Every reader of restores and saves below takes its action from these.
-RESTORE_ACTIONS = ("actions/cache/restore", "actions/cache")
-SAVE_ACTIONS = ("actions/cache/save", "actions/cache")
-
-
 def job_cache_steps(job: dict, action: str) -> list:
-    """Every cache step of one job that restores (`restore`, RESTORE_ACTIONS) or saves (`save`,
-    SAVE_ACTIONS), as (its family, its with:); actions/cache is one of each."""
-    actions = RESTORE_ACTIONS if action == "restore" else SAVE_ACTIONS
+    """Every actions/cache/<action> step of one job, as (its family, its with:)."""
     return [(cache_family(str((step.get("with") or {}).get("key", ""))), step.get("with") or {})
             for step in ((job or {}).get("steps") or [])
-            if str((step or {}).get("uses", "")).split("@")[0] in actions]
+            if str((step or {}).get("uses", "")).split("@")[0] == f"actions/cache/{action}"]
 
 
-def cache_steps(document: dict, action: str, path: str) -> list:
-    """Every expanded step of a workflow that restores or saves, as job_cache_steps reads `action`
-    (actions/cache is one of each), as (its job, its family, its with:)."""
+def cache_steps(document: dict, action: str) -> list:
+    """Every actions/cache/<action> step of a workflow, as (its job, its family, its with:)."""
     return [(job_id, family, given)
-            for _, job_id, job in cache_jobs({path: document})
-            for family, given in job_cache_steps(job, action)]
+            for job_id, job in (document.get("jobs") or {}).items()
+            for family, given in job_cache_steps(job or {}, action)]
 
 
 # The composite actions of this repository, whose steps a job runs as its own.
@@ -598,6 +434,9 @@ INPUT_EXPRESSION = re.compile(r"\$\{\{\s*inputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\
 # action_restores' resolution reads an input that has no value in the call, or reads it in an
 # expression this check does not evaluate.
 INPUT_READ = re.compile(r"(?<![\w.'\"-])inputs(?![\w-])", re.I)
+# Named inputs in a cache step's expressions, including an unwrapped if: condition.
+INPUT_REF = re.compile(r"(?<![\w.'\"-])inputs(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
+                       r"""|\[\s*(['"])([A-Za-z_][A-Za-z0-9_-]*)\2\s*\])""", re.I)
 
 
 @cache
@@ -610,46 +449,26 @@ def local_actions() -> dict:
     return {path: action if isinstance(action, dict) else {} for path, action in loaded.items()}
 
 
-@cache
-def cache_action_dirs() -> set[str]:
-    """The local composite actions whose own steps use actions/cache."""
-    return {
-        action_path.rsplit("/", 1)[0]
-        for action_path, action in local_actions().items()
-        if any(str((inner or {}).get("uses", "")).split("@")[0] in RESTORE_ACTIONS + SAVE_ACTIONS
-               for inner in ((action.get("runs") or {}).get("steps") or []))
-    }
-
-
-def save_key(step: dict, steps: list) -> str | None:
-    """The key a save (SAVE_ACTIONS) among `steps` writes: its own key's text, or under
-    `steps.<id>.outputs.cache-primary-key` (COMPUTED_KEY) the key of the actions/cache/restore of
-    `steps` with that id, the one cache action whose outputs hold cache-primary-key (actions/cache
-    declares cache-hit alone); None where no such step is, as for another job's output."""
-    key = str((step.get("with") or {}).get("key", "")).strip()
-    named = COMPUTED_KEY.fullmatch(key)
-    if not named:
-        return key
-    restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
-                    and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
-    return None if restore is None else str((restore.get("with") or {}).get("key", "")).strip()
-
-
 def save_families(steps: list, where: str) -> tuple:
-    """(The families the saves (SAVE_ACTIONS) among `steps` write, the saves among them whose
-    family cannot be read), for one job or one composite action, `where` naming it. A save's key is
-    save_key's; one under a computed key that names no actions/cache/restore of those steps cannot
-    be read, nor can a key whose text starts with an expression. A key's hashFiles() is read like
-    any other expression after the family's text."""
+    """(The families the actions/cache/save steps among `steps` write, the saves among them whose
+    family cannot be read), for one job or one composite action, `where` naming it. A save under
+    `steps.<id>.outputs.cache-primary-key` writes the family of the actions/cache/restore of those
+    steps with that id; one that names no such step (another job's output, or a step that is no
+    restore) cannot be read, nor can a key whose text starts with an expression. A key's
+    hashFiles() is read like any other expression after the family's text."""
     families, unread = set(), []
     for step in steps:
-        if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
+        if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/save":
             continue
-        key = save_key(step, steps)
-        if key is None:
-            unread.append(f"the save of {where} under `{str((step.get('with') or {}).get('key', '')).strip()}`, "
-                          f"which names no actions/cache/restore of its steps")
-            continue
+        key = str((step.get("with") or {}).get("key", "")).strip()
+        named = COMPUTED_KEY.fullmatch(key)
+        if named:
+            restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
+                            and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
+            if restore is None:
+                unread.append(f"the save of {where} under `{key}`, which names no actions/cache/restore of its steps")
+                continue
+            key = str((restore.get("with") or {}).get("key", "")).strip()
         family = cache_family(key)
         if family:
             families.add(family)
@@ -660,10 +479,8 @@ def save_families(steps: list, where: str) -> tuple:
 
 def restores_of(documents: dict) -> dict:
     """Every restore of the given workflows, as family -> [(where it is, its with:)]. Given the
-    document set workflow_documents loads - ci.yaml, and each local workflow one of its jobs calls:
-    dispatch-browser.yaml's binaries job restores go-browser-binaries, and its multiprocess,
-    embedder and visual jobs go-envoy and go-envoy-test, for ci.yaml's dispatch-browser job - it
-    is every restore of ci.yaml's run;
+    document set workflow_documents loads - ci.yaml, and each local workflow one of its jobs calls -
+    it is every restore of ci.yaml's run;
     paired against ci.yaml alone, a save that only a called workflow restores would read as a fill
     nobody wants. Given the rest of the directory, it is the restores of the release builds and
     the other workflows. The set holds each file once however many of ci.yaml's jobs name it, so
@@ -731,10 +548,8 @@ def resolved(text: str, values: dict) -> str:
     return INPUT_EXPRESSION.sub(lambda read: text_of(values[read.group(1).lower()])
                                 if read.group(1).lower() in values else read.group(0), text)
 
-# Only the two read-only verbs of the existing fill producer can supply a dynamic cache matrix.
-# Its units reader also supplies the selector; this check never derives a second list of jobs.
+# Only the read-only platform verb of the existing fill producer can supply a dynamic cache matrix.
 CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
-UNIT_PROGRAM = "bazel/bazel-select.sh"
 MATRIX_READ = re.compile(r"(?<![\w.'\"-])matrix(?![\w-])", re.I)
 
 
@@ -763,15 +578,15 @@ def cache_matrix_include(document: dict, expression: str):
         if step_read:
             producers = [step for step in source.get("steps") or [] if step.get("id") == step_read.group(1)]
             if len(producers) == 1:
-                lines = script_lines(str(producers[0].get("run", "")))
-                for verb in ("matrix", "platforms"):
-                    if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} {verb})" >> "$GITHUB_OUTPUT"' in lines:
-                        return cache_matrix_output(verb)
+                lines = (line.strip() for line in str(producers[0].get("run", "")).splitlines())
+                if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} platforms)" >> "$GITHUB_OUTPUT"' in lines:
+                    return cache_matrix_output("platforms")
     return Unknown(f"cache matrix include {expression!r} has no statically known output-producing step")
 
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
-    """Resolve each matrix part independently, using the fill producer for its dynamic include.
+    """Resolve each matrix part independently with the shared matrix reader, using the fill
+    producer for its dynamic include; a runtime-only part stays unknown, not an empty axis.
     No job's event or changed targets are evaluated here."""
     matrix = (job.get("strategy") or {}).get("matrix", {})
     evaluator = Evaluator({"inputs": inputs})
@@ -790,7 +605,8 @@ def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
 
 
 def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
-    """Each call's known typed inputs. Unknown inputs stay absent for the cache-key refusal."""
+    """Each call's known typed inputs, with workflow_call defaults. Unknown inputs stay absent
+    for the cache-key refusal."""
     if path in seen:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"recursive workflow calls through {path}"))
     workflows = directory_workflows()
@@ -806,54 +622,26 @@ def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
     return calls or [{name.lower(): value for name, value in workflow_inputs(document, {}, {}).items()}]
 
 
-@cache
-def cache_unit_runs() -> dict:
-    """The unit reader's concrete run shapes, including each evaluated setup-bazel call. A
-    workflow fixture with no unit declares no dependency on that producer."""
-    if not any(any(str(key) == "BAZEL_UNIT" or str(key).startswith("BAZEL_UNIT_")
-                   for key in ((job or {}).get("env") or {}))
-               for document in directory_workflows().values()
-               for job in (document.get("jobs") or {}).values()):
-        return {}
-    try:
-        done = subprocess.run(["bash", UNIT_PROGRAM, "units"], cwd=REPO,
-                              capture_output=True, text=True, check=True)
-        units = json.loads(done.stdout)
-        found = defaultdict(list)
-        for by_unit in units.values():
-            for unit in by_unit.values():
-                for run in unit["runs"]:
-                    if not isinstance(run.get("matrix"), dict) or not isinstance(run.get("setup_bazel_calls"), list):
-                        raise ValueError("a unit run lacks matrix or setup_bazel_calls")
-                    key = run["workflow"], run["job"]
-                    if run not in found[key]:
-                        found[key].append(run)
-        return found
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as failure:
-        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
-        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
-
-
-def cache_text(value, inputs: dict, matrix):
-    """Resolve known input and matrix tokens, returning the text and unknown matrix reads.
-    Resolving each token independently preserves a known family before an unknown key suffix."""
-    unread = []
-
+def cache_text(value, inputs: dict, matrix: dict | None) -> str:
+    """Resolve inputs and, when a row is supplied, matrix expressions. Keep other expressions
+    as text for the save/restore comparison."""
+    text = resolved(str(value), inputs)
+    if matrix is None:
+        return text
     def matrix_value(match):
         if not MATRIX_READ.search(match.group(1)):
             return match.group(0)
         try:
             return text_of(interpolate(match.group(0), Evaluator({"matrix": matrix})))
-        except Unresolved as failure:
-            unread.append(failure)
-            return match.group(0)
-
-    return EMBEDDED.sub(matrix_value, resolved(text_of(value), inputs)), unread
+        except Refused as failure:
+            raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
+    return EMBEDDED.sub(matrix_value, text)
 
 
 
 def cache_condition_runs(holder: dict, values: dict) -> bool:
-    """Skip only conditions proved false from the action's inputs.
+    """Skip only conditions proved false from these inputs. A condition that also reads an event
+    or a step remains a possible restore and is checked.
 
     A leading false input conjunct still disables a restore when later conjuncts read GitHub
     fields unavailable to this static reader. Never apply that shortcut across an OR."""
@@ -869,91 +657,85 @@ def cache_condition_runs(holder: dict, values: dict) -> bool:
         return True
 
 
-def cache_relevant(step: dict, path: str, values: dict, *, by_matrix: bool = True) -> bool:
-    """Whether a step's inputs need resolving before cache families can be compared. With
-    by_matrix, a restore whose key reads a matrix property is relevant too: the matrix's values
-    can give it a family its text does not name."""
-    used = str(step.get("uses", ""))
-    if used.removeprefix("./").rstrip("/") in cache_action_dirs():
-        return True
-    action_name = used.split("@")[0]
-    if action_name in SAVE_ACTIONS:
-        return True
-    if action_name in RESTORE_ACTIONS:
-        key = resolved(str((step.get("with") or {}).get("key", "")), values)
-        return (path in CACHE_WORKFLOWS or bool(cache_family(key))
-                or by_matrix and any(MATRIX_READ.search(body) for body in EMBEDDED.findall(key)))
-    return False
-
-
-def matrix_needed(steps: list, values: dict) -> bool:
-    """Whether any of these steps' inputs reads a matrix property."""
-    return any(MATRIX_READ.search(body) for step in steps
-               for value in (step.get("with") or {}).values()
-               for body in EMBEDDED.findall(resolved(str(value), values)))
+def fill_families() -> tuple[set[str], bool]:
+    """Literal save-family prefixes of CACHE_WORKFLOWS, and whether any family is unreadable.
+    Resolving input or matrix tokens can extend these prefixes, but cannot remove them."""
+    workflows = directory_workflows()
+    families, unread = set(), False
+    for path in CACHE_WORKFLOWS:
+        for job_id, job in ((workflows.get(path) or {}).get("jobs") or {}).items():
+            found, missed = save_families((job or {}).get("steps") or [], f"job {job_id} of {path}")
+            families |= found
+            unread = unread or bool(missed)
+    return families, unread
 
 
 def cache_jobs(documents: dict):
-    """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
-    expressions keep their text, so a runner's key still pairs with the fill on that runner."""
-    unit_runs = cache_unit_runs()
+    """Resolve call inputs and matrix values needed for shared-fill cache comparisons.
+    Unrelated caches keep matrix expressions: a self-save under cache-primary-key shares its
+    restore's symbolic key. The family and computed-key checks still read those steps."""
+    cache_action_inputs: dict[str, set[str]] = {}
+    for action_path, action in local_actions().items():
+        cache_steps = [inner for inner in ((action.get("runs") or {}).get("steps") or [])
+                       if str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")]
+        if not cache_steps:
+            continue
+        read_inputs = set()
+        for inner in cache_steps:
+            expressions = [str(inner.get("if", ""))]
+            for name in ("key", "restore-keys", "path"):
+                expressions.extend(EMBEDDED.findall(str((inner.get("with") or {}).get(name, ""))))
+            read_inputs.update((read.group(1) or read.group(3)).lower()
+                               for expression in expressions for read in INPUT_REF.finditer(expression))
+        cache_action_inputs[action_path.rsplit("/", 1)[0]] = read_inputs
+
+    filled, fill_unread = fill_families()
+
+    def relevant_input(step, name):
+        used = str(step.get("uses", "")).removeprefix("./").rstrip("/")
+        return used not in cache_action_inputs or str(name).lower() in cache_action_inputs[used]
+
     for path, document in documents.items():
         for values in workflow_cache_inputs(path):
             for job_id, job in (document.get("jobs") or {}).items():
                 job = job or {}
                 if not cache_condition_runs(job, values):
                     continue
-                steps = job.get("steps") or []
-                for native in unit_runs.get((path, job_id), [None]):
-                    setup_calls = iter(native["setup_bazel_calls"]) if native is not None else None
-                    shaped = []
-                    for step in steps:
-                        step = step or {}
-                        if str(step.get("uses", "")).removeprefix("./") == ".github/actions/setup-bazel" and setup_calls is not None:
-                            call = next(setup_calls, None)
-                            if (call is None or "job" not in call
-                                    or not all(isinstance(call.get(flag), bool)
-                                               for flag in ("restore_cache", "restore_disk_cache"))):
-                                raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: incomplete setup_bazel_calls"))
-                            step = {**step, "with": {**(step.get("with") or {}), "job": call["job"],
-                                                    "restore-cache": input_enabled(call["restore_cache"]),
-                                                    "restore-disk-cache": input_enabled(call["restore_disk_cache"])}}
-                        shaped.append(step)
-                    if setup_calls is not None and next(setup_calls, None) is not None:
-                        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
+                steps = [step or {} for step in job.get("steps") or []]
 
-                    relevant = [step for step in shaped if cache_relevant(step, path, values)]
-                    if native is not None:
-                        runtime = native.get("unresolved_matrix") or {}
-                        rows = [Unknown(str(runtime["matrix"]))] if "matrix" in runtime else [
-                            {**native["matrix"], **{key: Unknown(f"matrix.{key} cannot be resolved: {raw}")
-                                                    for key, raw in runtime.items()
-                                                    if key not in ("include", "exclude") and key not in native["matrix"]}}]
-                    else:
-                        rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
-                    for row in rows:
-                        expanded = []
-                        for step in shaped:
-                            if step not in relevant:
-                                expanded.append(step)
-                                continue
-                            try:
-                                given, unread = {}, []
-                                for name, value in (step.get("with") or {}).items():
-                                    given[name], unknown = cache_text(value, values, row)
-                                    unread.extend(unknown)
-                            except Refused as failure:
-                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                                                           ValueError(f"{path} job {job_id}: {failure}")) from failure
-                            step = {**step, "with": given}
-                            if unread and cache_relevant(step, path, values, by_matrix=False):
-                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                                                           ValueError(f"{path} job {job_id} step {step_label(step)!r}: "
-                                                                      f"cannot resolve cache inputs: {unread[0]}"))
-                            # Only a wholly runtime-selected family remains unread. A known
-                            # family, save or cache action must resolve every matrix input.
-                            expanded.append(step)
-                        yield path, job_id, {**job, "steps": expanded}
+                def relevant(step):
+                    used = str(step.get("uses", ""))
+                    return (used.removeprefix("./").rstrip("/") in cache_action_inputs
+                            or used.split("@")[0] in ("actions/cache/save", "actions/cache/restore"))
+
+                def compared(step):
+                    """Require concrete rows when literal family prefixes may overlap. A
+                    matrix in the first expression can extend a restore's family; an unreadable
+                    fill or restore family cannot rule out a shared fill."""
+                    used = str(step.get("uses", ""))
+                    if path in CACHE_WORKFLOWS or used.removeprefix("./").rstrip("/") in cache_action_inputs:
+                        return True
+                    if used.split("@")[0] != "actions/cache/restore":
+                        return False
+                    key = resolved(str((step.get("with") or {}).get("key", "")), values)
+                    family, first = cache_family(key), EMBEDDED.search(key)
+                    matrix_family = bool(first and MATRIX_READ.search(first.group(1)))
+                    return (fill_unread or not family
+                            or any(family.startswith(saved) or matrix_family and saved.startswith(family)
+                                   for saved in filled))
+
+                selected = [step for step in steps if relevant(step)]
+                matrixed = [step for step in selected if compared(step)]
+                needed = any(MATRIX_READ.search(body) for step in matrixed
+                             for name, value in (step.get("with") or {}).items() if relevant_input(step, name)
+                             for body in EMBEDDED.findall(resolved(str(value), values)))
+                rows = cache_matrix_rows(document, job, values) if needed else [{}]
+                for row in rows:
+                    yield path, job_id, {**job, "steps": [
+                        {**step, "with": {name: cache_text(value, values, row if step in matrixed else None)
+                                          if relevant_input(step, name) else value
+                                          for name, value in (step.get("with") or {}).items()}}
+                        if step in selected else step for step in steps]}
 
 
 def action_restores(documents: dict) -> dict:
@@ -976,7 +758,7 @@ def action_restores(documents: dict) -> dict:
             action_path, action = actions[used]
             values = input_values(action, call)
             for step in ((action.get("runs") or {}).get("steps") or []):
-                if (str((step or {}).get("uses", "")).split("@")[0] not in RESTORE_ACTIONS
+                if (str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore"
                         or not cache_condition_runs(step, values)):
                     continue
                 given = step.get("with") or {}
@@ -1001,7 +783,7 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
     for _, job_id, job in cache_jobs({where: caches}):
         steps = job.get("steps") or []
         for step in steps:
-            if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
+            if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/save":
                 continue
             given = step.get("with") or {}
             key = str(given.get("key", "")).rstrip()
@@ -1011,24 +793,25 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
                                              f"so the entry can land under a key no restore asks for; save under "
                                              f"the key the lookup computed, `${{{{ steps.<id>.outputs.cache-primary-key }}}}`"))
                 continue
-            computed = key
-            key = save_key(step, steps)
-            if key is None:
-                problems.append(error(where, f"job {job_id} saves under `{computed}`, but no "
-                                             f"actions/cache/restore of that job has the id "
-                                             f"{COMPUTED_KEY.fullmatch(computed.strip()).group(1)}, "
-                                             f"so nothing says which key the entry lands under"))
-                continue
-            key = key.rstrip()
+            named = COMPUTED_KEY.fullmatch(key.strip())
+            if named:
+                restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
+                                and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
+                if restore is None:
+                    problems.append(error(where, f"job {job_id} saves under `{key}`, but no "
+                                                 f"actions/cache/restore of that job has the id {named.group(1)}, "
+                                                 f"so nothing says which key the entry lands under"))
+                    continue
+                key = str((restore.get("with") or {}).get("key", "")).rstrip()
             saves.append((job_id, cache_family(key), key, given))
     return saves
 
 
 def check_cache_round_trip(documents: dict, problems: list) -> None:
-    """The fill workflows (CACHE_WORKFLOWS: ci-caches.yaml, and ci-caches-changes.yaml, which fills
-    the changes job's changes-git entry in a concurrency group of its own) fill on a push to main the entries
-    ci.yaml's run restores - its own jobs' restores, and those of the local workflows they call -
-    so each family's save must carry
+    """The fill workflow (CACHE_WORKFLOWS: ci-caches.yaml) fills on a push to main the entries
+    ci.yaml's run restores - its own jobs' restores, those of the local workflows they call and
+    those of the composite actions they use - and the entries the release and nightly workflows
+    restore, so each family's save must carry
     exactly the key and the paths its restores name, or for the key, that key followed by
     COMMIT_SUFFIX: a key or a path that drifts apart makes every restore miss, and nothing fails -
     each job just rebuilds from nothing what the fill already built. A save under the key and the
@@ -1070,24 +853,21 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
 
     The key and the paths are held for every other workflow of the directory too: a release
     build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra), the nightly
-    browser re-record (go-envoy) and the fill workflows' own restores read the entries they fill,
-    and a restore there that drifts from the save misses as silently as one of ci.yaml's. Only
-    the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
-    another workflow restores is still a fill ci.yaml does not read. A family a composite action
-    restores for a job of ci.yaml's run counts as read there. Each call of such an action, in
-    ci.yaml's run or in another workflow, is held to the fill workflows' saves of the family by its
-    own key and paths, as its inputs make them (action_restores, check_action_restores).
+    browser re-record (go-envoy, and dispatch-browser.yaml's go-browser-binaries and go-envoy-test,
+    which the nightly calls), the results workflow (go-envoy-test) and the fill workflows' own
+    restores read the entries they fill, and a restore there that drifts from the save misses as
+    silently as one of ci.yaml's. A family that a restore of ci.yaml's run or of any other workflow
+    of the directory reads is a fill someone reads. A family a composite action restores for a job
+    of ci.yaml's run counts as read there. Each call of such an action, in ci.yaml's run or another
+    workflow, is held to the fill workflows' saves by its own key and paths as its inputs make
+    them (action_restores, check_action_restores).
 
     A family a job without a `container:` saves and a job with one restores (container_restores:
     its own restore, or a composite action's it uses, in any workflow of the directory) names no
     path under runner.temp, github.workspace or ~ (RUNNER_REWRITTEN): the runner gives the
     container job's steps those as other paths than the saving job's, so the entry's version or
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
-    Setup-bazel's shared caches use the same absolute path in bare and container jobs.
-
-    Outside the fill workflows, a save of the Bazel disk cache (bazel-disk) must admit only a pull
-    request from this repository, and a save whose key cannot be read is refused, since it may be
-    one (check_pr_disk_cache_saves)."""
+    Setup-bazel's shared caches use the same absolute path in bare and container jobs."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -1096,6 +876,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     restores = restores_of(documents)
     read_by_actions = action_restores(documents)
     elsewhere = restores_of(others)
+    # A fill's lookup of its own entry does not count as a consumer of that entry.
+    readers_elsewhere = restores_of({path: document for path, document in others.items()
+                                     if path not in fills})
     # Each call's restores of a composite action, by family: ci.yaml's run's, then every other
     # workflow's.
     action_calls = defaultdict(list)
@@ -1105,12 +888,11 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     per_file = {where: saves_of(caches, where, problems) for where, caches in fills.items()}
     saves = [(where, *save) for where, file_saves in per_file.items() for save in file_saves]
     saved_anywhere, unread = set(), []
-    restored_families = []
-    for path, job_id, job in cache_jobs({**directory_workflows(), **documents}):
-        families, missed = save_families(job.get("steps") or [], f"job {job_id} of {path}")
-        saved_anywhere |= families
-        unread += missed
-        restored_families.extend((path, job_id, family) for family, _ in job_cache_steps(job, "restore"))
+    for path, document in {**directory_workflows(), **documents}.items():
+        for job_id, job in (document.get("jobs") or {}).items():
+            families, missed = save_families((job or {}).get("steps") or [], f"job {job_id} of {path}")
+            saved_anywhere |= families
+            unread += missed
     for path, action in local_actions().items():
         families, missed = save_families(((action.get("runs") or {}).get("steps")) or [], path)
         saved_anywhere |= families
@@ -1125,10 +907,11 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                f"writes: the restore misses on every run and nothing fails, the job building from "
                f"nothing what it meant to restore; name a family a save writes "
                f"({', '.join(sorted(saved_anywhere))})")
-    for path, job_id, family in restored_families:
-        if not family or family in saved_anywhere:
-            continue
-        problems.append(error(path, f"job {job_id} restores cache family {family}, {why}"))
+    for path, document in {**directory_workflows(), **documents}.items():
+        for job_id, family, _ in cache_steps(document, "restore"):
+            if not family or family in saved_anywhere:
+                continue
+            problems.append(error(path, f"job {job_id} restores cache family {family}, {why}"))
     for family, calls in action_calls.items():
         if family in saved_anywhere:
             continue
@@ -1145,14 +928,13 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                               f"restore as an exact match, so the fills under the commit reach nobody"))
     for where, job_id, family, key, given in saves:
         paths = path_lines(given.get("path", ""))
-        if family not in restores and family not in read_by_actions:
+        if family not in restores and family not in read_by_actions and family not in readers_elsewhere:
             problems.append(error(where, f"job {job_id} saves cache family {family}, which no "
-                                         f"actions/cache/restore of {WORKFLOW} or of a workflow it calls "
-                                         f"reads; this workflow exists to fill what {WORKFLOW} restores, so a "
-                                         f"family nothing restores is a fill nobody reads: restore it there, "
-                                         f"or drop the save"))
+                                         f"actions/cache/restore of {WORKFLOW}, of a workflow it calls or of any "
+                                         f"other workflow of {WORKFLOW_DIR} reads, so it is a fill nobody reads: "
+                                         f"restore it where a job needs it, or drop the save"))
             continue
-        for restore_where, restored in restores[family] + elsewhere.get(family, []):
+        for restore_where, restored in restores.get(family, []) + elsewhere.get(family, []):
             restored_key = str(restored.get("key", "")).rstrip()
             restored_paths = path_lines(restored.get("path", ""))
             expected = restored_key + COMMIT_SUFFIX if key.endswith(COMMIT_SUFFIX) else restored_key
@@ -1185,7 +967,6 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                                  f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
     read = restores.keys() | read_by_actions.keys()
     check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
-    check_pr_disk_cache_saves(problems)
     for where, caches in fills.items():
         refilled = {family for _, family, key, _ in per_file[where] if key.endswith(COMMIT_SUFFIX)}
         check_fill_restores(where, caches, refilled, problems)
@@ -1208,51 +989,6 @@ def serves(key: str, restored: dict) -> bool:
     key is the restore's, or the restore's followed by COMMIT_SUFFIX."""
     restored_key = str(restored.get("key", "")).rstrip()
     return key in (restored_key, restored_key + COMMIT_SUFFIX)
-
-
-def check_pr_disk_cache_saves(problems: list) -> None:
-    """Outside the fill workflows, Bazel disk saves belong only to same-repository pull requests.
-
-    Evaluate the actual condition with the shared Actions reader. Same-repository equality
-    (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of this
-    repository saves even if the base repository itself is a fork, while fork PRs, deleted forks
-    (null head repo), non-PR events and unmodelled contexts are refused. Every save (SAVE_ACTIONS,
-    so actions/cache's post-job save too) of a composite action or of a workflow's job is read,
-    under the key save_key gives it; a save whose key it cannot resolve (a computed key that names
-    no actions/cache/restore of its steps) is refused, since it may save bazel-disk."""
-    holders = [(path, action.get("runs") or {}, input_values(action, {}))
-               for path, action in local_actions().items()]
-    holders += [(path, job or {}, {}) for path, workflow in directory_workflows().items()
-                if path not in CACHE_WORKFLOWS for job in (workflow.get("jobs") or {}).values()]
-    for path, holder, inputs in holders:
-        steps = holder.get("steps") or []
-        for step in steps:
-            if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
-                continue
-            key = save_key(step, steps)
-            if key is None:
-                problems.append(error(path, f"a cache save under `{str((step.get('with') or {}).get('key', '')).strip()}` "
-                                            f"names no actions/cache/restore of its steps, so this check cannot "
-                                            f"read its key, and it may save the Bazel disk cache outside its shared "
-                                            f"fill; save under the key text or the key of a restore of the same steps"))
-                continue
-            if cache_family(key) != "bazel-disk":
-                continue
-            try:
-                for event, head_repo in product(
-                        ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch",
-                         "pull_request_target", "pull_request_review", "issue_comment", "workflow_run",
-                         "repository_dispatch", "workflow_call"),
-                        ("example/project", "other/project", "cybermonklabs/legion", None)):
-                    context = {"inputs": inputs, "github": {
-                        "event_name": event, "repository": "example/project",
-                        "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}}}
-                    if runs(step, Evaluator(context), "Bazel disk cache save") and (
-                            event != "pull_request" or head_repo != "example/project"):
-                        raise Refused(f"admits event={event}, head_repo={head_repo!r} for repository='example/project'")
-            except Refused as failure:
-                problems.append(error(path, f"Bazel disk cache save outside its shared fill must admit only "
-                                            f"same-repository pull requests: {failure}"))
 
 
 def check_action_restores(saves: list, calls: dict, problems: list) -> None:
@@ -1325,7 +1061,7 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
     """The restores of one fill workflow, as check_cache_round_trip's second paragraph says: one of
     a family it saves under the commit (`refilled`) downloads the newest entry, and every other one
     is a lookup."""
-    for job_id, family, given in cache_steps(caches, "restore", where):
+    for job_id, family, given in cache_steps(caches, "restore"):
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")
@@ -1355,263 +1091,6 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
             problems.append(error(where, f"job {job_id}'s actions/cache/restore of family "
                                          f"{family} has restore-keys: a prefix hit would answer for an older key, and the build "
                                          f"that fills this one would be skipped, leaving the key empty"))
-
-
-# ------------------------------------------------- the fill that runs a reader's build step
-# Rule 17's table, ci-caches.yaml's fill of the go-browser-binaries family: each entry is (the
-# fill's job, the workflow and the job whose restore it fills, the directory both run in, and the
-# step pairs, each (the reader's step, the fill's step, the text both run)). The binaries job of
-# dispatch-browser.yaml builds the Go binaries the browser legs run, since the shard and alone
-# jobs run them in a container with no Go (that file says why), and the fill runs the same texts,
-# which the cache keys of the objects both make are computed from. TABLE, the file this table is
-# in, is what a refusal about an entry names.
-TABLE = ".github/scripts/ci_workflow_rules.py"
-BINARIES_FILL_JOB = "browser-binaries"
-BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
-BROWSER_BINARIES = "binaries"
-BROWSER_BINARIES_DIR = "packages/envoy"
-BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
-BROWSER_BINARIES_SCRIPT = """\
-mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
-# The step that reads the stacks' connection limit before a browser step starts its stacks
-# (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS), for the shard and alone jobs.
-BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allow"
-BROWSER_CONNECTIONS_SCRIPT = """\
-connections=$(go run ./internal/dispatch/store/cmd/connections)
-[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-echo "connections=$connections" >> "$GITHUB_OUTPUT\""""
-BINARIES_FILLS = [(BINARIES_FILL_JOB, BROWSER_SITE, BROWSER_BINARIES, BROWSER_BINARIES_DIR, [
-    (BROWSER_BINARIES_STEP, f"{BROWSER_BINARIES_STEP}, as the binaries job does", BROWSER_BINARIES_SCRIPT),
-    (BROWSER_CONNECTIONS_STEP, f"{BROWSER_CONNECTIONS_STEP}, as the binaries job does", BROWSER_CONNECTIONS_SCRIPT),
-])]
-
-
-# What a step of a rule 17 pair may not carry, beside what around_reason already refuses. GOCACHE
-# is the directory go writes its objects into, and GOPROXY where it fetches modules from: neither
-# enters an object's cache key, but for this rule they are not alike. A GOCACHE on the fill's
-# build step sends every object somewhere the cache/save step's `~/.cache/go-build` does not hold,
-# and go-cache-working-set.sh's end then deletes what the restore brought, so the fill saves an
-# empty entry while every text matches; on the reader's step it sends the objects the restore
-# brought somewhere the build does not read. GOPROXY is left alone (GO_ENV_ALLOWED): both files set
-# it in their workflow env, and where a module comes from changes no key. A step's `if:` is refused
-# for the same reason as GOCACHE: a step that does not run compiles nothing, and the rule would say
-# the fill runs what the job runs.
-def binaries_step_reason(document: dict, job: dict, step: dict) -> str:
-    if step.get("if") is not None:
-        return f"it runs under `if: {if_spelt(step)}`, so it may run nothing at all"
-    for where, env in (("the workflow's", document.get("env")), ("the job's", job.get("env")),
-                       ("its own", step.get("env"))):
-        if isinstance(env, dict) and "GOCACHE" in env:
-            return (f"{where} env sets GOCACHE, which moves go's build cache off the ~/.cache/go-build the "
-                    "family is saved from and restored into")
-    return around_reason(document, job_up_to(job, step, including=False), [step])
-
-
-def spelt(value) -> str:
-    """A value as the workflow spells it: YAML reads an unquoted true or false as a boolean, which
-    str() would name True or False."""
-    return str(value).lower() if isinstance(value, bool) else str(value).strip()
-
-
-def if_spelt(step: dict) -> str:
-    return spelt(step["if"])
-
-
-# The inputs of actions/setup-go that choose the Go a job builds with: go-version-file and
-# go-version, its version; go-download-base-url, the distribution setup-go downloads it from -
-# another distribution's toolchain has another build ID, so every object misses; and architecture,
-# the architecture whose Go setup-go installs - that Go's default GOARCH changes the key of every
-# object, and the readers' restore-keys carry only runner.arch. Rule 17 holds them alike on both
-# sides of an entry before each paired step, since the readers' restore-keys carry no Go version.
-# A setup-go step with an `if:` of its own may install no Go at all, so the rule refuses it; one
-# that gives neither go-version-file nor go-version installs none, so it counts as no setup-go
-# step.
-SETUP_GO_INPUTS = ("go-version-file", "go-version", "go-download-base-url", "architecture")
-
-
-def setup_go_for(job: dict, step: dict) -> dict | None:
-    """The last actions/setup-go step of `job` before `step` that gives a go-version-file or a
-    go-version, or None: one that gives neither installs no Go, so it counts as none."""
-    for earlier in reversed(job_up_to(job, step, including=False)["steps"]):
-        earlier = earlier or {}
-        given = setup_go_given(earlier)
-        if (str(earlier.get("uses", "")).split("@")[0] == "actions/setup-go"
-                and (given["go-version-file"] or given["go-version"])):
-            return earlier
-    return None
-
-
-def setup_go_given(step: dict) -> dict:
-    given = step.get("with") if isinstance(step.get("with"), dict) else {}
-    return {name: "" if given.get(name) is None else str(given[name]) for name in SETUP_GO_INPUTS}
-
-
-def setup_go_shown(given: dict) -> str:
-    return "`" + ", ".join(f"{name}: {value}" for name, value in given.items() if value) + "`"
-
-
-def check_binaries_fill(fills: list, problems: list) -> None:
-    """Rule 17. Each entry of `fills` (BINARIES_FILLS) is (the fill's job of ci-caches.yaml, the workflow and the
-    job whose cache family it fills, the directory both run in, and the step pairs, each (the
-    reader's step, the fill's step, the text both run)). An object of Go's build cache is kept
-    under a key computed from the command that made it - the compiler's flags, CGO_ENABLED and
-    the other GO* variables that enter the build, and the source it compiles - so a fill whose
-    steps drift from the reader's saves an entry with which the reader compiles again each package
-    whose key the drift changes, and nothing fails: with a cgo drift, the binaries job's build step
-    compiles again 427 of the 1,034 packages of its whole build closure on every run, as measured
-    on a go-envoy-test entry, a family filled with cgo on; with another Go, every package.
-
-    So each step of a pair, the fill's and the reader's, must exist and run the entry's text
-    (pin_difference: the whole text, nothing parsed), in the entry's directory (step_workdir),
-    with nothing around it that can move what its go commands compile or whether they run at all
-    (binaries_step_reason: the step's own `if:`, a GOCACHE, and around_reason's own - an env: name
-    outside GO_ENV_ALLOWED, an earlier step writing $GITHUB_ENV or $GITHUB_PATH or running `go env
-    -w`, a shell or a container). Holding whole texts rather than the go commands read out of them
-    leaves no shape of a command this rule cannot read: a `GOFLAGS=` prefix, a `time`, a continued
-    line and an `export` each make the text another one, named by its first line that differs. A
-    missing job or step of
-    either side fails, each in its own words, and so does an entry that names no step pair, or a
-    text that is empty, or a workflow the repository does not have: each would hold the fill to
-    nothing.
-
-    Both jobs must set Go up alike before each pair: the last actions/setup-go step before each
-    paired step (setup_go_for) must give the same SETUP_GO_INPUTS - go-version-file, go-version,
-    go-download-base-url and architecture - on both sides, each compared as text, an absent one as
-    empty, or the error names the fill's file, its job, the paired step and both setups. A side
-    with no such step fails, naming its file, its job and the paired step, since that step then
-    builds on whatever Go the runner carries; a setup-go step that gives neither go-version-file
-    nor go-version installs no Go, so it counts as none, and one with an `if:` of its own is
-    refused, since it may install no Go at all. The remedy a side with none is given is to set Go
-    up there as the other side's job does where the other side's last setup-go before its step
-    installs Go, and else to set both jobs' Go up from one go-version-file, such as the go.mod of
-    the entry's directory. Go keys every object on the toolchain that compiled it -
-    go-download-base-url chooses the distribution setup-go downloads, and another distribution's
-    toolchain has another build ID; architecture chooses the architecture whose Go setup-go
-    installs, and that Go's default GOARCH changes the key of every object - and the readers'
-    restore-keys carry no Go version and, of the architecture, only runner.arch, so an entry a
-    fill on another Go saved is restored, and every object of it misses. And each step of
-    the reader's job whose run: holds a go command (go_lines) must be the reader's step of a pair:
-    the fill does not run any other, so the job restores the entry and that step's own packages
-    miss on every run, with nothing failing.
-
-    What this rule does not compare: a job's `if:` - the fill job's is
-    `(inputs.only || 'all') == 'all'`, the selection every fill job of ci-caches.yaml but the
-    Bazel and Dispatch build ones carries, and no rule holds a fill job's `if:` for any family;
-    the runner, whose OS and architecture the readers' restore-keys carry too, so an entry another
-    OS or architecture filled is never restored - the binaries job then compiles everything, and
-    its restore step shows the miss as "Cache not found" - and no rule holds the runner of any
-    other fill family either; and GOPROXY, which decides where a module comes from and enters no
-    key. A tree with no ci-caches.yaml fills nothing, and so has nothing to hold, and one with
-    neither the fill job nor the reader's workflow holds neither side of the pair.
-
-    The table is an argument, so a test can hold the rule to an entry of its own; check() passes
-    BINARIES_FILLS."""
-    workflows = directory_workflows()
-    if CACHE_WORKFLOW not in workflows:
-        return
-    caches = workflows[CACHE_WORKFLOW]
-    for fill_job, reader_path, reader_job, workdir, pairs in fills:
-        if fill_job not in caches.get("jobs", {}) and reader_path not in workflows and not (REPO / reader_path).is_file():
-            continue
-        if not pairs or any(not str(text).strip() for _, _, text in pairs):
-            problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names no step pair, or a pair "
-                                         f"whose text is empty, so rule 17 would hold that fill to nothing; give each "
-                                         f"pair the text both its steps run"))
-            continue
-        if reader_path not in workflows and not (REPO / reader_path).is_file():
-            problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names {reader_path}, which this "
-                                         f"repository does not have, so rule 17 would hold that fill to nothing; name "
-                                         f"the workflow whose job restores the family, or drop the entry with the fill"))
-            continue
-        reader = workflows[reader_path] if reader_path in workflows else (load_repository_yaml(REPO / reader_path) or {})
-        directory = clean_dir(workdir)
-        # What a step on another Go costs, and where a go-version-file both jobs can share is.
-        why = (f"the restore-keys of {reader_path}'s {reader_job} job carry no Go version, so that job restores an "
-               f"entry a fill on another Go saved, and every object of it misses, with nothing failing")
-        go_mod = "go.mod" if directory == "." else f"{directory}/go.mod"
-        sides = [
-            (CACHE_WORKFLOW, caches, fill_job,
-             f"so nothing fills the family {reader_path}'s {reader_job} job restores and that job compiles its "
-             f"binaries from nothing on every run"),
-            (reader_path, reader, reader_job,
-             f"so the family job {fill_job} of {CACHE_WORKFLOW} fills is restored by no job, and the fill saves an "
-             f"entry nothing reads"),
-        ]
-        jobs = [(document.get("jobs") or {}).get(job_id) for _, document, job_id, _ in sides]
-        for (path, _, job_id, absent), job in zip(sides, jobs):
-            if not isinstance(job, dict):
-                problems.append(error(path, f"this workflow has no job {job_id}, which {TABLE}'s BINARIES_FILLS "
-                                            f"names, {absent}; name the job there, or drop the entry"))
-        if not all(isinstance(job, dict) for job in jobs):
-            continue
-        for reader_step, fill_step, text in pairs:
-            text = str(text)
-            found = []
-            for (path, document, job_id, _), job, name, other in zip(sides, jobs,
-                                                                     (fill_step, reader_step),
-                                                                     (reader_step, fill_step)):
-                step = next((s for s in job.get("steps") or [] if str((s or {}).get("name", "")) == name), None)
-                found.append(step)
-                if step is None:
-                    problems.append(error(path, f"job {job_id} has no step \"{name}\", which {TABLE}'s BINARIES_FILLS "
-                                                f"pairs with \"{other}\" of the other side, so that pair is "
-                                                f"held to nothing; rename the step in both files and in the table"))
-                    continue
-                ran_in = step_workdir(document, job, step)
-                drift = [d for d in (pin_difference(str(step.get("run", "")), text),
-                                     "" if ran_in == directory else f"it runs in {ran_in}, the pair's in {directory}",
-                                     binaries_step_reason(document, job, step)) if d]
-                if drift:
-                    problems.append(error(path, f"job {job_id}'s step \"{name}\" is not what {TABLE}'s BINARIES_FILLS "
-                                                f"gives its pair: {'; '.join(drift)}. The fill's objects are kept under "
-                                                f"the keys of the commands that made them, so a fill that runs another "
-                                                f"text, elsewhere, under another environment or not at all saves an entry "
-                                                f"with which {reader_path}'s {reader_job} job compiles again each package "
-                                                f"whose key the drift changes or whose object it leaves out, with nothing "
-                                                f"failing; make both steps run the pair's text there again, or change "
-                                                f"the table with both"))
-            if None in found:
-                continue
-            setups = [setup_go_for(job, step) for job, step in zip(jobs, found)]
-            installs = [setup is not None and setup.get("if") is None for setup in setups]
-            for (path, _, job_id, _), setup, name, other_installs in zip(sides, setups, (fill_step, reader_step),
-                                                                          installs[::-1]):
-                if setup is None:
-                    fix = ("set Go up there as the other side's job does" if other_installs else
-                           f"set both jobs' Go up from one go-version-file, such as {go_mod}")
-                    problems.append(error(path, f"job {job_id} has no actions/setup-go step that gives a go-version-file "
-                                                f"or go-version before \"{name}\", a step {TABLE}'s BINARIES_FILLS "
-                                                f"pairs, so that step builds on whatever Go the runner carries: {why}; "
-                                                f"{fix}"))
-                elif setup.get("if") is not None:
-                    problems.append(error(path, f"job {job_id}'s last actions/setup-go step before \"{name}\", a step "
-                                                f"{TABLE}'s BINARIES_FILLS pairs, has an `if:` of its own: it runs under "
-                                                f"`if: {if_spelt(setup)}`, so it may install no Go at all, and that step "
-                                                f"then builds on whatever Go the runner carries: {why}; set Go up there "
-                                                f"with no `if:`"))
-            if all(installs):
-                given = [setup_go_given(setup) for setup in setups]
-                if given[0] != given[1]:
-                    problems.append(error(CACHE_WORKFLOW, f"job {fill_job}'s last actions/setup-go step before "
-                                                          f"\"{fill_step}\" gives {setup_go_shown(given[0])}, where "
-                                                          f"{reader_path}'s {reader_job} job's last before "
-                                                          f"\"{reader_step}\", the step {TABLE}'s BINARIES_FILLS pairs "
-                                                          f"with it, gives {setup_go_shown(given[1])}: {why}; give both "
-                                                          f"jobs' actions/setup-go steps the same "
-                                                          f"{', '.join(SETUP_GO_INPUTS[:-1])} and {SETUP_GO_INPUTS[-1]}"))
-        paired = {str(reader_step) for reader_step, _, _ in pairs}
-        for step in jobs[1].get("steps") or []:
-            step = step or {}
-            commands = go_lines(str(step.get("run", "")))
-            if commands and str(step.get("name", "")) not in paired:
-                problems.append(error(reader_path, f"job {reader_job}'s step \"{step_label(step)}\" runs `{commands[0]}`, "
-                                                   f"and no pair of {TABLE}'s BINARIES_FILLS names it: job {fill_job} of "
-                                                   f"{CACHE_WORKFLOW} does not run that step, so this job restores the "
-                                                   f"entry and that step's own packages miss on every run, with nothing "
-                                                   f"failing; add it to BINARIES_FILLS and run its text in the fill, or "
-                                                   f"move it out of this job"))
 
 
 # ------------------------------------------------- the one workflow a merge group runs
@@ -1759,8 +1238,8 @@ RESULTS_CRON = "23 3 * * *"
 DEPTH_INPUT = "depth"
 DEPTH_KEYS = {"type": "string", "default": "ci"}
 DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
-# The runner of each job, and the one of job formal-models (MODELS_JOB, below), the runner
-# ci-caches.yaml fills the elan home on.
+# The runner of each job, and the one of job formal-models (MODELS_JOB, below), the runner the
+# formal models' deep legs run on.
 RESULTS_RUNNER = "ubuntu-24.04"
 MODELS_RUNNER = "ubuntu-24.04-arm"
 GO_CHECKS = "go-checks"
@@ -1825,9 +1304,8 @@ RESULTS_WHY = {
     "i": (f"a push run runs the pushed branch's code, and a GitHub-hosted runner ends with its job, so nothing that "
           f"code wrote outlives it into a later run, main's scheduled run among them, and a label that names another "
           f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on; job {MODELS_JOB} runs "
-          f"on {MODELS_RUNNER}, since ci-caches.yaml fills the elan home its Lean models read on that runner alone, "
-          f"and ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) runs the same checks there, where each "
-          f"model's limit was measured, and every other job on {RESULTS_RUNNER}"),
+          f"on {MODELS_RUNNER}, since ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) runs the same checks "
+          f"there, where each model's limit was measured, and every other job on {RESULTS_RUNNER}"),
     "j": (f"GitHub lists a run's artifacts for the run, not for an attempt, so a rerun that uploads nothing would "
           f"leave an earlier attempt's report to be read for it; Dispatch reads each job's report for the attempt "
           f"from the artifact spec-report--<job id>--{REPORT_ATTEMPT} and takes a check's result only from the "
@@ -2288,15 +1766,13 @@ def check_ci_results_workflow(problems: list) -> None:
 
 
 # ------------------------------------------------- the jobs ci-ok's accounting reads
-# Rule 16. ci-ok.sh fails a job its classes say the first job selected unless the job succeeded,
-# and ci-ok-report.sh reads every selected job's result for the verdict it posts; both read each
-# job's class off its own if: (ci-ok-classes.jq). What they read only holds while ci.yaml's jobs
-# keep the shape below.
+# Rule 16. ci-ok.sh fails a job of the always-run list ci-ok-classes.jq reads off each job's own
+# if: unless the job succeeded, and ci-ok-report.sh reads every one of those jobs' results for the
+# verdict it posts. What they read only holds while ci.yaml's jobs keep the shape below.
 #
-# Lists of ci-ok's four classes, one name for each, which nothing reads: ci-ok-classes.jq reads
-# each job's class off its own if:. A list of every job beside the jobs is the line two pull
-# requests that each add a job both edit, and a list nothing reads would stand beside the jobs
-# unremarked.
+# Lists of ci-ok's classes, which nothing reads: ci-ok-classes.jq reads each job's class off its
+# own if:. A list of every job beside the jobs is the line two pull requests that each add a job
+# both edit, and a list nothing reads would stand beside the jobs unremarked.
 OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_GROUP_ONLY", "CI_OK_ALWAYS_RUN")
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # rule refuses. Read from the tree checked, as every other input of the check is.
@@ -2321,10 +1797,10 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
 # run but a limited dispatch (limited_dispatch): a dispatch of any ref other than exactly
 # refs/heads/main, or, where ci.yaml's dispatch takes the input formal-models-deep, any dispatch
-# that sets it, which runs formal-models alone. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
-# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
+# that sets it, which runs formal-models alone. pr-title carries no `if:`, so it runs on every
+# event, and its steps check nothing on a dispatch or a scheduled run, where it carries a name of
+# its own. A run that skipped it would leave the name unevaluated, and its check run would carry
+# the expression's text, which is no pr-title either. A dispatch of a branch tests the
 # branch's own tree, not its merge with the base, and its check runs land on the branch's head,
 # which is a pull request's head: under the plain name that commit would carry a second ci-ok with
 # another tree's verdict.
@@ -2365,9 +1841,6 @@ def dispatch_name(job_id: str, limited: str) -> str:
             "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
 
 
-# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch and a scheduled run too.
-PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
 # dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and
@@ -2396,11 +1869,11 @@ def quoted_names(named: str) -> set:
 
 
 def check_ci_ok(documents: dict, problems: list) -> None:
-    """Rule 16. ci-ok-classes.jq leaves unclassified a job CI_OK_EXEMPT does not name whose if:
-    tests two outputs of changes, or one for not 'true', since ci-ok.sh judges a job by one output
-    and fails a job in no class; this rule refuses each such job, and works no class out again.
-    The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
-    with the report step, or a merge-group run that job's failure decides posts no ci-ok until
+    """Rule 16. ci-ok-classes.jq leaves unclassified each job CI_OK_EXEMPT does not name whose if:
+    tests an output of changes, since no output selects a job (every job runs on every run, and
+    ci-ok.sh fails a job in no class); this rule refuses each such job, and works no class out
+    again. The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must
+    end with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls a workflow must hand that
     workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
     file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
@@ -2412,7 +1885,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
     workflow's report step reads.
 
-    It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
+    It judges ci.yaml's jobs alone: the class is read off ci.yaml's jobs, and a job that gives
     its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
     one the report step of the called file names. What that called file owes is checked from here
     all the same, through the caller's `uses:`, read out of the document set."""
@@ -2447,15 +1920,11 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                                f"classes can: {one_line(str(refusal))}"))
         return
     for job_id, outputs in sorted((read.get("unclassified") or {}).items()):
-        if len(outputs) > 1:
-            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests {len(outputs)} outputs of changes "
-                                            f"({', '.join(outputs)}), so ci-ok cannot say which one selects it and ci-ok.sh "
-                                            f"fails its result; gate it on one"))
-        else:
-            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output {', '.join(outputs)} of changes for not "
-                                            f"'true', which skips the job on a run that output selects, so ci-ok cannot "
-                                            f"judge it by a class and ci-ok.sh fails its result; gate it on an output "
-                                            f"tested for 'true', or name it in {EXEMPT_LIST}"))
+        problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output{'s' if len(outputs) > 1 else ''} "
+                                        f"{', '.join(outputs)} of changes, and no output of changes selects a job: "
+                                        f"changes plans the run's requested targets into the shard, browser and lint jobs, every "
+                                        f"job runs on every run and ci-ok.sh fails a job in no class; drop the term, "
+                                        f"or name the job in {EXEMPT_LIST}"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
@@ -2529,11 +1998,11 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"requires: its own check run is that check on a pull request and on a merge group, "
                                             f"and the queue cannot merge a group nothing reports it on"))
     title = jobs.get("pr-title")
-    if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
+    if isinstance(title, dict) and "if" in title:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
-                                        f"named pr-title (dispatch), not the name expression's literal text, which "
-                                        f"GitHub writes for a job it skips"))
+                                        f"no `if:`, so that it runs on every event and its check run is named "
+                                        f"pr-title (dispatch) on a dispatch, not the name expression's literal text, "
+                                        f"which GitHub writes for a job it skips"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
@@ -2594,10 +2063,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                            if job_id in called_job_owners(callers, name)}
             # The job that reports is the called workflow's job whose last step is the report:
             # always() first, so it runs after a failed step too, and ended only by the call's own
-            # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its
-            # `job:` is the
-            # caller's id, written out or read from an input this caller passes it, which is how
-            # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
+            # condition (the ci-ok-changes input). Its `job:` is the caller's id, written out or read
+            # from an input this caller passes it, so a file several jobs call reports for whichever
+            # of its callers ran it.
             passed = job.get("with") or {}
 
             def reported_job(value: str) -> str:
@@ -2630,7 +2098,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 # ------------------------------------------------- what check-workflow-files.sh runs
 def check(documents: dict | None = None, reported_inputs: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
-    report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
+    report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14 and 16) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
     others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow that
     cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
@@ -2671,5 +2139,4 @@ ROUTER_RULES = (
     lambda documents, problems: check_rerun_guard(documents[WORKFLOW], problems),
     check_cache_round_trip,
     check_ci_ok,
-    lambda documents, problems: check_binaries_fill(BINARIES_FILLS, problems),
 )

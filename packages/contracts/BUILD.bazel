@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_manifest_fields", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -15,11 +15,12 @@ _GO_READS = [
 ]
 
 # Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
-# of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
-# without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
-# modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
-# Four tests of src/ import schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# of scripts/adopt-api-layout.test.ts run jj, and refuse on GitHub Actions without one, and
+# scripts/gen-go.test.ts skips without gofmt: the target holds the pinned jj and the Go SDK, first
+# on its PATH (bazel/tools/defs.bzl). scripts/gen-api.test.ts asks git whether this checkout
+# tracks the generated API modules (git ls-files), so the copy is a repository whose index holds
+# what the checkout's does.
+# Tests that import the OpenAPI documents need them assembled from their committed entries first.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -31,11 +32,17 @@ bun_test(
             "dist/**",
         ],
     ) + _GO_READS + [
+        # scripts/openapi-files.test.ts reads and executes the root scripts.postinstall.
+        "//:package.json",
         "//packages/test-fixtures:srcs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
     git_index = True,
+    tools = [
+        "go",
+        "jj",
+    ],
 )
 
 # Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
@@ -60,8 +67,8 @@ bun_script_test(
 )
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): the Go contracts' check (`bun run
-# check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
-# and compares it with the committed file.
+# check:go`): gen-go.ts renders every Go output, pipes each through the gofmt of the Go SDK this
+# target holds, first on its PATH (bazel/tools/defs.bzl), and compares it with the committed file.
 bun_script_test(
     name = "check_go",
     data = glob(
@@ -69,11 +76,11 @@ bun_script_test(
         exclude = ["dist/**"],
     ) + _GO_READS,
     script = "check:go",
+    tools = ["go"],
 )
 
-# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
-# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
-# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
+# The entries and scripts every typecheck that runs gen-api.ts reads: it assembles the Dispatch
+# API documents and renders their types (src/dispatch-api*.generated.ts) in the copy.
 filegroup(
     name = "api_documents",
     srcs = glob([
@@ -107,13 +114,16 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# What the Dispatch harness lane reads of this package beyond :srcs. The manifest is whole: the
+# lane's `before` runs `bun run build:contracts`, which runs this manifest's build:dispatch script,
+# and e2e/__tests__/contracts-build-entries.test.ts runs build:dispatch here too, so the lane reads
+# the manifest's scripts.
 filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
+        "package.json",
         ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
@@ -145,8 +155,6 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # test/route-answers.ts reads.
         ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -159,8 +167,6 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # @legion/envoy-client/test/route-answers reads.
         ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
@@ -175,8 +181,8 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# The sources a package that imports @legion/contracts reads: its modules, its manifest, whose
-# exports map names them, and its bunfig.toml and tsconfig.json.
+# The sources a package that imports @legion/contracts reads: its modules, its manifest's read
+# fields, whose exports map names them, and its bunfig.toml and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -184,19 +190,24 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "bunfig.toml",
-        "package.json",
         "tsconfig.json",
+        ":package_fields",
     ],
     visibility = ["//visibility:public"],
 )
 
-# What //packages/envoy/scripts/build-dispatch-build.sh reads of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: `bun run gen:go` (scripts/gen-go.ts and its helpers,
-# the schemas it renders, the one fixture it reads, fixtures/dispatch-frame-verdicts.json, and the
-# modules it imports) and `bun run build` (src/**). The tests and the other fixtures are read by no
-# step of that build (//.github/ci/jobs:dispatch-two-builds-same_steps). dispatch-two-builds' Go
-# step reads a part of it at HEAD too: the install's postinstall runs scripts/gen-api.ts over the
-# schemas, and the CLI rows run src/** (//.github/ci/jobs:dispatch_two_builds_go_steps).
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspace it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = ["//packages/test-fixtures:package_fields"],
+)
+
+# What //packages/envoy/scripts:dispatch_head_build reads of this package when
+# build-dispatch-build.sh builds this tree for dispatch-two-builds-same: `bun run gen:go`
+# (scripts/gen-go.ts and its helpers, the schemas it renders, the one fixture it reads,
+# fixtures/dispatch-frame-verdicts.json, and the modules it imports) and `bun run build` (src/**).
+# The tests and the other fixtures are read by no step of that build.
 filegroup(
     name = "head_build_inputs",
     srcs = [
@@ -209,10 +220,10 @@ filegroup(
         ],
         exclude = ["**/*.test.ts"],
     ),
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
@@ -563,9 +574,7 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# target of //.github/ci/jobs whose job's openapi --check step reads the committed entries of both
-# documents (envoy-go-build_steps).
+# The committed OpenAPI entries read by the API tests and envoy-go-build's openapi --check.
 # keep
 filegroup(
     name = "files_schemas_dispatch_openapiany_all",

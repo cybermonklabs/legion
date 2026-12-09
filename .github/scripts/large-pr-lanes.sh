@@ -7,8 +7,9 @@
 # behind it. A large pull request is where that costs most, so its slow suites run once more
 # before the queue: at the head a reviewer approves. That run is
 # .github/workflows/large-pr-lanes.yaml, which calls ci.yaml on the approval's pull_request_review
-# event; on that event every `changes` output a pull request holds back takes Bazel's selection
-# verdict, as on a merge group.
+# event; the trusted approval requests every configured target, including the slow suites, as a
+# merge group does, but the worker image's, which no pull request's plan requests. It never
+# selects by changed paths.
 #
 #   label  large-pr-label.yaml's job on a pull request: reads the pull request's size and puts the
 #          label large-pr on a large pull request, or takes it off one that is no longer large.
@@ -71,8 +72,7 @@
 #          (optional, 300 by default).
 #   GH_RETRY_SECONDS   optional: gh-read.sh's knob, the tests' way to retry without waiting.
 #
-# Run from anywhere: large-pr-lanes.sh label|lead|hold. Its tests are in large-pr-lanes.test.sh,
-# which ci.yaml's test job runs.
+# Run from anywhere: large-pr-lanes.sh label|lead|hold. Its tests are in large-pr-lanes.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -148,7 +148,7 @@ label() {
         echo "::error::GitHub refused the label $LABEL on #$number at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue; it has $size"
         exit 1
       fi
-      echo "#$number is large, $size: labelled $LABEL, so an approval runs the slow suites Bazel's selection picks for it"
+      echo "#$number is large, $size: labelled $LABEL, so a trusted approval requests every configured slow suite"
       ;;
     false/true)
       # A label left on costs one approval-time run and blocks nothing, so a refusal only warns.
@@ -287,7 +287,7 @@ hold_caller() {
       IFS=$'\t' read -r _ status conclusion attempt url <<<"$verdict"
       if [ "$status" = completed ] &&
         { [ "$attempt" = "$GITHUB_RUN_ATTEMPT" ] || [ "$(caller_rows "$jobs" "\$4 == $GITHUB_RUN_ATTEMPT")" -eq 0 ]; }; then
-        conclude "$want" "$conclusion" "$url" "which ran every job Bazel's selection picked for this change, its slow suites among them"
+        conclude "$want" "$conclusion" "$url" "which requested every configured target, its slow suites among them"
         return
       fi
     fi

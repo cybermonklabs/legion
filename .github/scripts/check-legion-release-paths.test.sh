@@ -14,7 +14,6 @@
 # and the `go list` and `git ls-files` they run are real ones. Needs Go, jq and git.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.test.sh
-# CI runs it in ci.yaml's test job, after setup-go.
 set -euo pipefail
 shopt -s inherit_errexit
 

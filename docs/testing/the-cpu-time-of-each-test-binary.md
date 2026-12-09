@@ -1,15 +1,16 @@
 # The CPU time of each test binary
 
-Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`).
+Each Bazel test step of the Go jobs of `envoy-go` passed its composite action (deleted since) `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel ran each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`), until those jobs' targets moved into the shard jobs, which run no such wrapper;
+what follows is what the artifacts of those runs hold, which `go_cpu_record.py` reads.
 The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
 The `coverage` command reads only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
-Bazel events carry each test's own `Elapsed` and the package terminal's `Elapsed` from that result's BEP `testAttemptDurationMillis` divided by 1000.
-They carry no `Time`, so `bazel_window` still uses the binary's CPU rows for invocation windows.
-`InvocationRow.wall_s` for a Bazel invocation is that result's BEP test time.
-Bazel cache hits do not start the wrapper and contribute no execution events or CPU rows.
-Their raw BEP files and pre-execution invocation ledger are kept under `bazel/` beside `cpu/`, with each invocation's `executed.jsonl`, which names the events file of each result that invocation executed by the result's BEP id.
+In the runs from after those steps reused Bazel's test results, the Bazel events carried each test's own `Elapsed` and the package terminal's `Elapsed` from that result's BEP `testAttemptDurationMillis` divided by 1000.
+They carried no `Time`, so `bazel_window` still uses the binary's CPU rows for invocation windows.
+`InvocationRow.wall_s` for such a Bazel invocation is that result's BEP test time.
+A Bazel cache hit started no wrapper and contributed no execution events or CPU rows.
+Those runs kept their raw BEP files and pre-execution invocation ledger under `bazel/` beside `cpu/`, with each invocation's `executed.jsonl`, which names the events file of each result that invocation executed by the result's BEP id.
 The reader accepts zero new events and rows only when complete BEP evidence accounts for every selected target and proves every Go result was reused.
 It reports those results as reused, not as binaries that ran with zero CPU.
 
@@ -54,4 +55,3 @@ The rows hold each binary's arguments, directory, times and exit status, and not
 Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
-`.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.

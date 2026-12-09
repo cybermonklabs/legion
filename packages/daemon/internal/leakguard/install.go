@@ -53,8 +53,9 @@ const tagFile = ".installed-tag"
 // packages/daemon/docker/worker.Dockerfile, from its `ARG LEAK_CHECK_TAG`): the tag of the check's
 // repository this pod runs. The pod's launcher reads it from its own environment and names it to
 // the daemon, which serves that tag; each role's shim reads it from its own and starts no agent
-// unless the install is of it (Installed). So the version lives in the Dockerfile alone and this
-// package holds no second copy of it.
+// unless the install is of it (Installed). So the version lives in the leak-check row of
+// .github/ci-tools.yaml, whose value the image's build passes as LEAK_CHECK_TAG, and this package
+// holds no second copy of it.
 const TagVariable = "LEGION_LEAK_CHECK_TAG"
 
 // Where the shared check is published: a tag of the repository the deployment names

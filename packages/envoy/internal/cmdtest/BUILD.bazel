@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "cmdtest.go",
         "constexpr.go",
+        "invocation.go",
         "sweep_other.go",
         "sweep_unix.go",
     ],
@@ -57,15 +58,19 @@ go_test(
     srcs = [
         "build_test.go",
         "cmdtest_test.go",
+        "invocation_test.go",
         "parallel_rule_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # The hello fixture has no module of its own, so its build loads the checkout's workspace.
+    data = glob(["testdata/**"]) + ["//:go_work"],  # keep
     embed = [":cmdtest"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",

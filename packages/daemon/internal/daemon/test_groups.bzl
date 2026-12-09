@@ -2008,9 +2008,11 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models-chain job's e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
+# The step-models-chain job's e2e tests (daemon_step_models_chain_test): the chain, the real
+# Claude Code late-completion proof and the NATS URL proof for approved-version news sessions.
 STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
+    "TestSessionsNATSURLNamesNatsdsOwnAddress",
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

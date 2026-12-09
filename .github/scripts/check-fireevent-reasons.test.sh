@@ -12,7 +12,6 @@
 # the symlink puts at the fixture root.
 #
 # Run from anywhere: .github/scripts/check-fireevent-reasons.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

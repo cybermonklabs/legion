@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package api
 
 import (
@@ -21,7 +23,7 @@ import (
 // How c-bound's database is built: R7's two issues and the issues around them, written with the
 // store's own statements rather than through the routes, each item with what its route's reads
 // need, then settled and vacuumed. The measurement itself is api/thread_pages_bound_test.go's; this
-// file is what was in the database when it ran.
+// file is what was in the database when it ran. Both build only under the benchdb tag.
 
 // The counts R7 names, and the issues around them that make a scan of a table cost more than a
 // read of its index (the plan's decision 11).

@@ -44,23 +44,31 @@
 #    enumerated-fields.json is its `since`; a number of released-contracts.json is itself. An edit
 #    that changes no record (its bytes alone) is refused too, since it names no entry to correct.
 #
-# The base is the commit the change is compared with. For a merge group it is main's commit under
-# the group, which the lint job's step "Find main's commit under this merge group" finds and fetches
-# with .github/scripts/edited-migrations-base.sh and hands this check as DAEMON_API_CONTRACT_BASE:
-# the queue builds each group on the head of the group ahead of it (the payload's
-# merge_group.base_sha), and against that commit a group would check its own entry alone, while
-# from main it checks every entry ahead of it too, so a group that passes has checked every entry
-# it lands. A merge_group run without DAEMON_API_CONTRACT_BASE is refused, naming
-# that step. For a pull request it is the commit
-# GitHub built the merge ref this run checked out on: the tip of the base branch when the event
-# fired, the merge ref's first parent. A re-run reuses that merge ref while main moves on under
-# it, so the live tip of the branch holds entries and released fragments the merge ref never saw,
-# which would read as this change deleting them. DAEMON_API_CONTRACT_BASE=<rev>, where set, is the
-# base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
-# a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
+# The base is the commit the change is compared with. In CI it is CI_BASE_SHA, the commit the run
+# is measured against (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against): on a pull
+# request the base its merge commit was made on, on a merge group the group's base.
+# //.github/scripts:check_daemon_api_contract, a target of the lint configuration, hands it this
+# check as DAEMON_API_CONTRACT_BASE, and the target's key follows it.
+# DAEMON_API_CONTRACT_BASE=<rev>, where set, is the base and no event is read: CI sets it, and a
+# test, or an author, checks a commit of a scratch repository with it. Without it, a pull
+# request's run takes the commit GitHub built the merge ref this run checked out on: the tip of the
+# base branch when the event fired, the merge ref's first parent. A re-run reuses that merge ref
+# while main moves on under it, so the live tip of the branch holds entries and released fragments
+# the merge ref never saw, which would read as this change deleting them. A merge_group run without
+# DAEMON_API_CONTRACT_BASE is refused: this check reads no merge group's base off its payload. The
+# head is HEAD, read as committed, not off the disk.
 #
-# Every read is of git objects. CI's checkout is one commit deep, so where a pull request's base
-# commit is absent the check fetches it from origin, one commit deep and without blobs
+# CI_COMPARISON_KIND=none is the explicit no-base fact of a local plan with no base, which the
+# lint-base configuration passes in place of CI_BASE_SHA (tools/bazelci/cmd/bazel-shards's package
+# doc). With it the check reads no base, no event and no merge ref, and fetches nothing: rules 1,
+# 2, 5 and 6, which compare the change with its base, print that they have none and refuse
+# nothing, and rules 3 and 4, which read HEAD alone, and the read of L run as ever. It then exits
+# 0 where HEAD passes them and 1 where it does not. It refuses CI_COMPARISON_KIND of another value,
+# and the fact beside DAEMON_API_CONTRACT_BASE, which would name a base.
+#
+# Every read is of git objects. CI's checkout is one commit deep, so where the base commit is
+# absent (a pull request's merge-ref parent, or a DAEMON_API_CONTRACT_BASE that is a whole commit
+# id) the check fetches it from origin, one commit deep and without blobs
 # (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
 # needs no blob, and a base file's blob is fetched only where its rule reads it (version.go when
 # the change edits it, a frozen file or an entry file when the change edits a fixture or a
@@ -74,9 +82,10 @@
 # commit that added it gave its entries.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
-# pull request, or with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set.
-# CI runs it in ci.yaml's lint job, and its tests (check-daemon-api-contract.test.sh) in ci.yaml's
-# test job.
+# pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
+# CI_COMPARISON_KIND=none, with no base.
+# //.github/scripts:check_daemon_api_contract runs it in ci.yaml's lint job, and its tests
+# (check-daemon-api-contract.test.sh) run in a shard.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -91,7 +100,8 @@ from collections import Counter
 from difflib import SequenceMatcher
 
 VERSION_GO = "packages/daemon/internal/api/version.go"
-WORKFLOW = ".github/workflows/ci-job-lint.yaml"
+# Where CI says how it runs this check, its target, which a refusal to read the base names.
+RUNNER = ".github/scripts/BUILD.bazel"
 SCRIPT = ".github/scripts/check-daemon-api-contract.sh"
 DAEMON_API = "packages/contracts/fixtures/daemon-api/"
 RELEASED = DAEMON_API + "released-contracts.json"
@@ -195,7 +205,7 @@ def merge_ref_parent() -> str:
     what = "the commit GitHub built this pull request's merge ref on"
     parents = [
         line.removeprefix("parent ").strip()
-        for line in git(["cat-file", "commit", "HEAD"], what, WORKFLOW)
+        for line in git(["cat-file", "commit", "HEAD"], what, RUNNER)
         .decode("utf-8", "replace")
         .split("\n\n", 1)[0]
         .split("\n")
@@ -203,7 +213,7 @@ def merge_ref_parent() -> str:
     ]
     if len(parents) < 2:
         fatal(
-            WORKFLOW,
+            RUNNER,
             f"could not read {what}: HEAD names {len(parents)} parent(s), so this checkout is not "
             f"the merge ref GitHub builds a pull request's run on",
         )
@@ -216,28 +226,52 @@ def present(rev: str) -> bool:
             ["git", "cat-file", "-e", f"{rev}^{{commit}}"], capture_output=True
         ).returncode == 0
     except OSError as error:
-        fatal(WORKFLOW, f"could not read the base: git could not be run ({one_line(error)})")
+        fatal(RUNNER, f"could not read the base: git could not be run ({one_line(error)})")
 
 
 def fetched(sha: str, base_is: str) -> str:
     """The base commit, fetched from origin where this checkout lacks it: one commit deep in a
     shallow checkout, and in any case without blobs, so it carries the base's trees."""
     if not present(sha):
-        shallow = git(["rev-parse", "--is-shallow-repository"], "whether this checkout is shallow", WORKFLOW)
+        shallow = git(["rev-parse", "--is-shallow-repository"], "whether this checkout is shallow", RUNNER)
         depth = ["--depth=1"] if shallow.strip() == b"true" else []
         git(
             ["fetch", "--no-tags", "--filter=blob:none", *depth, "origin", sha],
             f"the base, {base_is}",
-            WORKFLOW,
+            RUNNER,
         )
         if not present(sha):
-            fatal(WORKFLOW, f"could not read the base, {base_is}: origin's fetch did not bring the commit")
+            fatal(RUNNER, f"could not read the base, {base_is}: origin's fetch did not bring the commit")
     return sha
 
 
+comparison = os.environ.get("CI_COMPARISON_KIND")
+if comparison is not None and comparison != "none":
+    fatal(
+        RUNNER,
+        f"CI_COMPARISON_KIND is {one_line(comparison)!r}: a plan with no base passes none, and a plan "
+        f"with a base passes no CI_COMPARISON_KIND",
+    )
+no_base = comparison == "none"
 override = os.environ.get("DAEMON_API_CONTRACT_BASE", "")
-if override:
+if no_base:
+    if override:
+        fatal(
+            RUNNER,
+            f"this run names the base DAEMON_API_CONTRACT_BASE ({one_line(override)}) and the no-base "
+            f"fact CI_COMPARISON_KIND=none: a run has its base or none",
+        )
+    base = None
+    base_is = "no base (CI_COMPARISON_KIND=none)"
+    print(
+        "the daemon API contract check has no base (CI_COMPARISON_KIND=none): rules 1, 2, 5 and 6 "
+        "compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD"
+    )
+elif override:
     base_is = f"DAEMON_API_CONTRACT_BASE ({one_line(override)})"
+    # CI hands a whole commit id, which a checkout one commit deep may lack.
+    if re.fullmatch(r"[0-9a-f]{40}", override):
+        fetched(override, base_is)
     base = git(
         ["rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}"],
         f"the base, {base_is}",
@@ -247,18 +281,17 @@ else:
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     if event_name not in ("pull_request", "merge_group"):
         fatal(
-            WORKFLOW,
+            RUNNER,
             f"this check runs on a pull request, whose base it reads from the merge ref, or with "
-            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this "
-            f"merge group\" hands a merge group, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint configuration hands this check, "
+            f"and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
         fatal(
-            WORKFLOW,
-            "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's "
-            "commit under the group, which the lint job's step \"Find main's commit under this merge "
-            "group\" finds and hands this check, and never the payload's merge_group.base_sha, the head "
-            "of the group ahead, against which the group would check its own entry alone",
+            RUNNER,
+            "this merge_group run names no DAEMON_API_CONTRACT_BASE: CI hands this check the base the "
+            "run is measured against (CI_BASE_SHA), and this check reads no merge group's base off its "
+            "payload",
         )
     sha = merge_ref_parent()
     base_is = f"the commit GitHub built this pull request's merge ref on ({sha})"
@@ -266,14 +299,17 @@ else:
 head = git(["rev-parse", "--verify", "HEAD^{commit}"], "HEAD", SCRIPT).decode().strip()
 
 # What the change does, path by path: the two trees' diff, with no rename read (a rename is a
-# deletion and an addition, which needs no blob), and every path the head holds.
-raw = git(
-    ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
-    f"the diff of HEAD with the base, {base_is}",
-    SCRIPT,
-)
-fields = raw.decode("utf-8", "surrogateescape").split("\0")
-changed: dict[str, str] = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
+# deletion and an addition, which needs no blob), and every path the head holds. With no base the
+# change is unknown: no path is changed, so every rule that reads the diff refuses nothing.
+changed: dict[str, str] = {}
+if base is not None:
+    raw = git(
+        ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
+        f"the diff of HEAD with the base, {base_is}",
+        SCRIPT,
+    )
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")
+    changed = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
 held = set(
     git(["ls-tree", "-r", "-z", "--name-only", head], "the paths HEAD holds", SCRIPT)
     .decode("utf-8", "surrogateescape")
@@ -673,6 +709,12 @@ if refusals:
         file=sys.stderr,
     )
     raise SystemExit(1)
+if no_base:
+    print(
+        f"the daemon API contract check passes at HEAD with {base_is}: L = {last}, {len(entries)} "
+        f"entries with their fixtures and no committed number; with no base it compared no change"
+    )
+    raise SystemExit(0)
 print(
     f"the daemon API contract check passes, compared with the base, {base_is}: L = {last}, "
     f"{len(entries)} entries with their fixtures, no numbered entry added or renumbered, and no "

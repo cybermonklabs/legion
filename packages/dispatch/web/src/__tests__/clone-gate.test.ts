@@ -1,8 +1,8 @@
 /**
  * The scan and the marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its
- * parts (1) and (2)), and the base its ratchet reads on a `workflow_dispatch` run and on a merge
- * group (part (3)). The scan finds a copy in each file it lists, whatever ignore file, git
- * attribute or jscpd configuration sits beside it, and fails by name on a listed file it cannot
+ * parts (1) and (2)), and the declared base its ratchet reads (part (3)). The scan finds a copy in
+ * each file it lists, whatever ignore file, git attribute or jscpd configuration sits beside it,
+ * and fails by name on a listed file it cannot
  * read. A copy kept on purpose passes only between a start mark that says why on its own line (up
  * to the first end of a block comment, a `*` followed by a `/`, or to the end of the line) and an
  * end mark, and the gate reads marks only in the files its scan reads, so a test file, which the
@@ -10,14 +10,15 @@
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
  * packages/dispatch and packages/proof-editor are, which starts with a baseline that holds no
- * clone. Every row but the `workflow_dispatch` and merge-group ones takes the head commit as the
- * ratchet's base, so only the scan and the marks decide it; those rows commit a baseline that grew
- * and read their base from the event, the merge-group row through
- * .github/scripts/edited-migrations-base.sh and the fetch it runs, copied into its repository
- * beside the gate.
+ * clone. Every row but the base-reading ones takes the head commit as the ratchet's base, so only
+ * the scan and the marks decide it; those rows commit a baseline that grew and pass the immutable
+ * base as CI_BASE_SHA, as the shard plan does, or pass the no-base fact of a local plan with no
+ * base, CI_COMPARISON_KIND=none, under which the ratchet compares nothing and every other part
+ * still decides. Base-selection policy is tested with
+ * .github/scripts/edited-migrations-base.test.sh, outside this target.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -26,8 +27,6 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
-/** The repository's own .github/scripts, whose base script the merge-group row copies. */
-const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
 
@@ -130,10 +129,14 @@ function commit(repo: Repository, message: string): void {
   ]);
 }
 
-/** The gate with `--base HEAD`, or, given `ci`, with those variables and no `--base`, so it reads
- *  its base from the event as a CI run does. */
-function gate(repo: Repository, ci?: Record<string, string>): { code: number; out: string } {
-  const base = ci === undefined ? ["--base", "HEAD"] : [];
+/** The gate with `--base HEAD`, or, given `ci`, with those variables and the arguments given,
+ *  none by default, so it reads the declared CI_BASE_SHA or the no-base fact as a CI target does. */
+function gate(
+  repo: Repository,
+  ci?: Record<string, string>,
+  args: string[] = []
+): { code: number; out: string } {
+  const base = ci === undefined ? ["--base", "HEAD"] : args;
   const done = Bun.spawnSync({
     cmd: [process.execPath, join("web", "scripts", "clone-gate.ts"), ...base],
     cwd: repo.dispatch,
@@ -360,7 +363,7 @@ test("a file whose name spells U+FFFD in valid UTF-8 is scanned", () => {
   expect(code).toBe(1);
 });
 
-test("a workflow_dispatch that names migration-base compares the push with that commit", () => {
+test("the declared CI_BASE_SHA compares the push with that commit, not an event's input", () => {
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
   const root = resolve(repo.dispatch, "..", "..");
@@ -370,18 +373,16 @@ test("a workflow_dispatch that names migration-base compares the push with that 
     `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
   );
   commit(repo, "a push that grows the baseline");
-  const events = scratch("events");
-  const named = join(events, "named.json");
-  writeFileSync(named, JSON.stringify({ inputs: { "migration-base": before } }));
-  const compared = gate(repo, { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: named });
+  const compared = gate(repo, {
+    CI_BASE_SHA: before,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_EVENT_PATH: join(scratch("events"), "not-readable.json"),
+  });
   expect(compared.out).toContain("fingerprint ffffffffffffffff is new");
   expect(compared.code).toBe(1);
 
-  const unnamed = join(events, "unnamed.json");
-  writeFileSync(unnamed, JSON.stringify({ inputs: {} }));
-  const itself = gate(repo, { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: unnamed });
-  expect(itself.out).toContain("is its own base");
-  expect(itself.out).not.toContain("is new");
+  const head = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  const itself = gate(repo, { CI_BASE_SHA: head });
   expect(itself.code).toBe(0);
 });
 
@@ -392,13 +393,6 @@ test("a merge group behind another holds the ratchet to main's commit under it, 
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
   const root = resolve(repo.dispatch, "..", "..");
-  for (const script of ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh"]) {
-    const into = join(root, ".github", "scripts", script);
-    mkdirSync(dirname(into), { recursive: true });
-    copyFileSync(join(SCRIPTS, script), into);
-    chmodSync(into, 0o755);
-  }
-  commit(repo, "the base script");
   run(root, repo.env, [GIT, "branch", "-M", "main"]);
   const main = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
   run(root, repo.env, [GIT, "checkout", "-q", "-b", "gh-readonly-queue/main/pr-2-ahead"]);
@@ -407,17 +401,61 @@ test("a merge group behind another holds the ratchet to main's commit under it, 
     `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
   );
   commit(repo, "the first entry, which grows the baseline");
-  const ahead = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
   writeFileSync(join(repo.dispatch, "web", "src", "second.ts"), "export const second = 2;\n");
   commit(repo, "the second entry, which grows nothing");
   // origin is the repository itself, whose main is still at the commit under both entries.
   run(root, repo.env, [GIT, "remote", "add", "origin", root]);
-  const payload = join(scratch("events"), "group.json");
-  writeFileSync(payload, JSON.stringify({ merge_group: { base_sha: ahead } }));
-  const behind = gate(repo, { GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: payload });
-  expect(behind.out).toContain(`edited-migrations base: ${main}, the merge base of HEAD`);
-  expect(behind.out).toContain(`base ${main.slice(0, 12)} holds`);
+  const behind = gate(repo, {
+    CI_BASE_SHA: main,
+    GITHUB_EVENT_NAME: "merge_group",
+    GITHUB_EVENT_PATH: join(scratch("events"), "not-readable.json"),
+  });
   expect(behind.out).toContain("fingerprint ffffffffffffffff is new");
-  expect(behind.out).not.toContain(`base ${ahead.slice(0, 12)} holds`);
   expect(behind.code).toBe(1);
+});
+
+/** A repository whose head commits a baseline that grew: the ratchet refuses it against its
+ *  first commit, which it returns. */
+function grownBaseline(): { repo: Repository; before: string } {
+  if (GIT === null) throw new Error("this host has no git");
+  const repo = repository();
+  const root = resolve(repo.dispatch, "..", "..");
+  const before = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  writeFileSync(
+    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
+  );
+  commit(repo, "a push that grows the baseline");
+  return { repo, before };
+}
+
+test("the no-base fact runs no ratchet and no merge-base lookup, and the scan, marks and head baseline still decide", () => {
+  const { repo, before } = grownBaseline();
+  // The repository has no origin, so the local run's `git merge-base HEAD origin/main` fails.
+  expect(gate(repo, {}).code).toBe(1);
+  expect(gate(repo, { CI_BASE_SHA: before }).code).toBe(1);
+  const none = gate(repo, { CI_COMPARISON_KIND: "none" });
+  expect(none.out).toContain("CI_COMPARISON_KIND=none");
+  expect(none.out).toMatch(/clone scan: read [1-9]\d* files/);
+  expect(none.code).toBe(0);
+
+  plant(repo, "web/src/planted.ts", ORIGINAL);
+  expect(gate(repo, { CI_COMPARISON_KIND: "none" }).code).toBe(1);
+  plant(repo, "web/src/planted.ts", [`// ${START}`, ...ORIGINAL, `// ${END}`]);
+  expect(gate(repo, { CI_COMPARISON_KIND: "none" }).code).toBe(1);
+  rmSync(join(repo.dispatch, "web/src/planted.ts"));
+  rmSync(join(repo.dispatch, "web/scripts/jscpd-baseline.json"));
+  expect(gate(repo, { CI_COMPARISON_KIND: "none" }).code).toBe(1);
+});
+
+test("the no-base fact beside a base, the fact of another value, and an empty CI_BASE_SHA fail", () => {
+  const { repo, before } = grownBaseline();
+  expect(gate(repo, { CI_COMPARISON_KIND: "none", CI_BASE_SHA: before }).code).toBe(1);
+  expect(gate(repo, { CI_COMPARISON_KIND: "none" }, ["--base", "HEAD"]).code).toBe(1);
+  for (const kind of ["commit", "", "NONE"]) {
+    expect(gate(repo, { CI_COMPARISON_KIND: kind }, ["--base", "HEAD"]).code).toBe(1);
+  }
+  expect(gate(repo, { CI_BASE_SHA: "" }).code).toBe(1);
+  // The control: the same tree compared with itself passes.
+  expect(gate(repo, undefined).code).toBe(0);
 });

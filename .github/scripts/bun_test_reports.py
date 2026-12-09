@@ -2,8 +2,9 @@
 """Which bun tests a CI run's jobs ran, from the records they uploaded.
 
 Every bun test run of ci.yaml's run leaves the record .github/scripts/bun_test_record.py
-describes, and each job uploads its records as the artifact `bun-test-reports-<the job's check
-run id>` in its step "Keep the bun test reports". This reads them back:
+describes. Before ci.yaml ran its bun tests as Bazel targets, each job uploaded its records as the
+artifact `bun-test-reports-<the job's check run id>` in its step "Keep the bun test reports"; a
+bun_test target uploads none. This reads those artifacts back:
 
   bun_test_reports.py <run id> [--store DIR]
   bun_test_reports.py --store DIR --offline
@@ -43,8 +44,8 @@ These are every such line:
     - an artifact of the run (or a directory of the store) is named for no job that has a step
       named "Keep the bun test reports".
 
-A job with no step of that name runs no bun test (rule 10 of check-workflow-files.sh holds every
-job that does to one), and is not listed.
+A job with no step of that name ran no bun test in a step of its own (rule 10 of
+check-workflow-files.sh holds every job that does to one), and is not listed.
 
 --store DIR keeps each artifact it downloads, unpacked, under DIR/<artifact name>/, with the run's
 job list as DIR/jobs.json, and reads a kept one before it downloads, so a second read of a run
@@ -89,7 +90,7 @@ def run_jobs(repo: str, run: str) -> list:
     (2026-11-27), pages of 100 jobs, with or without filter=all, answered HTTP 502 on every try,
     and pages of 50 answered; for run 46179591750's 122 jobs (2026-11-28), a page of 50 took 2.6 to
     9.0 s, within about 2 s of the 11 s at which pages of 100 were answered HTTP 502, and each
-    page of 30 answered in 0.9 to 5.5 s (dispatch-browser-run-reads.sh's head)."""
+    page of 30 answered in 0.9 to 5.5 s."""
     attempts = gh(repo, f"actions/runs/{run}")["run_attempt"]
     jobs = {}
     for attempt in range(1, attempts + 1):

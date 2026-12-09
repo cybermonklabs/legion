@@ -167,3 +167,10 @@ The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
+
+Every helper that hands a test its server skips that test where the server's variable is unset (`LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` or the variable `DISPATCH_TEST_DATABASE_URL_FROM` names, `BROKER_TEST_DATABASE_URL`) and fails it there under `GITHUB_ACTIONS=true`, naming the variable and Postgres:
+the daemon's `testdb` and `testpg`, the `testDSN` of `internal/store` and `internal/daemon`, Dispatch's and the broker's `storetest`, and each package's own `testServer`, `testDatabaseURL` or `fixtureServer`, all through `testdb.SkipOutsideCI` of their module.
+A test that reads the variable itself does the same;
+in TypeScript a case gates on `@legion/test-fixtures/host-tools`' `hostGate`, whose `reason` names the missing server and whose `skipFor` keeps a missing program such as `psql` a skip on every host.
+A test that starts a copy of its test binary to watch a case skip without a server takes `GITHUB_ACTIONS` out of the copy's environment along with the variable (`outbox`'s `TestTheClaimRowSkipsWithoutADatabase`, `ompsessions`' `TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI`).
+A skip for what a server lacks rather than for no server (TLS, a major below 17, a collation, a setting) keeps its own rule.

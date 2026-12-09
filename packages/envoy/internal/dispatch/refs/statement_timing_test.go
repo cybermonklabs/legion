@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package refs
 
 import (
@@ -23,9 +25,10 @@ import (
 )
 
 // TestStatementTimings measures this package's changed statements on the seeded measurement
-// database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never sets that variable, so
-// CI never runs a measurement; api/search_bench_test.go and api/related_recall_test.go are gated
-// the same way.
+// database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never sets that variable, and
+// this file builds only under the benchdb tag (go test -tags benchdb), so no CI target runs a
+// measurement; api/search_bench_test.go is gated the same way, api/related_recall_test.go by its
+// corpus variable alone.
 //
 // A pair of one text with itself measures no change and passes or fails by chance, so a read whose
 // text is main's is no pair of main's text against the head's: refs.Edges' out reads and
@@ -949,3 +952,86 @@ func removeProbeFixture(t *testing.T, conn *pgx.Conn) {
 		}
 	}
 }
+
+// mainLoadCommentNodes is loadCommentNodes' statement, which resolveNodes sends for every
+// comment at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the
+// comments' ids, as text.
+const mainLoadCommentNodes = `
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
+		       c.author, c.created_at, c.edited_at, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
+		       case when c.anchor->>'artifact_id' is not null then case when c.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (c.anchor->>'version')::int end else c.written_version end
+		from comments c
+		left join issues i on i.key = c.issue_key
+		left join artifacts a on a.id = c.artifact_id
+		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
+		where c.id::text = any($1)`
+
+// mainLoadAskNodes is loadAskNodes' statement, which resolveNodes sends for every ask at the
+// other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the asks' ids, as
+// text.
+const mainLoadAskNodes = `
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
+		       k.author, k.created_at, k.edited_at, edit.edited_by, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
+		       case
+		         when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then case when k.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (k.anchor->>'version')::int end
+		         when k.block_artifact_id is not null then case when first.known then first.version end
+		         else k.written_version
+		       end
+		from asks k
+		left join issues i on i.key = k.issue_key
+		left join artifacts a on a.id = k.artifact_id
+		left join artifacts doc on doc.id = case
+		  when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)
+		  when k.block_artifact_id is not null then k.block_artifact_id
+		  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
+		  else k.artifact_id
+		end
+		left join lateral (
+			select e.payload->'edited_by' as edited_by from events e
+			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
+			  and e.payload->>'id' = k.id::text
+			order by e.id desc limit 1
+		) edit on k.edited_at is not null
+		left join lateral (
+		select t.version,
+		       t.version = 1 or exists (
+		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+		       ) as known,
+		       v.authors, v.created_at
+		from document_block_texts t
+		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
+		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
+		order by t.version limit 1
+	) first on true
+		where k.id::text = any($1)`
+
+// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
+// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
+// ids, as text.
+const mainLoadMessageNodes = `
+		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
+		from messages m
+		left join issues i on i.key = m.issue_key
+		where m.id::text = any($1)`
+
+// mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
+// document at the other end of an edge, and for the blocks a document's read lists edges at
+// (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the blocks' node ids,
+// '<document ref_key>#<block id>'.
+const mainLoadBlockNodes = `
+		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at
+		from document_blocks d join artifacts a on a.id = d.artifact_id
+		left join artifact_versions changed on changed.artifact_id = d.artifact_id and changed.number = d.changed_version
+		left join lateral (
+		select t.version,
+		       t.version = 1 or exists (
+		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+		       ) as known,
+		       v.authors, v.created_at
+		from document_block_texts t
+		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
+		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
+		order by t.version limit 1
+	) first on true
+		where d.node_id = any($1)`

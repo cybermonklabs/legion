@@ -305,9 +305,9 @@ func TestListReadsEveryPage(t *testing.T) {
 	}
 }
 
-// The client signs each request with the credentials aws-actions/configure-aws-credentials leaves
-// in the environment, its session token among them, and refuses to start without them, and
-// without a session token: keys with no token are long-lived, and a job gets a role's session.
+// The client signs each request with the role session in the calling step's environment, its
+// session token among them, and refuses to start without them, and without a session token:
+// keys with no token are long-lived, and a job gets a role's session.
 func TestEnvironmentCredentialsSignEachRequest(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "")

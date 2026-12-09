@@ -10,10 +10,18 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
     off, max_connections, max_prepared_transactions); that script's header says what each setting
     costs or buys;
   - a job with no step whose `run:` runs .github/scripts/postgres-service-settings.sh, in a place
-    check-workflow-files.sh's COMMAND_PLACE counts as a run, with that service's container id
-    (`${{ job.services.<service id>.id }}`, quoted or not, whitespace inside the braces free) as
-    its first argument on the same line: the id in a comment, an echo or another command reads
-    nothing, and neither does the `--command` form. The step reads the settings back from the
+    check-workflow-files.sh's COMMAND_PLACE counts as a run, with that service's container id as
+    its first argument on the same line: a double-quoted `"$NAME"` or `"${NAME}"` whose NAME the
+    step's own `env:` sets to exactly `${{ job.services.<service id>.id }}` (whitespace inside the
+    braces free) and no other word of the `run:` outside a full-line comment names, in a step whose
+    shell expands it (expands_variables); or that expression itself, quoted or not. The variable
+    keeps the expression out of the script's text, which zizmor's template-injection audit asks of
+    an expression in a `run:`, so the no-read-back refusal asks for it. The id in a comment, an
+    echo or another command reads nothing, and neither does the `--command` form, nor a variable
+    that is unquoted, single-quoted, expanded with more than its name, set by a job's `env:`, set
+    to another expression, named again in the `run:`, where a line could set it to another value
+    first, or run under a shell an expression names or a shell other than bash or sh, such as pwsh,
+    which reads an environment variable as `$env:NAME`. The step reads the settings back from the
     running server, so a `command:` line the runner did not pass fails by name before the tests
     run;
   - each such read-back step whose own `env:` does not set WORKFLOW_REPOSITORY to
@@ -45,6 +53,12 @@ POSTGRES_WORDS = ("postgres", "pgvector")
 # (docs.github.com, "Contexts reference", "job context"). The module docstring says why a read-back
 # names it, and why there and not in the script's arguments.
 REVISION = (("WORKFLOW_REPOSITORY", "job.workflow_repository"), ("WORKFLOW_SHA", "job.workflow_sha"))
+# The variable the no-read-back refusal asks a read-back step to pass the container id in, as
+# .github/workflows/ci.yaml's shard job does. Any name id_variables accepts is read the same way.
+ID_VARIABLE = "POSTGRES_CONTAINER"
+# The shells that expand `"$NAME"` to the environment variable NAME, by GitHub's keyword or as the
+# program of a custom shell's command line.
+POSIX_SHELLS = ("bash", "sh")
 
 
 def service_command(scripts: Path, problem) -> str | None:
@@ -74,12 +88,64 @@ def braced(expression: str) -> str:
     return r"\$\{\{\s*" + re.escape(expression) + r"\s*\}\}"
 
 
-def reads_back(run: str, container: str, runs_any) -> bool:
-    """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
-    `${{ <container> }}` as the script's first argument, quoted or not and followed by a space or
-    the line's end. The container's id elsewhere in the step (a comment, an echo, another command)
-    is no read-back, and neither is the `--command` form."""
-    found = re.compile(re.escape(SETTINGS) + r"[\"']?\s+[\"']?" + braced(container) + r"[\"']?(?=\s|$)")
+# A name the shell expands whole in `"$NAME"` and `"${NAME}"`: an environment variable's name.
+SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def id_variables(step: object, container: str) -> list[str]:
+    """The names the step's own `env:` sets to exactly `${{ <container> }}` (whitespace inside the
+    braces free) that the shell expands whole. A job's or the workflow's `env:` does not count:
+    GitHub gives the `job` context to a step's `env:` alone."""
+    env = mapping_get(step, "env")
+    if not isinstance(env, yaml.MappingNode):
+        return []
+    return [name.value for name, value in env.value
+            if isinstance(name, yaml.ScalarNode) and SHELL_NAME.fullmatch(name.value)
+            and isinstance(value, yaml.ScalarNode) and re.fullmatch(braced(container), value.value)]
+
+
+def effective_shell(step: object, job: object, root: object) -> object:
+    """The `shell:` the step's `run:` runs under, as its node: the step's own, else its job's
+    `defaults.run.shell`, else the workflow's, as GitHub resolves it; None where none sets one."""
+    shell = mapping_get(step, "shell")
+    for owner in (job, root):
+        if shell is None:
+            shell = mapping_get(mapping_get(mapping_get(owner, "defaults"), "run"), "shell")
+    return shell
+
+
+def expands_variables(shell: object) -> bool:
+    """Whether a `run:` under `shell` (effective_shell's answer) expands `"$NAME"` to the
+    environment variable NAME, read from the text alone: bash or sh, as GitHub's keyword or as the
+    program of a custom command line (`bash -e {0}`, `/bin/sh {0}`), or no shell set at all. A job
+    with service containers runs on a Linux runner (docs.github.com, "About service containers"),
+    where GitHub's default is bash, or sh where the runner has no bash (docs.github.com, "Workflow
+    syntax", `jobs.<job_id>.steps[*].shell`). An expression, pwsh, powershell, cmd, python and every
+    other program are not: pwsh, for one, reads an environment variable as `$env:NAME`."""
+    if shell is None:
+        return True
+    text = scalar(shell)
+    if not text or "${{" in text:
+        return False
+    return text.split()[0].rsplit("/", 1)[-1] in POSIX_SHELLS
+
+
+def reads_back(step: object, container: str, runs_any, variables: bool) -> bool:
+    """Whether a line of the step's `run:` outside a comment runs SETTINGS, in a place runs_any
+    counts, with the container's id as the script's first argument, followed by a space or the
+    line's end: `${{ <container> }}`, quoted or not, or, where `variables` says the step's shell
+    expands it (expands_variables), `"$NAME"` or `"${NAME}"` for a NAME of id_variables that no
+    other word of the `run:` outside a full-line comment names. The container's id elsewhere in the
+    step (a comment, an echo, another command) is no read-back, and neither is the `--command`
+    form, nor a variable that is unquoted, single-quoted, expanded with more than its name, or
+    named again in the `run:`, which could set it to another value first."""
+    run = scalar(mapping_get(step, "run")) or ""
+    code = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+    arguments = [r"[\"']?" + braced(container) + r"[\"']?"] + [
+        r"\"\$(?:" + name + r"|\{" + name + r"\})\"" for name in (id_variables(step, container) if variables else [])
+        if len(re.findall(r"(?<!\w)" + name + r"(?!\w)", code)) == 1
+    ]
+    found = re.compile(re.escape(SETTINGS) + r"[\"']?\s+(?:" + "|".join(arguments) + r")(?=\s|$)")
     return any(found.search(line) and runs_any(line, {SETTINGS}) for line in run.splitlines())
 
 
@@ -137,11 +203,12 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                 )
             container = f"job.services.{service_id}.id"
             wanted = (
-                f"`run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}` with, in that "
-                f"step's own `env:`, "
+                f"`run: .github/scripts/{SETTINGS} \"${ID_VARIABLE}\" {service_id}`, under bash or sh (the "
+                f"default), with, in that step's own `env:`, `{ID_VARIABLE}: ${{{{ {container} }}}}`, "
                 + " and ".join(f"`{variable}: ${{{{ {expression} }}}}`" for variable, expression in REVISION)
             )
-            readers = [step for step in steps if reads_back(scalar(mapping_get(step, "run")) or "", container, runs_any)]
+            readers = [step for step in steps
+                       if reads_back(step, container, runs_any, expands_variables(effective_shell(step, job, root)))]
             if not readers:
                 problem(
                     path,

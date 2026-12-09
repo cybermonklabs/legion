@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "bazel-pins_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-pins",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/bazelci/pins"],
+)
+
+go_binary(
+    name = "bazel-pins",
+    embed = [":bazel-pins_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bazel-pins_test",
+    srcs = ["main_test.go"],
+    data = [
+        # The pin sources build-args reads from the tree's root.
+        "//:.bun-version",  # keep
+        "//:.github/ci-tools.yaml",  # keep
+        "//:MODULE.bazel.lock",  # keep
+        "//:go_work",  # keep
+    ],
+    embed = [":bazel-pins_lib"],
+    deps = ["//tools/bazelci/pins"],
+)

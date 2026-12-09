@@ -1,23 +1,20 @@
 /** The budget the pull-request lane is held to, read from the config the lane runs.
  *
- *  `.github/workflows/dispatch-browser.yaml`'s shard job runs the pull-request lane as
+ *  The `pull-request` arm of `.github/scripts/dispatch-browser-shard-suite.sh` selects
  *  `--project=chromium --project=iphone --project=stub --project=stub-phone` with
- *  `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with no grep. This lists the
- *  config exactly that way - the grep is `tagged("pr")`'s own source, so the two readings of
- *  the lane cannot select different rows - and holds the lane to two numbers, so a row added
- *  without a thought about which lane answers it fails here rather than on the day the lane is
- *  ten minutes slower than it was.
+ *  `--grep=(^|\s)@pr(\s|$)`, while the full arm selects its projects with no grep. No target runs
+ *  the pull-request arm now: every CI run requests the full lane, which includes every row of
+ *  that selection. This test still lists the
+ *  selection with `tagged("pr")`'s own source and holds it to its budget.
  *
- *  The budget is dispatch://INFRA-1407's R1: 350. It was 330 for a while, twenty rows held for
- *  dispatch://INFRA-1410 and dispatch://INFRA-1511, and both of those are done.
+ *  The budget is 350 rows.
  *
  *  Why at most 150 outside the stubbed projects: a real-stack row pays a Go server, a Postgres,
- *  three fakes, a sign-in and a database reset, and R1 holds the lane to 150 of them. The rest
+ *  three fakes, a sign-in and a database reset, and the lane allows at most 150 of them. The rest
  *  of the lane is the stubbed layer, which pays none of that.
  *
- *  A row with no `@pr` tag is not lost: it runs on the full lane, which `ci.yaml` runs for every
- *  merge group and `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is
- *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
+ *  A row with no `@pr` tag is not lost: it runs on the full lane, which every `ci.yaml` run
+ *  requests and `.github/workflows/dispatch-browser-nightly.yaml` runs daily.
  */
 import { expect, test } from "bun:test";
 

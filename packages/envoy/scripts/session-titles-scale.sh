@@ -53,7 +53,7 @@ psql "$DISPATCH_SESSION_TITLES_SCALE_URL" -X -A -t -c "select name || ' = ' || c
 
 # The test's own status, read from PIPESTATUS: tee's would say only that the log was written.
 set +e
-go test -count=1 -v -timeout 3h -run '^TestSessionTitlesBootScale$' ./internal/dispatch/store/ 2>&1 | tee "$log"
+go test -tags benchdb -count=1 -v -timeout 3h -run '^TestSessionTitlesBootScale$' ./internal/dispatch/store/ 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 

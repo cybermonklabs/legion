@@ -10,7 +10,7 @@
 //
 // This file carries no build constraint, so every build of the tests compiles it too. It holds no
 // test, only what the tagged suites call: a constraint naming two tags (`multiprocess ||
-// twobuild`) is a shape .github/scripts/go-tagged-tests.sh refuses, since it reads only a bare
+// twobuild`) is a shape `bazel-shards tagged-tests` refuses, since it reads only a bare
 // tag, and each suite's file keeps its own bare tag.
 
 package main

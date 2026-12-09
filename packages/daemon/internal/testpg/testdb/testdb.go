@@ -2,7 +2,8 @@
 // LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
 // reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
 // reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). A test is skipped without that Postgres: there is nothing to run against.
+// (CancelAfterScan). A test is skipped without that Postgres, since there is nothing to run
+// against, and fails without it on GitHub Actions, whose jobs give it one (SkipOutsideCI).
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -46,11 +47,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// SkipMessage is what a test is skipped with when there is no Postgres to run it against. It is
-// exported for the packages whose own skip says the same thing (internal/daemon's testDSN). It
-// names the PostgreSQL 18 image with pgvector and pg_textsearch 1.5.1 preloaded
-// (.github/ci-images.yaml's pgvector-textsearch row). The daemon's CI services use the same
-// image, and its extensions are available to the migrations that run in a scratch Dispatch
+// SkipMessage is what a test is skipped with when there is no Postgres to run it against, and
+// failed with on GitHub Actions (SkipOutsideCI). It is exported for packages whose own skip
+// says the same thing (internal/daemon's testDSN). It names the PostgreSQL 18 image with
+// pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+// The daemon's CI services use the same image, and its extensions are available to migrations
+// that run in a scratch Dispatch
 // (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against. In a Legion pod, read skill://legion-worker/references/tools.md, \"The database your tests use\"; never the sessions database. Elsewhere, start one and set it:\n" +
 	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037\n" +
@@ -80,7 +82,7 @@ func PlainDatabase(t testing.TB, prefix string) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip(SkipMessage)
+		SkipOutsideCI(t, "%s", SkipMessage)
 	}
 	database, drop, err := create(dsn, prefix)
 	if err != nil {

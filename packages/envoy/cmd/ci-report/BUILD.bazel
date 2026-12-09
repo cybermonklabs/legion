@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "ci-report_lib",
@@ -34,17 +35,21 @@ go_test(
         "timeout_words_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
         "//.github/actions/dispatch-results:action.yml",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/specreport:files_testdata_spec_any",  # keep
         "//packages/envoy/internal/dispatch/specreport:testdata/cached.jsonl",  # keep
         "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",  # keep
     ],
     embed = [":ci-report_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -55,4 +60,11 @@ go_test(
         "//packages/envoy/testexec",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# cmdtest builds this command in the checkout, not a prebuilt Bazel binary.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":ci-report"],
 )

@@ -296,17 +296,6 @@ func (r answerRows) without(index int) answerRows {
 	return out
 }
 
-// readAnswerRows runs statement for session since since, bound as List binds the read, and fails
-// t where the read fails.
-func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
-	t.Helper()
-	answered, err := queryAnswerRows(database, statement, session, since)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answered
-}
-
 // queryAnswerRows runs statement for session since since, bound as List binds the read, and
 // answers why where the read fails, for a caller that reads off the test's goroutine, which alone
 // may fail the test (requireMainsRows).

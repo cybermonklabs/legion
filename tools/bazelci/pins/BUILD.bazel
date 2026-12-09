@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pins",
+    srcs = [
+        "buildargs.go",
+        "inventory.go",
+        "rows.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/pins",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "pins_test",
+    srcs = [
+        "buildargs_test.go",
+        "inventory_test.go",
+        "rows_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # The pin sources and the files written from them, which the inventory, the build
+        # arguments of the tree, the Claude Code pin's test and the browser image's key and
+        # package-lock tests read.
+        "//:.bun-version",  # keep
+        "//:.github/ci-tools.yaml",  # keep
+        "//:.github/docker/browser.Dockerfile",  # keep
+        "//:.github/docker/browser-packages.lock.json",  # keep
+        "//:MODULE.bazel",  # keep
+        "//:MODULE.bazel.lock",  # keep
+        "//:go_work",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "//packages/daemon:files_docker_claude_code_all",  # keep
+    ],
+    embed = [":pins"],
+)
+
+# Files the tests of other packages read, each named in the data of that test: the golden rows
+# .github/scripts/check-ci-tools.test.sh holds check-ci-tools.sh's line reader to.
+# keep
+exports_files(
+    [
+        "testdata/rows.golden.json",
+        "testdata/rows.yaml",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)

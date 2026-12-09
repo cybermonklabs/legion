@@ -37,7 +37,7 @@
 #      header says it needs, or a `workflow_dispatch` for a name in neither list.
 #
 # Run from anywhere: .github/scripts/select-e2e-proofs.sh
-# e2e.yaml's select job runs it, and its tests run in ci.yaml's test job.
+# e2e.yaml's select job runs it.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

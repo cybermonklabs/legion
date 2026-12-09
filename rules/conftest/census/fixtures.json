@@ -1,0 +1,394 @@
+{
+  "census_fixture": {
+    "paths": ".gitattributes\u0000good.txt\u0000",
+    "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000",
+    "nested": "",
+    "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+    "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+    "base_ref": "comparison-base"
+  },
+  "census_cases": [
+    {
+      "name": "unclassified",
+      "document": {
+        "paths": ".gitattributes\u0000planted.qrk\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.qrk\u0000quality-class\u0000unspecified\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["planted.qrk", "unspecified"]
+    },
+    {
+      "name": "-quality-class",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000unset\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt -quality-class\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [
+        ".gitattributes line 5:",
+        "leaves quality-class with no value",
+        "effective quality-class"
+      ]
+    },
+    {
+      "name": "overridden -quality-class",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt -quality-class\nplanted.txt quality-class=text\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
+    },
+    {
+      "name": "!quality-class",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000unspecified\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt !quality-class\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [
+        ".gitattributes line 5:",
+        "leaves quality-class with no value",
+        "effective quality-class"
+      ]
+    },
+    {
+      "name": "overridden !quality-class",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt !quality-class\nplanted.txt quality-class=text\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
+    },
+    {
+      "name": "quality-class",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000set\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt quality-class\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [
+        ".gitattributes line 5:",
+        "leaves quality-class with no value",
+        "effective quality-class"
+      ]
+    },
+    {
+      "name": "overridden quality-class",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt quality-class\nplanted.txt quality-class=text\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
+    },
+    {
+      "name": "quality-class=",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt quality-class=\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [
+        ".gitattributes line 5:",
+        "leaves quality-class with no value",
+        "effective quality-class"
+      ]
+    },
+    {
+      "name": "overridden quality-class=",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt quality-class=\nplanted.txt quality-class=text\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
+    },
+    {
+      "name": "nested",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000nested/.gitattributes\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000nested/.gitattributes\u0000quality-class\u0000config\u0000",
+        "nested": "nested/.gitattributes\u0000",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["nested/.gitattributes", "outside the root"]
+    },
+    {
+      "name": "unknown overridden",
+      "document": {
+        "paths": ".gitattributes\u0000planted.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000planted.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\nplanted.txt quality-class=planted-unknown\nplanted.txt quality-class=text\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": [".gitattributes line 5:", "planted-unknown", "absent from"]
+    },
+    {
+      "name": "removed jq",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["quality-class=jq", "no line of the root"]
+    },
+    {
+      "name": "path 'with spaces.txt'",
+      "document": {
+        "paths": ".gitattributes\u0000with spaces.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000with spaces.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": []
+    },
+    {
+      "name": "path 'with:colons.txt'",
+      "document": {
+        "paths": ".gitattributes\u0000with:colons.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000with:colons.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": []
+    },
+    {
+      "name": "path 'with\\nnewlines.txt'",
+      "document": {
+        "paths": ".gitattributes\u0000with\nnewlines.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000with\nnewlines.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": []
+    },
+    {
+      "name": "path 'with[*]?.txt'",
+      "document": {
+        "paths": ".gitattributes\u0000with[*]?.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000with[*]?.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": []
+    },
+    {
+      "name": "empty attributes",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": "",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "no final NUL",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": "good.txt\u0000quality-class\u0000text",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "incomplete triple",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": "good.txt\u0000quality-class\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "fewer paths",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": "good.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "more paths",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000extra.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "same count omits a path",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000.gitattributes\u0000quality-class\u0000config\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["omitted tracked path"]
+    },
+    {
+      "name": "same count substitutes an unlisted path",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000other.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["unlisted path"]
+    },
+    {
+      "name": "no paths",
+      "document": {
+        "paths": "",
+        "attrs": "",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["Git listed no tracked paths"]
+    },
+    {
+      "name": "no declared class",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000unspecified\u0000good.txt\u0000quality-class\u0000unspecified\u0000",
+        "nested": "",
+        "gitattributes": "# no declarations\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["root .gitattributes declares no class value"]
+    },
+    {
+      "name": "missing paths",
+      "document": {
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "missing attrs",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "missing nested",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "missing gitattributes",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "missing base_gitattributes",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_ref": "comparison-base"
+      },
+      "expected": ["preparation error"]
+    },
+    {
+      "name": "missing base_ref",
+      "document": {
+        "paths": ".gitattributes\u0000good.txt\u0000",
+        "attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000text\u0000",
+        "nested": "",
+        "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
+        "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n"
+      },
+      "expected": ["preparation error"]
+    }
+  ]
+}

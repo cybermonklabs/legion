@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Bun is a toolchain, and CI must run the one this repository locks. The pin lives in
-# `.bun-version`. A Dockerfile that declares `ARG BUN_VERSION` must give it the pinned version
-# as its default (nothing passes `--build-arg`, so the default is what every image build
-# resolves), and this check fails until the two agree. One file declares it today:
+# `.bun-version`, and it is the one place: a Dockerfile that declares `ARG BUN_VERSION` declares it
+# with no default, and its build passes the pinned version (the worker image's builds do so with
+# `bazel-pins build-args`, tools/bazelci/cmd/bazel-pins). One file declares it today:
 # packages/daemon/docker/worker.Dockerfile, whose notices stage fetches Bun's licence at
-# `bun-v${BUN_VERSION}`. A Dockerfile that reads the variable nowhere declares no ARG for it:
-# that default would decide nothing, and a bump would carry an edit that changes no build.
+# `bun-v${BUN_VERSION}`. A Dockerfile that reads the variable nowhere declares no ARG for it.
 #
 # What this gate is for is accidental drift: an unpinned setup-bun step, a floating Docker tag, a
 # Bun install that never reads `.bun-version`. It does not try to stop someone who is deliberately
@@ -51,7 +50,7 @@
 #  10. a `FROM oven/bun` (case-insensitive) whose tag does not come from `${BUN_VERSION}`, a
 #      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is copied
 #      into, named by digest — whose digest no row of `.github/ci-images.yaml` holds, or whose row
-#      copies another Bun release, an `ARG BUN_VERSION` default that disagrees with the pin, or
+#      copies another Bun release, an `ARG BUN_VERSION` default (the pin's one place is the file), or
 #      a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
@@ -67,7 +66,7 @@
 # is printed with its file and line; the only non-zero exit is a named problem.
 #
 # Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -556,25 +555,24 @@ for dockerfile in dockerfiles:
     if content is None:
         continue
     instructions = list(joined_lines(content))
-    # The ARG's default is what every build of this repository resolves, since nothing passes
-    # `--build-arg`, so it is held to the pin wherever it is declared. A Dockerfile that reads
-    # the variable nowhere declares no ARG for it: that default would decide no byte of the
-    # image, and a bump would carry an edit that changes no build.
+    # Bun's pin has one place, .bun-version, and a build passes it: the worker image's builds hand
+    # it to the Dockerfile with `bazel-pins build-args`. So no Dockerfile defaults the ARG, which
+    # would be a second copy of the pin for this gate to hold equal to the first.
     for number, stripped in instructions:
         upper = stripped.upper()
         if stripped.startswith("ARG BUN_VERSION="):
             default = stripped[len("ARG BUN_VERSION=") :].strip().strip('"')
-            if default != pinned:
-                problems.append(
-                    f"{dockerfile}:{number}: ARG BUN_VERSION={one_line(default)}, but {PIN_FILE} "
-                    f"locks {pinned} — raise both together"
-                )
+            problems.append(
+                f"{dockerfile}:{number}: ARG BUN_VERSION={one_line(default)} gives Bun a version of "
+                f"its own, and {PIN_FILE} is the one place it is pinned — declare ARG BUN_VERSION "
+                f"with no default, and pass {PIN_FILE}'s version as a build argument"
+            )
         elif upper.startswith("FROM ") and "oven/bun" in stripped.lower():
             image = stripped.split()[1]
             if BUN_ARG not in reference_parts(image)[2]:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} hardcodes its Bun tag — use "
-                    f"oven/bun:${{BUN_VERSION}} and ARG BUN_VERSION={pinned}"
+                    f"oven/bun:${{BUN_VERSION}}, which the build passes from {PIN_FILE}"
                 )
         elif upper.startswith("FROM ") and MIRROR_REGISTRY in stripped.lower():
             image = stripped.split()[1]
@@ -584,7 +582,7 @@ for dockerfile in dockerfiles:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
                     f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"its rows, which ci.yaml's changes job publishes"
                 )
             elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
                 problems.append(

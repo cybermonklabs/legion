@@ -28,8 +28,14 @@ bun install
 ```
 
 The first command installs the workspace, the second builds the dashboard the harness serves and
-the browser it is captured in. You also need Go, Python 3, `psql`, and a Postgres database the run may
-truncate, named by `DATABASE_URL`.
+the browser it is captured in.
+You also need Go, Python 3, `psql`, and a Postgres URL in `DATABASE_URL` whose login can create databases.
+The docs harness creates a fresh database on that server and reserves its derived broker database before starting any services.
+It passes only the fresh database's URL to the e2e harness, leaving the caller's database and its rows unchanged.
+On success, failure or SIGINT/SIGTERM, it stops its services and drops only the databases it created.
+A cleanup failure fails the run.
+The caller's database environment is restored after the run.
+Other callers of the Dispatch e2e harness still supply their own database to reset and reseed.
 The harness starts the e2e suite's harness through `packages/dispatch/e2e/harness-start.ts`, on
 ports the OS chooses, so it never collides with an e2e run or another docs run; `DISPATCH_E2E_PORT`,
 `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT` and `PLAIN_HTTP_PORT` pin one, and an

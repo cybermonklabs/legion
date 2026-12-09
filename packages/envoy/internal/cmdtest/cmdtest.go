@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // builds is the directory Run made for this test process's binaries, empty outside Run.
@@ -188,20 +187,10 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 		return c, "", nil, fmt.Errorf("the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, " +
 			"which make the directory the binary is written into")
 	}
-	if !filepath.IsAbs(c.Dir) {
-		// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
-		// the working directory is the package's directory of the runfiles tree, which holds no module
-		// (testcheckout), so filepath.Abs would name that one.
-		source, err := testcheckout.Find()
-		if err != nil {
-			return c, "", nil, err
-		}
-		c.Dir = filepath.Join(source, c.Dir)
+	c, overlay, err := resolveBuild(c)
+	if err != nil {
+		return c, "", nil, err
 	}
-	if c.Env == nil {
-		c.Env = os.Environ()
-	}
-	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
 	// The count of the flags stands between them and the environment, so a value that moves from
 	// one of the two to the other is another key rather than the same one.
 	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
@@ -227,24 +216,13 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	args := []string{"build", "-buildvcs=false", "-o", binary}
-	if overlay != "" {
-		args = append(args, "-overlay", overlay)
-	}
-	args = append(args, c.Flags...)
-	target := c.Target
-	if target == "" {
-		target = "."
-	}
-	args = append(args, target)
-	name := "go"
+	cmd := buildInvocation(c, overlay, binary)
 	if niced {
 		if nice, err := exec.LookPath("nice"); err == nil {
-			name, args = nice, append([]string{"-n", "19", "go"}, args...)
+			cmd = exec.Command(nice, append([]string{"-n", "19"}, cmd.Args...)...)
+			cmd.Dir, cmd.Env = c.Dir, c.Env
 		}
 	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out)
 	}

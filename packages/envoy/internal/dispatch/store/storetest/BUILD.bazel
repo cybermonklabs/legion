@@ -119,14 +119,17 @@ go_test(
 )
 
 # The package whole without the race detector, alone on a runner (envoy-go's alone unit), where
-# its xid window rows judge their gaps.
+# its xid window rows judge their gaps. The quota children need the host's systemd/sudo scopes.
 # keep
 go_test_part(
     name = "storetest_alone_test",
     of = "storetest_test",
     args = [],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+    ],
 )
 
 # A file the tests of another package read, named in the data of that test:

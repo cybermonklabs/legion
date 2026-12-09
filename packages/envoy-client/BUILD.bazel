@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -49,9 +49,8 @@ _LONG = [
 # runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
 # runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
 # it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset. test/route-answers.ts, which most suites import, reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# are unset.
+# test/route-answers.ts reads the OpenAPI document assembled from the committed entries.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -71,7 +70,8 @@ bun_test(
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the test script's second run (`bun run
-# test:long`), as bun_test, with the API document assembled as for bun_test (GEN_API).
+# test:long`), as bun_test. dispatch-askgate.test.ts runs Node.js for its shell-escape cases: the
+# pinned Node.js the target holds, first on its PATH (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test_long",
     timeout = "long",
@@ -82,6 +82,7 @@ bun_test(
     script = "test:long",
     tags = ["requires-network"],
     tmpdir_left_empty = True,
+    tools = ["node"],
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the typecheck (`bun run typecheck`:
@@ -102,16 +103,17 @@ bun_script_test(
     ],
 )
 
-# The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
-# each. They run against real stacks the test files start: the host go builds each stack's
-# commands in packages/envoy (test/envoy-stack.ts,
-# test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
-# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
-# reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
-# and GOPROXY); the Dispatch stack reads the job's Postgres service through
-# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
-# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
-# step passes with --test_env) and builds neither.
+# The session-stall suites, one target each. A suite whose stack is test/envoy-stack.ts's alone
+# starts the natsd and listener Bazel built that the envoy_stack tool holds (bazel/tools/defs.bzl,
+# LEGION_ENVOY_STACK_BIN), and builds neither beside rows that read real clocks. It holds no
+# go_srcs, fetches nothing at its run time, has no row in bazel/fetch/targets.json and takes only
+# no-sandbox. The other suites build their stacks' commands in packages/envoy
+# (test/dispatch-stack.ts, test/ci-results-stack.ts) with the go of the Go SDK each target holds,
+# first on its PATH. Each holds the go_srcs of what its stack builds
+# (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox, reading the
+# job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY).
+# The Dispatch stack reads the job's Postgres service through DISPATCH_TEST_DATABASE_URL, which
+# --config=ci passes.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -122,19 +124,19 @@ _STALL_TAGS = [
     "requires-network",
 ]
 
+_ENVOY_STACK_TAGS = ["no-sandbox"]
+
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
 # envoy-client's NATS connection options, through the package's test:stall:nats, whose --timeout
 # is the suite's one guard (package.json's "//" says how it was sized).
 bun_test(
     name = "bun_test_nats_stall",
     srcs = ["src/__tests__/nats-stall.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _TEST_DATA,
     env = _STALL_ENV,
     script = "test:stall:nats",
-    tags = _STALL_TAGS,
+    tags = _ENVOY_STACK_TAGS,
+    tools = ["envoy_stack"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the session state rig of
@@ -143,13 +145,11 @@ bun_test(
 bun_test(
     name = "bun_test_session_stall",
     srcs = ["test/session-stall.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _TEST_DATA,
     env = _STALL_ENV,
     script = "test:stall:session",
-    tags = _STALL_TAGS,
+    tags = _ENVOY_STACK_TAGS,
+    tools = ["envoy_stack"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): a CI job's result
@@ -165,6 +165,7 @@ bun_test(
     env = _STALL_ENV,
     script = None,
     tags = _STALL_TAGS,
+    tools = ["go"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the broker credential
@@ -185,12 +186,12 @@ bun_test(
     env = _STALL_ENV,
     script = None,
     tags = _STALL_TAGS,
+    tools = ["go"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the fixture CI job's
 # results through ci-report, the two files below, which build ci-report and spec-check beside the
-# broker's stack. ci-report.live.test.ts imports test/route-answers.ts, so the copy assembles the
-# API document first (GEN_API).
+# broker's stack.
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
@@ -211,22 +212,21 @@ bun_test(
     env = _STALL_ENV,
     script = None,
     tags = _STALL_TAGS,
+    tools = ["go"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the delivery of a topic
 # only a newer build's stream subject captures, through the package's test:newer-subject, whose
 # --timeout is the suite's one guard (package.json's "//" says how it was sized); its stack is
-# test/envoy-stack.ts's natsd and listener.
+# test/envoy-stack.ts's natsd and listener, of the envoy_stack tool.
 bun_test(
     name = "bun_test_newer_subject_delivery",
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _TEST_DATA,
     env = _STALL_ENV,
     script = "test:newer-subject",
-    tags = _STALL_TAGS,
+    tags = _ENVOY_STACK_TAGS,
+    tools = ["envoy_stack"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the live suites against
@@ -243,6 +243,7 @@ bun_test(
         env = _STALL_ENV,
         script = None,
         tags = _STALL_TAGS,
+        tools = ["go"],
     )
     for lane, test, stack in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
@@ -258,8 +259,9 @@ bun_test(
     ]
 ]
 
-# The sources a package that imports @legion/envoy-client reads: its modules, the manifest,
-# tsconfig.json and bunfig.toml, and the workspace packages they import.
+# The sources a package that imports @legion/envoy-client reads: its modules, the manifest's
+# read fields, tsconfig.json and bunfig.toml, and the workspace packages they
+# import.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -267,12 +269,23 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "bunfig.toml",
-        "package.json",
         "tsconfig.json",
+        ":package_fields",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/cipher-client:package_fields",
+        "//packages/contracts:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
 )
 
 # The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
@@ -300,7 +313,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

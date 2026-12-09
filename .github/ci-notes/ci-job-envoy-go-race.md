@@ -1,8 +1,8 @@
-# Notes for the envoy-go-race job's steps
+# Notes for the forced-order test configuration
 
 ## The forced-order execution and time budget
 
-The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.
+The `arm64-forced-order` configuration in `.github/ci/configurations.json` requests four targets from `packages/envoy/scripts/BUILD.bazel` through its `envoy-go-race/forced-order` pattern set.
 `forced_order_test` runs the refusal harness.
 `forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
 `forced_order_v2_15_3_test` runs hooktest and listener against v2.15.3.
@@ -21,14 +21,17 @@ It fails a package whose forced-order tests all skip.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
 `forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
-The rig opens its database through `storetest.Open`, so the forced-order job starts the same pinned Postgres image, settings, shared memory and health check as the other jobs in this workflow.
-It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
-The job reads the service settings back and checks the connection ceiling before the tests run.
-An absent database must not turn this proof into skipped tests.
+The rig opens its database through `storetest.Open`.
+The configuration runs in `.github/workflows/ci.yaml#shard`, which starts the shared pinned pgvector-textsearch Postgres service and reads its settings back before running the entry's targets.
+That service preloads pg_textsearch 1.5.1, sets `max_connections=1030`, has 1 GiB of shared memory and uses a `pg_isready` health check.
+The shard job sets `DISPATCH_TEST_DATABASE_URL` to its service on port 5432.
+`bazel-shards run` invokes each group with `--config=ci`, whose `test:ci` settings in `.bazelrc` pass that variable to Bazel's tests; the checkout runner and `forced-order.sh` inherit it.
+An absent database cannot make the linked package's run pass: `storetest.Open` fails on GitHub Actions when the URL is absent, and `forced-order.sh` refuses a package whose forced-order tests all skip.
 
-Each Go package keeps its 10-minute `GO_TEST_TIMEOUT`.
-Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
+The configuration passes `--test_env=GO_TEST_TIMEOUT=10m` and `--test_timeout=900`.
+Each Go package therefore keeps its 10-minute deadline, while Bazel bounds each complete target at 900 seconds, including host Go compilation, test listing and execution.
 The linked target's three package deadlines are not three extra 10-minute steps outside that 900-second bound.
-The three non-exclusive targets can overlap, followed by the exclusive v2.10.29 target.
-If all three fit concurrently, those are two execution waves of at most 900 seconds each: 30 minutes of test actions.
-Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the unchanged 45-minute job ceiling.
+The exclusive v2.10.29 target runs alone; the other three targets may overlap.
+The shared shard job has a 60-minute ceiling for all targets assigned to its entry, service initialization, tool and cache setup and service checks.
+These declarations describe the execution path, not a completed forced-order run.
+Execution evidence is each target's result and test log in the shard's Bazel results artifact, read as `docs/testing/which-tests-a-ci-job-ran.md` describes.

@@ -16,3 +16,13 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# Each skill's SKILL.md, the one file of this directory that //docs/site:build reads: its
+# generator legion-skills.ts lists the skills by each one's frontmatter, so a change to any other
+# file of a skill starts no docs target.
+# keep
+filegroup(
+    name = "skill_files",
+    srcs = glob(["*/SKILL.md"]),
+    visibility = ["//docs/site:__pkg__"],
+)

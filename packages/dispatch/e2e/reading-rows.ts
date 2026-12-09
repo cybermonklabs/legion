@@ -40,7 +40,7 @@ import { sessionIds } from "./session-ids";
  * reading specs and fails on a rendered row with no driver, two drivers for one row, a driver
  * for a row the list does not hold or does not render, a driver Playwright would skip, a
  * rendered row that is no record and does not say it carries no question id, a row that names
- * a form it cannot carry and not why, and a reading spec the references lane does not run. A
+ * a form it cannot carry and not why, and a reading spec the references arm does not list. A
  * row the list excludes carries its reason, which the dashboard's own source test holds
  * (`features/refs/surface-lists.test.ts`).
  *

@@ -30,8 +30,8 @@ go_test(
     deps = ["@com_github_testcontainers_testcontainers_go//:testcontainers-go"],
 )
 
-# Files the step targets of //.github/ci/jobs read: the file store's check the browser legs' steps
-# run, and the image pin the pull step reads.
+# Files other packages read: the file store's check the browser targets of //packages/dispatch run
+# after a shard leg, and the image pin the step targets of //.github/ci/jobs read.
 # keep
 exports_files(
     [
@@ -40,5 +40,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
 )

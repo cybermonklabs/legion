@@ -218,7 +218,9 @@ const poolHeldChildTimeout = 35 * time.Second
 // context.Background() has no bound: it waits for a held connection, and the child fails by name
 // half the margin past the end, then lets its connections go so the wait ends. The child skips,
 // and this row on its skip, where a held connection's connect times out: the seconds left before
-// the connect end bound each of them, and a login slower than that says nothing of the wait.
+// the connect end bound each of them, and a login slower than that says nothing of the wait. On
+// GitHub Actions the child fails there instead, naming the Postgres server whose connects timed
+// out (testdb.SkipOutsideCI), and this row fails on its failure.
 func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld(t *testing.T) {
 	if os.Getenv(poolHeldChildEnv) != "" {
 		t.Skip("this is the child's binary")
@@ -232,7 +234,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld(
 	var output bytes.Buffer
 	child.Stdout, child.Stderr = &output, &output
 	if err := child.Run(); err != nil {
-		t.Fatalf("the child exited %v: a test's admin statement did not end by its connect end while every admin connection was held:\n%s", err, &output)
+		t.Fatalf("the child exited %v: a test's admin statement did not end by its connect end while every admin connection was held, or, on GitHub Actions, a connect to the Postgres server timed out (the child's output says which):\n%s", err, &output)
 	}
 	if strings.Contains(output.String(), "--- SKIP: TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild (") {
 		t.Skipf("the child skipped, so this machine was too slow for the row to say anything:\n%s", &output)
@@ -292,7 +294,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		t.Fatalf("hold the admin pool's %d connections: %s", slots, strings.Join(failed, "; "))
 	}
 	if len(timedOut) > 0 {
-		t.Skipf("%d of the admin pool's %d connections timed out on their connect, bounded by the connect end %s from now: this machine is too slow for the row to say anything: %s", len(timedOut), slots, time.Until(end).Round(time.Millisecond), strings.Join(timedOut, "; "))
+		testdb.SkipOutsideCI(t, "%d of the admin pool's %d connections to the Postgres server timed out on their connect, bounded by the connect end %s from now: this machine is too slow for the row to say anything: %s", len(timedOut), slots, time.Until(end).Round(time.Millisecond), strings.Join(timedOut, "; "))
 	}
 
 	failure := make(chan string, 1)

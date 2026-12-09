@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
 # cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a newer save superseded,
-# keeping the one it names: a fill of .github/workflows/ci-caches.yaml or ci-caches-changes.yaml,
-# or codeql.yaml's save of the Go module cache. The fills' *-superseded jobs and codeql.yaml's
-# gomod-superseded run it, each in a job of its own so the token that may delete caches is in no
-# job that builds or analyses code
+# keeping the one it names: a fill of .github/workflows/ci-caches.yaml, or codeql.yaml's save of
+# the Go module cache. The fills' *-superseded jobs and codeql.yaml's gomod-superseded run it, each
+# in a job of its own so the token that may delete caches is in no job that builds or analyses code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
-#   commit <family>        refill-superseded and ci-caches-changes.yaml's superseded job: KEEP is
+#   commit <family>        refill-superseded: KEEP is
 #                          the key a fill saved, the readers' key followed by `-$SHA`. Deletes
 #                          every entry of REF created before KEEP's whose key is the readers' key
 #                          or starts with it and a `-`. ci-caches.yaml's fills run one at a time,
 #                          so there no entry is newer and every other one goes.
-#                          ci-caches-changes.yaml's runs can overlap, and there the entry saved
-#                          last stays, whichever commit it is: the one the readers' restore picks,
-#                          as it takes the newest entry by prefix.
 #   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
 #                          (shared platform keys `bazel-repository-<os>-<arch>`, where the `-`
 #                          after `<arch>` separates platforms, and per-job keys
@@ -21,18 +17,14 @@
 #                          starting another's), lists every entry of REF under `<prefix>` in one
 #                          paginated call, and applies the commit-mode rule to each `<base>`
 #                          (keeping `<base>-$SHA`).
-#   hash <family>          envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a
+#   hash <family>          input-fills-superseded and codeql.yaml's gomod-superseded: KEEP is a
 #                          key holding a 64-hex hash of module files. Deletes every other entry of
 #                          REF of the family whose key is KEEP but for that hash, whatever its age:
 #                          the same runner and Go, other module files, the hashless key included.
-#   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
-#                          the runner's OS and architecture, the script's 64-hex hash and the
-#                          40-hex commit. Deletes REF's entries of that build, OS and architecture
-#                          created before KEEP's, and every one of any other ref, whatever its age.
 #
-# Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
-# whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
-# ref's; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO for gh. None is
+# Its environment: KEEP (commit, hash); REF, the ref whose new entry is kept (github.ref), whose
+# entries alone it reads; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO
+# for gh. None is
 # deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode) is among
 # REF's entries, so a save that did not land leaves the old entries in place. A cache key is text
 # any build that saves on a ref chose, so no key is split or printed
@@ -48,9 +40,9 @@ source "$(dirname "$0")/gh-read.sh"
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
-  commit:?* | commit-batch:?* | hash:?* | build:) ;;
+  commit:?* | commit-batch:?* | hash:?*) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, cache-superseded.sh commit-batch <prefix>, or cache-superseded.sh build" >&2
+    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh commit-batch <prefix>" >&2
     exit 2
     ;;
 esac
@@ -134,21 +126,5 @@ case "$mode" in
        .[] | select(.ref == $ref and (.key | startswith($family)) and .key != $keep
                     and (.key | base) == ($keep | base)) | .id' <<<"$entries" |
       delete "$family" "which the new entry supersedes"
-    ;;
-  build)
-    if ! [[ $KEEP =~ ^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-[0-9a-f]{64}-[0-9a-f]{40}$ ]]; then
-      echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"
-      exit 1
-    fi
-    # The build, OS and architecture: the key without its script hash and commit.
-    prefix=${KEEP%-*}
-    prefix=${prefix%-*}-
-    # Every ref's entries, newest first by GitHub's creation order; gh pages past 100 up to the
-    # limit, far above what one build holds.
-    entries=$(gh_wait_reset gh cache list --key "$prefix" --sort created_at --order desc --limit 1000 --json id,key,ref)
-    kept "$entries" "$prefix" || exit 0
-    jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" \
-      "$INDEXED"' | select((.key | startswith($prefix)) and (.ref != $ref or $at > $kept)) | .id' \
-      <<<"$entries" | delete "$prefix" "which this repository keeps no more"
     ;;
 esac

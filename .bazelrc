@@ -3,23 +3,27 @@
 #
 # `bazel test <target>` runs a test as a developer runs it. A CI job adds --config=ci, and a job
 # whose tests need a Go build tag or the race detector adds that configuration too, in the flags of
-# its .github/actions/bazel-test step: a tag is a configuration of the same go_test target, never a
-# second target.
+# its configuration in .github/ci/configurations.json: a tag is a configuration of the same go_test
+# target, never a second target.
 
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
 
-# The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
-# of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
-# files plain files of //tools, so //... holds none of their targets (one fails and one times out on
-# purpose), and //tools:bazelci_testdata leaves them out, since no test reads them.
-common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
-
-# A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
+# A test finds the runner image's programs (git, bash, coreutils, docker, jq, strace, perl, curl,
+# python3) on the PATH it runs with. A tool the image does not carry is in the data of each target
+# that runs it (bazel/tools/defs.bzl), and its env names it by runfiles path. One run-under command
+# for every test, //bazel/tools:with_tools, makes those paths absolute and puts each tool's
+# directory first on PATH before it execs the test in its own process: rules_go's test binary
+# takes no wrapper of its own, and a go_test, a Bun target and a shell harness then find a tool the
+# same way. A CI step that runs its tests under a command of its own names that command after this
+# one (`--run_under='//bazel/tools:with_tools <command>'`, which bazel-shards run passes for a
+# configuration's run_under), since a second --run_under replaces the first.
 test --test_env=PATH
+test --run_under=//bazel/tools:with_tools
 # In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
 # the tests that drive the real gh read to find it (ghconfig, podsafety, ghroute, cmd/legion's gh
-# tests). A bare --test_env passes it only where it is set; a CI runner's gh is the real one.
+# tests). A bare --test_env passes it only where it is set; in CI the gh first on PATH is the
+# pinned gh those tests hold.
 test --test_env=LEGION_GH_PATH
 # A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
 # test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
@@ -31,65 +35,110 @@ test --test_env=LEGION_GH_PATH
 test --test_env=HOME=
 test --test_output=errors
 
-# A CI step runs bazel test with --config=ci, and bazel build, run and cquery too (envoy-go-build's
-# steps, a unit's build mode in .github/actions/bazel-test, the cache fill of
+# A CI step runs bazel test with --config=ci, and bazel build, run and cquery too (a build
+# configuration's command in bazel-shards run, the repository cache fill of
 # .github/workflows/ci-caches.yaml); the queries of ci.yaml's first job run without it. Bazel
 # refuses a --config that no line defines for the command, and build, run and cquery read build
 # lines, not test lines, so the config is defined for build as well, which test inherits: a failed
 # action prints its command line in the job's log.
+# Each build, test and run invocation under the ci configuration also writes its build events
+# (bep.json) and its compact execution log (execution-log.binpb.zst) into one directory of the job:
+# .github/actions/setup-bazel makes that directory and writes the two `build:ci` lines that name it
+# into ~/.bazelrc, since Bazel creates neither file's directory and refuses to start an invocation
+# whose execution log it cannot open
+# (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads).
 build:ci --verbose_failures
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
 # so a run that would change it found a lock its change did not update.
 build:ci --lockfile_mode=error
-# Reuse Bazel's test results when their action inputs match. The test macros add external to
-# no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
-# A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
+# CI reads each test's result back from the remote cache where a run already passed the same
+# inputs: setup-bazel's ~/.bazelrc names the cache, and a job without one runs every test.
+# The daily audit mode (a scheduled run of ci.yaml, or a dispatch with its `audit` input) runs with
+# --config=ci --config=audit, whose flags read no action result from the remote or disk cache and
+# no cached test result. They do not clear the output base's own action state, so an action an
+# earlier command of the job already ran would not run again: bazel-shards run --audit runs a
+# synchronous `bazel clean` before each configuration group, and passes these flags again after
+# the group's own, so every action runs again and the run compares what it gets with what the
+# cache holds for the same inputs.
+build:audit --noremote_accept_cached
+build:audit --disk_cache=
+test:audit --nocache_test_results
+# A failing test's whole log in the job's log, and not only in its job's bazel-results-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default
 # cap of 1 MiB prints none of a log past it.
 # Bazel 8.9.0's UiOptions takes -1 as no limit.
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 # Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
-# test's events and its test.xml every test, passed and skipped ones too: the steps after a run
-# that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
-# events go tool test2json makes of that test.log.
+# test's events and its test.xml every test, passed and skipped ones too, which a reader of a run's
+# kept test logs reads. A go_test_report target (bazel/go/defs.bzl), whose own report counts those
+# events (the store-form backend count), sets the same variables for the binary it runs, so its
+# verdict is the same with or without this configuration.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
 # the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
-# only where the job sets it.
+# only where the job sets it. The tools' own variables (LEGION_TEST_OMP, LEGION_TEST_CLAUDE,
+# LEGION_TEST_UV) are in the env of each target that holds the tool (bazel/tools/defs.bzl).
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
-test:ci --test_env=LEGION_TEST_OMP
-test:ci --test_env=LEGION_TEST_CLAUDE
-test:ci --test_env=LEGION_TEST_UV
+# The runner image's programs are no input Bazel sees: .github/actions/setup-bazel writes
+# LEGION_RUNNER_TOOLS, the SHA-256 of their version lines, so a runner image that changes one of
+# them is a new key for every test, and one that changes none keeps every key.
+test:ci --test_env=LEGION_RUNNER_TOOLS
+# The images of the services the jobs start for their tests, by digest (each job's `services:`,
+# rows of .github/ci-images.yaml), so a new service image is a new key for every test.
+# .github/scripts/check-ci-images.sh holds this list to those `services:` images.
+test:ci --test_env=LEGION_SERVICE_IMAGES=nats=ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a,postgres=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+# The settings the jobs start those servers with, as the workflows write them: each service's
+# `command:` and the --shm-size of its `options:`, and, as postgres-5433, the flags after the
+# image of the `docker run` that starts ci.yaml's second Postgres on port 5433. A new setting is
+# then a new key for every test. The value holds spaces, so the whole flag is quoted, and a
+# semicolon parts two servers, since a command line can hold a comma.
+# .github/scripts/check-ci-images.sh holds this string to those workflows.
+test:ci "--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream;postgres-5433=-c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200;postgres=postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 --shm-size=1g"
 test:ci --test_env=LEGION_TEST_PG_DSN
 test:ci --test_env=DISPATCH_TEST_DATABASE_URL
 test:ci --test_env=BROKER_TEST_DATABASE_URL
 test:ci --test_env=LEGION_TEST_NATS_URL
 test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
-# bazel-test sets this to the pinned service/runtime inputs of the executing job, not just its
-# connection addresses. Changing an image, NATS binary or runtime setup invalidates test results.
-test:ci --test_env=LEGION_TEST_RUNTIME_ID
+# The counts the daemon's fuzz and property tests read (internal/classify's run_fuzz_test.go and
+# sender_fuzz_test.go, internal/daemon's keptPropertyEnv), one value in every kind of run, so each
+# such test has one key whether a pull request, a merge group or main runs it: the counts a pull
+# request ran with before they were fixed here.
+test:ci --test_env=LEGION_RUN_FUZZ_ITERS=2000
+test:ci --test_env=LEGION_KEPT_PROPERTY_RUNS=8
 # The host go of a test that runs it outside the sandbox (a no-sandbox target such as
 # //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
-# cache and its proxy where the job put them.
+# cache and its proxy where .github/actions/setup-bazel put them, at one path on every runner,
+# and the module cache holds what main's go-modules fill downloaded. GOPROXY names one module
+# host and GOTOOLCHAIN=local keeps a go command from fetching a toolchain: each workflow that
+# runs Bazel sets both (.github/ci-notes/ci-caches.md#the-go-module-cache).
 test:ci --test_env=GOMODCACHE
 test:ci --test_env=GOCACHE
 test:ci --test_env=GOPATH
 test:ci --test_env=GOPROXY
+test:ci --test_env=GOTOOLCHAIN
 # go/build, which the source importer of a type-checking test runs, finds the go command under
 # GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
-# a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
+# setup-bazel exports the GOROOT of the Go SDK Bazel fetched, which it puts on PATH.
 test:ci --test_env=GOROOT
+# The release builds (bazel/dispatch/defs.bzl) and GoReleaseNotices actions (bazel/go/release.bzl)
+# take the default shell environment and read the same module cache through the same proxy and
+# toolchain rule. Release builds also read Bun's install cache, filled for each pinned release.
+build:ci --action_env=GOMODCACHE
+build:ci --action_env=BUN_INSTALL_CACHE_DIR
+build:ci --action_env=GOPROXY
+build:ci --action_env=GOTOOLCHAIN
 
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race
 
-# One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
-# the files of that tag into the same go_test targets. A go vet target passes its tags in its own
-# args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
-# has a configuration here.
+# One configuration for each Go build tag a configuration of .github/ci/configurations.json runs
+# tests under; each builds the files of that tag into the same go_test targets. A go vet target
+# passes its tags in its own args (modellive, moto), forced-order.sh its own -tags odatrace to the
+# host go, and a compile-only go_test_part its own gotags (benchdb, envoy-go-build's compile-only
+# unit), so none of them has a configuration here.
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess
@@ -98,3 +147,8 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+# The twobuild suite with this tree's own build as the previous build, which
+# //packages/envoy/cmd/dispatch:dispatch_test then holds in place of the previous release and the
+# first-rollout release (the x86-64-twobuild-same configuration of .github/ci/configurations.json).
+build:twobuild-same --config=twobuild
+build:twobuild-same --//packages/envoy/scripts:previous_is_head

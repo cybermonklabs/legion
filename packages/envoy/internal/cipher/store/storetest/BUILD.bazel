@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "storetest",
@@ -34,15 +35,19 @@ go_test(
         "url_test.go",
     ],
     data = [
+        ":library_go_srcs",  # keep
         ":storetest",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
@@ -52,4 +57,11 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# The library TestStoretestLinksNoContainerRuntime lists in the checkout.
+# keep
+go_srcs(
+    name = "library_go_srcs",
+    deps = [":storetest"],
 )

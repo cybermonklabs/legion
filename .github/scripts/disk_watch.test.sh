@@ -18,7 +18,7 @@
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
 # Run from anywhere: .github/scripts/disk_watch.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it in ci.yaml's shard job as //.github/scripts:disk_watch_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -41,8 +41,8 @@ source "$script_dir/test-lib.sh"
 # --kill-child then sends the first process a SIGKILL, and setpriv's --pdeathsig does the same to
 # the unshare when this bash itself is SIGKILLed, so every way to stop the started pid ends the
 # namespace and the samplers in it. Where the kernel refuses an unprivileged namespace, a run by
-# hand goes on without one and says so, and CI, whose job allows them first (ci-job-test.yaml),
-# fails instead.
+# hand goes on without one and says so, and a run on a GitHub runner (GITHUB_ACTIONS), whose job
+# allows them first (.github/actions/setup-bazel), fails instead.
 if [ "$$" -ne 1 ]; then
   namespace=(setpriv --pdeathsig KILL unshare --user --map-root-user --mount --pid --fork --kill-child --mount-proc)
   if namespace_out=$("${namespace[@]}" true 2>&1); then
@@ -199,8 +199,8 @@ echo "case: the least value falls when the watched file system fills"
 # namespaces, with the sampler started inside them and the state file outside, on $work. The one
 # write that tmpfs ever takes is the case's 64 MiB, so the least free must fall by all of it.
 # Where the kernel refuses an unprivileged mount, there is no file system only this case writes:
-# a run by hand says SKIP and counts nothing rather than measuring a shared one, and CI, whose job
-# turns Ubuntu's AppArmor restriction off first (ci-job-test.yaml), fails the case instead.
+# a run by hand says SKIP and counts nothing rather than measuring a shared one, and a run on a
+# GitHub runner, whose job turns Ubuntu's AppArmor restriction off first (.github/actions/setup-bazel), fails the case instead.
 private="$work/private"
 private_state="$work/private.json"
 private_ready="$work/private.status"

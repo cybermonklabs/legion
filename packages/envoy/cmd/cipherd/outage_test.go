@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/cmd/cipherd/builds"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -510,12 +511,11 @@ func buildAgentSecrets(t *testing.T) string {
 // TestABrokerOutageLongerThanALease can run agent-secrets renew on AGENT_SECRETS_RENEW_TEST_SECOND.
 func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:  "agent-secrets-test-time-unit",
-		Dir:   filepath.Join("..", "cipher"),
-		Flags: []string{"-tags", "cipher_test_time_unit"},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	})
+	command, err := builds.ClientFor(t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmdtest.BuildCommand(t, command)
 }
 
 // agentSecretsEnv is the environment an agent-secrets process of a pod runs with: the test's own,

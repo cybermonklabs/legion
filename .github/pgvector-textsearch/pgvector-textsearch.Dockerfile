@@ -1,8 +1,7 @@
 # The pinned pgvector image with pg_textsearch 1.5.1 preloaded: the Postgres of every CI service
-# and test container (.github/ci-images.yaml's pgvector-textsearch row). The
-# pgvector-textsearch-image job in ci.yaml calls ci-image-build.yaml to publish it, for linux/amd64
-# and linux/arm64, since CI's jobs run on runners of both. The base is a multi-platform index,
-# so each FROM below resolves to the base of the platform the leg builds.
+# and test container (.github/ci-images.yaml's pgvector-textsearch row).
+# Native candidates build both architectures before merge; pgvector-textsearch-publish.yaml
+# calls ci-image-build.yaml to publish from main. Each FROM resolves the pinned index natively.
 #
 # The builder contains the toolchain. The final image keeps only the base, the extension
 # files, their license and the preload setting. initdb copies postgresql.conf.sample into each
@@ -14,22 +13,34 @@
 
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 AS builder
 
-# The base's pgdg source provides postgresql-server-dev-18; with_llvm=no skips PGXS's clang bitcode.
-# The headers are the base server's own version ($PG_VERSION): a module built against an older
-# minor release works on a newer server, not the reverse. When pgdg drops that version, this build
-# fails and the base row moves.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18="$PG_VERSION" git ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
+# Original compiler archives retain their maintainer scripts. Apt reads no upstream sources
+# or indexes, and BuildKit gives the install and compile no network.
+# Extract the exact server headers instead of installing the development package's LLVM closure.
+ARG DEBIAN_FRONTEND=noninteractive
+ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
+ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 WORKDIR /src/pg_textsearch
-# v1.5.1, the commit its annotated tag points to. Fetch the commit directly so a moved tag cannot
-# change the source.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
-    && git checkout --detach FETCH_HEAD \
-    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
-    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config install with_llvm=no DESTDIR=/install
+RUN --network=none --mount=type=bind,from=pgvector_textsearch_inputs,source=.,target=/tmp/pgvector-textsearch-inputs \
+    set -eux; \
+    cd /tmp/pgvector-textsearch-inputs; \
+    test ! -s manifest.sha256; \
+    sha256sum --check --strict build-manifest.sha256; \
+    printf '%s  %s\n' "$PGDG_KEY_SHA256" apt.postgresql.org.asc | sha256sum --check --strict; \
+    printf '%s  %s\n' 445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0 \
+      "sources/pg_textsearch-${PG_TEXTSEARCH_COMMIT}.tar.gz" | sha256sum --check --strict; \
+    test "$(dpkg-deb --field headers-deb/postgresql-server-dev-18_*.deb Version)" = "$PG_VERSION"; \
+    install -d /tmp/empty-lists/partial /tmp/pg-headers; \
+    apt-get install -y --no-install-recommends \
+      -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+      -o Dir::State::Lists=/tmp/empty-lists /tmp/pgvector-textsearch-inputs/build-debs/*.deb; \
+    dpkg-deb --extract headers-deb/postgresql-server-dev-18_*.deb /tmp/pg-headers; \
+    tar -xzf "sources/pg_textsearch-${PG_TEXTSEARCH_COMMIT}.tar.gz" \
+      -C /src/pg_textsearch --strip-components=1; \
+    cd /src/pg_textsearch; \
+    make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+      includedir_server=/tmp/pg-headers/usr/include/postgresql/18/server; \
+    make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+      includedir_server=/tmp/pg-headers/usr/include/postgresql/18/server install DESTDIR=/install
 
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 
@@ -39,7 +50,7 @@ COPY --from=builder /install/usr/share/postgresql/18/extension/pg_textsearch.con
 COPY --from=builder /src/pg_textsearch/LICENSE /usr/share/doc/pg_textsearch/copyright
 
 # initdb copies this sample into each new cluster. Appending follows the base image's symlink.
-RUN <<'SH'
+RUN --network=none <<'SH'
 set -eu
 sample=/usr/share/postgresql/18/postgresql.conf.sample
 preload="shared_preload_libraries = 'pg_textsearch'"
