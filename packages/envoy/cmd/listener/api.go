@@ -3787,8 +3787,9 @@ func (d *listenerDeps) registerPass(
 //
 // Passed over is not forgotten. A claim the renewal could not read or write is recorded against
 // its role and this session (store.Registry.RenewalFailedWithin), and so is every role the
-// session may hold when the registration fails before its renewal runs - the interest record's
-// read or write, or the session entry's write - since such a registration renews nothing
+// session may hold when the registration fails before its renewal runs: the interest record's
+// read or write, the session entry's write, or a consumer call whose deliveryRefusal.unanswered
+// records a reconnect or a request lost with its connection. Such a registration renews nothing
 // (store.Registry.RecordRenewalFailures). That record is what keeps POST /v1/roles/set from
 // reading a claim this listener failed to renew as one its holder abandoned
 // (roleOwnSessionVerdict); store.Registry.RenewalFailedWithin says what clears it and how long
