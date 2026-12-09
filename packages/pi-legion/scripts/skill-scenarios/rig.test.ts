@@ -564,7 +564,9 @@ function bash(script: string, args: string[] = [], env: Record<string, string> =
   const result = childSpawn(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
     ["bash", "-c", script, "-", ...args],
-    env
+    // A row runs functions of rig.sh without its top, where bun_bin, the Bun its commands start,
+    // is set: here it is the Bun that runs this file, unless the row's env names another.
+    { bun_bin: process.execPath, ...env }
   );
   return {
     code: result.exitCode,
@@ -2050,6 +2052,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       [run, profile, work, release?.pin ?? "omp@pin", release?.digest ?? "5".repeat(64)],
       {
         PATH: `${bin}:${callerPath}`,
+        // The stand-in bun that names its binary, which rig.sh's commands start as `$bun_bin`.
+        bun_bin: path.join(bin, "bun"),
         ...env,
         ...(release === undefined
           ? {}
@@ -4617,9 +4621,9 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       'nats_ready() { echo "nats_ready $1" >>"$calls"; }',
       "listener_up() { envoy_port=1; }",
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
-      // own_dispatch runs seed.ts with `$bun_bin`, the Bun the rig resolves once at its top from the
-      // first `bun` on PATH; these functions run without that top, so the row resolves it the same
-      // way, to its own stand-in.
+      // own_dispatch runs seed.ts with `$bun_bin`, which the rig sets once at its top; these
+      // functions run without that top, so the row names the first bun on its PATH, its own
+      // stand-in, as `$bun_bin`.
       "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t bun_bin=$(command -v bun)",
       'mkdir -p "$S"',
       "services_env=$S/env services_postgres=$S/postgres-url",
@@ -4967,7 +4971,9 @@ test("controller-p0 rig takes one literal family from controller-p0.ts cases", (
 }`,
         'SKILL_SCENARIOS_FAMILY="$2" controller_p0_case',
       ].join("\n"),
-      [scenarios, family]
+      [scenarios, family],
+      // The stand-in above is what rig.sh starts as `$bun_bin`.
+      { bun_bin: "bun" }
     );
   expect(pick("nova")).toEqual({ code: 0, stdout: "nova\n", stderr: "" });
   for (const family of ["", "gpt", ".*", "--help", "claude 5\nnova"]) {
@@ -8511,7 +8517,9 @@ describe("the reach lines", () => {
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
     const score = bash(
       `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
-      [work, scenarios]
+      [work, scenarios],
+      // The stand-in bun is what rig.sh starts as `$bun_bin`.
+      { bun_bin: "bun" }
     );
     expect(score.code).toBe(0);
     expect(reachOf(score.stdout)).toEqual(want);
