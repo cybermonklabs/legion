@@ -825,7 +825,7 @@ func signInInTx(t *testing.T, database *Store, people *PgPeopleStore, email, sub
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	effects, err := people.SignInSubjectIn(ctx, tx, email, subject, refreshToken, invited)
 	if err != nil {
 		t.Fatalf("sign %s in inside a transaction: %v", email, err)
@@ -861,7 +861,7 @@ func TestPgPeopleStoreSignInSubjectInRecordsTheSubjectInTheCallersTransaction(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := people.SignInSubjectIn(ctx, tx, email, subject, "refresh-rolled-back", true); err != nil {
 			t.Fatalf("sign in under %s inside a transaction: %v", subject, err)
 		}

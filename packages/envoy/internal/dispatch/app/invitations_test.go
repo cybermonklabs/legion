@@ -86,7 +86,7 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 	}
 	newReading := func(fail error) *reading {
 		r := &reading{Invitations: NewInvitations(database.Pool, access.NoBucket(), people)}
-		r.Invitations.invited = func(ctx context.Context, q access.Querier, email string) (bool, error) {
+		r.invited = func(ctx context.Context, q access.Querier, email string) (bool, error) {
 			r.reads++
 			if err := q.QueryRow(ctx, `select now()`).Scan(&r.now); err != nil {
 				return false, err
