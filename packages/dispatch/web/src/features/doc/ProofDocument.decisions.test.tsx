@@ -301,6 +301,7 @@ test("a closed issue's current document shows a withdrawn block's record from it
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
@@ -390,6 +391,7 @@ test("a copy on a saved version that records no answer state finds its source as
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
@@ -481,6 +483,7 @@ test.each([
       },
       named: false,
       number: 1,
+      renderer_version: null,
       summary: null,
     });
     const { editors, rerender, sync, view } = renderProofDocument({ queryClient });

@@ -1896,6 +1896,7 @@ function versionText(number: number, markdown: string): ArtifactVersionText {
     markdown_tree: treeOf(markdown),
     named: false,
     number,
+    renderer_version: null,
     summary: null,
   };
 }

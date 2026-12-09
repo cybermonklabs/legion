@@ -1,5 +1,5 @@
 {
-  "broadcast": "10f8f729-ef1f-4f06-9c8e-e4638f11bb6f",
+  "broadcast": "1bd9dfa2-715a-494e-ab41-df7fc18d5b32",
   "deliveryQuery": "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z",
   "issue": "CORE-1",
   "issueArtifactSlug": "requirements-md",
@@ -9,11 +9,11 @@
   "readMarks": {
     "agents": {
       "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01": [
-        "949792fe-796e-441a-b613-377e00cbfbe9"
+        "fd1a9811-a037-463d-971a-0c6e55d16522"
       ]
     },
     "documents": {
-      "37f497b1-72a7-4842-8220-81394a637a47": 1
+      "1a3b42ad-d5cc-4932-845c-d069c2607c73": 1
     }
   },
   "priority": "every-change-that-reaches-the-build-fleet-is-verified-before-a-person-reads-it",
@@ -21,6 +21,9 @@
   "projectDocumentSlug": "runbook",
   "agentArtifactSlug": "layout-stress-screenshot-of-the-issue-header-at-1280-png",
   "agentSession": "019a5200-0008-7a00-8000-000000000008",
-  "inboxApproval": "9f60162e-6632-4d46-8b3d-e2518a6177b8",
-  "seededAt": "2026-12-05T03:13:54.379Z"
+  "inboxApproval": "9ffa8adb-eb9a-4736-9dd7-984a8eee7b80",
+  "mathComment": "5a4ffe08-4644-47d5-adc3-7896b7de069f",
+  "mathDocumentSlug": "wide-formula-md",
+  "mathIssue": "STRESS-1",
+  "seededAt": "2026-12-09T21:41:56.197Z"
 }

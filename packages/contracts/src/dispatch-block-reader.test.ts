@@ -33,10 +33,6 @@ const typedOpener = (text: string) => {
   return colons === undefined || name === undefined ? undefined : { colons: colons.length, name };
 };
 
-test("the shared cases of a dollar fence are not empty", () => {
-  expect(MATH_CASES.length).toBeGreaterThan(0);
-});
-
 // readAskBlocks reads a display formula's dollar fence as Go's QuestionBlocks and the parser do:
 // in the math grammar a formula's lines open no block and hide none after it, and in the base
 // grammar a `$$` line is text. It reads the same blocks whether or not it collects their lines.

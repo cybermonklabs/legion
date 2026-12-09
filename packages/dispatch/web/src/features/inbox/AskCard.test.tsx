@@ -589,6 +589,7 @@ function mockVersions(versions: Record<number, string>) {
     markdown: versions[version] ?? "",
     named: false,
     number: version,
+    renderer_version: null,
     summary: null,
   }));
 }
@@ -723,6 +724,7 @@ test("the diff stops loading at an approved version kept from a file, and diffs 
             markdown: version === 12 ? "After\n" : "",
             named: false,
             number: version,
+            renderer_version: null,
             summary: null,
           }
   );
