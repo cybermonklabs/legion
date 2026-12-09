@@ -446,9 +446,9 @@ func keepFirstLine(was, now string, rule Keep) *NotApplied {
 
 // keepOptionLines weighs a decision block's rewritten options by its document's ask-edit route
 // (docs.LostOptionWords), over the version of the document the record reads: a version that
-// declares one this build does not read is a block that cannot be read in its document, as one the
-// parse refuses is. A record without the block's document weighs nothing here; the write of the
-// rewrite weighs it again.
+// declares a schema version this build does not read is a block that cannot be read in its
+// document, as one the parse refuses is. A record without the block's document weighs nothing here;
+// the write of the rewrite weighs it again.
 func keepOptionLines(record Record, rewrite Text) *NotApplied {
 	document := record.Document
 	if document == nil || !document.Holds || document.BlockID == "" {
