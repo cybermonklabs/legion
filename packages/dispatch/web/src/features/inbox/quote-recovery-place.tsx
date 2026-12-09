@@ -10,6 +10,7 @@ import {
 
 import { causedByReader, focusLost } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
+import { AnchoringHold } from "../shell/native-anchoring";
 import { watchFocusLeaving } from "../shell/roving";
 import { onQuote } from "../threads/quote-reply";
 
@@ -219,17 +220,16 @@ interface QuoteRecoveryPlaceProps {
 }
 
 /** Holds only the recovering ask's existing turn list through a quiet quote's draw and intake.
- *  Like ViewportAnchor's holdNativeAnchoring, the hold starts before DOM mutations, reads its
- *  style back, and ends two rendering frames after intake. It never moves a scroll offset or
- *  changes the document's anchoring policy. See components/focus-place.ts's module doc. */
+ *  The hold starts before DOM mutations, reads its style back, and ends two rendering frames
+ *  after intake. It never moves a scroll offset or changes the document's anchoring policy.
+ *  See components/focus-place.ts's module doc. */
 export class QuoteRecoveryPlace extends Component<QuoteRecoveryPlaceProps, object, null> {
-  private releaseHold: (() => void) | undefined;
-  private releaseFrame: number | undefined;
+  private readonly anchoring = new AnchoringHold();
 
   getSnapshotBeforeUpdate(): null {
     const { pending, quiet, region } = this.props;
-    if (pending && quiet() && region !== null && this.releaseHold === undefined) {
-      this.releaseHold = holdAnchoring(region);
+    if (pending && quiet() && region !== null && !this.anchoring.held) {
+      this.anchoring.hold(region);
     }
     return null;
   }
@@ -239,57 +239,15 @@ export class QuoteRecoveryPlace extends Component<QuoteRecoveryPlaceProps, objec
   }
 
   componentWillUnmount(): void {
-    this.release();
+    this.anchoring.release();
   }
 
   /** Intake has committed the quote's text, including when its focus permission expired. */
   quoteTaken(): void {
-    if (this.releaseHold === undefined) return;
-    if (this.releaseFrame !== undefined) cancelAnimationFrame(this.releaseFrame);
-    this.releaseFrame = requestAnimationFrame(() => {
-      this.releaseFrame = requestAnimationFrame(() => this.release());
-    });
-  }
-
-  private release(): void {
-    if (this.releaseFrame !== undefined) cancelAnimationFrame(this.releaseFrame);
-    this.releaseFrame = undefined;
-    const release = this.releaseHold;
-    this.releaseHold = undefined;
-    release?.();
+    this.anchoring.releaseAfterRendering();
   }
 
   render(): ReactNode {
     return this.props.children;
   }
-}
-
-// Two asks can recover in the same list before either intake has finished. The last hold restores
-// the style the list had before the first, not the intermediate hold's `none`.
-const holds = new WeakMap<
-  HTMLElement,
-  { count: number; readonly priority: string; readonly value: string }
->();
-
-function holdAnchoring(region: HTMLElement): () => void {
-  let held = holds.get(region);
-  if (held === undefined) {
-    held = {
-      count: 0,
-      priority: region.style.getPropertyPriority("overflow-anchor"),
-      value: region.style.getPropertyValue("overflow-anchor"),
-    };
-    holds.set(region, held);
-    region.style.setProperty("overflow-anchor", "none");
-    void getComputedStyle(region).overflowAnchor;
-  }
-  held.count += 1;
-  const holding = held;
-  return () => {
-    holding.count -= 1;
-    if (holding.count !== 0) return;
-    holds.delete(region);
-    if (holding.value === "") region.style.removeProperty("overflow-anchor");
-    else region.style.setProperty("overflow-anchor", holding.value, holding.priority);
-  };
 }

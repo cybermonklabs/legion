@@ -4315,7 +4315,7 @@ function InboxBody({
     // The box the column scrolls in has the browser's own scroll anchoring off, as the project
     // List's box has (`components/DataTable.tsx`): the anchor keeps the reader's row in it, and
     // the anchor gives the box this value back when its hold after a press ends
-    // (`ViewportAnchor`'s `releaseNativeAnchoring`). With it on, WebKit at 1440 px scrolled the
+    // (`AnchoringHold.release`). With it on, WebKit at 1440 px scrolled the
     // box 134 px after the bar's Snooze of two rows above the view, once the hold had ended and
     // the rows left in a commit the anchor did not hold, with no scroll of the page's own. The
     // other layouts keep the browser's anchoring: there the section scrolls nothing, and `none`

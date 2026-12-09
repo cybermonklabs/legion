@@ -5,6 +5,7 @@ import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
+import { AnchoringHold } from "./native-anchoring";
 
 export interface AnchorRow {
   id: string;
@@ -658,12 +659,8 @@ export class ViewportAnchor extends Component<
    *  moved from under it at that resting point. Elsewhere it is where the last boundary event on
    *  the root put it. */
   private pointerAt: { x: number; y: number } | null = null;
-  /** The boxes whose own scroll anchoring is turned off for a press's commit, each with the
-   *  inline `overflow-anchor` it had before (`holdNativeAnchoring`). Empty while it is on. */
-  private nativeAnchoring: { box: HTMLElement; priority: string; value: string }[] = [];
-  /** The frame request that gives the box its scroll anchoring back once a rendering update has
-   *  run with it off (`releaseAfterRendering`). Null while none is pending. */
-  private releaseFrame: number | null = null;
+  /** The hold on the boxes' native anchoring through a press's commit (`holdNativeAnchoring`). */
+  private readonly nativeAnchoring = new AnchoringHold();
 
   /** What the reader's last pointer press inside the root went down on, while that press lasts:
    *  until the focus next moves into the root, or until the task queued as the press ended runs
@@ -721,58 +718,11 @@ export class ViewportAnchor extends Component<
    *  browser would hold the view against the going of the rows a press of the reader's takes
    *  away, which is the shift this component lets happen. The value is read back at once, so it
    *  is in force before React removes the rows. A hold still pending from an earlier press keeps
-   *  the value each box had before it. `releaseAfterRendering` turns it back on. */
+   *  the value each box had before it. `AnchoringHold.releaseAfterRendering` turns it back on. */
   private holdNativeAnchoring(): void {
-    this.cancelRelease();
     const scroller = this.scrollerElement();
-    const boxes = scroller === null ? [document.documentElement, document.body] : [scroller];
-    if (this.nativeAnchoring[0]?.box !== boxes[0]) {
-      this.releaseNativeAnchoring();
-      this.nativeAnchoring = boxes.map((box) => ({
-        box,
-        priority: box.style.getPropertyPriority("overflow-anchor"),
-        value: box.style.getPropertyValue("overflow-anchor"),
-      }));
-    }
-    for (const box of boxes) box.style.setProperty("overflow-anchor", "none");
-    for (const box of boxes) void getComputedStyle(box).overflowAnchor;
-  }
-
-  /** Gives the box its scroll anchoring back once a rendering update has run with it off: two
-   *  frames on, since a frame's callbacks run before that frame's layout. WebKit adjusts for the
-   *  shift a commit made at a layout after it rather than in it, so anchoring turned back on in
-   *  the commit's own task let it scroll the window against the going of the rows a press took
-   *  away, a move this component had already let happen. */
-  private releaseAfterRendering(): void {
-    if (this.nativeAnchoring.length === 0) return;
-    this.cancelRelease();
-    this.releaseFrame = requestAnimationFrame(() => {
-      this.releaseFrame = requestAnimationFrame(() => {
-        this.releaseFrame = null;
-        this.releaseNativeAnchoring();
-      });
-    });
-  }
-
-  private cancelRelease(): void {
-    if (this.releaseFrame === null) return;
-    cancelAnimationFrame(this.releaseFrame);
-    this.releaseFrame = null;
-  }
-
-  /** Gives each box back the scroll anchoring `holdNativeAnchoring` turned off, with the inline
-   *  value it had, at once. */
-  private releaseNativeAnchoring(): void {
-    this.cancelRelease();
-    const held = this.nativeAnchoring;
-    this.nativeAnchoring = [];
-    for (const { box, priority, value } of held) {
-      if (value === "") {
-        box.style.removeProperty("overflow-anchor");
-      } else {
-        box.style.setProperty("overflow-anchor", value, priority);
-      }
-    }
+    if (scroller === null) this.nativeAnchoring.hold(document.documentElement, document.body);
+    else this.nativeAnchoring.hold(scroller);
   }
 
   /** True while another keeper of a place claims the box the host named (`claimBox`): this
@@ -1340,7 +1290,7 @@ export class ViewportAnchor extends Component<
     this.releaseBox();
     this.contentSize?.disconnect();
     this.contentSize = null;
-    this.releaseNativeAnchoring();
+    this.nativeAnchoring.release();
   }
 
   // Both listeners hang off the rendered root, not `document`: `pointerover`/`pointerout` bubble,
@@ -1794,7 +1744,7 @@ export class ViewportAnchor extends Component<
       "row" in snapshot ||
       (snapshot.leaving.length === 0 && !snapshot.selfLeaving)
     ) {
-      this.releaseNativeAnchoring();
+      this.nativeAnchoring.release();
     }
     return snapshot;
   }
@@ -1883,7 +1833,7 @@ export class ViewportAnchor extends Component<
       }
       this.putPlaceBack(snapshot);
     } finally {
-      this.releaseAfterRendering();
+      this.nativeAnchoring.releaseAfterRendering();
     }
   }
 
