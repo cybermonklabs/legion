@@ -40,7 +40,7 @@ type editedFile struct {
 
 // nextRelease is release N+1: this tree, N, with each of names edited in place as a pull request
 // edits a shipped migration, declaring N's identity of the file in the replaces line the pre-merge
-// check requires (pgmigrate.CheckEdits). It is built with go build -overlay, so the tree is not
+// check requires (pgmigrate.CheckEdits). It is built with go run -overlay, so the tree is not
 // changed. It answers the binary and, in the order of names, each file as N loads it with N+1's
 // text of it.
 func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
@@ -58,7 +58,7 @@ func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
 			t.Fatalf("this tree has no migration %s", name)
 		}
 		release := set[index]
-		// The overlay's key is the migration in the checkout, where cmdtest's go build reads it:
+		// The overlay's key is the migration in the checkout, where cmdtest's go run reads it:
 		// under Bazel the working directory is the runfiles tree, whose path no build reads.
 		source := testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))
 		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")

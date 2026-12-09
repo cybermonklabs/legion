@@ -178,7 +178,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 		missing = append(missing, fmt.Sprintf("%s is unset: name the Postgres server the builds' database is made on, as %s=\"$LEGION_TEST_PG_DSN\"",
 			storetest.DatabaseURLEnv, storetest.DatabaseURLEnv))
 	}
-	// cmdtest.BuildCommand passes it to go build -overlay, which builds sources HEAD_SHA's tree
+	// cmdtest.BuildCommand passes it to go run -overlay, which builds sources HEAD_SHA's tree
 	// does not hold.
 	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
 		missing = append(missing, "ENVOY_TEST_GO_OVERLAY is set, so the head would be built from sources other than HEAD_SHA's: unset it")

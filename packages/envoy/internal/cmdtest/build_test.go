@@ -33,8 +33,9 @@ const (
 )
 
 // TestBuildChild is the test the build rows' processes run: two subtests, each a test of its own,
-// each asking BuildCommand for hello, running it, and appending the path it was handed to
-// buildPathsEnv's file. It is skipped where buildChildEnv is unset.
+// each asking BuildCommand for testdata/hello under the name cmdtest-hello, which is not go's
+// default name for it, reading its module build information, running it, and appending the path
+// it was handed to buildPathsEnv's file. It is skipped where buildChildEnv is unset.
 func TestBuildChild(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(buildChildEnv) == "" {
@@ -45,7 +46,7 @@ func TestBuildChild(t *testing.T) {
 	}
 	for _, name := range []string{"first", "second"} {
 		t.Run(name, func(t *testing.T) {
-			c := Command{Name: "hello", Dir: filepath.Join("testdata", "hello")}
+			c := Command{Name: "cmdtest-hello", Dir: filepath.Join("testdata", "hello")}
 			if name == "second" && os.Getenv(buildSecondEnvEnv) == "1" {
 				c.Env = append(os.Environ(), "CMDTEST_VARIANT=1")
 			}
@@ -173,9 +174,9 @@ func requireGone(t *testing.T, path string) {
 }
 
 // TestATestProcessUnderMainBuildsEachCommandOnce: under Main, two tests that ask for one build are
-// handed one binary, which go built once, in a subdirectory of the process's own directory
-// (cmdtest-<pid>-*), and that directory is gone once the process has ended. An inherited -exec
-// must not run the target instead of copying it to that path.
+// handed one binary, which go built once, under the name they asked for, in a subdirectory of the
+// process's own directory (cmdtest-<pid>-*), and that directory is gone once the process has
+// ended. An inherited -exec must not run the target instead of copying it to that path.
 func TestATestProcessUnderMainBuildsEachCommandOnce(t *testing.T) {
 	t.Parallel()
 	run := runBuildChild(t, "main", "GOFLAGS="+os.Getenv("GOFLAGS")+" -exec=cmdtest-must-not-run")
@@ -185,8 +186,8 @@ func TestATestProcessUnderMainBuildsEachCommandOnce(t *testing.T) {
 	if run.paths[0] != run.paths[1] || len(run.builds) != 1 {
 		t.Fatalf("two tests were handed %q after %d builds; want one binary, built once", run.paths, len(run.builds))
 	}
-	if filepath.Base(run.paths[0]) != "hello" {
-		t.Fatalf("the binary is named %s; want the requested name hello", run.paths[0])
+	if filepath.Base(run.paths[0]) != "cmdtest-hello" {
+		t.Fatalf("the binary is named %s; want the requested name cmdtest-hello", run.paths[0])
 	}
 	processDir := filepath.Dir(filepath.Dir(run.paths[0]))
 	if want := processDirPrefix + strconv.Itoa(run.pid) + "-"; !strings.HasPrefix(filepath.Base(processDir), want) {

@@ -42,14 +42,14 @@ func startDispatchEarlyBuilds() func() {
 	// name the same build. The reader follows the same rule.
 	env := os.Environ()
 	stamped.Env = env
-	reader := nativeReceiptReaderCommand()
-	reader.Env = env
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		waitNewer()
 		cmdtest.StartBuild(stamped)()
 		if receiptSmoke {
+			reader := nativeReceiptReaderCommand()
+			reader.Env = env
 			cmdtest.StartBuild(reader)()
 		}
 	}()

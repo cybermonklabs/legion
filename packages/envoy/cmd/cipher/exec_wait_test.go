@@ -415,8 +415,8 @@ var backoffOverlay struct {
 	err       error
 }
 
-// buildRecordingBackoff builds agent-secrets with backoffHook added to its package, through go
-// build's -overlay flag naming backoffOverlay's one path for the process (cmdtest.Command's Flags).
+// buildRecordingBackoff builds agent-secrets with backoffHook added to its package, through
+// go run's -overlay flag naming backoffOverlay's one path for the process (cmdtest.Command's Flags).
 // It sets no variable of the process, so a parallel test takes it too.
 func buildRecordingBackoff(t *testing.T) string {
 	t.Helper()
@@ -429,9 +429,9 @@ func buildRecordingBackoff(t *testing.T) string {
 
 // writeBackoffOverlay writes backoffHook, and an overlay that adds it to agent-secrets' package in
 // the directory cmdtest builds it in, the checkout's (testcheckout.Find: the working directory
-// under go test, and the checkout's own under Bazel, whose runfiles directory go build never
+// under go test, and the checkout's own under Bazel, whose runfiles directory the go command never
 // reads), joined with the overlay ENVOY_TEST_GO_OVERLAY names when it is set, into a directory it
-// makes: cmdtest passes that variable's -overlay before the command's flags, and go build takes
+// makes: cmdtest passes that variable's -overlay before the command's flags, and the go command takes
 // the last -overlay it is given, so a probe's overlay still reaches the hooked build through this
 // one. It answers that directory, made even where a later step failed, the overlay's path, and
 // why it failed.

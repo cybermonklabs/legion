@@ -20,8 +20,7 @@ import (
 // caller/credential/API total. Wait for the sampled pass, then terminate and drain the process:
 // its production shutdown must write the matching close receipt, not a test-made substitute.
 // Run the built github-native-cost command on that stream and the shared manifest/membership
-// inputs to require PASS and exactly one attempt, including both bounds. cmdtest reuses Go's
-// cached linked executables; TestMain also starts these builds in its ordered early-build chain.
+// inputs to require PASS and exactly one attempt, including both bounds.
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

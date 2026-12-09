@@ -109,10 +109,10 @@ type Command struct {
 }
 
 // built is every binary this test process has built, by the build's key (buildEntry).
-// Go's executable cache reuses unchanged linked binaries across test processes. This memo also
+// The Go build cache reuses unchanged linked executables across test processes. This memo also
 // avoids loading the packages and copying the executable again within one process: every test
 // that asks for the same build gets the same process-owned path. Main removes those copies once
-// the package's tests end, leaving Go to manage its own cache.
+// the package's tests end and leaves the Go build cache to Go.
 var built sync.Map
 
 // builtBinary is one memoised build: once runs it and makes callers wait for its result.
@@ -210,15 +210,19 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	return c, overlay, entry.(*builtBinary), nil
 }
 
-// runBuild obtains c's linked executable through go run, whose native executable cache reuses
-// unchanged link outputs, and copies it to a binary named c.Name under builds. The -exec command
-// copies rather than runs the target, including when c.Env names another GOOS or GOARCH. It
-// overrides GOFLAGS' -exec, which CI uses to measure processes that actually run.
-// Like go run, it omits debugger information; module build information and caller flags remain.
-// It returns the binary's path, or the empty path and why the build failed. -buildvcs=false keeps
-// the build unnamed on both clean and changed checkouts (internal/buildversion). A test that
-// needs a stamped build passes its -ldflags in Command.Flags, as BuildStamped does. With niced,
-// for StartBuild's early builds, it runs under nice -n 19 where nice is on the path.
+// runBuild obtains c's linked executable through go run, which keeps unchanged link outputs in the
+// Go build cache, and copies it to a binary named c.Name under a directory of its own in builds.
+// The -exec command copies rather than runs the target, including when c.Env names another GOOS
+// or GOARCH, and overrides GOFLAGS' -exec, which CI uses to measure processes that actually run.
+// go run links without debugger information; the binary keeps its module build information, and
+// caller flags reach the build. It returns the binary's path, or the empty path and why the build
+// failed. It builds with -buildvcs=false, so the binary records no commit whether the checkout is
+// clean, as CI's is, or changed, as a developer's often is: internal/buildversion names a
+// connection's build from that record, and a test that reads a connection's name or a log line's
+// name field would otherwise pass on one checkout and fail on the other. A test that needs a
+// stamped build passes its -ldflags in Command.Flags, as BuildStamped does. With niced, for
+// StartBuild's early builds, it runs the go command under nice -n 19 where nice is on the path;
+// every other build runs go as is.
 func runBuild(c Command, overlay string, niced bool) (string, string) {
 	buildCount.Lock()
 	buildCount.n++

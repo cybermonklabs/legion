@@ -358,11 +358,14 @@ raises) compile again in that run whichever fill.
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles with the host go, and no more: the static
-systemroots probe (`CGO_ENABLED=0 go build -buildvcs=false ./internal/smoke/systemroots`, as
-`rdsbundle_test.go` builds it through `cmdtest`) and envoy-infra's provider plugin
-(`go build ./cmd/pulumi-resource-envoy-infra`, built by `pulumitest.Plugin` and the schema check
-step), built in the root `go.work` workspace. `smoke_test` and `host_test` themselves are Bazel
-`go_test` targets, which Bazel's disk cache holds.
+systemroots probe and envoy-infra's provider plugin, built in the root `go.work` workspace. The
+probe's fill is `CGO_ENABLED=0 go run -buildvcs=false -exec true ./internal/smoke/systemroots`,
+the `go run` that `rdsbundle_test.go` makes through `cmdtest`, so the entry holds that main
+package and its linked executable; `-exec true` runs nothing
+(#why-the-go-envoy-test-fill-builds-agent-secrets says why the form must be `go run`'s). The
+plugin's is `go build ./cmd/pulumi-resource-envoy-infra`, as `pulumitest.Plugin` and the schema
+check step build it. `smoke_test` and `host_test` themselves are Bazel `go_test` targets, which
+Bazel's disk cache holds.
 
 Why a family of its own. No other family holds the build of these three packages. go-notices
 builds envoy-infra's commands too (ci-caches.yaml's notices job runs
@@ -380,12 +383,13 @@ about 3 GB of it. The restore's time is the unpacking: 42 of its 49 s in job 140
 download 7. Two
 restores into one module cache do not both land
 (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
-The job's own entry, built from nothing with its three go commands, is 592 MB: 1,095 MB of modules
-and 3,088 MB of build cache.
+The earlier scratch entry, built from nothing with its three go commands, was 592 MB: 1,095 MB
+of modules and 3,088 MB of build cache.
 
 Measured on CI's runner, ubuntu-24.04, in scratch runs 45994580307 and 45998597537 (branch
-probe/envoy-smoke-time, never merged). Each job ran envoy-smoke's own steps with one restore step
-or none, and its time below leaves out the probe's own steps:
+probe/envoy-smoke-time, never merged), before cmdtest's builds used `go run`. Each job ran
+envoy-smoke's own steps with one restore step or none, and its time below leaves out the probe's
+own steps:
 
 | restored | jobs | job, s | restore, s | live step, s (compile) | smoke step, s (compile) |
 | --- | --- | --- | --- | --- | --- |
@@ -402,19 +406,19 @@ job's own entry. The tests themselves took the same time in every row (the live 
 and subtests, none failed or skipped: the entry removes compile, not test. What the job has left
 is mostly waits: once compiled, the live package ran at 19 to 25% of the VM's CPU.
 
-The fill is go-envoy-test's: it restores the newest entry, marks it unused, builds and starts the
-two test binaries as the job's go test does (`-run '^$'`, so no image or Docker is needed) and
-builds the plugin, deletes what those builds did not use and the module zips, and saves under the
-readers' key and the commit; refill-superseded deletes the entry it replaced. It runs on
-ubuntu-24.04 alone, envoy-smoke's runner. Its key holds no module-file hash, as go-envoy-test's
-holds none: the fill runs on every push, and Go's build cache is content-addressed. The scratch
-fill built the two test binaries with `go test -c`, which leaves out the compile of each test main
-(the section below): the one stale package of each test on that entry was its test main
-(`internal/smoke.test` and `host.test`, `build ID mismatch`, read again with `go list -f
-'{{.StaleReason}}'` on a cache built the same way), and the fill's `-run '^$'` start compiles it
-too. The plugin's one stale package is the command itself, which no build installs. This host-Go
-entry holds no test result for a job to report as cached: the fill's `-count=1` records none, and
-native Go test readers also use `-count=1`.
+The fill restores the newest entry, marks it unused, builds the static systemroots probe with
+`go run -buildvcs=false -exec true` and the envoy-infra plugin with `go build`, deletes unused
+objects and module zips, and saves under the readers' key and commit.
+refill-superseded deletes the entry it replaced.
+It runs on ubuntu-24.04 alone, envoy-smoke's runner.
+The key holds no module-file hash: Go checks the build inputs on every fill and reader invocation.
+The current host-Go fill builds no test binary; Bazel holds the smoke and host test binaries.
+
+The scratch measurements above used an earlier host-Go test-binary fill.
+That probe used `go test -c`, leaving each test main stale (`internal/smoke.test` and `host.test`,
+`build ID mismatch`, from `go list -f '{{.StaleReason}}'`); starting a test binary with
+`go test -run '^$'` also compiles its test main.
+Those observations describe that earlier fill, not the current command-only entry.
 
 ## Why the go-envoy-test fill starts each test binary
 
@@ -438,13 +442,17 @@ and say so. The fill makes no natslive build: envoy-go's natslive unit is a Baze
 under that tag (cmdtest's builds in those tests pass none). `-count=1` keeps the fill from saving
 test results, as every reader passes it too.
 
-Who reads what. The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and
-dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host
-go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that
-cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the
-`go vet` targets, `go list -export`, and the commands dev-stack.sh builds. Two jobs run a host
-`go test` of a package of the checkout that no overlay changes, and read that package's test
-binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs
+Who reads what. envoy-go's five unit legs (ci-job-envoy-go.yaml's envoy-go-legs, on
+ubuntu-24.04-arm) run a native `go test` of the packages .github/go-legs.yaml gives each leg,
+through database-skips.sh, and read the test binaries this fill compiles. envoy-go's other units
+(alone, race-impossible, skips and natslive), dispatch-memory, dispatch-multiprocess and
+dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold. The host go of
+these jobs reads the fill's package objects: cmdtest's `go run -buildvcs=false` of the commands
+the tests build, which also reuses each linked executable the Go build cache holds for them, the
+`go run` of the sizing program, `go build ./cmd/dispatch`, the `go vet` targets,
+`go list -export`, and the commands dev-stack.sh builds. Two other jobs run a host `go test` of a
+package of the checkout that no overlay changes, and read that package's test binary:
+database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs
 database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`,
 `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks`
 job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec`
@@ -468,34 +476,60 @@ for a measurement on a runner. So the fill stays one `go test` of every package.
 
 ## Why the go-envoy-test fill builds agent-secrets
 
-cmd/cipher's tests build agent-secrets through cmdtest.BuildCommand, which runs `go build
--buildvcs=false -o <binary> <flags> .` in the package's directory with the test's environment
-(packages/envoy/internal/cmdtest/cmdtest.go, runBuild).
+cmd/cipher's tests build agent-secrets through cmdtest.BuildCommand, which runs `go run
+-buildvcs=false <flags> -exec cp . <binary>` in the package's directory with the test's
+environment (packages/envoy/internal/cmdtest/cmdtest.go, runBuild): go run links the command, and
+`cp` copies the linked executable to `<binary>` rather than running it.
 TestTheAgentSecretsBinaryBuildsWithoutThePrompt builds it for windows/amd64, freebsd/amd64 and
-linux/386. TestABuildWithoutAStoreLinksNoneOfItsSDK builds it for linux with `CGO_ENABLED=0` and
-the runner's own GOARCH, untagged and then once with each store's tag, `cipher_no_<id>`. No test
+linux/386. TestABuildWithoutAStoreLinksNoneOfItsSDK builds each store-tagged linux variant with
+`CGO_ENABLED=0` and the runner's GOARCH; its untagged comparison uses `go list -deps`, not a build.
+The fill also retains the native untagged linux variant. No test
 binary holds those objects. The first three are other targets. With `CGO_ENABLED=0`, net and
 os/user build other files, so every package above them has other keys than in the cgo build of the
 test binaries. A store's tag leaves that store's file out of the registry,
 internal/cipher/secretstore/backends, so the registry compiles again, and so does the command,
 whose action ID hashes its build info, which records the tags
 (cmd/go/internal/work/exec.go of go1.27.3: `modinfo`). So the fill makes each of those builds,
-in the same form. It reads each store's id off the `//go:build !cipher_no_<id>` line that
+in the same form: `go run -buildvcs=false -exec true`, whose `true` runs none of the executables.
+It reads each store's id off the `//go:build !cipher_no_<id>` line that
 TestEachRegistryFileIsBehindItsStoresTag holds every registry file but backends.go to start with,
-so a store added later gets its build with no edit of the workflow. `-o /dev/null` writes no binary
-(cmd/go/internal/work/build.go drops a null output) and compiles what a named output does, since
-no compile's action ID holds the output's path. Only the arm64 leg builds them: every job of
-ci-job-envoy-go.yaml that restores go-envoy-test runs on ubuntu-24.04-arm, and no reader of the
-x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
+so a store added later gets its build with no edit of the workflow. Only the arm64 leg builds
+them: every job of ci-job-envoy-go.yaml that restores go-envoy-test runs on ubuntu-24.04-arm, and
+no reader of the x86_64 entry builds agent-secrets
+(#the-go-families-their-readers-and-their-runners).
 
-Measured at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build cache: the
-fill's untagged and three tagged linux builds took 74 s. After them, each of the test's four
-builds, run as cmdtest runs it, compiled no package and linked once, where a tag the fill does not
+The form must be `go run`'s. go run builds its main package without debugger information
+(cmd/go/internal/run/run.go of go1.27.3 sets the package's OmitDebug, so
+cmd/go/internal/work/gc.go compiles it with `-dwarf=false` and links it with `-s -w`), and the
+compile's and the link's action IDs hash that choice (cmd/go/internal/work/exec.go:
+`omitdebug %v`), so a `go build` of the same package compiles another main and links another
+executable, which the Go build cache does not keep. go run also marks its link to keep the
+executable (`CacheExecutable`), and cmd/go/internal/work/buildid.go stores it in the Go build
+cache under the link's action ID, which hashes neither the `-exec` command nor the program's
+arguments. So the test's `go run` with `-exec cp` reuses the executable this fill's `go run` with
+`-exec true` linked.
+
+Measured with this fill's earlier `go build -buildvcs=false -o /dev/null` form, before cmdtest's
+builds used `go run`, at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build
+cache: the fill's untagged and three tagged linux builds took 74 s.
+After them, the four requested builds in that probe compiled no package and linked once, where a tag the fill does not
 build (`-tags=cipher_no_aws,cipher_no_gcp`) compiled two, the registry and main. In CI before the
 fill made those builds, the test took 22.79 s of envoy-go leg 2, and its tagged subtests 1.87 s
 (aws), 1.65 s (gcp) and 2.15 s (memory) (merge-group run 46515898707, job 142201218176): the
 untagged build in the parent test compiled the closure, and each tagged build after it compiled
 the registry and main again.
+
+A matched cache-key probe of the `go run` form used Go 1.27.3 on linux/amd64 with two Go build
+workers, at source e76cce596f3cf68550197d7824ef174b0feebc44.
+It covered windows/amd64, freebsd/amd64, linux/386, native linux, the three store tags and
+systemroots: eight configurations, with each caller running from its package directory as
+cmdtest does.
+After the former `go build` fills, every caller compiled main once and linked once.
+After matching `go run -exec true` fills, every `go run -exec cp` caller compiled no main and
+invoked no linker.
+The combined probe cache grew from 1,287,939,440 to 1,471,167,668 logical bytes.
+This was an isolated compiler-cache probe, not a measurement of either full GitHub cache family
+or its network restore time; it does not replace the CI reader's measured time.
 
 ## What the go-envoy-darwin-vet fill builds
 

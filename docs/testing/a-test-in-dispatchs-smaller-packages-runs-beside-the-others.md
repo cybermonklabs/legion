@@ -42,8 +42,8 @@ A test there that starts Dispatch processes holds one process slot for each (`di
 This check does not apply Go's subtest matching rules.
 Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no build early.
 The selected builds run one after the other, the overlay build first, then the stamped Dispatch, then the reader, under `nice -n 19`, while the serial tests run.
-The reader starts only when the receipt smoke is selected, so its package loading need not follow the process's shutdown.
-These early builds use the same cmdtest memo and Go-native executable cache as the tests' build requests; starting them early does not replace linked-output reuse.
+The reader's build starts only when the receipt smoke is selected, so a run without that smoke builds and waits for no reader.
+Starting it early lets the reader's packages load before the smoke shuts Dispatch down rather than after.
 `cmdtest.StartBuild` logs each early build's start and end.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
 
