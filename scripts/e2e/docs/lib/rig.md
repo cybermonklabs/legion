@@ -2,10 +2,8 @@
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-A proof that sources it also gets the helpers from [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh), which this file sources.
-[`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) describes how and when a proof reads its caller's DSN with them.
-A proof that reads a DSN and sources no rig sources `lib/loopback-dsn.sh` itself, as [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh) does, or has it through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), which sources it.
-[`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh) sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](./port-file.md#libport-filesh) itself, and keeps an `await_port_file` and a `keep_port` of its own.
+Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them.
+[`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
