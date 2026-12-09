@@ -600,7 +600,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     await page.setViewportSize(DESKTOP);
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
     const allocation = await issueColumnAllocation(page);
-    expect(allocation.sidebar, "the Plan row must read the beside-body 22rem sidebar").toBe(22 * 16);
+    expect(allocation.sidebar, "the Plan row must read the beside-body 22rem sidebar").toBe(
+      22 * 16
+    );
     const width = issueColumnWidth(allocation);
     expect(box.width, "the Plan view does not fill the content column").toBeCloseTo(width, 0);
     expect(

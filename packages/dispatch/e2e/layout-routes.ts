@@ -477,7 +477,10 @@ export async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<L
  *  opens the retained comment drawer (a modal sheet through 761 px) with the document's cards. */
 async function openAnchoredComment(page: Page, seed: LayoutSeed): Promise<void> {
   const drawn = await openAnchoredBlock(page, seed);
-  await drawn.locator(`[data-id=${JSON.stringify(seed.documentMark)}]`).first().click(STATE_WAIT);
+  await drawn
+    .locator(`[data-id=${JSON.stringify(seed.documentMark)}]`)
+    .first()
+    .click(STATE_WAIT);
   await expect(marginShell(page), "the mark opens the comment drawer").toBeVisible(STATE_WAIT);
 }
 

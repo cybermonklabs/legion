@@ -240,7 +240,9 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       if (width > 760) {
         const allocation = await issueColumnAllocation(page);
         if (width === 1440) {
-          expect(allocation.sidebar, "the Verification row must read the 22rem sidebar").toBe(22 * 16);
+          expect(allocation.sidebar, "the Verification row must read the 22rem sidebar").toBe(
+            22 * 16
+          );
         }
         const measure = issueColumnWidth(allocation);
         expect(
@@ -656,7 +658,9 @@ test("the Verification view draws a check's links, its agent's role and a child'
       // original tab stops immediately after the view's chips.
       const words = rowWords(statementA);
       await statementA.scrollIntoViewIfNeeded();
-      await expect(rowMore(statementA), `statement A needs expansion at ${width} px`).toHaveCount(0);
+      await expect(rowMore(statementA), `statement A needs expansion at ${width} px`).toHaveCount(
+        0
+      );
       await expect(words).toContainText("stated200");
       await assertWhole(words);
       expect(

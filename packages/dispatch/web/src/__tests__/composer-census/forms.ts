@@ -141,8 +141,7 @@ function isFrameSource(
   }
   if (ts.isBinaryExpression(node) && CONDITIONAL_OPERATORS.has(node.operatorToken.kind)) {
     return (
-      isFrameSource(layout, node.left, unit, seen) ||
-      isFrameSource(layout, node.right, unit, seen)
+      isFrameSource(layout, node.left, unit, seen) || isFrameSource(layout, node.right, unit, seen)
     );
   }
   if (ts.isConditionalExpression(node)) {

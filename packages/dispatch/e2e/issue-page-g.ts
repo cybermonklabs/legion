@@ -1439,7 +1439,11 @@ export async function seedLongRows(): Promise<LongRowsSeed> {
   const specSlug =
     ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary)?.slug ?? "";
   // An opening question keeps focus off the first statement, so focus cannot explain whole text.
-  await createAsk(key, { question: "At which width are the words read?", urgency: "high" }, asPlanner);
+  await createAsk(
+    key,
+    { question: "At which width are the words read?", urgency: "high" },
+    asPlanner
+  );
   const head = await createComment(key, { body: "Each reply under this one is long." });
   const rows: string[] = [];
   const own: string[] = [];

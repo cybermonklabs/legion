@@ -200,10 +200,7 @@ function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Prom
 /** Fails unless the jump landed on whole rows with words under the middle of the view, and
  *  reports every jump whose words or containing element moved. */
 function expectViewHeld(read: ViewRead, where: string): void {
-  expect(
-    read.wholeInView,
-    `${where} the jump landed on no whole row`
-  ).toBeGreaterThan(0);
+  expect(read.wholeInView, `${where} the jump landed on no whole row`).toBeGreaterThan(0);
   expect(read.before, `${where} no words stand at the middle of the view`).not.toBeNull();
   expect
     .soft(

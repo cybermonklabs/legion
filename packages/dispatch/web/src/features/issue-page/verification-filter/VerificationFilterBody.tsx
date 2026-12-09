@@ -1165,10 +1165,7 @@ function Statement({
             {VERIFICATION_WORDS.states[statement.state]}
           </span>
         </p>
-        <div
-          className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
-          data-node-words=""
-        >
+        <div className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`} data-node-words="">
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
         </div>
         {node.parentLine === undefined ? null : (

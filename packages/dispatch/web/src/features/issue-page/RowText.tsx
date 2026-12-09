@@ -117,12 +117,7 @@ export function RowText({
   tree?: DisplayTree;
 }): ReactNode {
   return tree === undefined ? (
-    <ParsedText
-      focused={focused}
-      markdown={markdown}
-      source={source}
-      tabStops={tabStops}
-    />
+    <ParsedText focused={focused} markdown={markdown} source={source} tabStops={tabStops} />
   ) : (
     <DrawnText
       focused={focused}

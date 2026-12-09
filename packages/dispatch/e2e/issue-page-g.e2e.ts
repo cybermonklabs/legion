@@ -862,7 +862,8 @@ test("a long row is whole on its first frame and its height holds 60 frames late
           frames.push({
             cut: row.querySelector("[data-node-more]") !== null,
             height: box.height,
-            hidden: words === undefined || words === null ? -1 : words.scrollHeight - words.clientHeight,
+            hidden:
+              words === undefined || words === null ? -1 : words.scrollHeight - words.clientHeight,
             lastWord: words?.textContent?.includes("w160") === true,
             top: box.top,
             view: window.innerHeight,
