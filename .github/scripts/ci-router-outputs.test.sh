@@ -194,7 +194,11 @@ for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_ext
 done
 got=$(outputs --event pull_request --label lane:dispatch_browser --verdicts false)
 check "the full lane still needs a reached target" "$(is "$(value "$got" dispatch_browser)" false)"
-check "the native ask-card caller does not need a reached target" "$(is "$(value "$got" dispatch_browser_pr)" true)"
+check "the pull-request lane also needs its own reached target" "$(is "$(value "$got" dispatch_browser_pr)" false)"
+check "a reached pull-request lane starts its caller" \
+  "$(is "$(value "$(outputs --event pull_request --verdicts false --verdict dispatch_browser_pr=true --ci-jobs)" dispatch-browser-pr)" true)"
+check "a merge group does not start the PR-only caller even when reached" \
+  "$(is "$(value "$(outputs --event merge_group --verdicts false --verdict dispatch_browser_pr=true --ci-jobs)" dispatch-browser-pr)" false)"
 
 echo "case: an answer for an output the select step does not write is refused"
 for name in no_such_output test browser_image pgvector_textsearch_image; do
@@ -1653,20 +1657,5 @@ for output in "${native_outputs[@]}"; do
     "$(contains "$said" "^$job: runs on this head: it runs the complete native suite independently of graph reach,")"
   check "the statement succeeds" "$(is "$said_status" 0)"
 done
-
-echo "case: native ask-card keeps the PR lane's event policy without its graph gate"
-check "an unrelated PR starts the caller" \
-  "$(is "$(value "$(outputs --event pull_request --verdicts false --ci-jobs)" dispatch-browser-pr)" true)"
-check "a merge group does not start the PR-only caller" \
-  "$(is "$(value "$(outputs --event merge_group --verdicts false --ci-jobs)" dispatch-browser-pr)" false)"
-check "the native ask-card job runs on that PR" \
-  "$(is "$(value "$(jobs_of "$ci" dispatch-browser-pr --event pull_request --verdicts false)" ask-card)" true)"
-got_json=$(outputs_json "$(outputs --event pull_request --verdicts false)")
-for result in skipped failure cancelled absent; do
-  image_verdict pull_request "$got_json" "$result" dispatch-browser-pr
-  check "the required native caller cannot be $result" "$(is "$verdict_status" 1)"
-done
-image_verdict merge_group "$(outputs_json "$(outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
-check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

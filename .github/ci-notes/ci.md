@@ -17,8 +17,7 @@ where every one of these comments first stood.
 
 No path filter or generated filter table is consulted for selection.
 Modelled tests, checks, builds and harnesses have Bazel targets beside their code.
-Complete native fallbacks remain for `test`, the pull-request lane's `ask-card`, and the browser
-and pgvector-textsearch image jobs.
+Complete native fallbacks remain for `test` and the browser and pgvector-textsearch image jobs.
 Their prepared graph declarations do not select or execute those native units.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
@@ -124,7 +123,7 @@ the source, not which files a change touched.
 A different output can still suppress a native call when a full lane replaces it.
 Graph checks retain the native callers' prepared step-input declarations, while the coverage tool inventories their actual native commands.
 Native status does not apply to modelled siblings in the same reusable workflow.
-The native ask-card inventory retains its pull-request-only eligibility; it is not merge-group execution.
+The pull-request browser lane selects its shard, reference, embedder and ask-card units through Bazel.
 
 ## Scope before checkout
 
@@ -167,6 +166,7 @@ Their display names distinguish those changing shares from the former fixed-memb
 | `envoy-go-race-docs (leg N)` | `envoy-go-race-docs (share N)` |
 | `shard (N)` | `shard-share (N)` |
 | `alone (PROJECT)` | `alone-share (PROJECT)` |
+| `ask-card` | `ask-card-share` |
 | `broker-client / broker-client` | `broker-client / broker-client-share` |
 | `ci-filters / ci-filters` | `ci-filters / ci-filters-share` |
 | `claude-envoy / claude-envoy` | `claude-envoy / claude-envoy-share` |
@@ -207,7 +207,7 @@ Job IDs and artifact keys do not change.
 The browser readers normalize `shard-share (1)` to `shard-1` and `alone-share (webkit-alone)` to `alone-webkit-alone`.
 They match whole caller segments, including an outer approval caller, so sibling callers remain separate.
 Standalone jobs whose membership is fixed keep their display names.
-`test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
+`test / test` keeps its name as a complete native fallback.
 
 
 ## The Claude Envoy job's 12-minute limit
@@ -1204,16 +1204,15 @@ writing a row whose digest the package does not hold, which the ci-images job th
 Two outputs, one for each caller of `.github/workflows/dispatch-browser.yaml` that `ci-ok` needs.
 Each modelled lane's targets declare the inputs its Playwright projects read, and its shard
 targets name the same `:e2e_data`.
-`dispatch_browser_pr` admits `dispatch-browser-pr` independently of its own graph reach, because
-that call also owns the native ask-card job.
-Its modelled shard and embedder jobs still read their own unit selection.
+`dispatch_browser_pr` requires its own `steps.select.outputs.dispatch_browser_pr` answer.
+Its shard, reference, embedder and ask-card jobs read their own unit selection.
 When the same pull-request run selects the full lane, its output is false: the full lane runs
 every one of those rows and the same embedder check, so a second invocation adds no coverage.
-The condition checks `steps.select.outputs.dispatch_browser == 'true'` as well as
-`lane:dispatch_browser`. With no full-lane selection, the pull-request lane still runs. `ci-ok`
-requires the selected full lane to succeed and explains the subset's skip as coverage on this head,
-not work deferred to the merge queue. If the selector runs every job whole, a labelled pull request
-selects the full lane alone.
+The condition checks `steps.select.outputs.dispatch_browser == 'true'` as well as `lane:dispatch_browser`.
+Without full-lane selection, the pull-request lane runs only when its own targets are reached.
+The two-build-only and deep-model-only dispatches still exclude it.
+`ci-ok` requires the selected full lane to succeed and explains the subset's skip as coverage on this head, not work deferred to the merge queue.
+If the selector runs every job whole, a labelled pull request selects the full lane alone.
 `dispatch_browser` selects `dispatch-browser`, which runs the full lane, a slow suite held back as
 the others are, with its own label `lane:dispatch_browser`. The two lanes are two jobs of ci.yaml,
 each with an output of its own, and their checks carry the caller's id: `dispatch-browser-pr / shard-share (1)`

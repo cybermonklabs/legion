@@ -405,7 +405,7 @@ outer_page() {
     "39|approval / dispatch-multiprocess / dispatch-multiprocess|success" \
     "40|approval / dispatch-browser-pr / shard-share (1)|failure" \
     "41|approval / dispatch-browser-pr / merge|null" \
-    "46|approval / dispatch-browser-pr / ask-card|failure" \
+    "46|approval / dispatch-browser-pr / ask-card-share|failure" \
     "42|approval / dispatch-references / shard-share (1)|failure" \
     "43|approval / dispatch-references / merge|null" \
     "44|approval / ci-ok|null" \
@@ -607,8 +607,8 @@ check "exits 0" "$(is "$status" 0)"
 check "writes that caller's three jobs and no other" "$(is "$(entries)" 3)"
 check "its shard leg reads shard-1" "$(is "$(field 40 .leg)" shard-1)"
 check "its merge job carries a null leg" "$(is "$(field 41 .leg)" null)"
-check "its ask-card job is kept, with a null leg and its conclusion" \
-  "$(is "$(field 46 '"\(.leg) \(.conclusion)"')" 'null failure')"
+check "its ask-card-share job is kept, with its name, a null leg and its conclusion" \
+  "$(is "$(field 46 '"\(.name) \(.leg) \(.conclusion)"')" 'approval / dispatch-browser-pr / ask-card-share null failure')"
 check "and the full lane's shard-share (1) is not in it" \
   "$(is "$(jq -r '[.[] | select(.id == 31)] | length' "$work/out.json")" 0)"
 

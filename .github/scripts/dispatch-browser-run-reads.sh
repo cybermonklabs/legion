@@ -302,7 +302,7 @@ case "$mode" in
     # of them: its legs are the shard legs, which the `shard-share` name already holds.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
-    # `binaries`, `dashboard`, `merge`, `multiprocess`, `embedder`, `ask-card` and `visual` are
+    # `binaries`, `dashboard`, `merge`, `multiprocess`, `embedder`, `ask-card-share` and `visual` are
     # this workflow's other seven jobs: they pass the name filter and get a null leg, so reading
     # one passes them over and reading three names them as holding no row. `binaries` and
     # `dashboard` are in that filter because a build that failed in either leaves the jobs that
@@ -311,7 +311,7 @@ case "$mode" in
     # in it because a run whose only red job is that one must
     # not read "every leg of this workflow concluded success": the verdict step fails ci-ok
     # either way, so the gate held, but the summary a person reads was wrong. `embedder` and
-    # `ask-card` are there for the same reason. ci.yaml's own jobs do not get a null leg - the
+    # `ask-card-share` are there for the same reason. ci.yaml's own jobs do not get a null leg - the
     # caller's segment drops them first, which is what keeps them out of reading three, since that
     # reading selects on conclusion alone: `dispatch-multiprocess` and `broker-multiprocess` are
     # named under no caller, and under an outer job's name their second segment is their own id,
@@ -326,7 +326,7 @@ case "$mode" in
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]
         | first(.name | after_caller
-            | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|merge|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
+            | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card-share|visual|merge|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
           as $job
         | {id, name, conclusion,
             leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")

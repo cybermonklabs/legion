@@ -414,7 +414,7 @@ step_test(
     ],
 )
 
-# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# The pull-request lane's ask-card unit runs the four spec files in Chromium and iPhone projects.
 # It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(
     name = "e2e_ask_card",

@@ -594,6 +594,8 @@ job_steps_test(
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
+        "//:bun_install_inputs",
+        "//:go_work",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
@@ -604,7 +606,9 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-verdict.sh",
         # The dashboard job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
+        "//packages/envoy:pg_connections_go_srcs",
     ],
 )
 
