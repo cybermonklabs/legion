@@ -4,6 +4,7 @@ import { ISSUE_KEY_PATTERN } from "../../packages/contracts/src/dispatch-block-r
 import { PROJECT_KEY_PATTERN } from "../../packages/contracts/src/dispatch-tools";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DispatchClient } from "../../packages/envoy-client/src/dispatch-http";
+import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
@@ -774,7 +775,7 @@ async function dispatchConfig(): Promise<DispatchConfig> {
     process.env,
     { cwd: process.cwd() }
   );
-  for (const warning of warnings) console.error(`dispatch: ${warning}`);
+  for (const warning of warnings) console.error(formatDispatchWarning(warning));
   if (!resolution.enabled) {
     throw new Error(
       resolution.error === null
