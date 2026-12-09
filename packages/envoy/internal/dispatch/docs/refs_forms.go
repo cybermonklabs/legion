@@ -351,7 +351,7 @@ rows:
 				return tick, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: "+name+" index skipped text it could not index",
-					"kind", source.Kind, "id", source.ID, "error", err)
+					"kind", source.Kind, "id", source.ID, "error", LoggedError(err))
 			case indexed:
 				tick.Texts++
 			}
@@ -362,7 +362,7 @@ rows:
 				return tick, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: "+name+" index skipped a document it could not index",
-					"artifact", source.ID, "error", err)
+					"artifact", source.ID, "error", LoggedError(err))
 			case s.stillLiveAhead(liveAhead.documents, document):
 				tick.LiveAhead++
 				liveAhead.rows[document.id] = source
@@ -380,10 +380,10 @@ rows:
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
 					s.log().Warn("dispatch: "+name+" index skipped a document holding an element this build cannot read",
-						"artifact", source.ID, "error", err)
+						"artifact", source.ID, "error", LoggedError(err))
 				case err != nil:
 					s.log().Error("dispatch: "+name+" index skipped a document it could not index",
-						"artifact", source.ID, "error", err)
+						"artifact", source.ID, "error", LoggedError(err))
 				default:
 					drained.count(&tick)
 				}

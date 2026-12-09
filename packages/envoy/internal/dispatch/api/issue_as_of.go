@@ -165,7 +165,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 		counted, err := pmdoc.CountTasksMarkdown(markdown)
 		if err != nil {
 			slog.Warn("dispatch: the issue read at a cut cannot read the spec's version at the cut; counting no task",
-				"issue", key, "error", err)
+				"issue", key, "error", docs.LoggedError(err))
 			counted = pmdoc.TaskProgress{}
 		}
 		tasks[key] = nil
