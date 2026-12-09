@@ -61,7 +61,10 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const read = readThrough?.issueKey === issueKey ? readThrough : undefined;
   const register = useDwell({
     enabled: headSeq > 0 && outlineHeld,
-    onDwell: () => setReadThrough({ issueKey, seq: headSeq }),
+    onDwell: () => {
+      console.debug(`DIAG readmark dwell ${Math.round(performance.now())} head=${headSeq}`);
+      setReadThrough({ issueKey, seq: headSeq });
+    },
     resetKey: `${issueKey} ${headSeq}`,
     shouldDwell: () => headSeq > Math.max(lastReadSeq, read?.seq ?? 0),
   });

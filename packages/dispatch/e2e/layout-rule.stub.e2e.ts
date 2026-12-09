@@ -36,6 +36,21 @@ for (const layoutCase of layoutCases) {
   // SLOW(>=2s): fresh candidate/reference loads and reader actions at the descriptor's widths.
   test(layoutCase.title, async ({ page, scene }, testInfo) => {
     test.setTimeout(layoutRowTimeoutMs(layoutCase));
+    // DIAG ONLY, never pushed: the page's breadcrumbs, its long tasks and errors, with times.
+    page.on("console", (message) => {
+      if (message.text().startsWith("DIAG")) console.log(`PAGE ${Date.now()} ${message.text()}`);
+    });
+    page.on("pageerror", (error) => console.log(`PAGE ${Date.now()} PAGEERROR ${error.message}`));
+    await page.context().addInitScript(() => {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.duration >= 300) {
+            console.debug(`DIAG longtask ${Math.round(entry.startTime)} ${Math.round(entry.duration)}`);
+          }
+        }
+      }).observe({ buffered: true, type: "longtask" });
+      window.addEventListener("error", (event) => console.debug(`DIAG error ${event.message}`));
+    });
     const keep = await routeLayoutSockets(page, testInfo);
     await answerIssueReadMarks(page);
     try {

@@ -453,6 +453,28 @@ export function judgeIssuePair(
 ): LayoutFailure[] {
   const difference = compareIssueBoxes(open, reference);
   if (difference === undefined) return [];
+  // DIAG ONLY, never pushed: every element whose box differs, in document order.
+  const diffs: string[] = [];
+  const count = Math.max(open.elements.length, reference.elements.length);
+  for (let index = 0; index < count && diffs.length < 80; index += 1) {
+    const x = open.elements[index];
+    const y = reference.elements[index];
+    if (x === undefined || y === undefined || x.selector !== y.selector) {
+      diffs.push(`#${index} list ${x?.selector} | ${y?.selector}`);
+      continue;
+    }
+    if (
+      Math.abs(x.box.height - y.box.height) > 1 ||
+      Math.abs(x.box.y - y.box.y) > 1 ||
+      Math.abs(x.box.width - y.box.width) > 1 ||
+      Math.abs(x.box.x - y.box.x) > 1
+    ) {
+      diffs.push(`#${index} ${x.selector} ${boxText(x.box)} | ${boxText(y.box)}`);
+    }
+  }
+  console.log(
+    `DIAG_PAIR ${placeText(place, String(place.state))} ${open.elements.length}/${reference.elements.length}\n  ${diffs.join("\n  ")}`
+  );
   const { open: a, reference: b } = difference;
   const how =
     difference.kind === "list"
@@ -785,6 +807,7 @@ export async function checkLayout(
     await page.mouse.move(0, 0);
     await nextBodyInput(page, body);
     await page.setViewportSize({ height: HEIGHT, width });
+    console.log(`DIAG_LOAD ${Date.now()} width=${width} body=${body}`);
     // One drain covers reads the left document started before and after this resize.
     if (documentNeedsDrain) await drainLayoutRequests(inFlight);
     documentNeedsDrain = true;

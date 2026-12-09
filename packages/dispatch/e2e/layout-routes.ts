@@ -487,9 +487,11 @@ async function expectClassicScrollbar(page: Page): Promise<void> {
 export async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<Locator> {
   await expectOpeningLanded(page);
   const row = await focusRow(page, seed.documentCommentNode);
+  console.log(`DIAG_ENTER ${Date.now()}`);
   await page.keyboard.press("Enter");
   const drawn = row.locator("[data-editor-box] [data-document-drawn]");
   await expect(drawn, "Enter draws the anchored block's document").toBeVisible(STATE_WAIT);
+  console.log(`DIAG_DRAWN ${Date.now()}`);
   return drawn;
 }
 
@@ -504,11 +506,13 @@ async function openAnchoredComment(
 ): Promise<void> {
   const drawn = await openAnchoredBlock(page, seed);
   if (bodyOnly) return;
-  await drawn
-    .locator(`[data-id=${JSON.stringify(seed.documentMark)}]`)
-    .first()
-    .click(STATE_WAIT);
+  const mark = drawn.locator(`[data-id=${JSON.stringify(seed.documentMark)}]`).first();
+  console.log(
+    `DIAG_PRESS ${Date.now()} ${JSON.stringify(await mark.evaluate((el) => ({ box: el.getBoundingClientRect().toJSON(), html: el.outerHTML.slice(0, 200), at: document.elementFromPoint(el.getBoundingClientRect().x + 4, el.getBoundingClientRect().y + 4)?.outerHTML.slice(0, 160) })))}`
+  );
+  await mark.click(STATE_WAIT);
   await expect(marginShell(page), "the mark opens the comment drawer").toBeVisible(STATE_WAIT);
+  console.log(`DIAG_OPENED ${Date.now()}`);
 }
 
 async function dragDetailsWide(page: Page): Promise<void> {

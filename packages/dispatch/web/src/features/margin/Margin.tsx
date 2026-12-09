@@ -98,6 +98,10 @@ export function Margin({
     handledCard.current = pickedCard;
     if (focusedCard !== undefined) handledFocus.current = focusedCard;
     handledLanding.current = landedCard;
+    console.debug(
+      "DIAG open effect",
+      JSON.stringify({ picked, focused, landed, focusedCard, pickedCard, open: drawer?.open })
+    );
     if ((picked || focused || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
   }, [drawer, focusedCard, landedCard, pickedCard, routeMarked]);
 
@@ -259,6 +263,11 @@ function DetailsDrawer({
   const box = useRef<HTMLElement | null>(null);
   const { open, page, setOpen } = drawer;
   useDetailsFocusKeeper(box, open);
+  useEffect(() => {
+    console.debug(
+      `DIAG drawer open=${open} phone=${isPhoneViewport} width=${width} max=${maxWidth} at ${Math.round(performance.now())}`
+    );
+  }, [open, isPhoneViewport, width, maxWidth]);
   // The shell hands a new `setOpen` whenever its drawer changes - a new `page` among them - so
   // the effects below read the latest `setOpen` through a ref and run on `open` alone: a drawer
   // that stays open neither moves the focus nor records a new opener.
