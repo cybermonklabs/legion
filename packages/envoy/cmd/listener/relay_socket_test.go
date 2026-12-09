@@ -203,7 +203,9 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	publishRelayFrame(t, rig.owner.url, session, natsgo.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	client.none(500*time.Millisecond, "a message carrying the probe's header under a relay receipt")
 
-	_ = client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(testwait.UntilGiveUp(t)))
+	if err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(testwait.UntilGiveUp(t))); err != nil {
+		t.Fatalf("close the socket: %v", err)
+	}
 	waitFor(t, "the replica to drop the socket's subscription", func() bool {
 		return rig.client.Connection().NumSubscriptions() == held
 	})
@@ -837,7 +839,7 @@ func TestARelaySocketStaysOpenWhenTheNATSClientDropsAFrameAheadOfItsQueue(t *tes
 	defer unlock()
 	flood(t, rig.owner.url, session, sent)
 	var kept, dropped int
-	accounted := testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
+	accounted := testwait.HeldBeforeGiveUp(t, func() bool {
 		kept, _, _ = sub.Pending()
 		dropped, _ = sub.Dropped()
 		return kept+dropped == sent
@@ -1275,9 +1277,7 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 	rig := newRelaySocketRig(t)
 	const session = "ses_edge_headers"
 	client, _ := rig.open(t, session)
-	client.sub(7, bus.DeliverSubject(session))
-	client.ping()
-	testwait.Receive(t, "the pong to the ping sent after the sub of sid 7, which the replica answers once it holds the subscription", client.pongs)
+	client.subscribed(7, bus.DeliverSubject(session))
 
 	want := natsgo.Header{"X-Repeated": {"first", "second", "third"}, "lower-case-Name": {"kept"}}
 	publishRelayFrame(t, rig.owner.url, session, want)

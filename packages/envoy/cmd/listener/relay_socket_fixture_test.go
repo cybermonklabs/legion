@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -504,14 +505,22 @@ func (c *relaySocketClient) sub(sid int, subject string) {
 	c.send(map[string]any{"op": "sub", "sid": sid, "subject": subject})
 }
 
+// subscribed subscribes subject as sid and returns once a ping sent after the sub has its pong:
+// once the replica holds the subscription. The wait for the pong is the shared one
+// (testwait.Receive), bounded only by the test's give-up.
+func (c *relaySocketClient) subscribed(sid int, subject string) {
+	c.t.Helper()
+	c.sub(sid, subject)
+	c.ping()
+	testwait.Receive(c.t, "the pong to the ping sent after sub "+strconv.Itoa(sid)+" of "+subject, c.pongs)
+}
+
 // subscribeOwn subscribes session's own relay subject as sid 1, as the client does, and returns
-// once a ping sent after the sub has its pong: once the replica holds the subscription. The wait
-// for the pong is the shared one (testwait.Receive), bounded only by the test's give-up.
+// once a ping sent after the sub has its pong: once the replica holds the subscription
+// (subscribed).
 func (c *relaySocketClient) subscribeOwn(session string) {
 	c.t.Helper()
-	c.sub(1, bus.DeliverSubject(session))
-	c.ping()
-	testwait.Receive(c.t, "the pong to the ping sent after the sub of "+bus.DeliverSubject(session)+", which the replica answers once it holds the subscription", c.pongs)
+	c.subscribed(1, bus.DeliverSubject(session))
 }
 
 func (c *relaySocketClient) pub(subject, data string) {
