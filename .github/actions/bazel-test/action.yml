@@ -268,6 +268,8 @@ runs:
     # cache provenance remain in the BEP artifact. Read each result's own log, so shards and
     # attempts stay distinct rather than borrowing another result's top-level test.log, and record
     # each file under the result's BEP id in the leg's executed.jsonl, which go_cpu_record.py reads.
+    # test2json -t keeps each test's Elapsed. Use the result's BEP time for package Elapsed and
+    # drop conversion-time Time stamps, so go_cpu_record.py still takes its window from CPU rows.
     - name: Keep each Go test target's test2json events
       if: always() && inputs.list-only != 'true'
       shell: bash
@@ -288,11 +290,19 @@ runs:
           select(.id.testResult.label as $label | $go | index($label)) |
           select((.testResult.cachedLocally // false) == false and
                  (.testResult.executionInfo.cachedRemotely // false) == false) |
-          .id.testResult as $id | .testResult.testActionOutput[]? |
-          select(.name == "test.log") |
-          [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), .uri, ($id | tojson)] | @tsv
+          .id.testResult as $id |
+          .testResult as $res |
+          ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
+          (if $res.testAttemptDurationMillis != null then
+             $res.testAttemptDurationMillis | tonumber / 1000
+           elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
+             $res.testAttemptDuration | rtrimstr("s") | tonumber
+           else
+             "::error::bazel-test: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration\n" | halt_error(1)
+           end) as $elapsed |
+          [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
         ' "$OUT/bep.json" |
-          while IFS=$'\t' read -r label run shard attempt uri id; do
+          while IFS=$'\t' read -r label run shard attempt uri id elapsed; do
             target=${label#"${label%%//*}"}
             target=${target#//}
             package=${target%%:*}
@@ -316,7 +326,12 @@ runs:
               exit 1
             fi
             file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"
-            go tool test2json -p "$path${package#"$module"}" < "$log" > "$events/$file"
+            go tool test2json -t -p "$path${package#"$module"}" < "$log" |
+              jq -c --argjson elapsed "$elapsed" '
+                del(.Time) |
+                if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
+                then .Elapsed = $elapsed else . end
+              ' > "$events/$file"
             jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
               >> "$events/bazel/$(basename "$OUT")/executed.jsonl"
           done

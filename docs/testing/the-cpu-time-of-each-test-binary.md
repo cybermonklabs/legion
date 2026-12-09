@@ -5,6 +5,9 @@ The wrapper runs the binary unchanged and exits as it did, and writes one JSON r
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
 The `coverage` command reads only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
+Bazel events carry each test's own `Elapsed` and the package terminal's `Elapsed` from that result's BEP `testAttemptDurationMillis` divided by 1000.
+They carry no `Time`, so `bazel_window` still uses the binary's CPU rows for invocation windows.
+`InvocationRow.wall_s` for a Bazel invocation is that result's BEP test time.
 Bazel cache hits do not start the wrapper and contribute no execution events or CPU rows.
 Their raw BEP files and pre-execution invocation ledger are kept under `bazel/` beside `cpu/`, with each invocation's `executed.jsonl`, which names the events file of each result that invocation executed by the result's BEP id.
 The reader accepts zero new events and rows only when complete BEP evidence accounts for every selected target and proves every Go result was reused.

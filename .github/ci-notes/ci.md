@@ -2996,8 +2996,12 @@ no row.
 The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
-The same action reads the `test.log` of each Go test result Bazel executed, written under `-test.v=test2json`, with `go tool test2json`.
+The same action reads the `test.log` of each Go test result Bazel executed, written under `-test.v=test2json`, with `go tool test2json -t`.
 It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none for a result it reused.
+Each test's `Elapsed` comes from its own result line.
+The package's terminal `Elapsed` is the BEP result's `testAttemptDurationMillis` divided by 1000.
+The events carry no `Time`, so `go_cpu_record.py` still takes each Bazel invocation's window from the binary's CPU rows (`bazel_window`).
+For that invocation, `InvocationRow.wall_s` is the BEP test time, not the converter's wall time.
 These events feed "Upload the go test events", `go_cpu_record.py coverage` when CPU records are present, and any `.github/actions/dispatch-results` step whose `report:` names them.
 Go-test callers install the pinned Go before bazel-test.
 Non-Go callers need no Go toolchain.

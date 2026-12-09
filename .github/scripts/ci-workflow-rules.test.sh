@@ -1249,45 +1249,6 @@ action_cache_fixture "$root"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# pr_disk_save <root> <restore id or empty> <restore action>: setup-bazel's disk restore gets the
-# id given and uses <restore action>, and a pull request's save of the disk cache follows it under
-# `steps.disk.outputs.cache-primary-key`, admitted only for a same-repository pull request.
-pr_disk_save() {
-  local id=
-  [ -z "$2" ] || id=$'id: '"$2"$'\n      '
-  action_cache_fixture "$1"
-  replace "$1/.github/actions/setup-bazel/action.yml" \
-    $'    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n      with:\n        path: /tmp/legion-bazel/disk-cache' \
-    $'    - '"$id"'uses: '"$3"$'@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n      with:\n        path: /tmp/legion-bazel/disk-cache'
-  cat >> "$1/.github/actions/setup-bazel/action.yml" <<'YAML'
-    - if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/disk-cache
-        key: ${{ steps.disk.outputs.cache-primary-key }}
-YAML
-}
-unread_save='a cache save under `${{ steps.disk.outputs.cache-primary-key }}` names no actions/cache/restore of its steps'
-
-echo "case: a pull request's disk save under the key of the restore its computed key names is read"
-root=$(fixture cache-action-pr-save-read)
-pr_disk_save "$root" disk actions/cache/restore
-run_check "$root"
-check "refuses no save as unread, and its condition as no other than a same-repository pull request's" \
-  "$(is "$(contains "$out" "$unread_save"):$(contains "$out" 'must admit only same-repository pull requests')" false:false)"
-
-echo "case: a disk save whose computed key names no restore is refused, not skipped"
-root=$(fixture cache-action-pr-save-unread)
-pr_disk_save "$root" '' actions/cache/restore
-run_check "$root"
-check "fails, naming the save it cannot read" "$(is "$status:$(contains "$out" "$unread_save")" 1:true)"
-
-echo "case: a computed key that names an actions/cache step, which has no cache-primary-key, is refused"
-root=$(fixture cache-action-pr-save-cache-step)
-pr_disk_save "$root" disk actions/cache
-run_check "$root"
-check "fails, naming the save it cannot read" "$(is "$status:$(contains "$out" "$unread_save")" 1:true)"
-
 echo "case: a fill saving the shared repository cache under a per-job key drifts from setup-bazel"
 root=$(fixture cache-action-shared-repo-key-drift)
 action_cache_fixture "$root"

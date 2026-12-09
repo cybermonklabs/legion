@@ -147,7 +147,7 @@ BEP graph must account for every target and Go result, and it is reported as reu
 A Go job the run does not hold is listed as absent.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
-its package and contains its start (a Bazel target's file, which holds no times, holds instead the
+its package and contains its start (a Bazel target's file, which holds no `Time` stamps, holds instead the
 rows its window was taken from, bazel_window); where two or more such files contain it, to the one
 whose events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$`
 list) and no other top-level test. Two such files are an ambiguity; where there is none, the row is
@@ -163,6 +163,8 @@ tab-separated `job, ratio, A1 or B1` line per job to judge; a ratio must be belo
 `--rows` selector adds a package comparison for that job. Take it from the `selector` column
 of `cpu --by-invocation`.
 Row walls come from package-level Elapsed when present, otherwise from the CPU wall.
+For a Bazel invocation, InvocationRow.wall_s is the result's BEP testAttemptDurationMillis
+divided by 1000, not the converter's wall time.
 `--changes` accepts tab-separated `package, moved:old->new, reason` records to compare the
 old invocation at the reference with the new one at the runs. A requested head package absent
 from both the reference runs and `--base-sha`'s tree is printed but not judged.
@@ -1816,8 +1818,9 @@ class Invocation:
 
 def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
     """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
-    it after the target ran, with `go tool test2json` over its test.log. Its test binary's own CPU
-    rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
+    it after the target ran, with `go tool test2json -t` over its test.log, dropping conversion-time
+    `Time` stamps but keeping per-test `Elapsed` and the BEP result's test time as package `Elapsed`.
+    Its test binary's own CPU rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
     package whose -test.run selects every top-level test the file ran, else the package's rows
     with no -test.run (a whole-package target). None when no row is its."""
     selected, whole = [], []
