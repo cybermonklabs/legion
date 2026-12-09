@@ -332,7 +332,7 @@ the existing cache can serve still
 answers without a request, under the same six-minute freshness rule; the ceiling never
 extends that rule. Reads can call 1Password again once the moving window has room.
 
-At the default budget of 900, the normal reserve is 180, the Describe cap is 90 and the List
+At a budget of 900, the normal reserve is 180, the Describe cap is 90 and the List
 allowance for non-Describe spending is 720. With the cap full, metadata can spend 810, leaving
 90 for value reads. Two replicas can spend 600 Lists in a 25-row window, leaving 120 for
 changed-item Gets and other non-Describe reads. After warm-up, each changed item normally costs
