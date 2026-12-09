@@ -58,12 +58,12 @@ func unknownElement(err error, names ...string) error {
 
 // UnknownElements names the elements a refusal of an element this build does not know
 // (ErrUnknownElement) is of: the type of the node, mark or typed block the manifest does not
-// name, the attributes a typed block does not declare, or the value an enum attribute does not
-// list. It is empty for every other error.
+// name, the attributes a typed block does not declare, or, for an unknown enum value, its block
+// and attribute rather than its text (Element.unknownName). It is empty for every other error.
 //
 // It is there for a caller that records what a document holds without recording the refusal
-// itself: an error's message carries whatever the chain that answered the request wrapped it in,
-// the caller's own identity among it, and these names carry the document and nothing else.
+// itself: an error's message can quote private document text and request context.
+// Enum values can contain arbitrary text, so only their block and attribute reach these names.
 func UnknownElements(err error) []string {
 	var unknown *unknownElementError
 	if errors.As(err, &unknown) {
@@ -335,7 +335,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 		if nullReadsAbsent(typ, BlockAttribute{Name: name, BlockAttributeSchema: definition}, value) {
 			continue
 		}
-		if err := validateAttributeValue(name, definition, value); err != nil {
+		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
 	}

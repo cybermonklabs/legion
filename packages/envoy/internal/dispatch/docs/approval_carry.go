@@ -685,9 +685,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	}
 	// The carry's own approval is this document's newest review from here on, and no read of the
 	// table sees it until the write phase runs, so the read of the newest review that the write
-	// advice makes later in this transaction (supersededApprovalAdvice, the standing review a
-	// question's advice names) takes it off the ledger. The carry makes no such read itself: it
-	// runs at most once for a document in a transaction (refuseSecondCarry).
+	// advice makes later in this transaction (supersededApprovalAdvice) takes it off the ledger.
+	// The carry makes no such read itself: it runs at most once for a document in a transaction
+	// (refuseSecondCarry).
 	//
 	// The ledger's review is dated with tx's now() (recordPendingReview, Ledger.Now), and the row
 	// QueueReview inserts is dated by its column's default, now() (artifact_reviews.created_at,
@@ -758,13 +758,15 @@ func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
 // and the refusal is logged, to logger (logTo). Any other error is the write's.
 func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
-		return newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer := newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer.Version = number
+		return newer
 	}
 	if !errors.Is(err, pmdoc.ErrSchema) {
 		return err
 	}
 	logTo(logger).Warn("dispatch: skip carrying an approval over a document version outside the Proof schema",
-		"room", artifactID, "version", number, "error", err)
+		"room", artifactID, "version", number, "error", LoggedError(err))
 	return nil
 }
 
@@ -805,7 +807,7 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 // a document holds one from before an upload made a file or an image that document (the api
 // package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
 // approved no text, so it carries nothing.
-func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
+func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil
 	}

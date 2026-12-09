@@ -424,7 +424,7 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 		progress, err := pmdoc.CountTasksMarkdown(issue.markdown)
 		if err != nil {
 			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
-				"issue", issue.key, "error", err)
+				"issue", issue.key, "error", LoggedError(err))
 			continue
 		}
 		issue.progress = progress
