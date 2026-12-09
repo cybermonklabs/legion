@@ -53,11 +53,22 @@ go_test(
         "tagged_test.go",
     ],
     data = [
+        ":bazel-shards",
         "//:.github/ci/configurations.json",  # keep
+        "//:.github/workflows/ci.yaml",
+        "//.github/actions/setup-bazel:collect-invocation.sh",
+        "//.github/scripts:ci-replacement-family.sh",
+        "//.github/scripts:gh-read.sh",
+        "//.github/scripts:shard-owed.sh",
+        "//.github/scripts:testdata/shard-owed/gh.py",
         "//packages/envoy/scripts:database-skips.sh",
         "//tools/bazelci:shard_run_fixtures",
     ],
     embed = [":bazel-shards_lib"],
+    env = {
+        "LEGION_TEST_BAZEL_SHARDS": "$(rlocationpath :bazel-shards)",
+        "LEGION_TOOL_FILES": "LEGION_TEST_BAZEL_SHARDS",
+    },
     tools = ["go"],
     deps = [
         "//tools/bazelci/bep",

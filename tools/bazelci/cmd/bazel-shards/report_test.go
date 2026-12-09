@@ -601,6 +601,190 @@ func TestReportSkipsReadsWhatARequestOrReplacementPlanLeavesOut(t *testing.T) {
 	}
 }
 
+// The producer runs as a process and its Bazel stand-in only removes Bazel's run envelope.
+// The built CLI receives every report argument unchanged; its parser, mode reader, native
+// invocation reader, test2json conversion and database-skips.sh counter decide each result.
+func TestShardOwedInvokesTheRealSkipReport(t *testing.T) {
+	reporter := os.Getenv("LEGION_TEST_BAZEL_SHARDS")
+	if reporter == "" {
+		t.Fatal("LEGION_TEST_BAZEL_SHARDS must name the built bazel-shards CLI (go -C tools build -o <binary> ./bazelci/cmd/bazel-shards)")
+	}
+	reporter, err := filepath.Abs(reporter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newSkipsFixture(t)
+	// This local derivative uses the producer's recognized broker name, so the old producer
+	// reaches the consumer's missing --workflow error rather than stopping at the separate
+	// configuration-name defect. The shared renaming fixture above remains unchanged.
+	configs := strings.NewReplacer(
+		`"name": "arm64-envoy"`, `"name": "arm64-uncounted"`,
+		`"name": "arm64-cipher"`, `"name": "arm64-envoy"`,
+	).Replace(skipsConfigurations)
+	// A request may omit this configuration even though one of its sets is not held back.
+	// Reading that request as the empty-event pull-request default must therefore fail.
+	configs = strings.Replace(configs,
+		`[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`,
+		`[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}, {"from": "test/race", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`, 1)
+	writeSkipsFile(t, f.configurations, []byte(configs), 0o644)
+	for _, path := range []string{
+		".github/scripts/shard-owed.sh",
+		".github/scripts/gh-read.sh",
+		".github/scripts/ci-replacement-family.sh",
+		".github/actions/setup-bazel/collect-invocation.sh",
+		".github/workflows/ci.yaml",
+	} {
+		data, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSkipsFile(t, filepath.Join(f.root, filepath.FromSlash(path)), data, 0o755)
+	}
+	bin := t.TempDir()
+	writeSkipsFile(t, filepath.Join(bin, "bazel"), []byte(`#!/usr/bin/env bash
+set -euo pipefail
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$#" -gt 0 ] || { echo "bazel run has no -- separator" >&2; exit 2; }
+shift
+exec "$LEGION_TEST_BAZEL_SHARDS" "$@"
+`), 0o755)
+	// Only the cache collector's HEAD lookup and cache bundle are stand-ins. The real
+	// collect-invocation.sh still runs after the report, including a report that failed.
+	writeSkipsFile(t, filepath.Join(bin, "git"), []byte(`#!/usr/bin/env bash
+set -euo pipefail
+[ "$*" = 'rev-parse HEAD' ] || { echo "unexpected git $*" >&2; exit 2; }
+printf '%s\n' "$GITHUB_SHA"
+`), 0o755)
+	cache := filepath.Join(bin, "bazel-cache")
+	writeSkipsFile(t, cache, []byte(`#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s %s\n' "$CACHE_JOB" "$CACHE_INVOCATION" "$*" >> "$CASE/collect.calls"
+`), 0o755)
+	if err := os.Symlink(filepath.Join(repo, ".github", "scripts", "testdata", "shard-owed", "gh.py"), filepath.Join(bin, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	clean := skipsTarget{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")}
+	planted := skipsTarget{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "", "REPORT_SKIPS_PLANT=1")}
+	ordinary := skipsTarget{proxyrulesTest, f.log(t, proxyrulesTest, "internal/cipher/proxyrules", "^TestOrdinary$")}
+	airlock := skipsTarget{proxyrulesAirlockTest, f.log(t, proxyrulesAirlockTest, "internal/cipher/proxyrules", airlockTests)}
+	api := f.apiPackage(t)
+	for _, tc := range []struct {
+		name       string
+		event      string
+		mode       string
+		job        string
+		api        bool
+		plant      bool
+		wantStatus int
+		wantZeros  int
+		wantOutput string
+		wantError  string
+	}{
+		{
+			name: "both reports count real logs", event: "pull_request", api: true, wantZeros: 2,
+			wantOutput: "dispatch-api (arm64-api-race): 1 test logs of 1 groups:",
+		},
+		{
+			name: "merge group cannot omit a counted configuration", event: "merge_group", wantStatus: 1, wantZeros: 1,
+			wantError: "dispatch-api (arm64-api-race): the plan runs no group of it, and the plan of a merge_group run leaves out no configuration that gives a target",
+		},
+		{
+			name: "request legitimately omits the other counted configuration", event: "workflow_dispatch",
+			mode: "request", job: "cipher-legs", wantZeros: 1,
+			wantOutput: "dispatch-api (arm64-api-race): the request of cipher-legs plans no group of it, so it ran no test in this run",
+		},
+		{
+			name: "the real counter refuses an unexpected skip", event: "merge_group", api: true, plant: true, wantStatus: 1, wantZeros: 1,
+			wantOutput: "\nSKIP github.com/sjawhar/envoy/internal/holdrecord TestPlantedSkip\ndatabase_skips=1\n",
+			wantError:  "broker (arm64-envoy): packages/envoy/scripts/database-skips.sh refused the count (exit 1)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			runner := filepath.Join(state, "temp")
+			f.results = filepath.Join(state, "results")
+			first, second := "arm64-1", "arm64-2"
+			if tc.mode == "request" {
+				first, second = "request_cipher-legs_arm64-envoy_1", "request_cipher-legs_arm64-envoy_2"
+			}
+			holdrecord := clean
+			if tc.plant {
+				holdrecord = planted
+			}
+			inv := invocation{run: 41, event: tc.event}
+			f.collectAs(t, inv, first, 1, "arm64-envoy", holdrecord, ordinary)
+			f.collectAs(t, inv, second, 1, "arm64-envoy", airlock)
+			own := arm64Entry(1, testGroup("arm64-envoy", holdrecordTest, proxyrulesTest))
+			other := arm64Entry(2, testGroup("arm64-envoy", proxyrulesAirlockTest))
+			own.Entry, other.Entry = first, second
+			if tc.api {
+				other.Groups = append(other.Groups, testGroup("arm64-api-race", dispatchAPITest))
+				// The API invocation shares an item with a recognized broker group, so it
+				// reaches the consumer even before the producer's membership repair.
+				f.collectAs(t, inv, second, 1, "arm64-api-race", api)
+			}
+			plan := f.plan(t, own, other)
+			copyRunFixture(t, filepath.Dir(plan), filepath.Join(runner, "shard-plan"))
+			copyRunFixture(t, filepath.Join(f.results, "bazel-results-shard-"+first+"-1"), filepath.Join(runner, "skip-count"))
+			var jobs, artifacts bytes.Buffer
+			for i, entry := range []string{first, second} {
+				id := 201 + i
+				copyRunFixture(t, filepath.Join(f.results, "bazel-results-shard-"+entry+"-1"), filepath.Join(state, "uploads", strconv.Itoa(id)))
+				if err := json.NewEncoder(&jobs).Encode(map[string]any{
+					"name": "shard (" + entry + ")", "status": "in_progress", "conclusion": nil, "started_at": "2026-12-01T10:00:00Z",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.NewEncoder(&artifacts).Encode(map[string]any{
+					"id": id, "name": "skip-count-" + entry + "-1", "expired": false, "created_at": "2026-12-01T10:10:00Z",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeSkipsFile(t, filepath.Join(state, "jobs.jsonl"), jobs.Bytes(), 0o644)
+			writeSkipsFile(t, filepath.Join(state, "artifacts.jsonl"), artifacts.Bytes(), 0o644)
+			cacheLink := filepath.Join(runner, "bazel-ci-bin", "bazel-cache")
+			if err := os.MkdirAll(filepath.Dir(cacheLink), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(cache, cacheLink); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", filepath.Join(f.root, ".github", "scripts", "shard-owed.sh"), "skips")
+			cmd.Dir = f.root
+			cmd.Env = append(os.Environ(),
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"LEGION_TEST_BAZEL_SHARDS="+reporter, "BUILD_WORKSPACE_DIRECTORY="+f.root, "BUILD_WORKING_DIRECTORY="+f.root,
+				"CASE="+state, "RUNNER_TEMP="+runner, "TMPDIR="+runner, "ENTRY="+first, "RUN_OUTCOME=success",
+				"GITHUB_REPOSITORY=example/legion", "GITHUB_RUN_ID=41", "GITHUB_RUN_ATTEMPT=1", "GITHUB_SHA="+skipsHead,
+				"GITHUB_EVENT_NAME="+tc.event, "GITHUB_REF=refs/heads/fixture", "GH_TOKEN=fake",
+				"DISPATCH_MODE="+tc.mode, "REQUESTED_JOB="+tc.job, "REPLACES_RUN=", "AUDIT=",
+				"GH_RETRY_SECONDS=0", "JOB_TIMEOUT_MINUTES=60", "RUNNER_ARCH=ARM64",
+				"GITHUB_STEP_SUMMARY="+filepath.Join(state, "summary"),
+			)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			status := 0
+			if err := cmd.Run(); err != nil {
+				exit, ok := err.(*exec.ExitError)
+				if !ok {
+					t.Fatal(err)
+				}
+				status = exit.ExitCode()
+			}
+			if status != tc.wantStatus || strings.Count(stdout.String(), "\ndatabase_skips=0\n") != tc.wantZeros ||
+				!strings.Contains(stdout.String(), "broker (arm64-envoy): 3 test logs of 2 groups:") ||
+				!strings.Contains(stdout.String(), tc.wantOutput) || !strings.Contains(stderr.String(), tc.wantError) {
+				t.Fatalf("shard-owed.sh skips: exit %d (want %d)\nstdout:\n%s\nstderr:\n%s", status, tc.wantStatus, &stdout, &stderr)
+			}
+		})
+	}
+}
+
 // The runs of a replacement's family (Decision 36): the merge group's run that lost arm64-2 and
 // arm64-3, each lost unit's replacement, a second replacement of arm64-3, a later replacement of
 // arm64-1, and a reconcile replacement of browser-report. GitHub's run ids grow with the time it

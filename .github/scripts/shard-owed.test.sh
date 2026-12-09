@@ -25,6 +25,7 @@
 # ci-replacement-family.sh reads them through the same stand-in gh.
 #
 # Run from the repository root: bash .github/scripts/shard-owed.test.sh
+# Run only the declared counted-configuration inventory: bash .github/scripts/shard-owed.test.sh counted-configurations
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -317,6 +318,8 @@ shard_owed_copy() {
   mkdir -p "$dir"
   ln -sf "$script_dir/gh-read.sh" "$script_dir/ci-replacement-family.sh" "$dir/"
   ln -sfn "$repo/.github/actions" "$work/$1/.github/actions"
+  mkdir -p "$work/$1/.github/ci"
+  ln -sf "$repo/.github/ci/configurations.json" "$work/$1/.github/ci/configurations.json"
   exact_copy "$script_dir/shard-owed.sh" "$dir/shard-owed.sh" "$2" "$3" || return 1
   echo "$dir/shard-owed.sh"
 }
@@ -328,6 +331,76 @@ acted() {
   check "one Bazel invocation" "$(is "$(wc -l < "$CASE/bazel.calls")" 1)"
   check "one collect of $1 for shard-$2" "$(contains "$(cat "$CASE/collect.calls")" "^shard-$2 $1 bundle ")"
 }
+
+# The membership is the checkout's metadata, not the old producer's name list. These plans and
+# invocations are derived: group() writes the native plan shape and invocation() writes the
+# captured results layout above, with a fixture label and stored output for each declared member.
+# The shell stand-in inspects transport and placement only; report_test.go runs the real counter.
+counted_configurations_inventory() {
+  local declared configuration entry source expected broker current whose acting_entry
+  declared=$(jq -cer '[.configurations[] | select((.database_skips // "") != "") | .name]
+    | if length == 0 then error("no counted configurations declared") else .[] end' \
+    "$repo/.github/ci/configurations.json")
+  while IFS= read -r configuration; do
+    echo "case: declared counted configuration $configuration is copied and read from both entries"
+    new_case
+    for entry in arm64-1 arm64-2; do
+      group "$entry" arm64 "$configuration" '//packages/envoy:inventory_test'
+    done
+    write_plan
+    invocation "$CASE/temp/bazel-results" "$configuration" 1
+    source="$CASE/temp/bazel-results/$configuration-0000"
+    run_step skip-item arm64-1
+    check "$configuration skip-item passes" "$(is "$status" 0)"
+    check "$configuration copies its whole invocation" \
+      "$(diff -qr "$source" "$CASE/temp/skip-count/$configuration-0000" >/dev/null 2>&1 && echo true || echo false)"
+    artifact skip-count-arm64-1-1
+    cp -R "$CASE/temp/skip-count/." "$CASE/uploads/$upload_id/"
+    job arm64-2
+    artifact skip-count-arm64-2-1
+    invocation "$CASE/uploads/$upload_id" "$configuration" 1
+    run_step skips arm64-1
+    check "$configuration skips passes" "$(is "$status" 0)"
+    for entry in arm64-1 arm64-2; do
+      expected="$CASE/reported/bazel-results-shard-$entry-1/$configuration-0000"
+      check "$configuration reads $entry's required invocation" \
+        "$(diff -qr "$source" "$expected" >/dev/null 2>&1 && echo true || echo false)"
+    done
+  done <<<"$declared"
+
+  broker=$(jq -er '.configurations[] | select(.database_skips == "broker") | .name' "$repo/.github/ci/configurations.json")
+  current=$(jq -er '.configurations[] | select(.database_skips == "dispatch-api") | .name' "$repo/.github/ci/configurations.json")
+  for whose in own other; do
+    echo "case: $whose required $current group has only its obsolete arm64-race-4200 invocation"
+    new_case
+    group arm64-1 arm64 "$broker" '//packages/envoy/internal/holdrecord:holdrecord_test'
+    group arm64-2 arm64 "$current" '//packages/envoy/internal/dispatch/api:api_test'
+    write_plan
+    job arm64-1; job arm64-2
+    artifact skip-count-arm64-1-1
+    invocation "$CASE/uploads/$upload_id" "$broker" 1
+    artifact skip-count-arm64-2-1
+    invocation "$CASE/uploads/$upload_id" arm64-race-4200 1
+    acting_entry=arm64-1
+    configuration=$broker
+    if [ "$whose" = own ]; then
+      acting_entry=arm64-2
+      configuration=arm64-race-4200
+    fi
+    invocation "$CASE/temp/skip-count" "$configuration" 1
+    run_step skips "$acting_entry"
+    check "obsolete invocation fails the required current group" "$(is "$status" 1)"
+    check "names the current invocation, entry and item" \
+      "$(contains "$out" "::error::shard (arm64-2).s item skip-count-arm64-2-1.*lacks the invocation $current-0000")"
+    no_act
+  done
+}
+
+counted_configurations_inventory
+if [ "${1:-}" = counted-configurations ]; then
+  summary "the declared counted configurations and obsolete-invocation controls"
+  exit 0
+fi
 
 echo "case: an entry uploads first and another last; only the last acts"
 new_case; rows_plan
