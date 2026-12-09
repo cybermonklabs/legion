@@ -177,8 +177,10 @@ go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
 ## What the binaries build writes, and why it is static
 
 One `go build -o <directory>/` writes one binary per package, each named after it:
-dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broker's, from
-./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+dispatch, dev-oidc-issuer, requestseed, natsd and merge-window; a second build names the
+broker's, from ./cmd/cipherd, broker; a third, in packages/daemon, writes rank-window-github.
+The inherited-rank row's stack-pass bridge (e2e/issues-list-stack-pass.ts) runs merge-window and
+rank-window-github from that directory, and refuses to start without them. CGO_ENABLED=0 is pinned on each build
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
