@@ -12326,3 +12326,140 @@ test("row 81: the Inbox card's document-name link opens its document with the as
     await expect(opened, `${named}: the open ask is on screen`).toBeInViewport();
   }
 });
+
+// The gate line's chip on an approval of two documents: every point the press-square audit
+// samples in the chip's square (`hitTargetsOf`: each corner and each edge's middle, 1 px inside
+// the chip's box with its `::after` laid in the chip's padding box, as the browser lays it) is
+// pressed, and each press must open the chip's own Reviews dialog - the chip takes the press,
+// not an element that only holds it. And the square must not reach over the request's state
+// block under the gate lines by a pixel. On the iphone project at 390 px, a 36 px chip; on
+// chromium at 1024 px with touch on, a 28 px chip whose square hangs 8 px past its box.
+// SLOW(>=2s): an approval of two documents seeded, then eight presses that open Reviews.
+test("a gate chip's advertised press square opens Reviews at every sampled point @phone", async ({
+  browser,
+  page,
+}) => {
+  test.slow();
+  const seed = await seedApprovalOfTwo();
+  const phone = test.info().project.name === "iphone";
+  const named = phone ? "iphone at 390 px" : "chromium at 1024 px with touch";
+  const context = phone
+    ? null
+    : await browser.newContext({ hasTouch: true, viewport: { height: 900, width: 1024 } });
+  try {
+    if (context !== null) await signIn(context, "alice");
+    const on = context === null ? page : await context.newPage();
+    await openInboxAt(on, seed.askId, on.getByTestId("pane-approval-question"));
+    const chip = on
+      .locator(`[data-ask-card="${seed.askId}"] [data-inbox-approval-line]`)
+      .getByRole("button", { name: /^Awaiting approval/ })
+      .filter({ visible: true })
+      .first();
+    await expect(chip, `${named}: the gate line's chip`).toBeVisible();
+    const reviews = on.getByRole("dialog", { name: "Reviews" });
+    /** The chip's square as the audit reads it, the points it presses there, and how far the
+     *  square reaches over the request's state block. */
+    const sampled = () =>
+      chip.evaluate((button) => {
+        button.scrollIntoView({ block: "center", inline: "nearest" });
+        const box = button.getBoundingClientRect();
+        const after = getComputedStyle(button, "::after");
+        const parts = [box];
+        if (after.content !== "none" && after.position === "absolute") {
+          // Laid in the padding box, inside the chip's border, each percentage a share of it.
+          const own = getComputedStyle(button);
+          const leftBorder = Number.parseFloat(own.borderLeftWidth) || 0;
+          const topBorder = Number.parseFloat(own.borderTopWidth) || 0;
+          const padding = new DOMRect(
+            box.left + leftBorder,
+            box.top + topBorder,
+            box.width - leftBorder - (Number.parseFloat(own.borderRightWidth) || 0),
+            box.height - topBorder - (Number.parseFloat(own.borderBottomWidth) || 0)
+          );
+          const px = (value: string, whole: number) =>
+            value.endsWith("%")
+              ? (Number.parseFloat(value) / 100) * whole
+              : Number.parseFloat(value);
+          const [moveX, moveY] = /^matrix\(([^)]*)\)$/.exec(after.transform)
+            ? after.transform.slice("matrix(".length, -1).split(",").map(Number).slice(4)
+            : [0, 0];
+          parts.push(
+            new DOMRect(
+              padding.left + px(after.left, padding.width) + (moveX ?? 0),
+              padding.top + px(after.top, padding.height) + (moveY ?? 0),
+              px(after.width, padding.width),
+              px(after.height, padding.height)
+            )
+          );
+        }
+        const left = Math.min(...parts.map((part) => part.left));
+        const top = Math.min(...parts.map((part) => part.top));
+        const right = Math.max(...parts.map((part) => part.right));
+        const bottom = Math.max(...parts.map((part) => part.bottom));
+        const middleX = (left + right) / 2;
+        const middleY = (top + bottom) / 2;
+        const state = button
+          .closest("[data-ask-card]")
+          ?.querySelector("[data-approval-state]")
+          ?.getBoundingClientRect();
+        const across =
+          state === undefined ? 0 : Math.min(right, state.right) - Math.max(left, state.left);
+        const down =
+          state === undefined ? 0 : Math.min(bottom, state.bottom) - Math.max(top, state.top);
+        return {
+          over: across >= 1 && down >= 1 ? `${Math.round(across)} by ${Math.round(down)} px` : null,
+          points: [
+            [left + 1, top + 1],
+            [right - 1, top + 1],
+            [left + 1, bottom - 1],
+            [right - 1, bottom - 1],
+            [middleX, top + 1],
+            [middleX, bottom - 1],
+            [left + 1, middleY],
+            [right - 1, middleY],
+          ] as [number, number][],
+          square: `${left.toFixed(2)},${top.toFixed(2)} ${(right - left).toFixed(2)} by ${(bottom - top).toFixed(2)} px`,
+        };
+      });
+    const first = await sampled();
+    expect
+      .soft(
+        first.over,
+        `${named}: the chip's square (${first.square}) reaches over the state block`
+      )
+      .toBeNull();
+    for (let index = 0; index < first.points.length; index += 1) {
+      const { points, square } = await sampled();
+      const [x, y] = points[index] as [number, number];
+      const hit = await on.evaluate(
+        ([atX, atY]) => {
+          const element = document.elementFromPoint(atX, atY);
+          return element === null
+            ? "nothing"
+            : `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40)}"`;
+        },
+        [x, y] as const
+      );
+      const address = on.url();
+      await on.mouse.click(x, y);
+      const opened = await reviews
+        .waitFor({ state: "visible", timeout: 3_000 })
+        .then(() => true)
+        .catch(() => false);
+      expect
+        .soft(
+          opened,
+          `${named}: a press at ${x.toFixed(2)},${y.toFixed(2)} in the chip's square (${square}), on ${hit}, opens its Reviews`
+        )
+        .toBe(true);
+      if (opened) {
+        await on.keyboard.press("Escape");
+        await expect(reviews, `${named}: Escape closes Reviews`).toHaveCount(0);
+      } else if (on.url() !== address) {
+        await openInboxAt(on, seed.askId, on.getByTestId("pane-approval-question"));
+      }
+    }
+  } finally {
+    await context?.close();
+  }
+});
