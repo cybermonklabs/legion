@@ -256,14 +256,19 @@ func (order issueListOrdering) fields(priority string) []issueOrderField {
 const issueKeyByteOrder = `i.key collate "C"`
 
 // rankOrderFields are the fields of clause, an order of the issue aliased i the package declares
-// (issueRankOrder, issueRankOrderDesc): each term `i.<column> asc` or `i.<column> desc`, named by
-// its column.
+// (issueRankOrder, issueRankOrderDesc): each term `i.<column> asc` or `i.<column> desc`, with an
+// optional `collate "C"` before its direction, named by its column. The direction is the term's
+// last word, and the expression keeps the collation, so a key in byte order stays in byte order.
 func rankOrderFields(clause string) []issueOrderField {
 	terms := strings.Split(clause, ", ")
 	fields := make([]issueOrderField, len(terms))
 	for index, term := range terms {
-		expression, direction, _ := strings.Cut(term, " ")
-		fields[index] = issueOrderField{name: strings.TrimPrefix(expression, "i."), expression: expression, descending: direction == "desc"}
+		expression, direction := term, ""
+		if cut := strings.LastIndex(term, " "); cut >= 0 {
+			expression, direction = term[:cut], term[cut+1:]
+		}
+		column, _, _ := strings.Cut(expression, " ")
+		fields[index] = issueOrderField{name: strings.TrimPrefix(column, "i."), expression: expression, descending: direction == "desc"}
 	}
 	return fields
 }

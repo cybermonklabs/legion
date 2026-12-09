@@ -1026,3 +1026,31 @@ func requirePageWalk(t *testing.T, root pagePlanNode, index string) {
 	}
 	check(root, "")
 }
+
+// A board order whose key compares in byte order keeps that collation and its direction in every
+// field it gives the list's orders, position seeks and grouped leaves: a term reads its direction
+// from its last word, so `i.key collate "C" desc` is a descending key in byte order, not an
+// ascending key in the database's collation.
+func TestRankOrderFieldsKeepACollatedKeyAndItsDirection(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		clause string
+		want   []issueOrderField
+	}{
+		{`i.rank asc, i.created_at asc, i.key asc`, []issueOrderField{
+			{name: "rank", expression: "i.rank"}, {name: "created_at", expression: "i.created_at"}, {name: "key", expression: "i.key"},
+		}},
+		{`i.rank desc, i.created_at desc, i.key collate "C" desc`, []issueOrderField{
+			{name: "rank", expression: "i.rank", descending: true},
+			{name: "created_at", expression: "i.created_at", descending: true},
+			{name: "key", expression: `i.key collate "C"`, descending: true},
+		}},
+		{`i.rank asc, i.created_at asc, i.key collate "C" asc`, []issueOrderField{
+			{name: "rank", expression: "i.rank"}, {name: "created_at", expression: "i.created_at"}, {name: "key", expression: `i.key collate "C"`},
+		}},
+	} {
+		if got := rankOrderFields(test.clause); !slices.Equal(got, test.want) {
+			t.Errorf("rankOrderFields(%q) = %+v, want %+v", test.clause, got, test.want)
+		}
+	}
+}
