@@ -255,6 +255,7 @@ func (card Scorecard) MarshalJSON() ([]byte, error) {
 		"neverStarted": "neverStarted", "doneWithoutWork": "doneWithoutWork",
 		"waits":    "waits",
 		"lineWait": "lineWait", "priorityTaken": "priorityTaken", "waitingPods": "waitingPodHours",
+		"slotHours.inTurn": "slotHoursInTurn", "slotHours.noTurn": "slotHoursNoTurn",
 	} {
 		if card.lacks(name) {
 			fields[field] = json.RawMessage("null")

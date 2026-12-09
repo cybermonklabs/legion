@@ -1,14 +1,17 @@
 package raw
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -1020,5 +1023,640 @@ func TestASlotTakenAfterTheRootsPhaseMoveReentersNoMember(t *testing.T) {
 	}
 	if entries := w.Issues["ACME-1"].Timeline.Entries; len(entries) != 1 {
 		t.Fatalf("entries = %+v; want no re-entry at a grant after the root's phase move", entries)
+	}
+}
+
+// lingerClosed is the close line of ACME-1's linger at generation 1 at clock.
+func lingerClosed(clock string) string {
+	return `{"time":"2001-03-05T` + clock + `Z","msg":"workflow: linger closed the tree","tree":"ACME-1","generation":1,"issues":1}`
+}
+
+// A linger whose `workflow: tree lingers` line falls before the reach still bounds the run its
+// close names. The close writes its line only while that generation lingers (lingerExpired,
+// v22.14.1 workflow/linger.go:449-480), and only leave begins a linger (:70-100, :216, :307-333):
+// the linger stands from the run's applied exit, else from the reach at the latest, and from the
+// reach too where an undecided transition follows that exit. The unknown span ends there; the
+// slot a pass gives back and the pod and claims the close-down releases and suspends during the
+// linger stay, and a later todo re-admits the root, which stands done (record.Issue.Readmittable).
+func TestALingerCloseBoundsTheRunItClosesWhenItsLingerOpenedBeforeTheReach(t *testing.T) {
+	t.Parallel()
+	start := reentryState(1, "07:00:00", "todo") + reentryState(2, "07:15:00", "in_progress")
+	for _, row := range []struct {
+		name, events, from string
+		// span is where the unknown history before the reach starts, "" for none.
+		span string
+		// slot carries the root's grant to the reach and gives it back at 09:05. It goes with
+		// the undecided todo only: carried and in-reach slot lines are native activity against
+		// an earlier Dispatch exit (beforeReach).
+		slot bool
+	}{
+		{name: "with no exit the record applied", events: start + reentryState(3, "08:00:00", "todo") + reentryState(4, "10:30:00", "todo"),
+			from: "09:00:00", span: "08:00:00", slot: true},
+		{name: "after an applied exit", events: start + reentryState(3, "08:00:00", "done") + reentryState(4, "10:30:00", "todo"),
+			from: "08:00:00"},
+		{name: "after an applied exit and an undecided todo", events: start + reentryState(3, "08:00:00", "done") +
+			reentryEvent("ACME-1", 4, "08:30:00", "todo", "", `{"kind":"session","id":"worker"}`, `["legion"]`) + reentryState(5, "10:30:00", "todo"),
+			from: "09:00:00", span: "08:30:00"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lines := []string{bootLine, lingerClosed("10:00:00")}
+			files := map[string]string{RawEventsDir + "/ACME-1.jsonl": row.events}
+			if row.slot {
+				lines = slices.Insert(lines, 1, `{"time":"2001-03-05T09:05:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+					`{"time":"2001-03-05T09:06:00Z","msg":"outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake","issue":"ACME-1","tree":"ACME-1","generation":1,"bundle":0}`,
+					`{"time":"2001-03-05T09:07:00Z","msg":"supervise: suspended","claim":"legion-acme-acme-1-architect","by":"the daemon","reason":"the tree of ACME-1 lingers"}`)
+				files[slotCarryTestFile] = jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T07:20:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`))
+			}
+			files[RawLogFile] = jsonLines(lines...)
+			w := reentryFiles(t, files)
+			in := w.Issues["ACME-1"].Timeline
+			want := []window.Linger{{At: mustAt(t, "2001-03-05T"+row.from+"Z"), Closed: mustAt(t, "2001-03-05T10:00:00Z")}}
+			if !slices.Equal(in.Lingers, want) || slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool { return u.Kind == "unplaced-linger" }) {
+				t.Fatalf("lingers = %+v, unreadable = %+v; want %+v read from the close", in.Lingers, w.Unreadable, want)
+			}
+			requireReentry(t, w, "ACME-1", "10:30:00")
+			if row.slot && (len(in.Slots) != 1 || !in.Slots[0].End.Equal(mustAt(t, "2001-03-05T09:05:00Z"))) {
+				t.Fatalf("slots = %+v; want the carried slot kept, given back at 09:05 during the linger", in.Slots)
+			}
+			bounded := row.span != "" && slices.ContainsFunc(in.Workflow, func(span window.WorkflowSpan) bool {
+				return span.Field == window.WorkflowReentryField && span.From.Equal(mustAt(t, "2001-03-05T"+row.span+"Z")) &&
+					span.To.Equal(mustAt(t, "2001-03-05T09:00:00Z"))
+			})
+			if bounded != (row.span != "") || slices.ContainsFunc(in.Workflow, func(span window.WorkflowSpan) bool { return span.To.IsZero() }) {
+				t.Fatalf("workflow = %+v; want only the undecided history before the reach unknown, from %q", in.Workflow, row.span)
+			}
+		})
+	}
+}
+
+// Retained activity that a lingering tree cannot show refutes a linger standing at the reach:
+// beginLinger sets the root's phase to done and suspends every claim of the tree, root included
+// (v22.14.1 workflow/linger.go:313-327), so any native line of the root inside the reach before
+// the close does, but for those the close-down itself writes. A carried phase of the run
+// excludes a linger before the reach (lingerExcluded). The close then stays unplaced and bounds
+// nothing.
+func TestActivityALingeringTreeCannotShowKeepsAnUnplacedLingerClose(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		line  string
+		phase bool
+	}{
+		{name: "a phase move inside the reach", line: `{"time":"2001-03-05T09:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`},
+		{name: "a slot taken inside the reach", line: `{"time":"2001-03-05T09:30:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`},
+		{name: "a turn started inside the reach", line: `{"time":"2001-03-05T09:30:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-architect","generation":1}`},
+		{name: "a gate registration inside the reach", line: `{"time":"2001-03-05T09:30:00Z","msg":"workflow: design gate registered","issue":"ACME-1","artifact":"art-1","version":1,"open":true,"changes_requested":false,"step":"spec","gated_steps":["spec"]}`},
+		{name: "a pod start inside the reach", line: `{"time":"2001-03-05T09:30:00Z","msg":"supervise: started a role's process in its issue pod","claim":"legion-acme-acme-1-architect","generation":1,"pod":"legion-acme-acme-1"}`},
+		{name: "a carried phase of the run", phase: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lines := []string{bootLine}
+			if row.line != "" {
+				lines = append(lines, row.line)
+			}
+			files := map[string]string{
+				RawLogFile:                     jsonLines(append(lines, lingerClosed("10:00:00"))...),
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "07:00:00", "todo") + reentryState(2, "07:15:00", "in_progress"),
+			}
+			if row.phase {
+				files[phaseCarryTestFile] = jsonLines(phaseCarryRecord(`{"time":"2001-03-05T07:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`))
+			}
+			w := reentryFiles(t, files)
+			if got := w.Issues["ACME-1"].Timeline.Lingers; len(got) != 0 || !slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Kind == "unplaced-linger" && u.Subject == "ACME-1"
+			}) {
+				t.Fatalf("lingers = %+v, unreadable = %+v; want the close unplaced against contrary activity", got, w.Unreadable)
+			}
+		})
+	}
+}
+
+// A done root's leave opens its production check while its tree lingers, and the close waits
+// for that check (v22.14.1 workflow/linger.go:91-100, :449-462; workflow/check.go:60-123).
+// Its check lines refute neither the done exit nor the linger. The build chooses the claim role:
+// tester in v19.49.1 onward (check.go:111, config/stage3.go:280-292), implementer at a4afc224
+// (check.go:107). Another role's turn still refutes both.
+func TestAMergedRootsProductionCheckKeepsItsLingerBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, commit, role, extra string
+		bound                     bool
+	}{
+		{name: "a check look inside the reach", commit: reentryCommits["legion-v20.42.5"], role: "tester", bound: true},
+		{name: "a4afc224 uses implementer", commit: "a4afc2242b0c126fe578487d9f277bc9fdf4b7cf", role: "implementer", bound: true},
+		{name: "a4afc224 tester is not its check", commit: "a4afc2242b0c126fe578487d9f277bc9fdf4b7cf", role: "tester"},
+		{name: "a build with no production check", commit: "e614c109000b3bf0239611d341fa3a0d5175ced7", role: "tester"},
+		{name: "another role's turn beside it", commit: reentryCommits["legion-v20.42.5"], role: "tester",
+			extra: `{"time":"2001-03-05T09:25:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-architect","generation":1}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			check := []string{
+				`{"time":"2001-03-05T09:10:00Z","msg":"workflow: production check look started","issue":"ACME-1","mergeCommit":"abc","look":1,"role":"tester","cause":"merge","detail":"abc","last":false}`,
+				`{"time":"2001-03-05T09:11:00Z","msg":"supervise: launched","claim":"legion-acme-acme-1-tester","generation":1,"incarnation":"00000000-0000-4000-8000-000000000001/1","resumed":true}`,
+				`{"time":"2001-03-05T09:12:00Z","msg":"supervise: started a role's process in its issue pod","claim":"legion-acme-acme-1-tester","generation":1,"pod":"legion-acme-acme-1"}`,
+				`{"time":"2001-03-05T09:13:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-tester","generation":1}`,
+				`{"time":"2001-03-05T09:20:00Z","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-tester","generation":1}`,
+				`{"time":"2001-03-05T09:30:00Z","msg":"workflow: production check closed","issue":"ACME-1","mergeCommit":"abc","outcome":"recorded","looks":1}`,
+			}
+			for i := range check {
+				check[i] = strings.ReplaceAll(check[i], "tester", row.role)
+			}
+			lines := append([]string{bootLine}, check...)
+			if row.extra != "" {
+				lines = append(lines, row.extra)
+			}
+			m := shortWindow(t)
+			m.Parts[0].Commit, m.Parts[0].Release, m.Parts[0].Rule = row.commit, "read-build", "read-build"
+			opts := reentryOptions(t, fmt.Sprintf(`[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":%q}],"evidence":["synthetic deployment record"]}]`, row.commit))
+			w, err := Build(writeRawDir(t, m, map[string]string{
+				RawLogFile: jsonLines(append(lines, lingerClosed("10:00:00"))...),
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "07:00:00", "todo") + reentryState(2, "07:15:00", "in_progress") +
+					reentryState(3, "08:00:00", "done"),
+			}), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := w.Issues["ACME-1"].Timeline
+			unplaced := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool { return u.Kind == "unplaced-linger" && u.Subject == "ACME-1" })
+			want := []window.Linger{{At: mustAt(t, "2001-03-05T08:00:00Z"), Closed: mustAt(t, "2001-03-05T10:00:00Z")}}
+			if row.bound && (!slices.Equal(in.Lingers, want) || unplaced || len(in.Leaves) != 1 ||
+				!in.Leaves[0].At.Equal(want[0].At) || in.Leaves[0].Status != "done" || in.Leaves[0].Source != "dispatch") {
+				t.Fatalf("timeline = %+v, unreadable = %+v; want the done exit and its check's linger from 08:00: %+v", in, w.Unreadable, want)
+			}
+			if !row.bound && (len(in.Lingers) != 0 || !unplaced || len(in.Leaves) != 0) {
+				t.Fatalf("timeline = %+v, unreadable = %+v; want activity outside the build's check role to refute the exit and linger", in, w.Unreadable)
+			}
+		})
+	}
+}
+
+// orphanFixture builds ACME-2, a child filed under ACME-9 before the reach, whose native leave at
+// 09:30:05 names the tree the daemon recorded it in (ACME-5, which no Dispatch parent gives), then
+// the given Dispatch events and lines.
+func orphanFixture(t *testing.T, events string, lines ...string) window.Window {
+	t.Helper()
+	return reentryWindowWithOptions(t, shortWindow(t), BuildOptions{}, map[string]string{
+		"ACME-9": reentryEvent("ACME-9", 1, "07:00:00", "todo", "", reentryPerson, `["legion"]`),
+		"ACME-8": reentryEvent("ACME-8", 1, "07:05:00", "todo", "", reentryPerson, `["legion"]`),
+		"ACME-2": reentryEvent("ACME-2", 1, "07:10:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-2", 2, "09:30:00", "backlog", "ACME-9", reentryPerson, `[]`) + events,
+	}, append([]string{`{"time":"2001-03-05T09:30:05Z","msg":"workflow: issue left the workflow","issue":"ACME-2","tree":"ACME-5","status":"backlog"}`}, lines...)...)
+}
+
+// orphanUnplaced says whether ACME-2's orphan is incomplete input of the kind a run refuses
+// (sim's admissionInputError).
+func orphanUnplaced(w window.Window) bool {
+	return slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+		return u.Kind == window.UnplacedQueuedRootInput && u.Subject == "ACME-2"
+	})
+}
+
+// The leave line names the record's tree at its instant (leave, v22.14.1 workflow/linger.go:70-71,
+// with the record dispatchIssue read, workflow/engine.go:326, :455). Only readmit and adoption
+// change that tree before the orphan reads it (admit/admit.go:1226-1242, :1318, :1336-1342;
+// workflow/adopt.go:255-277), so the orphan's hand-over comes from that tree, whatever tree the
+// Dispatch parents gave either run. The leave says nothing of the run before it: that run keeps
+// the tree its entry has.
+func TestAnOrphanTakesItsFormerTreeFromTheNativeLeaveAtItsInstant(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, parent string }{
+		{name: "a leave naming a tree no parent gives", parent: "ACME-9"},
+		{name: "parents that conflict with the leave and with each other", parent: "ACME-8"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := orphanFixture(t, reentryEvent("ACME-2", 3, "09:40:00", "todo", row.parent, reentryPerson, `["legion"]`),
+				`{"time":"2001-03-05T09:40:05Z","msg":"admission orphan","issue":"ACME-2","parent":"`+row.parent+`"}`)
+			in := w.Issues["ACME-2"].Timeline
+			want := []handoverProjection{{At: mustAt(t, "2001-03-05T09:40:05Z"), From: "ACME-5"}}
+			if got := projectHandovers(t, in); !reflect.DeepEqual(got, want) || orphanUnplaced(w) {
+				t.Fatalf("handovers = %+v, unreadable = %+v; want the hand-over from the leave's tree %+v", got, w.Unreadable, want)
+			}
+			if len(in.Entries) != 2 || in.Entries[0].Tree != "ACME-9" || len(in.Entries[0].Trees) != 0 || in.Entries[1].TreeAt(w.From) != "ACME-2" {
+				t.Fatalf("entries = %+v; want the earlier run's tree untouched and the orphan a root of its own", in.Entries)
+			}
+		})
+	}
+}
+
+// A native leave stands only for the run it ended, as the orphan's former tree: where the reader
+// cannot hold the leave to the run directly before the entry the orphan's own handing-over
+// observation opened, with no membership move since, the former tree is unknown and the input
+// stays incomplete. An adoption after the leave moves the record (moveIntoTree, v22.14.1
+// workflow/adopt.go:274), so the orphan leaves the tree it joined.
+func TestANativeLeaveResolvesNoOrphanOutsideTheRunItEnded(t *testing.T) {
+	t.Parallel()
+	noLabels := `{"id":3,"seq":3,"issue_key":"ACME-2","project":"ACME","type":"issue.updated","actor":` + reentryPerson +
+		`,"created_at":"2001-03-05T09:40:00Z","payload":{"status":"todo","parent":"ACME-9","changed":["status"]}}` + "\n"
+	orphan := func(clock string) string {
+		return `{"time":"2001-03-05T` + clock + `Z","msg":"admission orphan","issue":"ACME-2","parent":"ACME-9"}`
+	}
+	for _, row := range []struct {
+		name   string
+		events string
+		lines  []string
+		from   string
+	}{
+		{name: "a re-entry between the leave and the orphan", events: reentryEvent("ACME-2", 3, "09:40:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-2", 4, "10:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`), lines: []string{orphan("10:00:05")}},
+		{name: "a handing-over observation without its labels", events: noLabels, lines: []string{orphan("09:40:05")}},
+		{name: "an adoption after the leave", events: reentryEvent("ACME-2", 3, "09:40:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+			lines: []string{`{"time":"2001-03-05T09:35:00Z","msg":"workflow: a closed tree's member joined a live tree","issue":"ACME-2","tree":"ACME-7","from":"ACME-5","generation":3}`,
+				orphan("09:40:05")}, from: "ACME-7"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := orphanFixture(t, row.events, row.lines...)
+			got := projectHandovers(t, w.Issues["ACME-2"].Timeline)
+			if row.from == "" && (len(got) != 0 || !orphanUnplaced(w)) {
+				t.Fatalf("handovers = %+v, unreadable = %+v; want the former tree unknown and the input incomplete", got, w.Unreadable)
+			}
+			if row.from != "" && (len(got) != 1 || got[0].From != row.from || orphanUnplaced(w)) {
+				t.Fatalf("handovers = %+v, unreadable = %+v; want the hand-over from %s", got, w.Unreadable, row.from)
+			}
+		})
+	}
+}
+
+// An unchanged edit after the observation that handed the issue over, a todo with the label after
+// one, hands nothing over: orphan reads a stored todo already handed over as no change (v22.14.1
+// admit/admit.go:1227). The orphan still takes its former tree from the leave.
+func TestAnUnchangedEditAfterTheHandingOverKeepsTheLeavesFormerTree(t *testing.T) {
+	t.Parallel()
+	w := orphanFixture(t, reentryEvent("ACME-2", 3, "09:40:00", "todo", "ACME-9", reentryPerson, `["legion"]`)+
+		reentryEvent("ACME-2", 4, "09:40:02", "todo", "ACME-9", reentryPerson, `["legion","edited"]`),
+		`{"time":"2001-03-05T09:40:05Z","msg":"admission orphan","issue":"ACME-2","parent":"ACME-9"}`)
+	want := []handoverProjection{{At: mustAt(t, "2001-03-05T09:40:05Z"), From: "ACME-5"}}
+	if got := projectHandovers(t, w.Issues["ACME-2"].Timeline); !reflect.DeepEqual(got, want) || orphanUnplaced(w) {
+		t.Fatalf("handovers = %+v, unreadable = %+v; want the hand-over from the leave's tree %+v", got, w.Unreadable, want)
+	}
+}
+
+// A native leave naming a tree other than the one its run was sighted in before may follow an
+// adoption whose line no collected log holds, which raises the generation (AdoptMember, v22.14.1
+// workflow/adopt.go:264 and :341-342): the next run is not counted across it. The leave's tree
+// stays apart from the run's trees.
+func TestALeaveNamingAnotherTreeAfterASightingBreaksTheCount(t *testing.T) {
+	t.Parallel()
+	w := reentryWindowWithOptions(t, shortWindow(t), BuildOptions{}, map[string]string{"ACME-1": reentryState(11, "09:30:00", "todo") +
+		reentryState(12, "10:10:00", "backlog") + reentryState(13, "10:30:00", "todo")},
+		reentryNumber("09:35:00", "ACME-1", "ACME-1", 4),
+		`{"time":"2001-03-05T10:10:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-9","status":"backlog"}`)
+	entries := w.Issues["ACME-1"].Timeline.Entries
+	if len(entries) != 2 || entries[0].Generation != 4 || len(entries[0].Trees) != 0 || entries[1].Generation != 0 ||
+		entries[1].GenerationState != "unanchored" {
+		t.Fatalf("entries = %+v; want the run after the leave's other tree unanchored, not counted 5", entries)
+	}
+}
+
+// The six early builds' readmit records no tree the issue left, since their record.Issue has no
+// HandedOverFrom (e614c109, 59214edf and 7d025708 admit/admit.go:617-690; 3bab1a8a, 356d642d and
+// 8298fc71 :620-693), unlike every later read build's (v20.42.5 :1333, v22.14.1 :1341). A pre-reach
+// orphan under one leaves no hand-over mark, and candidates that disagree on it leave it
+// incomplete.
+func TestAPreReachOrphanUnderAnEarlyBuildLeavesNoHandOverMark(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, builds string
+		mark, unread bool
+	}{
+		{name: "an early build", builds: `{"commit":"e614c109000b3bf0239611d341fa3a0d5175ced7"}`},
+		{name: "a later build", builds: `{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}`, mark: true},
+		{name: "candidates that disagree", builds: `{"commit":"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e"},{"commit":"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf"}`, unread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[`+row.builds+`],"evidence":["synthetic deployment record"]}]`)
+			w := reentryWindowWithOptions(t, historicalReentryManifest(t), opts, map[string]string{
+				"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`),
+				"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) +
+					reentryEvent("ACME-1", 2, "08:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+			}, `{"time":"2001-03-05T07:30:00Z","msg":"workflow: linger closed the tree","tree":"ACME-9","generation":1,"issues":2}`)
+			requireReentry(t, w, "ACME-1", "08:00:00")
+			got := projectHandovers(t, w.Issues["ACME-1"].Timeline)
+			marked := len(got) == 1 && got[0].From == "ACME-9"
+			if marked != row.mark || len(got) > 1 || reentryUnread(w, "ACME-1", "hand-over mark") != row.unread {
+				t.Fatalf("handovers = %+v, unreadable = %+v; want a mark %t and an incomplete mark %t", got, w.Unreadable, row.mark, row.unread)
+			}
+		})
+	}
+}
+
+// The parent was recorded under ACME-9, and so was its child. The parent's later Dispatch
+// reparent changes neither stored tree (v22.14.1 engine.go:637-649,671,785; admit.go:1262-1287).
+func storedOrphanFixture(t *testing.T, release, between string, lines ...string) window.Window {
+	t.Helper()
+	m := shortWindow(t)
+	m.Parts[0].Release, m.Parts[0].Rule = release, release
+	return reentryWindow(t, m, map[string]string{
+		"ACME-9": reentryEvent("ACME-9", 1, "09:01:00", "todo", "", reentryPerson, `["legion"]`),
+		"ACME-8": reentryEvent("ACME-8", 1, "09:02:00", "todo", "", reentryPerson, `["legion"]`),
+		"ACME-3": reentryEvent("ACME-3", 1, "09:03:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-3", 2, "09:06:00", "todo", "ACME-8", reentryPerson, `[]`),
+		"ACME-1": reentryEvent("ACME-1", 1, "09:05:00", "todo", "ACME-3", reentryPerson, `[]`) + between +
+			reentryEvent("ACME-1", 3, "09:40:00", "todo", "ACME-8", reentryPerson, `["legion"]`),
+	}, append(lines, `{"time":"2001-03-05T09:40:05Z","msg":"admission orphan","issue":"ACME-1","parent":"ACME-8"}`)...)
+}
+
+func requireHandoverSource(t *testing.T, w window.Window, key, tree, source string) {
+	t.Helper()
+	encoded, err := json.Marshal(w.Issues[key].Timeline.Handovers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []struct{ From, Source string }
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].From != tree || got[0].Source != source {
+		t.Fatalf("handovers = %s; want former tree %s from %s", encoded, tree, source)
+	}
+}
+
+func TestAnOrphanUsesItsStoredTreeNotItsLaterDispatchParent(t *testing.T) {
+	t.Parallel()
+	for _, release := range []string{"legion-v19.49.1", "legion-v19.57.3", "legion-v20.25.1", "legion-v20.42.5", "legion-v22.14.1", "legion-v22.16.2"} {
+		t.Run(release, func(t *testing.T) {
+			// A same-tree edit is not an adoption or readmission candidate.
+			w := storedOrphanFixture(t, release, reentryEvent("ACME-1", 2, "09:15:00", "todo", "ACME-3", reentryPerson, `[]`))
+			requireHandoverSource(t, w, "ACME-1", "ACME-9", "stored-tree")
+			in := w.Issues["ACME-1"].Timeline
+			if len(in.Entries) != 1 || in.Entries[0].Tree != "ACME-9" || in.Entries[0].TreeAt(w.From) != "ACME-1" {
+				t.Fatalf("entries = %+v; want the stored tree until the orphan, not a fabricated fresh admission", in.Entries)
+			}
+			path := filepath.Join(t.TempDir(), "window.json.gz")
+			sum, _, err := window.Write(path, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, _, err := window.Read(path, sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireHandoverSource(t, decoded, "ACME-1", "ACME-9", "stored-tree")
+		})
+	}
+}
+
+func TestAnUnresolvedAdoptionCandidateMakesTheOrphansFormerTreeIncomplete(t *testing.T) {
+	t.Parallel()
+	w := storedOrphanFixture(t, "legion-v22.14.1",
+		reentryEvent("ACME-1", 2, "09:15:00", "todo", "ACME-8", reentryPerson, `[]`),
+		`{"time":"2001-03-05T09:10:00Z","msg":"workflow: issue left the workflow","issue":"ACME-9","tree":"ACME-9","status":"done"}`,
+		`{"time":"2001-03-05T09:11:00Z","msg":"workflow: linger closed the tree","tree":"ACME-9","generation":1,"issues":3}`)
+	if len(w.Issues["ACME-1"].Timeline.Handovers) != 0 || !slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+		return u.Kind == window.UnplacedQueuedRootInput && u.Subject == "ACME-1" &&
+			strings.Contains(u.Reason, "orphan former tree incomplete") && strings.Contains(u.Reason, "adoption")
+	}) {
+		t.Fatalf("timeline = %+v, unreadable = %+v; want the unresolved adoption reported, not a parent-derived former tree",
+			w.Issues["ACME-1"].Timeline, w.Unreadable)
+	}
+}
+
+func TestANativeMembershipOverridesTheOrphansStoredTree(t *testing.T) {
+	t.Parallel()
+	w := storedOrphanFixture(t, "legion-v22.14.1",
+		reentryEvent("ACME-1", 2, "09:15:00", "todo", "ACME-8", reentryPerson, `[]`),
+		`{"time":"2001-03-05T09:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-7","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`)
+	requireHandoverSource(t, w, "ACME-1", "ACME-7", "native-line")
+}
+
+func TestAnOrphansNativeLeaveSourceIsVisible(t *testing.T) {
+	t.Parallel()
+	w := orphanFixture(t, reentryEvent("ACME-2", 3, "09:40:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+		`{"time":"2001-03-05T09:40:05Z","msg":"admission orphan","issue":"ACME-2","parent":"ACME-9"}`)
+	requireHandoverSource(t, w, "ACME-2", "ACME-5", "native-leave")
+}
+
+// A gap before the inferred original record may hide an earlier recording. A gap immediately
+// before the orphan may hide a readmission or adoption. Neither proves the stored-tree fallback.
+func TestAMissingObservationKeepsTheOrphansStoredTreeIncomplete(t *testing.T) {
+	t.Parallel()
+	for name, events := range map[string]string{
+		"before the original record": reentryEvent("ACME-1", 1, "09:03:00", "backlog", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 3, "09:05:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 4, "09:40:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+		"immediately before the orphan": reentryEvent("ACME-1", 1, "09:05:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 3, "09:40:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := reentryWindow(t, shortWindow(t), map[string]string{
+				"ACME-9": reentryEvent("ACME-9", 1, "09:01:00", "todo", "", reentryPerson, `["legion"]`),
+				"ACME-1": events,
+			}, `{"time":"2001-03-05T09:40:05Z","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`)
+			if len(w.Issues["ACME-1"].Timeline.Handovers) != 0 || !slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Kind == window.UnplacedQueuedRootInput && u.Subject == "ACME-1" && strings.Contains(u.Reason, "missing observation sequence")
+			}) {
+				t.Fatalf("timeline = %+v, unreadable = %+v; want the missing stored-tree sequence reported",
+					w.Issues["ACME-1"].Timeline, w.Unreadable)
+			}
+		})
+	}
+}
+
+// An earlier todo the daemon may have recorded as a child under a live tree (v22.14.1
+// workflow/engine.go:633-650) leaves the orphan's first-observation reading open: the native
+// orphan line is a readmission of that record or a fresh root's (admit/admit.go:955-985). With
+// no reader entry for that todo, the input stays incomplete rather than reading a fresh root.
+func TestAnEarlierUnenteredTodoKeepsAFreshOrphanRootIncomplete(t *testing.T) {
+	t.Parallel()
+	w := reentryWindow(t, shortWindow(t), map[string]string{
+		"ACME-1": reentryEvent("ACME-1", 1, "09:10:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 2, "09:20:00", "backlog", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 3, "09:40:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+	}, `{"time":"2001-03-05T09:40:05Z","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`)
+	if len(w.Issues["ACME-1"].Timeline.Handovers) != 0 || !slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+		return u.Kind == window.UnplacedQueuedRootInput && u.Subject == "ACME-1" &&
+			strings.HasPrefix(u.Reason, "orphan former tree incomplete") && strings.Contains(u.Reason, "earlier child recording")
+	}) {
+		t.Fatalf("timeline = %+v, unreadable = %+v; want the earlier todo to leave the orphan incomplete, not a fresh root",
+			w.Issues["ACME-1"].Timeline, w.Unreadable)
+	}
+}
+
+// A pre-reach orphan's hand-over mark takes the tree the release stored for the child
+// (storedTree), with its source, never the reader's Dispatch-inferred entry tree. A re-parent
+// between the record and the orphan is an adoption candidate (v22.14.1 workflow/adopt.go:255-277,
+// admit/adopt.go:160-245), which leaves the orphan incomplete.
+func TestAPreReachOrphanTakesItsMarkFromTheStoredTree(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, between string
+		resolved      bool
+	}{
+		{name: "a stored tree with no candidate between", resolved: true},
+		{name: "a re-parent between the record and the orphan",
+			between: reentryEvent("ACME-1", 2, "07:20:00", "todo", "ACME-8", reentryPerson, `[]`)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seq := 2
+			if row.between != "" {
+				seq = 3
+			}
+			w := reentryWindow(t, historicalReentryManifest(t), map[string]string{
+				"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`),
+				"ACME-8": reentryEvent("ACME-8", 1, "06:35:00", "todo", "", reentryPerson, `["legion"]`),
+				"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) + row.between +
+					reentryEvent("ACME-1", seq, "08:00:00", "todo", "ACME-8", reentryPerson, `["legion"]`),
+			}, `{"time":"2001-03-05T07:30:00Z","msg":"workflow: linger closed the tree","tree":"ACME-9","generation":1,"issues":2}`)
+			if row.resolved {
+				requireReentry(t, w, "ACME-1", "08:00:00")
+				requireHandoverSource(t, w, "ACME-1", "ACME-9", "stored-tree")
+				return
+			}
+			if got := w.Issues["ACME-1"].Timeline; len(got.Handovers) != 0 || len(got.Entries) != 1 ||
+				!reentryUnread(w, "ACME-1", "orphan former tree incomplete") {
+				t.Fatalf("timeline = %+v, unreadable = %+v; want the orphan incomplete, not a mark from the inferred tree", got, w.Unreadable)
+			}
+		})
+	}
+}
+
+// A line the reader cannot hold to a generation entry is reported under its own kind: a
+// hand-over line names its tree, so only an orphan line's missing entry is a missing former tree.
+func TestAnUnplacedHandOverAndOrphanAreReportedApart(t *testing.T) {
+	t.Parallel()
+	for line, prefix := range map[string]string{
+		`{"time":"2001-03-05T09:40:05Z","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`:             "orphan former tree incomplete",
+		`{"time":"2001-03-05T09:40:05Z","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`: "hand-over incomplete",
+	} {
+		t.Run(prefix, func(t *testing.T) {
+			t.Parallel()
+			w := reentryWindow(t, shortWindow(t), map[string]string{
+				"ACME-1": reentryEvent("ACME-1", 1, "09:30:00", "backlog", "ACME-9", reentryPerson, `[]`),
+			}, line)
+			reasons := []string{}
+			for _, u := range w.Unreadable {
+				if u.Subject == "ACME-1" && u.Kind == window.UnplacedQueuedRootInput {
+					reasons = append(reasons, u.Reason)
+				}
+			}
+			if len(reasons) != 1 || !strings.HasPrefix(reasons[0], prefix+":") {
+				t.Fatalf("reasons = %q; want one reason prefixed %q", reasons, prefix)
+			}
+		})
+	}
+}
+
+// A production-check close retires only that build's check role (startLook: a4afc224
+// workflow/check.go:107; v20.42.5 :111 with config/stage3.go:256-268). e614c109 has no check.
+// Rule `main`, with or without parameters, starts check.Role (workspace workflow/check.go:371),
+// which config limits to tester (config/stage3.go:370-385), at a commit the table does not read.
+// Under an unread build the close may or may not retire an open turn: its end stays unknown,
+// reported under its own input kind, until the turn's own end line (`supervise: a turn ended`).
+// A suspend, a process end or a later turn on the same claim only bounds that end. The rows'
+// suspend says the pod had idled for the release period, ten minutes after the last turn
+// (assumption 11, sim/assumptions.go:170), so the turn ended by 09:30, not at the 09:40 suspend.
+// JSON keeps the check compiling on the old types.
+func TestAProductionCheckClosesOnlyItsBuildsCheckTurn(t *testing.T) {
+	t.Parallel()
+	const unread = "0123456789abcdef0123456789abcdef01234567"
+	for _, row := range []struct {
+		name, commit, rule, role, events, ended string
+		extra                                   []string
+		retired, unknown                        bool
+	}{
+		{name: "tester under v20", commit: reentryCommits["legion-v20.42.5"], role: "tester", retired: true},
+		{name: "implementer under a4afc224", commit: "a4afc2242b0c126fe578487d9f277bc9fdf4b7cf", role: "implementer", retired: true},
+		{name: "tester under a4afc224", commit: "a4afc2242b0c126fe578487d9f277bc9fdf4b7cf", role: "tester"},
+		{name: "no check under e614c109", commit: "e614c109000b3bf0239611d341fa3a0d5175ced7", role: "tester"},
+		{name: "tester under main at an unread commit", commit: unread, rule: "main+cap=150", role: "tester", retired: true},
+		{name: "an unread build leaves the end unknown", commit: unread, role: "tester", unknown: true},
+		{name: "a later suspend leaves the end unknown", commit: unread, role: "tester", unknown: true,
+			extra: []string{`{"time":"2001-03-05T09:40:00Z","msg":"supervise: suspended","claim":"legion-acme-acme-1-tester","by":"released","reason":"the issue's pod has been idle for the release period"}`}},
+		{name: "a later process end leaves the end unknown", commit: unread, role: "tester", unknown: true,
+			extra: []string{`{"time":"2001-03-05T09:40:00Z","msg":"supervise: the relaunch ended work the agent had running","claim":"legion-acme-acme-1-tester"}`}},
+		{name: "a later run's first turn on the same claim leaves the end unknown", commit: unread, role: "tester", unknown: true,
+			events: reentryState(3, "10:00:00", "todo"),
+			extra:  []string{`{"time":"2001-03-05T10:40:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-tester","generation":2}`}},
+		{name: "the turn's own end line clears the mark", commit: unread, role: "tester", ended: "09:40:00",
+			extra: []string{`{"time":"2001-03-05T09:40:00Z","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-tester","generation":1}`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rule := cmp.Or(row.rule, "read-build")
+			m := shortWindow(t)
+			m.Parts[0].Commit, m.Parts[0].Release, m.Parts[0].Rule = row.commit, rule, rule
+			lines := append([]string{bootLine,
+				`{"time":"2001-03-05T09:20:05Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}`,
+				fmt.Sprintf(`{"time":"2001-03-05T09:25:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-%s","generation":1}`, row.role),
+				`{"time":"2001-03-05T09:30:00Z","msg":"workflow: production check closed","issue":"ACME-1","mergeCommit":"abc","outcome":"recorded","looks":1}`},
+				row.extra...)
+			w, err := Build(writeRawDir(t, m, map[string]string{
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "09:10:00", "todo") + reentryState(2, "09:20:00", "done") + row.events,
+				RawLogFile:                     jsonLines(lines...),
+			}), BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turns := w.Issues["ACME-1"].Timeline.Turns
+			if len(turns) == 0 {
+				t.Fatal("no turn read")
+			}
+			encoded, err := json.Marshal(turns[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			unknown := strings.Contains(string(encoded), `"endUnknown":true`)
+			reported := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Kind == "turn-end" && u.Subject == "ACME-1" && strings.Contains(u.Reason, "unread production-check role: unread build "+unread) &&
+					strings.Contains(u.Detail, "tester turn from 2001-03-05T09:25:00Z") && strings.Contains(u.Detail, "close at 2001-03-05T09:30:00Z")
+			})
+			var end time.Time
+			switch {
+			case row.retired:
+				end = mustAt(t, "2001-03-05T09:30:00Z")
+			case row.ended != "":
+				end = mustAt(t, "2001-03-05T"+row.ended+"Z")
+			}
+			anomaly := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool { return u.Kind == "unplaced-turn" })
+			if (turns[0].EndedBy == "retired") != row.retired || !turns[0].End.Equal(end) || unknown != row.unknown || reported != row.unknown || anomaly {
+				t.Fatalf("first turn = %s, unreadable = %+v; want retired %t, end %v, an unknown end reported %t, no turn anomaly",
+					encoded, w.Unreadable, row.retired, end, row.unknown)
+			}
+		})
+	}
+}
+
+// Early-build orphan reads the stored tree (e614c109 admit/admit.go:541-557; :617-690),
+// not the Dispatch-inferred entry tree. A native leave observes that record at its own instant;
+// its tree can differ without relabelling the earlier entry. A gap after it leaves proof missing.
+func TestAnEarlyBuildDecidesAnOrphanOnItsStoredTree(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, closed, wantTree string
+		seq                    int
+	}{
+		{name: "stored tree closed but entry tree live", closed: "ACME-7", wantTree: "ACME-1", seq: 3},
+		{name: "stored tree live but entry tree closed", closed: "ACME-9", wantTree: "ACME-7", seq: 3},
+		{name: "stored tree unproved", closed: "ACME-7", seq: 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":"e614c109000b3bf0239611d341fa3a0d5175ced7"}],"evidence":["synthetic deployment record"]}]`)
+			w := reentryWindowWithOptions(t, shortWindow(t), opts, map[string]string{
+				"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`),
+				"ACME-7": reentryEvent("ACME-7", 1, "06:35:00", "todo", "", reentryPerson, `["legion"]`),
+				"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) +
+					reentryEvent("ACME-1", 2, "07:20:00", "backlog", "ACME-9", reentryPerson, `[]`) +
+					reentryEvent("ACME-1", row.seq, "08:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+			}, `{"time":"2001-03-05T07:20:05Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-7","status":"backlog"}`,
+				fmt.Sprintf(`{"time":"2001-03-05T07:30:00Z","msg":"workflow: linger closed the tree","tree":%q,"generation":1,"issues":2}`, row.closed))
+			in := w.Issues["ACME-1"].Timeline
+			if row.wantTree == "" {
+				if len(in.Entries) != 1 || !reentryUnread(w, "ACME-1", "orphan former tree incomplete") {
+					t.Fatalf("timeline = %+v, unreadable = %+v; want the unproved stored tree to keep the orphan incomplete", in, w.Unreadable)
+				}
+				return
+			}
+			requireReentry(t, w, "ACME-1", "08:00:00")
+			if in.Entries[0].Tree != "ACME-9" || in.Entries[1].Tree != row.wantTree || len(in.Handovers) != 0 {
+				t.Fatalf("timeline = %+v; want unchanged first entry, next run under %s and no early-build hand-over mark", in, row.wantTree)
+			}
+		})
 	}
 }

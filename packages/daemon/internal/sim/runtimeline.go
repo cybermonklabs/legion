@@ -289,10 +289,20 @@ func (r *run) podIdle(iss *issueRun) {
 
 // enterIdle gives an issue the run enters in flight at the window's start what is left there of
 // the idle period after the last turn the record shows of it ending by then, so that an issue that
-// stood idle at the start keeps its pod no longer than the record's own turns allow.
+// stood idle at the start keeps its pod no longer than the record's own turns allow. A turn begun
+// before then whose end the record cannot show may have ended by then or run on: the run refuses.
+// That holds for an issue with no pod at the start too, since the run reads no recorded pod: its
+// pod is a turn or this idle period (recordStand's Pod), so whether it has one depends on that end.
 func (r *run) enterIdle(iss *issueRun) {
 	var ended time.Time
-	for _, turn := range iss.in.Timeline.Turns {
+	for at, turn := range iss.in.Timeline.Turns {
+		if turn.EndUnknown && turn.Start.Before(r.now) {
+			if r.incomplete == nil {
+				input := unknownTurnInput(iss.key, &iss.in.Timeline.Turns[at], "the idle period of its pod at the window's start")
+				r.incomplete = &input
+			}
+			return
+		}
 		if !turn.End.IsZero() && !turn.End.After(r.now) && turn.End.After(ended) {
 			ended = turn.End
 		}
@@ -331,8 +341,19 @@ func (p pace) covered(ran time.Duration) time.Duration {
 // (passTurn), so that the course takes each at the moment the run's work reaches it. A piece
 // the slowdown factor stretched or shrank keeps each turn at the same share of its length
 // (pace, assumption 29); a turn that ends with the piece ends at the piece's own end.
+// A piece a turn whose end the record cannot show may reach (piece.unknownTurn) has no turns the
+// record shows: the run refuses, as it refuses a flight it cannot read (requireFlightHistory).
 func (r *run) readTurn(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
+	if turn := current.unknownTurn; turn != nil {
+		iss.turn = false
+		if r.incomplete == nil {
+			input := unknownTurnInput(iss.key, turn, fmt.Sprintf("its %s work from %s", current.phase,
+				current.recStart.Format(time.RFC3339Nano)))
+			r.incomplete = &input
+		}
+		return
+	}
 	at, whole := iss.ran+r.now.Sub(iss.since), iss.ran+iss.left
 	scaled := pace{recorded: current.length, runs: whole}.of
 	turns := current.turns
@@ -739,7 +760,9 @@ func (r *run) timeline() Timeline {
 	}
 	tl.Incomplete = workflowProjections(r.w, r.w.From, r.w.To)
 	if r.lengths == nil {
-		tl.ObservedActivity = observedActivity(r.w, r.w.From, r.w.To)
+		var unknownTurns []ProjectionGap
+		tl.ObservedActivity, unknownTurns = observedActivity(r.w, r.w.From, r.w.To)
+		tl.Incomplete = append(tl.Incomplete, unknownTurns...)
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]

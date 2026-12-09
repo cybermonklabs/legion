@@ -103,10 +103,14 @@ func validateReleaseRecord(spans []ReleaseSpan) error {
 // build's TreeLive reads a held slot or the admission line, not a lifecycle.
 // snapshotUnread: its boot listing path (applySummary) was not read, or was
 // read and differs in a way the reader does not model, so a snapshot catch-up
-// under it stays incomplete; its event path was read.
+// under it stays incomplete; its event path was read. noFormerTree: its
+// readmit records no tree the issue left, since its record.Issue has no
+// HandedOverFrom, so an orphan it readmits leaves no hand-over mark.
 type historicalRule struct {
 	slotLiveness   bool
 	snapshotUnread bool
+	noFormerTree   bool
+	checkRole      Role
 }
 
 // historicalReleases is deliberately closed: an unknown release is not main.
@@ -117,30 +121,30 @@ var historicalReleases = map[string]historicalRule{
 	// 287-327,448-482; leave: workflow/linger.go:51-95; applyObservation,
 	// readmittable,readmit: admit/admit.go:753-796,897-899,925-975;
 	// Adopt: workflow/adopt.go:115-164.
-	"e9be5bb3107353332a0e10aa504a1638e8be8448": {},
+	"e9be5bb3107353332a0e10aa504a1638e8be8448": {checkRole: "tester"},
 	// Same admission/leave rules; dispatchIssue/sessionStatusWrite/ReenterChild:
 	// workflow/engine.go:273-298,313-353,474-508; Adopt: workflow/adopt.go:115-164.
-	"9542c6fbbecd184ccee73523ab3defa39d6cf23a": {},
+	"9542c6fbbecd184ccee73523ab3defa39d6cf23a": {checkRole: "tester"},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:404-438,
 	// 498-538,678-707; leave: workflow/linger.go:63-105; applyObservation,
 	// orphan,readmit: admit/admit.go:1107-1150,1186-1201,1273-1322;
 	// Readmittable: record/record.go:2077-2079; moveIntoTree: workflow/adopt.go:254-275.
-	"52b3cf5c002a2ac004ba7563b5004edba05c846e": {},
+	"52b3cf5c002a2ac004ba7563b5004edba05c846e": {checkRole: "tester"},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:411-445,
 	// 505-545,700-734; leave: workflow/linger.go:65-99; applyObservation,
 	// orphan,readmit: admit/admit.go:1139-1182,1218-1233,1305-1354;
 	// Readmittable: record/record.go:2235-2237; moveIntoTree: workflow/adopt.go:255-276.
-	"958173da0ea4cd03290a1964edf9eb92e6685200": {},
+	"958173da0ea4cd03290a1964edf9eb92e6685200": {checkRole: "tester"},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:433-467,
 	// 527-567,722-755; leave: workflow/linger.go:70-107; applyObservation,
 	// orphan,readmit: admit/admit.go:1147-1190,1226-1241,1313-1362;
 	// Readmittable: record/record.go:2537-2539; moveIntoTree: workflow/adopt.go:255-276.
-	"bafd3618eb58722419c77f34174c1b77525c891b": {},
+	"bafd3618eb58722419c77f34174c1b77525c891b": {checkRole: "tester"},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:438-472,
 	// 532-572,727-760; leave: workflow/linger.go:70-107; applyObservation,
 	// orphan,readmit: admit/admit.go:1155-1198,1234-1249,1321-1370;
 	// Readmittable: record/record.go:2554-2556; moveIntoTree: workflow/adopt.go:255-276.
-	"2d3d73331b16e133ba445a8d79097122fce38cec": {},
+	"2d3d73331b16e133ba445a8d79097122fce38cec": {checkRole: "tester"},
 	// Untagged a4afc224: dispatchIssue: workflow/engine.go:202-255,
 	// applyObservation: admit/admit.go:726-770, readmittable :870-872,
 	// recordChild: workflow/engine.go:384-393 and putNewRoot: admit/admit.go:548-593
@@ -149,39 +153,39 @@ var historicalReleases = map[string]historicalRule{
 	// workflow/linger.go:45-124; Adopt: workflow/adopt.go:115-152;
 	// orphan/readmit/applySummary: admit/admit.go:805-821,898-1002,605-720;
 	// TreeLive: record/project.go:113-128 uses slots, unlike e9be5bb :979-991.
-	"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf": {slotLiveness: true},
+	"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf": {slotLiveness: true, checkRole: "implementer"},
 	// e54a89b1 and 9689e2c5 have the same dispatchIssue, applyObservation,
 	// readmittable, recordChild and putNewRoot bodies as e9be5bb. Their own
 	// workflow/engine.go sessionStatusWrite:265-292, ReenterChild:425-460,
 	// enterChild:475-500; linger.go leave:45-124; admit/admit.go
 	// orphan:805-821, readmit:898-1005, applySummary:605-720; record/project.go
 	// TreeLive:113-128 were read at each commit. Adopt: workflow/adopt.go:115-166.
-	"e54a89b1463084ef27492ced2b7266734d94b5df": {slotLiveness: true},
-	"9689e2c547a23abe6d5794ef46c7630a639e5db8": {slotLiveness: true},
+	"e54a89b1463084ef27492ced2b7266734d94b5df": {slotLiveness: true, checkRole: "implementer"},
+	"9689e2c547a23abe6d5794ef46c7630a639e5db8": {slotLiveness: true, checkRole: "implementer"},
 	// 99675809 and d44d3a69: dispatchIssue, sessionStatusWrite, ReenterChild,
 	// recordChild, recordChildUnderLiveTree, admittedRoot (workflow/engine.go),
 	// leave (linger.go), Adopt (adopt.go), applyObservation, readmit, orphan,
 	// readmittable, putNewRoot, applySummary (admit/admit.go) and TreeLive
 	// (record/project.go) are byte-identical to a4afc224 at each commit.
-	"9967580954fccdda71ede037f543f3faf3c32b9f": {slotLiveness: true},
-	"d44d3a691f2d19782a20360e38b06b7a5ebdee1e": {slotLiveness: true},
+	"9967580954fccdda71ede037f543f3faf3c32b9f": {slotLiveness: true, checkRole: "implementer"},
+	"d44d3a691f2d19782a20360e38b06b7a5ebdee1e": {slotLiveness: true, checkRole: "implementer"},
 	// d9aee5bf, 39b51494, b0cc910f, d86f8de8: every function above but
 	// applySummary is byte-identical to a4afc224 (engine.go dispatchIssue at
 	// :190, ReenterChild :415; admit.go applyObservation :675, readmit :847;
 	// project.go TreeLive :113). Their applySummary (:564) was not read.
-	"d9aee5bf6fcf3cbfebe1addac95b285604203880": {slotLiveness: true, snapshotUnread: true},
-	"39b51494224f905493bf1c20e50be8b6f8fc024e": {slotLiveness: true, snapshotUnread: true},
-	"b0cc910f5489a58db3ccab7f644fa8572a6fc2d4": {slotLiveness: true, snapshotUnread: true},
-	"d86f8de845637d2edaecb730b45210274bacfd8f": {slotLiveness: true, snapshotUnread: true},
+	"d9aee5bf6fcf3cbfebe1addac95b285604203880": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer"},
+	"39b51494224f905493bf1c20e50be8b6f8fc024e": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer"},
+	"b0cc910f5489a58db3ccab7f644fa8572a6fc2d4": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer"},
+	"d86f8de845637d2edaecb730b45210274bacfd8f": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer"},
 	// 8109a38d: as d9aee5bf, except TreeLive (record/project.go:111-131),
 	// read here: a slot, LiveRoots' line (:87-105, :144-161), a person wait,
 	// never a lingering root; the same rule as a4afc224's :113-128.
-	"8109a38d3250996bc4e883c37ddd5a76f421360d": {slotLiveness: true, snapshotUnread: true},
+	"8109a38d3250996bc4e883c37ddd5a76f421360d": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer"},
 	// 571f729b and cc5dd886: as 8109a38d, except ReenterChild
 	// (workflow/engine.go:415-467), read here: the same TreeLive check and
 	// next := child.Generation + 1 through enterChild; it adds claim suspends.
-	"571f729be5e11f625281fa8a9e076f29adfb855c": {slotLiveness: true, snapshotUnread: true},
-	"cc5dd886504705c6f6fc0d32b515187bd945fecd": {slotLiveness: true, snapshotUnread: true},
+	"571f729be5e11f625281fa8a9e076f29adfb855c": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer"},
+	"cc5dd886504705c6f6fc0d32b515187bd945fecd": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer"},
 	// e614c109 (v13.17.0): recordChild, recordChildUnderLiveTree, admittedRoot
 	// (workflow/engine.go:308-317,286-303,273-282), orphan and readmittable
 	// (admit/admit.go:541-557,595-597) are byte-identical to a4afc224's. Read
@@ -194,8 +198,11 @@ var historicalReleases = map[string]historicalRule{
 	// applySummary was read: its boot listing records an unrecorded labelled
 	// todo child as a root of its own at generation 1, with no line
 	// (:392-401). That path is not modelled, so a snapshot catch-up under it
-	// stays incomplete.
-	"e614c109000b3bf0239611d341fa3a0d5175ced7": {slotLiveness: true, snapshotUnread: true},
+	// stays incomplete. Its readmit (:617-690) sets Tree to the issue's own key
+	// and records no tree it left: record/record.go has no HandedOverFrom, which
+	// every later read build's readmit writes (a4afc224 admit/admit.go:926,
+	// v20.42.5 :1333, v22.14.1 :1341).
+	"e614c109000b3bf0239611d341fa3a0d5175ced7": {slotLiveness: true, snapshotUnread: true, noFormerTree: true},
 	// 59214edf and 7d025708: dispatchIssue, sessionStatusWrite, recordChild,
 	// recordChildUnderLiveTree, admittedRoot, enterChild (workflow/engine.go:
 	// 160-210,221-247,332-341,310-327,297-306,413-429), putNewRoot,
@@ -207,9 +214,10 @@ var historicalReleases = map[string]historicalRule{
 	// (workflow/linger.go:41-111 at 59214edf; :41-117 at 7d025708, which adds
 	// the operator's branch, linger.go:123-133,140-145, and admit.go's
 	// releaseUnslotted :885-909, whose LeaveUnslotted, linger.go:153-158,
-	// lingers an unslotted root).
-	"59214edf47fc9d450657d7247736e856c4c2b0c5": {slotLiveness: true, snapshotUnread: true},
-	"7d025708ed70fbd9727c8be898de46878a6e267a": {slotLiveness: true, snapshotUnread: true},
+	// lingers an unslotted root). Their readmit and record/record.go hold no
+	// HandedOverFrom, as e614c109's.
+	"59214edf47fc9d450657d7247736e856c4c2b0c5": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer"},
+	"7d025708ed70fbd9727c8be898de46878a6e267a": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer"},
 	// 3bab1a8a: as 7d025708 at the same workflow/engine.go and linger.go lines;
 	// its admit/admit.go functions are 7d025708's three lines down (putNewRoot
 	// :337-379, applySummary :389-467 with the note's branch at :395-404,
@@ -221,10 +229,11 @@ var historicalReleases = map[string]historicalRule{
 	// recordChildUnderLiveTree :316-333, admittedRoot :303-312, ReenterChild
 	// :362-414, enterChild :419-435. leave (workflow/linger.go:44-120) is
 	// 7d025708's; 8298fc71's drops IssueSuspend's Release, and a4afc224's
-	// :45-124 only adds untellUnresumedChanges before it.
-	"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e": {slotLiveness: true, snapshotUnread: true},
-	"356d642dfea1e65c556633e8d7ce95d927739820": {slotLiveness: true, snapshotUnread: true},
-	"8298fc7103233dade49e90a1a2ecc1ac920be64f": {slotLiveness: true, snapshotUnread: true},
+	// :45-124 only adds untellUnresumedChanges before it. Their readmit (:620-693)
+	// and record/record.go hold no HandedOverFrom, as e614c109's.
+	"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer"},
+	"356d642dfea1e65c556633e8d7ce95d927739820": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer"},
+	"8298fc7103233dade49e90a1a2ecc1ac920be64f": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer"},
 }
 
 type historicalEvent struct {
@@ -245,6 +254,16 @@ type moveRef struct {
 	at    int64
 }
 
+// nativeActivity is retained evidence at its native time, or standing at the reach.
+// A linger's close-down lines and carried reach snapshots refute a Dispatch-only exit,
+// but not a linger proved by its close. A done exit can cause its own production check.
+// A carried phase has its own lingerExcluded test.
+type nativeActivity struct {
+	at            time.Time
+	refutesLinger bool
+	checkCaused   bool
+}
+
 // reentryHistory holds look-ahead evidence without another copy of the events.
 // next fences a Dispatch-only exit at the next status/observation transition.
 // Native activity is indexed once, including the carried facts outside log.jsonl;
@@ -254,12 +273,13 @@ type moveRef struct {
 // the number before it to the move is continuous (generationMoved, recountMoves).
 type reentryHistory struct {
 	spans         []ReleaseSpan
+	parts         []window.Part
 	end           time.Time
 	start         time.Time
 	previous      map[string]DispatchEvent
 	next          map[historicalEvent]time.Time
 	setBack       map[historicalEvent]bool
-	activity      map[string][]time.Time
+	activity      map[string][]nativeActivity
 	carriedPhases map[string][]time.Time
 	leaves        map[string][]LeftWorkflow
 	closed        map[string]bool
@@ -268,13 +288,13 @@ type reentryHistory struct {
 	edges         map[moveRef]bool
 }
 
-func newReentryHistory(m RawManifest, events map[string][]readEvent, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, spans []ReleaseSpan) *reentryHistory {
-	h := &reentryHistory{spans: spans, end: m.To.Add(time.Duration(m.After)), start: m.From.Add(-time.Duration(m.Before)),
+func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]readEvent, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, spans []ReleaseSpan) *reentryHistory {
+	h := &reentryHistory{spans: spans, parts: parts, end: m.To.Add(time.Duration(m.After)), start: m.From.Add(-time.Duration(m.Before)),
 		previous: make(map[string]DispatchEvent),
 		next:     make(map[historicalEvent]time.Time), setBack: make(map[historicalEvent]bool),
-		activity: make(map[string][]time.Time), carriedPhases: make(map[string][]time.Time), leaves: make(map[string][]LeftWorkflow),
-		closed: make(map[string]bool), uncertain: make(map[string][]time.Time), numbers: make(map[entryRef]nativeRunNumber),
-		edges: make(map[moveRef]bool)}
+		activity: make(map[string][]nativeActivity), carriedPhases: make(map[string][]time.Time),
+		leaves: make(map[string][]LeftWorkflow), closed: make(map[string]bool), uncertain: make(map[string][]time.Time),
+		numbers: make(map[entryRef]nativeRunNumber), edges: make(map[moveRef]bool)}
 	for key, reads := range events {
 		// The source's sequence fence orders an issue's observations, including
 		// writes sharing a timestamp. File order and global IDs are not that fence.
@@ -332,11 +352,12 @@ func newReentryHistory(m RawManifest, events map[string][]readEvent, lines, carr
 			return
 		}
 		if key := nativeSubject(line); key != "" {
-			h.activity[key] = append(h.activity[key], line.Head().Time)
+			check := h.checkCaused(line)
+			h.activity[key] = append(h.activity[key], nativeActivity{at: line.Head().Time, refutesLinger: !check && !lingerCaused(line), checkCaused: check})
 		}
 		if pass, ok := line.(PassMovedSlots); ok {
 			for _, grant := range pass.Given {
-				h.activity[grant.Issue] = append(h.activity[grant.Issue], pass.Time)
+				h.activity[grant.Issue] = append(h.activity[grant.Issue], nativeActivity{at: pass.Time, refutesLinger: true})
 			}
 		}
 	}
@@ -350,14 +371,14 @@ func newReentryHistory(m RawManifest, events map[string][]readEvent, lines, carr
 	// at the reach: each is retained native activity of its issue there, as well as at its own
 	// moment, so a Dispatch exit before the reach that no transition fences is contrary to it.
 	for _, slot := range slots {
-		h.activity[slot.issue] = append(h.activity[slot.issue], slot.at, h.start)
+		h.activity[slot.issue] = append(h.activity[slot.issue], nativeActivity{at: slot.at, refutesLinger: true}, nativeActivity{at: h.start})
 	}
 	for _, phase := range phases {
-		h.activity[phase.Issue] = append(h.activity[phase.Issue], phase.Time, h.start)
+		h.activity[phase.Issue] = append(h.activity[phase.Issue], nativeActivity{at: phase.Time, refutesLinger: true}, nativeActivity{at: h.start})
 		h.carriedPhases[phase.Issue] = append(h.carriedPhases[phase.Issue], phase.Time)
 	}
 	for key := range h.activity {
-		slices.SortFunc(h.activity[key], time.Time.Compare)
+		slices.SortFunc(h.activity[key], func(a, b nativeActivity) int { return a.at.Compare(b.at) })
 	}
 	return h
 }
@@ -508,8 +529,16 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 			}
 		}
 		activity := b.history.activity[iss.key]
-		i := sort.Search(len(activity), func(i int) bool { return activity[i].After(ev.At) })
-		if i < len(activity) && activity[i].Before(until) {
+		i := sort.Search(len(activity), func(i int) bool { return activity[i].at.After(ev.At) })
+		for ; i < len(activity) && activity[i].at.Before(until); i++ {
+			// The root's done leave opens its production check, which runs while the tree
+			// lingers (v22.14.1 workflow/linger.go:91-100; a4afc224 :60-66). Its own work
+			// cannot refute that exit. Other statuses and carried snapshots get no exception.
+			if activity[i].checkCaused && ev.Issue.Status == "done" {
+				if entry := iss.entry(); entry != nil && entry.TreeAt(ev.At) == iss.key {
+					continue
+				}
+			}
 			b.unreadReentry(iss, ev.At, "contrary native activity after the Dispatch exit; the run stays open")
 			return true
 		}
@@ -535,6 +564,24 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 		// :1156-1173 / :1164-1181 in v22). Its identity is not in Dispatch.
 		b.unreadObservation(iss, ev, "missing daemon-authored todo path: hand-over fence or status-write identity")
 		return true
+	}
+	// Even builds with no HandedOverFrom decide orphan on stored.Tree, not the entry's
+	// Dispatch-inferred tree (e614c109 admit/admit.go:541-557; readmit :617-690). Resolve it
+	// before liveness: it may be live when the inferred tree is closed, or the reverse.
+	if tree != iss.key && !read.snapshot && !ev.Issue.LabelsMissing && !prev.Issue.LabelsMissing &&
+		hasLegionLabel(ev.Issue.Labels) && (changed || !hasLegionLabel(prev.Issue.Labels)) {
+		early := true
+		for _, build := range builds {
+			early = early && historicalReleases[build.Commit].noFormerTree
+		}
+		if early {
+			stored, reason := b.storedTree(iss, ev.At, nil)
+			if reason != "" {
+				b.unreadReentry(iss, ev.At, "orphan former tree incomplete: "+reason)
+				return true
+			}
+			tree = stored
+		}
 	}
 	if tree != iss.key {
 		live, known := b.historicalTreeLive(tree, ev.At, historicalReleases[builds[0].Commit])
@@ -568,8 +615,40 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 			return true
 		}
 		if hasLegionLabel(ev.Issue.Labels) && (changed || !hasLegionLabel(prev.Issue.Labels)) {
+			// readmit records the tree the orphan left, except under a build whose record has no
+			// such field (noFormerTree); candidates that disagree leave the mark undecided.
+			marked := 0
+			for _, build := range builds {
+				if !historicalReleases[build.Commit].noFormerTree {
+					marked++
+				}
+			}
+			if marked == len(builds) {
+				// The tree it records is the one the release stored for the child (storedTree,
+				// plan v26), never the entry's tree as Dispatch parents gave it. orphan reads that
+				// stored tree's root (v22.14.1 admit/admit.go:1226-1242, :1318, :1340-1342), so a
+				// stored tree other than the one whose liveness decided here, or none proved,
+				// leaves the transition undecided.
+				stored, reason := b.storedTree(iss, ev.At, nil)
+				if reason == "" && stored != tree {
+					reason = "the stored tree " + stored + " is not " + tree + ", whose liveness decided the orphan"
+				}
+				if reason != "" {
+					b.unreadReentry(iss, ev.At, "orphan former tree incomplete: "+reason)
+					return true
+				}
+				source := "stored-tree"
+				if slices.ContainsFunc(iss.named, func(n window.TreeAt) bool { return !n.At.After(ev.At) }) {
+					source = "native-line"
+				}
+				b.openHistoricalRun(iss, ev, iss.key)
+				iss.handovers = append(iss.handovers, window.RootHandover{At: ev.At, From: stored, Source: source})
+				return true
+			}
 			b.openHistoricalRun(iss, ev, iss.key)
-			iss.handovers = append(iss.handovers, window.RootHandover{At: ev.At, From: tree})
+			if marked > 0 {
+				b.unreadReentry(iss, ev.At, "candidate builds disagree on the hand-over mark: "+buildNames(builds))
+			}
 		}
 		return true
 	}
@@ -644,6 +723,125 @@ func (b *traceBuilder) lingerExcluded(iss *issueTrace, at time.Time) bool {
 	return entry != nil && slices.ContainsFunc(b.history.carriedPhases[iss.key], func(t time.Time) bool {
 		return !t.Before(entry.At) && !t.After(at)
 	})
+}
+
+// lingeredFrom is where the linger began that a `workflow: linger closed the tree` line of root at
+// at closes, where no `workflow: tree lingers` line of it stands: that line falls before the
+// reach. Only leave begins a linger, at the root's exit (beginLinger's one caller, v22.14.1
+// workflow/linger.go:70-100, LeaveUnslotted through it at :212-216), and the close writes its line
+// only while the generation it names still lingers (lingerExpired, :449-480), which readmit ends
+// (admit/admit.go:1358-1361). So the run it closes is the root's own entry that stands both at the
+// reach and at at, which the close numbers (generationIs). The linger stood from that run's exit
+// the record applied before the reach, else from the reach at the latest; an undecided transition
+// of the root after that exit and before the reach may have opened a run whose own exit began the
+// linger, so then it stands from the reach. beginLinger sets the root's phase to done and suspends
+// every claim of its tree, root included (:313-327, workflow/engine.go:2390-2391), so any native
+// line of the root inside the reach before the close refutes the linger, but for its close-down
+// (lingerCaused) and production check (checkCaused), as does a carried phase of the run
+// (lingerExcluded); the close then stays unplaced.
+func (b *traceBuilder) lingeredFrom(root *issueTrace, at time.Time) (time.Time, bool) {
+	start := b.t.start
+	entry := root.entryAt(at)
+	if at.Before(start) || entry == nil || entry.At.After(start) || entry.TreeAt(at) != root.key ||
+		entry.GenerationState == "error" || b.lingerExcluded(root, start) ||
+		slices.ContainsFunc(b.history.activity[root.key], func(a nativeActivity) bool { return a.refutesLinger && !a.at.Before(start) && a.at.Before(at) }) {
+		return time.Time{}, false
+	}
+	from := start
+	for _, leave := range root.leaves {
+		if !leave.At.Before(entry.At) && leave.At.Before(from) {
+			from = leave.At
+		}
+	}
+	if slices.ContainsFunc(b.history.uncertain[root.key], func(t time.Time) bool { return !t.Before(from) && t.Before(start) }) {
+		from = start
+	}
+	return from, true
+}
+
+// lingerCaused recognizes a lingering tree's close-down lines: a pass giving its slots back,
+// outbox releasing its idle pods, a pod going, and supervise suspending its claims and ending
+// their processes (beginLinger's suspends, v22.14.1 workflow/linger.go:318-327).
+func lingerCaused(line LogLine) bool {
+	switch line.(type) {
+	case SlotReleased, PodReleased, PodGone, Suspended, ProcessEnded:
+		return true
+	}
+	return false
+}
+
+// checkCaused recognizes a merged root's production check, which its done leave opens in the
+// linger and the close waits for (v22.14.1 workflow/linger.go:91-100, :449-462;
+// workflow/check.go:60-123; a4afc224 linger.go:60-66, :317-330, check.go:60-115). A check
+// line saying its issue runs again is not linger activity. An unread or check-free build
+// supplies no role, so its claim lines and check lines cannot establish either bound.
+func (h *reentryHistory) checkCaused(line LogLine) bool {
+	var role Role
+	switch l := line.(type) {
+	case CheckClosed:
+	case NativeRunObservation:
+		if !strings.HasPrefix(l.Msg, "workflow: ") || !strings.Contains(l.Msg, "production check") || strings.Contains(l.Msg, "runs again") {
+			return false
+		}
+	case TurnStarted:
+		role = l.Claim.Role
+	case TurnEnded:
+		role = l.Claim.Role
+	case Launched:
+		role = l.Claim.Role
+	case PodStarted:
+		role = l.Claim.Role
+	case ClaimFailed:
+		role = l.Claim.Role
+	case StartFailure:
+		role = l.Claim.Role
+	default:
+		return false
+	}
+	checkRole, _ := h.checkRoleAt(line.Head().Time)
+	return checkRole != "" && (role == "" || role == checkRole)
+}
+
+// checkRoleAt is the role the build in force at at starts a production check's looks as, "" for a
+// build with no check, and why the role cannot be read, "" where it can: no release recorded in
+// force, an unread build, or candidate builds that disagree. It never extends a part before the
+// reach. v19.49.1/v19.57.3/v20.25.1/v20.42.5 start check.Role (workflow/check.go:111);
+// v22.14.1/v22.16.2 do at :114. Config permits only tester or off (config/stage3.go:
+// v19:280-292, v20.25.1:254-266, v20.42.5:256-268, v22:252-264). Rule `main`, with any
+// parameters, at a commit the table does not read does the same: lookStart starts check.Role
+// (workflow/check.go:371) from openCheck's checkRole (:50, :75), the project's production_check
+// (daemon/workflow.go:1620), which config permits only as tester or off (config/stage3.go:370-385).
+// Earlier builds hard-code implementer: a4afc224/e54a89b1/9689e2c5/99675809/d44d3a69/
+// d9aee5bf/39b51494/b0cc910f/d86f8de8 workflow/check.go:107; 8109a38d/571f729b/cc5dd886
+// :109; 59214edf/7d025708/3bab1a8a :102; 356d642d/8298fc71 :107. e614c109 has no check.go.
+func (h *reentryHistory) checkRoleAt(at time.Time) (Role, string) {
+	if at.Before(h.start) {
+		builds, reason := h.recordedBuildsAt(at)
+		if reason != "" {
+			return "", reason
+		}
+		role := historicalReleases[builds[0].Commit].checkRole
+		for _, build := range builds[1:] {
+			if historicalReleases[build.Commit].checkRole != role {
+				return "", "candidate builds disagree on the production check's role: " + buildNames(builds)
+			}
+		}
+		return role, ""
+	}
+	for _, part := range slices.Backward(h.parts) {
+		if part.From.After(at) {
+			continue
+		}
+		if rule, read := historicalReleases[part.Commit]; read {
+			return rule.checkRole, ""
+		}
+		switch name, _, _ := strings.Cut(part.Rule, "+"); name {
+		case "main", "legion-v19.49.1", "legion-v19.57.3", "legion-v20.25.1", "legion-v20.42.5", "legion-v22.14.1", "legion-v22.16.2":
+			return "tester", ""
+		}
+		return "", "unread build " + part.Commit + " (rule " + part.Rule + ") in force at " + at.Format(time.RFC3339Nano)
+	}
+	return "", "missing release in force at " + at.Format(time.RFC3339Nano)
 }
 
 func (b *traceBuilder) historicalTreeLive(key string, at time.Time, rule historicalRule) (bool, bool) {
@@ -979,14 +1177,24 @@ func (b *traceBuilder) continuousRuns(iss *issueTrace, from, to time.Time) bool 
 	// log shows: AdoptMember raises the generation (v20.42.5 workflow/adopt.go:264) and writes
 	// `workflow: a closed tree's member joined a live tree` (:341), which no collection keeps.
 	// Only a run's first native sighting, which corrects the tree inferred from Dispatch, is
-	// known to change no generation.
+	// known to change no generation. A native leave naming another tree than its run stands in,
+	// after an earlier native sighting of that run, also breaks continuity, though its tree is
+	// kept apart from the run's trees (leftTrees).
+	sighted := func(e *window.Entry, at time.Time) bool {
+		return slices.ContainsFunc(iss.named, func(n window.TreeAt) bool { return !n.At.Before(e.At) && n.At.Before(at) })
+	}
 	for i := range iss.entries {
 		e := &iss.entries[i]
 		for _, moved := range e.Trees {
-			if moved.Generation == 0 && moved.GenerationState == "" && !moved.At.Before(from) && !moved.At.After(to) &&
-				slices.ContainsFunc(iss.named, func(n window.TreeAt) bool { return !n.At.Before(e.At) && n.At.Before(moved.At) }) {
+			if moved.Generation == 0 && moved.GenerationState == "" && !moved.At.Before(from) && !moved.At.After(to) && sighted(e, moved.At) {
 				return false
 			}
+		}
+	}
+	for _, left := range iss.leftTrees {
+		e := iss.entryAt(left.At)
+		if e != nil && !left.At.Before(from) && !left.At.After(to) && e.TreeAt(left.At) != left.Tree && sighted(e, left.At) {
+			return false
 		}
 	}
 	var seq int64
@@ -1286,4 +1494,247 @@ func (b *traceBuilder) generationMoved(iss *issueTrace, tree string, at time.Tim
 	if numbered {
 		moved.NativeLines = 1
 	}
+}
+
+// storedTree derives the record's tree at until, not the Dispatch parent then. Native membership
+// restarts the proof at its own instant; it resolves earlier possible readmissions and adoptions.
+// With no native membership, start at the first recorded todo and derive its parent's stored tree
+// by the same rule. A gap or an unresolved event that could change membership ends the proof.
+//
+// Child-record sources (workflow/engine.go: recordChildUnderLiveTree, recordChild, enterChild):
+// v19.49.1 383-414,505-518; v19.57.3 409-440,531-544; v20.25.1 604-644,734-748;
+// v20.42.5 611-654,760-774; v22.14.1 633-676,782-796; v22.16.2 638-681,787-801.
+// Each reads parent.Tree, checks that root's TreeLive, then stores Tree: root.Tree.
+// Older builds: a4afc224 362-393,477-502; e54a89b1/9689e2c5 360-391,475-500;
+// 99675809/d44d3a69 351-382,466-491; d9aee5bf/39b51494/b0cc910f/d86f8de8
+// 350-381,465-490; 8109a38d 348-379,463-488; 571f729b/cc5dd886 349-380,482-507;
+// e614c109 286-317,367-383; 59214edf/7d025708/3bab1a8a 310-341,413-429;
+// 356d642d/8298fc71 316-347,419-435.
+//
+// Only readmit and adoption replace Tree; ReenterChild reads child.Tree. The table above cites
+// readmit and adoption at each build. v19 writes inside Adopt (adopt.go:115-145), not moveIntoTree.
+// recordObservation does not replace Tree (admit.go: v19 871-893; v20.25.1 1225-1247;
+// v20.42.5 1257-1279; v22.14.1 1262-1287; v22.16.2 1273-1295; a4/e54/968/996/d44
+// 844-866; d9/39/b0/d86 793-815; 810/571/cc5 791-813; e614/592/7d 575-591;
+// 3bab/356/829 578-594). Hand-over and orphan carry use that same readmit (v22.14.1
+// admit.go:1172,1188,1215,1336); a reparent is only an opportunity for a later adoption.
+func (b *traceBuilder) storedTree(iss *issueTrace, until time.Time, path []string) (string, string) {
+	if iss == nil {
+		return "", "missing issue record for stored-tree derivation"
+	}
+	if slices.Contains(path, iss.key) {
+		return "", "cyclic stored-tree ancestry at " + iss.key
+	}
+	path = append(path, iss.key)
+	var from time.Time
+	tree := ""
+	for _, named := range iss.named {
+		if !named.At.After(until) {
+			from, tree = named.At, named.Tree
+		}
+	}
+	if tree == "" {
+		if len(iss.entries) == 0 || iss.entries[0].At.After(until) || len(iss.dispatch) == 0 || iss.dispatch[0].Seq != 1 {
+			return "", "missing original child record of " + iss.key
+		}
+		from = iss.entries[0].At
+		if reason := unrecordedBefore(iss, from); reason != "" {
+			return "", reason
+		}
+		ev := observedAt(iss, from)
+		if ev == nil || !ev.At.Equal(from) || ev.Issue.Status != "todo" {
+			return "", "missing recording observation of " + iss.key
+		}
+		rule, reason := b.membershipRuleAt(from)
+		if reason != "" {
+			return "", reason
+		}
+		if ev.Issue.Parent != "" {
+			parentTree, reason := b.storedTree(b.t.issues[ev.Issue.Parent], from, path)
+			if reason != "" {
+				return "", reason
+			}
+			live, known := b.storedTreeLive(parentTree, from, rule)
+			if !known {
+				return "", "missing tree liveness at the child record of " + iss.key
+			}
+			if live {
+				tree = parentTree
+			}
+		}
+		if tree == "" {
+			if ev.Issue.LabelsMissing || !hasLegionLabel(ev.Issue.Labels) {
+				return "", "missing root admission at the original record of " + iss.key
+			}
+			tree = iss.key
+		}
+	}
+	return b.storedTreeSince(iss, tree, from, until, path)
+}
+
+// unrecordedBefore says why iss's first entry, at from, is not known to be the daemon's first
+// record of it: a gap in the saved sequence up to from, or an earlier todo the daemon may have
+// recorded as a child under a live tree (v22.14.1 workflow/engine.go:633-650) with no reader entry
+// for it. "" where the saved prefix proves no earlier record.
+func unrecordedBefore(iss *issueTrace, from time.Time) string {
+	var seq int64
+	for _, prior := range iss.dispatch {
+		if prior.At.After(from) {
+			break
+		}
+		if prior.Seq != seq+1 {
+			return "missing observation sequence before the original record of " + iss.key
+		}
+		seq = prior.Seq
+		if prior.At.Before(from) && prior.Issue != nil && prior.Issue.Status == "todo" {
+			return "unestablished earlier child recording of " + iss.key
+		}
+	}
+	return ""
+}
+
+// storedTreeSince checks only events after the recording or native observation. A root's
+// queued-tree adoption takes its members too; a non-root Dispatch ancestor's reparent does not.
+// Missing root history cannot invalidate a native membership observation, but any saved
+// adoption candidate of that root after the observation still needs resolution.
+func (b *traceBuilder) storedTreeSince(iss *issueTrace, tree string, from, until time.Time, path []string) (string, string) {
+	if root := b.t.issues[tree]; root != nil && root != iss {
+		if slices.Contains(path, root.key) {
+			return "", "cyclic stored-tree ancestry at " + root.key
+		}
+		rootFrom, rootTree := from, tree
+		for _, named := range root.named {
+			if named.At.After(from) && !named.At.After(until) {
+				rootFrom, rootTree = named.At, named.Tree
+			}
+		}
+		resolved, reason := b.storedTreeSince(root, rootTree, rootFrom, until, append(path, root.key))
+		if reason != "" {
+			return "", reason
+		}
+		tree = resolved
+	}
+	var previous *DispatchEvent
+	var seq int64
+	for i := range iss.dispatch {
+		ev := &iss.dispatch[i]
+		if ev.At.After(until) {
+			break
+		}
+		if ev.At.After(from) && seq > 0 && ev.Seq != seq+1 {
+			return "", "missing observation sequence in stored-tree history of " + iss.key
+		}
+		// The orphan resolves the observation at until, but its sequence still fences
+		// the preceding history. Do not hide a gap immediately before that observation.
+		if ev.At.Equal(until) && ev.At.After(from) {
+			break
+		}
+		seq = ev.Seq
+		if ev.Issue == nil {
+			continue
+		}
+		if ev.At.After(from) {
+			// A labelled return can readmit an orphan to its own tree, including a daemon
+			// hand-over. The native orphan being resolved lies at until and is excluded.
+			if tree != iss.key && ev.Issue.Status == "todo" &&
+				(ev.Issue.LabelsMissing || hasLegionLabel(ev.Issue.Labels) &&
+					(previous == nil || previous.Issue.Status != "todo" || previous.Issue.LabelsMissing ||
+						!hasLegionLabel(previous.Issue.Labels) || daemonWrote(ev.Actor, iss.key))) {
+				return "", "unresolved re-admission candidate in stored-tree history of " + iss.key
+			}
+			if ev.Issue.Parent != "" && (previous == nil || previous.Issue.Parent != ev.Issue.Parent ||
+				tree == iss.key && ev.Issue.Status == "todo") {
+				rule, reason := b.membershipRuleAt(ev.At)
+				if reason != "" {
+					return "", reason
+				}
+				// The six noFormerTree builds also predate adoption (no workflow/adopt.go).
+				if !rule.noFormerTree {
+					parentTree, reason := b.storedTree(b.t.issues[ev.Issue.Parent], ev.At, path)
+					if reason != "" || parentTree != tree {
+						return "", "unresolved adoption candidate in stored-tree history of " + iss.key
+					}
+				}
+			}
+		}
+		previous = ev
+	}
+	for _, mark := range b.history.uncertain[iss.key] {
+		if mark.After(from) && mark.Before(until) {
+			return "", "unresolved transition in stored-tree history of " + iss.key
+		}
+	}
+	return tree, ""
+}
+
+// storedTreeLive reads liveness at the recording instant, not the trace's current closed map.
+// These are the same TreeLive distinctions as historicalTreeLive, at the sources in the table.
+func (b *traceBuilder) storedTreeLive(tree string, at time.Time, rule historicalRule) (bool, bool) {
+	root := b.t.issues[tree]
+	if root == nil || root.entryAt(at) == nil {
+		return false, false
+	}
+	entry := root.entryAt(at)
+	for _, mark := range b.history.uncertain[tree] {
+		if !mark.Before(entry.At) && !mark.After(at) {
+			return false, false
+		}
+	}
+	if root.visitAt(at) == nil {
+		return false, true
+	}
+	for _, linger := range root.lingers {
+		if !linger.At.Before(entry.At) && !linger.At.After(at) {
+			return false, true
+		}
+	}
+	if !rule.slotLiveness || root.visitAt(at).phase == PhaseAdmitted {
+		return true, true
+	}
+	var last *slotMove
+	for _, moves := range [][]slotMove{b.t.slots, b.buffered} {
+		for i := range moves {
+			m := &moves[i]
+			if m.issue == tree && !m.at.After(at) && (last == nil || !m.at.Before(last.at)) {
+				last = m
+			}
+		}
+	}
+	if last == nil {
+		return false, false
+	}
+	return last.given, true
+}
+
+// membershipRuleAt never extends a window part before the reach. Before it, independent release
+// evidence must select read builds that agree. Inside it, a recorded release names its read source.
+func (b *traceBuilder) membershipRuleAt(at time.Time) (historicalRule, string) {
+	if at.Before(b.t.start) {
+		builds, reason := b.history.recordedBuildsAt(at)
+		if reason != "" {
+			return historicalRule{}, reason
+		}
+		rule := historicalReleases[builds[0].Commit]
+		for _, build := range builds[1:] {
+			other := historicalReleases[build.Commit]
+			if other.slotLiveness != rule.slotLiveness || other.noFormerTree != rule.noFormerTree {
+				return historicalRule{}, "candidate builds disagree on the stored-tree record path"
+			}
+		}
+		return rule, ""
+	}
+	for _, part := range slices.Backward(b.t.parts) {
+		if part.From.After(at) {
+			continue
+		}
+		if rule, read := historicalReleases[part.Commit]; read {
+			return rule, ""
+		}
+		switch part.Rule {
+		case "legion-v19.49.1", "legion-v19.57.3", "legion-v20.25.1", "legion-v20.42.5", "legion-v22.14.1", "legion-v22.16.2":
+			return historicalRule{}, ""
+		}
+		break
+	}
+	return historicalRule{}, "unread release at the stored-tree recording instant"
 }

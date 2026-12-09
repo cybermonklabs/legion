@@ -2,6 +2,7 @@ package sim
 
 import (
 	"cmp"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"time"
@@ -65,7 +66,8 @@ func (s TurnSpan) end() time.Duration { return time.Duration(s.At + s.For) }
 
 // TurnsIn is each turn of turns that runs inside [from, to), cut to that span, by its offset
 // from from and in the order the turns start: the turns of a work segment of the record, whose
-// segment runs from from to to. A turn the record never ended runs to to.
+// segment runs from from to to. A turn the record never ended runs to to. A caller sets aside
+// first a segment that a turn whose end the record cannot show may reach (UnknownTurnIn).
 func TurnsIn(turns []window.Turn, from, to time.Time) []TurnSpan {
 	var out []TurnSpan
 	for _, turn := range turns {
@@ -80,6 +82,29 @@ func TurnsIn(turns []window.Turn, from, to time.Time) []TurnSpan {
 	}
 	slices.SortStableFunc(out, func(a, b TurnSpan) int { return cmp.Compare(a.At, b.At) })
 	return out
+}
+
+// UnknownTurnIn is the first turn of turns whose end the record cannot show (Turn.EndUnknown) and
+// that may stand inside [from, to): it starts before to, and its end may fall anywhere after its
+// start. nil where no such turn may stand there. What needs the turns of that span needs its end.
+func UnknownTurnIn(turns []window.Turn, from, to time.Time) *window.Turn {
+	if !to.After(from) {
+		return nil
+	}
+	for at := range turns {
+		if turns[at].EndUnknown && turns[at].Start.Before(to) {
+			return &turns[at]
+		}
+	}
+	return nil
+}
+
+// unknownTurnInput is the input a reader of turn's length or end refuses under, or withholds a
+// measure under: the turn whose end the record cannot show, by its issue, its role and its start.
+func unknownTurnInput(key string, turn *window.Turn, needs string) window.UnreadableInput {
+	return window.UnreadableInput{Kind: window.TurnEndInput, Subject: key, Reason: "unknown-turn-end",
+		Detail: fmt.Sprintf("the %s turn from %s has no end the record shows, and %s needs it", turn.Role,
+			turn.Start.Format(time.RFC3339Nano), needs)}
 }
 
 // Stretches is the stretches the turns cover, in time order, each apart from the next: two
@@ -122,10 +147,14 @@ func stretchesIn(stretches []window.Span, from, to time.Time) []TurnSpan {
 }
 
 // recordedTurns is the stretches the record shows a worker of in in a turn, in time order and
-// apart from one another (Stretches), a turn the record never ended running to end.
+// apart from one another (Stretches), a turn the record never ended running to end. A turn whose
+// end the record cannot show is none of them: each piece it may reach refuses (stagesOf).
 func recordedTurns(in *window.Issue, end time.Time) []window.Span {
 	spans := make([]window.Span, 0, len(in.Timeline.Turns))
 	for _, turn := range in.Timeline.Turns {
+		if turn.EndUnknown {
+			continue
+		}
 		if to := orEnd(turn.End, end); to.After(turn.Start) {
 			spans = append(spans, window.Span{From: turn.Start, To: to})
 		}

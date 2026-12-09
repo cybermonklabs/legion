@@ -683,13 +683,34 @@ An admission judgement that needs the missing lifecycle state refuses the run wi
 
 Before the log reach, `build` reads each saved Dispatch observation in sequence under the source build established by a separate release record.
 A status move out of the workflow ends that run unless a later daemon write proves it was set back, or retained native activity contradicts the exit before the next status change.
+The production check a merged root's `done` exit opens does not contradict that exit; its other activity still does.
 A carried slot grant or physical phase stands at the reach, so it contradicts an exit that no later status change fences.
 A child moved to `todo` under a live tree starts its next generation even without an earlier leave.
 A lingering or done root re-enters when a newer observation shows `todo` and the `legion` label; adding that label can supply the observation.
 The same status or label arrival makes a child whose tree is no longer live a root of its own.
 A boot listing's snapshot of that arrival only records the child: no read build's boot listing makes an orphan.
+Under a build whose readmit records no tree the issue left, as each of the six early builds' does, that orphan leaves no hand-over mark; candidate builds that differ there leave the mark incomplete.
+Those early builds still decide orphanhood on the stored tree below: a live stored tree keeps the child in that tree, and an unproved one leaves the transition incomplete.
+Under any other read build, the mark before the reach takes the tree the release stored for the child, as below, and the orphan stays incomplete where that stored tree is unproved or differs from the tree whose liveness decided it.
+Inside the reach, an orphan's former tree is the one the native leave of the run directly before it names at that leave's instant, where the observation that brought the issue back opened the orphan's run and handed it over and no membership move came after the leave; the earlier run keeps the tree its entry has.
+A conflicting native tree that no entry or generation-fenced leave holds leaves the orphan incomplete.
+With no native membership line, the fallback is the tree the release stored when it recorded the child: its parent's stored live tree at that instant, deriving the parent's tree by the same rule.
+A later Dispatch reparent does not change that tree; only readmission, including hand-over or orphan carry, and adoption do.
+The fallback needs complete saved observations with no intervening readmission or adoption candidate, or native membership that resolves the candidates before it; otherwise the input stays incomplete.
+A first observation is a fresh root only where no earlier todo, which the daemon may have recorded as a child, and no gap in the saved sequence comes before it.
+The handover's `source` identifies `native-leave`, `native-line`, `stored-tree` or, for an explicit `admission hand-over` line, `native-handover`.
+An unresolved orphan has an unreadable input whose reason starts with `orphan former tree incomplete`: an `unplaced-queued-root` inside the reach, a `reentry-history` before it.
+A hand-over line with no generation entry of its issue starts its reason with `hand-over incomplete` instead.
+These fields let the census count the outcomes without changing the earlier run's tree or inventing an admission.
 Under a read build, a move to `in_progress` and a `todo` on a root that neither lingers nor stands done open no generation.
 A daemon can start a root's linger without writing a Dispatch status, so after an active status only a carried physical phase of the root's run standing at the `todo` shows that; without one, the `todo` stays incomplete.
+A `workflow: linger closed the tree` line whose `workflow: tree lingers` line falls before the reach still bounds the root's run that stands at the reach: the linger stands from that run's exit the record applied, else from the reach, and from the reach too where an undecided transition of the root follows that exit; only the unknown history after that ends.
+Any native line of the root inside the reach before the close refutes that linger, apart from the slot releases, pod releases, gone pods, suspends and process ends its close-down writes and the production check a merged root's leave opens, which the close waits for: the check's own lines, other than one saying its issue runs again, and its role's launches, pod starts, turns and claim or start failures.
+The build in force selects that check role: `tester` from v19.49.1 on, and for rule `main`, with or without parameters, at a commit the table does not read; `implementer` under the a4afc224 family and five early builds; e614c109 has no check.
+An unread build or candidate builds that disagree prove no check-role exception.
+A carried physical phase of its run refutes the linger too; the close then stays unplaced.
+A `workflow: production check closed` line retires the left issue's open turns in that role; under an unread build each of its open turns is instead marked `endUnknown`, with a `turn-end` unreadable input naming it, and only the turn's own end line, `supervise: a turn ended`, clears that mark, since a suspend, a process end, a leave or a later turn on its claim shows only that it had ended by then.
+A run refuses, and a scorecard withholds, whatever reads such a turn's length or end, rather than running the turn to the window's end.
 Native adoption records the member's new generation beside the tree move in `timeline.entries[].trees`, without adding a workflow entry or moving its work records.
 A root's promotion re-enters each recorded `todo` member of its tree that stands done, with no Dispatch event of its own.
 Inside the reach the root's `admission: slot taken` line shows that promotion when the root's run began after the reach opened, rather than standing at it, and the line is the run's first grant with no phase move of the root before it, since a promotion comes before every phase move of its run; the member re-enters there when its own history shows where it stood.
@@ -739,6 +760,7 @@ A member's `tree` field does not number the root, and a supervisor's generation 
 Counting between numbered runs requires complete status, observation, hand-over, orphan and adoption history.
 Otherwise the generation is `0` with `generationState: "unanchored"`; conflicting native numbers or counts use `"error"` and choose no number.
 A change of tree after a run's first native sighting of one breaks that counting, since an adoption whose line no collection keeps can raise the generation there; the first sighting only corrects the tree inferred from Dispatch.
+A native leave that names another tree than its run stands in, after an earlier native sighting of that run, breaks it the same way, though the leave's tree changes none of the run's trees.
 Reconstructed entries and leaves retain their source, `dispatch` with its event sequence or `promotion` for a member its root's promotion re-entered; entries also count the native generation lines that confirm them.
 
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
@@ -936,6 +958,7 @@ It adds one ordinary send-back outcome with its retained cause.
 The segment denominator does not change.
 A forecast that draws that cause keeps the drawn send-back as ordinary rework.
 A forecast draws each worker segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
+`fit` leaves out every segment that a turn with no end the record shows may reach (`endUnknown`), since it has no turns to fit with its length, and still counts its send-back.
 External `awaiting_person` pieces have no worker turns and take no in-flight slowdown.
 `forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies, its queues' entries of other projects and the forward phases of each issue's work.
 It leaves out each send-back round the window's record shows: after each segment it draws whether the work is sent back, and a send-back adds a round of rework through the issue's own phases, up to 32 rounds a stretch of work (assumption 30).

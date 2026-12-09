@@ -77,25 +77,29 @@ func holdsSpan(w window.Window, from, to time.Time) bool {
 // fitSegments reads the work segments of one issue the window's span holds whole into the
 // lengths and the turns of their phase and outcome, and the send-back the record shows at the
 // end of each, with the phase it moved the work back to, into the chances of that phase. moves
-// says which send-backs of the window a conflicting head made (sim.ConflictMoves).
+// says which send-backs of the window a conflicting head made (sim.ConflictMoves). A segment that
+// a turn whose end the record cannot show may reach (sim.UnknownTurnIn) has no turns the record
+// shows, so it gives no length and turns; its send-back is still the record's.
 func fitSegments(w window.Window, iss *window.Issue, moves *sim.ConflictMoves, segments map[phase.Phase]map[string]*Outcome, sendBacks map[phase.Phase]*SendBacks) {
 	for _, segment := range iss.Timeline.Segments {
 		if !holdsSpan(w, segment.Start, segment.End) {
 			continue
 		}
 		in := phase.Phase(segment.Phase)
-		byOutcome, held := segments[in]
-		if !held {
-			byOutcome = map[string]*Outcome{}
-			segments[in] = byOutcome
+		if sim.UnknownTurnIn(iss.Timeline.Turns, segment.Start, segment.End) == nil {
+			byOutcome, held := segments[in]
+			if !held {
+				byOutcome = map[string]*Outcome{}
+				segments[in] = byOutcome
+			}
+			group, held := byOutcome[segment.Outcome]
+			if !held {
+				group = &Outcome{Outcome: segment.Outcome}
+				byOutcome[segment.Outcome] = group
+			}
+			group.Lengths = append(group.Lengths, sim.Duration(segment.End.Sub(segment.Start)))
+			group.Turns = append(group.Turns, sim.TurnsIn(iss.Timeline.Turns, segment.Start, segment.End))
 		}
-		group, held := byOutcome[segment.Outcome]
-		if !held {
-			group = &Outcome{Outcome: segment.Outcome}
-			byOutcome[segment.Outcome] = group
-		}
-		group.Lengths = append(group.Lengths, sim.Duration(segment.End.Sub(segment.Start)))
-		group.Turns = append(group.Turns, sim.TurnsIn(iss.Timeline.Turns, segment.Start, segment.End))
 
 		chance, held := sendBacks[in]
 		if !held {

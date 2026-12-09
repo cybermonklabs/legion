@@ -69,6 +69,10 @@ type piece struct {
 	// turns inside the segment, or the turns of the segment the models gave (Work). A piece
 	// keeps its turns wherever a rule moves it (run.readTurn).
 	turns []TurnSpan
+	// unknownTurn is a turn of the record whose end the record cannot show and that may stand
+	// inside the piece's segment (UnknownTurnIn), nil for none: a run that reads the piece's
+	// record turns needs that end, and refuses (run.readTurn).
+	unknownTurn *window.Turn
 	// back is the cause of the backward phase move the record shows at the end of the piece,
 	// backFrom the phase that move left and backTo the phase it took the work back to, "" for a
 	// piece no send-back follows: one round of a send-back loop, which runs until the issue comes
@@ -416,7 +420,8 @@ func labelled(in *window.Issue, at time.Time) bool {
 // each reopen the record shows. A stage with no work of its own is none: nothing would run in
 // it. Work first recorded after the generation's exit brings no stage: only an entry readmits.
 // Each piece takes the stretches of turns that fall inside its segment, at their offsets
-// from its start.
+// from its start. turns is non-nil where the run reads the record's own turns (recordedTurns);
+// then a piece a turn whose end the record cannot show may reach keeps that turn (unknownTurn).
 func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window.Span) []*stage {
 	segments := slices.Clone(in.Timeline.Segments)
 	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
@@ -451,14 +456,19 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 		if length < 0 {
 			length = 0
 		}
+		var unknown *window.Turn
+		if turns != nil {
+			unknown = UnknownTurnIn(in.Timeline.Turns, segment.Start, segment.Start.Add(length))
+		}
 		stages[at].pieces = append(stages[at].pieces, piece{
-			phase:    phase.Phase(segment.Phase),
-			recStart: segment.Start,
-			recEnd:   segment.Start.Add(length),
-			length:   length,
-			turns:    stretchesIn(turns, segment.Start, segment.Start.Add(length)),
-			approved: approves(segment),
-			merged:   segment.Phase == string(phase.Merging) && segment.Outcome == string(raw.TriggerPullRequestMerged),
+			phase:       phase.Phase(segment.Phase),
+			recStart:    segment.Start,
+			recEnd:      segment.Start.Add(length),
+			length:      length,
+			turns:       stretchesIn(turns, segment.Start, segment.Start.Add(length)),
+			unknownTurn: unknown,
+			approved:    approves(segment),
+			merged:      segment.Phase == string(phase.Merging) && segment.Outcome == string(raw.TriggerPullRequestMerged),
 		})
 		stage := stages[at]
 		stage.terminal, stage.exit = unfinished, time.Time{}

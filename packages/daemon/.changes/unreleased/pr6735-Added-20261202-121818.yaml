@@ -244,7 +244,37 @@ body: |-
     label arrivals, live-tree child todos and native adoption retain their own generation
     transitions. A member's line never numbers its root, and a supervisor's launch count never
     numbers a run. Unproved generation gaps and disagreements remain incomplete, without dropping
-    work records or choosing a gate registration, opening or grant as a start.
+    work records or choosing a gate registration, opening or grant as a start. A linger close
+    whose opening line falls before the reach bounds the root's run standing at the reach, from
+    that run's applied exit, or from the reach where there is none or an undecided transition
+    follows it. Any native line of the root inside the reach before the close refutes that linger,
+    apart from the slot releases, pod releases, gone pods, suspends and process ends its close-down
+    writes and a merged root's production check, which the close waits for: the check's own lines,
+    other than one saying its issue runs again, and its role's launches, pod starts, turns and
+    claim or start failures. The build in force selects the check role: tester from v19.49.1 on,
+    and for rule `main` at a commit the table does not read, implementer under the a4afc224 family
+    and five early builds; e614c109 has no check. Unread or disagreeing builds prove no check-role
+    exception, and a check's close there leaves each open turn of the issue `endUnknown`, reported
+    as a `turn-end` input, until the turn's own end line; a run refuses to read its length, a
+    scorecard withholds it, and `fit` leaves out every segment it may reach. The same check lines
+    do not refute a merged root's pre-reach done exit. A carried phase of its run still refutes
+    it. An orphan takes its former tree from the native leave of the run directly before it, at
+    that leave's instant, and stays incomplete where a native line names a tree that no entry or
+    such leave holds. A native
+    leave naming another tree after its run was sighted in one breaks generation counting as a
+    change of tree does. Under the six early builds, whose readmit records no tree an issue left, a
+    pre-reach orphan leaves no hand-over mark. Those builds still decide orphanhood on the stored
+    tree: when live it keeps the child, and when unproved it leaves the transition incomplete.
+    With no native membership line, an orphan's former tree, a pre-reach orphan's included,
+    comes from the release's child record, using its parent's
+    stored live tree at that instant and deriving the parent's tree by the same rule. A later
+    Dispatch reparent changes nothing by itself. The fallback requires complete observations with
+    no intervening re-admission or adoption candidate, or native membership that resolves each
+    candidate, and a first observation reads as a fresh root only with no earlier todo before it.
+    Otherwise the orphan remains incomplete. Handover sources distinguish native leaves, other
+    native membership, the stored tree and explicit hand-over lines; an unreadable orphan's reason
+    starts with `orphan former tree incomplete`, and a hand-over line with no generation entry's
+    with `hand-over incomplete`, so the census can count each outcome.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

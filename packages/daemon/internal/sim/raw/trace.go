@@ -148,6 +148,10 @@ type issueTrace struct {
 	// named is each tree a daemon line names the issue under, in line order. An entry's
 	// tree can be inferred from Dispatch; only these observations show the daemon's record.
 	named []window.TreeAt
+	// leftTrees is the tree each native leave line names at its instant: the daemon's record of
+	// the issue's tree then. It is kept apart from the entries' trees, which Dispatch parents can
+	// give, and serves only as a later orphan's former tree (leftTree).
+	leftTrees []window.TreeAt
 	// Slot evidence is kept per issue so admission notices never scan the project's history.
 	slotObservedAt time.Time
 }
@@ -267,6 +271,10 @@ type traceBuilder struct {
 	shown         map[string]shownStates
 	posts         map[string][]time.Time
 	history       *reentryHistory
+	// unknownEnds is the unreadable input of each turn a production check's close left with an
+	// unknown end (window.Turn.EndUnknown), kept until the trace's end: the turn's own end line
+	// shows its end, and drops its entry (turnEnds).
+	unknownEnds map[turnAt]window.UnreadableInput
 }
 
 // buildTrace reads the window's parts, the daemon's lines and each issue's Dispatch events into
@@ -279,7 +287,7 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 	if len(releaseRecord) > 0 {
 		spans = releaseRecord[0]
 	}
-	history := newReentryHistory(manifest, rawEvents, lines, carried, slots, phases, spans)
+	history := newReentryHistory(manifest, parts, rawEvents, lines, carried, slots, phases, spans)
 	// Catch-up can defer an issue's first saved observation until after the
 	// reach. It still identifies the issue whose earlier physical state is
 	// carried; deferring its status must not discard that state.
@@ -367,6 +375,7 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		reentering:    make(map[string]reentry),
 		posts:         make(map[string][]time.Time),
 		history:       history,
+		unknownEnds:   make(map[turnAt]window.UnreadableInput),
 	}
 	for key, project := range deferredPhaseProjects {
 		b.issue(key).project = project
@@ -475,20 +484,26 @@ func (b *traceBuilder) handedOver(iss *issueTrace, l RootHandedOver, at time.Tim
 	entry := iss.entryAt(at)
 	if entry == nil {
 		if l.From != iss.key {
-			b.unplaced(window.QueuedRootInput, iss.key, "%s at %s has no generation entry of the issue", l.Msg, at.Format(time.RFC3339Nano))
+			// A hand-over line names its tree; only an orphan line's missing entry leaves the
+			// former tree unknown. Each prefix lets the census count its kind apart.
+			prefix := "orphan former tree incomplete"
+			if l.Msg == "admission hand-over" {
+				prefix = "hand-over incomplete"
+			}
+			b.unplaced(window.QueuedRootInput, iss.key, "%s: %s at %s has no generation entry of the issue", prefix, l.Msg, at.Format(time.RFC3339Nano))
 		}
 		return
 	}
-	from, known := l.From, true
+	from, source, reason := l.From, "native-handover", ""
 	newEntry := false
 	if from == "" {
-		from, newEntry, known = b.formerTree(iss, entry, at)
+		from, newEntry, source, reason = b.formerTree(iss, entry, at)
 	} else if from == iss.key {
-		_, newEntry, _ = b.formerTree(iss, entry, at)
+		_, newEntry, _, _ = b.formerTree(iss, entry, at)
 	}
-	if !known {
-		b.unplaced(window.QueuedRootInput, iss.key, "%s at %s follows daemon lines naming another tree with no entry of it",
-			l.Msg, at.Format(time.RFC3339Nano))
+	if reason != "" {
+		b.unplaced(window.QueuedRootInput, iss.key, "orphan former tree incomplete: %s at %s: %s",
+			l.Msg, at.Format(time.RFC3339Nano), reason)
 		return
 	}
 	if newEntry {
@@ -501,7 +516,7 @@ func (b *traceBuilder) handedOver(iss *issueTrace, l RootHandedOver, at time.Tim
 		}
 	}
 	if from != "" && from != iss.key {
-		iss.handovers = append(iss.handovers, window.RootHandover{At: at, From: from})
+		iss.handovers = append(iss.handovers, window.RootHandover{At: at, From: from, Source: source})
 	}
 	if !newEntry && from != "" && from != iss.key {
 		b.generationMoved(iss, iss.key, at, 0, false)
@@ -510,41 +525,140 @@ func (b *traceBuilder) handedOver(iss *issueTrace, l RootHandedOver, at time.Tim
 	}
 }
 
-// formerTree reads the membership before this native admission. newEntry says the current
-// entry is still a Dispatch-inferred new generation, not an earlier daemon membership.
-// A daemon-named tree with no matching entry is unknown; a fresh root's parent guess is not
-// evidence that the daemon previously recorded the issue in that tree.
-func (b *traceBuilder) formerTree(iss *issueTrace, entry *window.Entry, at time.Time) (tree string, newEntry, known bool) {
-	for _, named := range slices.Backward(iss.named) {
-		if named.At.After(at) {
-			continue
-		}
-		if named.Tree != iss.key {
-			earlier := iss.entryAt(named.At)
-			if earlier == nil || earlier.TreeAt(named.At) != named.Tree {
-				return "", false, false
-			}
-		}
-		break
-	}
-	observed := false
-	for _, ev := range slices.Backward(iss.dispatch) {
-		if ev.Issue != nil && !ev.At.After(at) {
-			observed = true
-			break
-		}
-	}
+// formerTree reads membership before this native admission. A native leave resolves a conflicting
+// parent-derived entry only inside leftTree's fences. Otherwise the fallback is the release's
+// stored tree, proved from its recording and subsequent events (storedTree), never today's parent.
+// newEntry identifies a Dispatch-inferred entry opened by this admission's observation.
+func (b *traceBuilder) formerTree(iss *issueTrace, entry *window.Entry, at time.Time) (tree string, newEntry bool, source, reason string) {
 	within := func(when time.Time) bool { return !when.Before(entry.At) && !when.After(at) }
 	recorded := within(iss.slotObservedAt) ||
 		slices.ContainsFunc(iss.named, func(named window.TreeAt) bool { return within(named.At) }) ||
 		slices.ContainsFunc(iss.visits, func(v visit) bool { return v.before && within(v.enter) })
-	if recorded || !observed {
-		return entry.TreeAt(at), false, true
+	var lastNamed time.Time
+	for _, named := range slices.Backward(iss.named) {
+		if named.At.After(at) {
+			continue
+		}
+		lastNamed = named.At
+		if named.Tree != iss.key {
+			earlier := iss.entryAt(named.At)
+			if earlier == nil || earlier.TreeAt(named.At) != named.Tree {
+				if left, ok := iss.leftTree(entry, at); ok && !recorded && left == named.Tree {
+					return left, true, "native-leave", ""
+				}
+				return "", false, "", "native line names another tree with no entry or generation-fenced leave of it"
+			}
+		}
+		break
 	}
-	if previous := window.PreviousEntry(iss.entries, entry.At); previous != nil {
-		return previous.TreeAt(entry.At), true, true
+	// The orphan line resolves the observation that handed it over, not an earlier possible
+	// readmission. Later native membership can resolve that observation already.
+	until := at
+	if trigger := handedAt(iss, at); !trigger.IsZero() && !lastNamed.After(trigger) {
+		until = trigger
 	}
-	return "", true, true
+	if lastNamed.IsZero() && len(iss.entries) == 1 && entry.At.Equal(until) &&
+		len(iss.dispatch) > 0 && iss.dispatch[0].Seq == 1 {
+		// The first observation itself produced this native orphan line: putNewRoot,
+		// not readmit of a previously recorded child (v22.14.1 admit.go:955-985), where no
+		// earlier todo may have recorded the child first (unrecordedBefore).
+		if reason := unrecordedBefore(iss, entry.At); reason != "" {
+			return "", false, "", reason
+		}
+		return "", true, "stored-tree", ""
+	}
+	tree, reason = b.storedTree(iss, until, nil)
+	if reason != "" {
+		return "", false, "", reason
+	}
+	newEntry = !recorded && entry.At.Equal(until) && window.PreviousEntry(iss.entries, entry.At) != nil
+	source = "stored-tree"
+	if !lastNamed.IsZero() {
+		source = "native-line"
+	}
+	if left, ok := iss.leftTree(entry, at); ok && left == tree {
+		source = "native-leave"
+	}
+	return tree, newEntry, source, ""
+}
+
+// leftTree is the former tree a native leave gives an orphan at at whose entry is entry. The leave
+// line names the record's tree at its instant (leave, v22.14.1 workflow/linger.go:70-71, given the
+// record dispatchIssue read, workflow/engine.go:326 and :455). Before the orphan reads that tree
+// (admit/admit.go:1226-1242, :1318, :1340-1342), only readmit (:1336) and adoption
+// (workflow/adopt.go:255-277) change it: ReenterChild keeps it (workflow/engine.go:722-756, :785),
+// and an observation never changes it (admit/admit.go:1262-1265). So the leave stands only for the
+// run it ended: the latest leave at or before at, in the entry directly before entry, where the
+// observation that brought the issue back opened entry and handed it over (returnHandsOver), and
+// no membership move of either entry follows the leave. Elsewhere it gives no former tree: a
+// re-entry between, an observation whose labels are missing, or an adoption since.
+func (iss *issueTrace) leftTree(entry *window.Entry, at time.Time) (string, bool) {
+	var left window.TreeAt
+	for _, each := range iss.leftTrees {
+		if !each.At.After(at) {
+			left = each
+		}
+	}
+	run := iss.entryAt(left.At)
+	if left.At.IsZero() || run == nil || run == entry || window.PreviousEntry(iss.entries, entry.At) != run || !returnHandsOver(iss, at) {
+		return "", false
+	}
+	for _, e := range []*window.Entry{run, entry} {
+		if slices.ContainsFunc(e.Trees, func(moved window.TreeAt) bool { return moved.At.After(left.At) && !moved.At.After(at) }) {
+			return "", false
+		}
+	}
+	return left.Tree, true
+}
+
+// returnHandsOver says whether the observation that brought iss back after its last exit at or
+// before at, its first todo since, is the latest that hands it to Legion (handedAt).
+func returnHandsOver(iss *issueTrace, at time.Time) bool {
+	var back time.Time
+	exited := false
+	for _, ev := range iss.dispatch {
+		if ev.Issue == nil {
+			continue
+		}
+		if ev.At.After(at) {
+			break
+		}
+		if OutOfWorkflow(ev.Issue.Status) {
+			exited, back = true, time.Time{}
+		} else if exited && back.IsZero() && ev.Issue.Status == "todo" {
+			back = ev.At
+		}
+	}
+	return !back.IsZero() && handedAt(iss, at).Equal(back)
+}
+
+// handedAt is the time of iss's latest Dispatch observation at or before at that hands it to
+// Legion: a todo with the legion label after an observation that was not both, the change admit's
+// orphan acts on (v22.14.1 admit/admit.go:1151, :1220-1229). A todo with the label after one is no
+// change there (:1227) and keeps it. It is zero where none does, or where an observation since
+// lacks the labels that would decide it.
+func handedAt(iss *issueTrace, at time.Time) time.Time {
+	var handed time.Time
+	var prev *DispatchIssueState
+	for _, ev := range iss.dispatch {
+		if ev.Issue == nil {
+			continue
+		}
+		if ev.At.After(at) {
+			break
+		}
+		switch now := ev.Issue; {
+		case now.LabelsMissing:
+			handed = time.Time{}
+		case now.Status != "todo" || !hasLegionLabel(now.Labels):
+		case prev == nil || prev.Status != "todo" || !prev.LabelsMissing && !hasLegionLabel(prev.Labels):
+			handed = ev.At
+		case prev.LabelsMissing: // a todo whose labels are missing came before this one
+			handed = time.Time{}
+		}
+		prev = ev.Issue
+	}
+	return handed
 }
 
 func (b *traceBuilder) issue(key string) *issueTrace {
@@ -1201,6 +1315,9 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case LeftWorkflow:
 		iss := b.issue(l.Issue)
 		iss.noteTree(l.Tree, at)
+		if l.Tree != "" {
+			iss.leftTrees = append(iss.leftTrees, window.TreeAt{At: at, Tree: l.Tree})
+		}
 		b.left(iss, at, l.Status)
 	case TreeLingers:
 		b.leaveGoesOn(l.Tree, at)
@@ -1214,6 +1331,13 @@ func (b *traceBuilder) onLine(line LogLine) {
 		b.generationIs(root, l.Generation)
 		if n := len(root.lingers); n > 0 && root.lingers[n-1].Closed.IsZero() {
 			root.lingers[n-1].Closed = at
+		} else if from, ok := b.lingeredFrom(root, at); ok {
+			// The linger's own line, its deadline and the root's leave that began it fall before
+			// the reach, so the root's open visit ends where the linger stands from.
+			root.lingers = append(root.lingers, window.Linger{At: from, Closed: at})
+			if v := root.openVisit(); v != nil && !v.enter.After(from) {
+				v.exit, v.left = from, true
+			}
 		} else {
 			b.unplaced("linger", l.Tree, "%s closes a linger that is not standing", l.Msg)
 		}
@@ -1515,20 +1639,44 @@ func (b *traceBuilder) left(iss *issueTrace, at time.Time, status string) {
 	}
 }
 
+// checkClosed ends what a production check's close retires: the open turns of the left issue in
+// the role the build in force starts the check's looks as (checkRoleAt). Where that role cannot be
+// read, each open turn of the issue may be the check's and so may end here, or may run on: its end
+// is unknown (window.Turn.EndUnknown) unless the turn's own end line follows (turnEnds), and the
+// trace reports it.
 func (b *traceBuilder) checkClosed(iss *issueTrace, at time.Time) {
 	if iss.openVisit() != nil {
 		return
 	}
+	role, unread := b.history.checkRoleAt(at)
 	for _, open := range b.turns {
-		if open.issue == iss.key && iss.turnClaims[open.index].Role == "tester" {
-			b.turnEnds(iss.turnClaims[open.index], at, "retired", false)
+		if open.issue != iss.key {
+			continue
+		}
+		claim := iss.turnClaims[open.index]
+		switch {
+		case unread == "" && role != "" && claim.Role == role:
+			b.turnEnds(claim, at, "retired", false)
+		case unread != "":
+			turn := &iss.turns[open.index]
+			turn.EndUnknown = true
+			if _, marked := b.unknownEnds[open]; !marked {
+				b.unknownEnds[open] = window.UnreadableInput{Kind: window.TurnEndInput, Subject: iss.key,
+					Reason: "unread production-check role: " + unread,
+					Detail: fmt.Sprintf("the %s turn from %s stood open at the check's close at %s", turn.Role,
+						turn.Start.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))}
+			}
 		}
 	}
 }
 
 func (b *traceBuilder) turnStarts(l TurnStarted) {
-	if _, open := b.turns[l.Claim.Token]; open {
-		b.unplaced("turn", l.Claim.Issue, "%s starts a turn while one is open", l.Claim.Token)
+	if open, isOpen := b.turns[l.Claim.Token]; isOpen {
+		// A turn whose end a check's close left unknown may have been retired there, so a new
+		// turn on its claim is no anomaly; it only bounds the earlier end (turnEnds).
+		if open.issue == "" || !b.t.issues[open.issue].turns[open.index].EndUnknown {
+			b.unplaced("turn", l.Claim.Issue, "%s starts a turn while one is open", l.Claim.Token)
+		}
 		b.turnEnds(l.Claim, l.Time, "ended", false)
 	}
 	if l.Claim.Issue == "" {
@@ -1541,6 +1689,10 @@ func (b *traceBuilder) turnStarts(l TurnStarted) {
 	b.turns[l.Claim.Token] = turnAt{issue: iss.key, index: len(iss.turns) - 1}
 }
 
+// turnEnds ends the open turn of ref's claim at at, by, and frees the claim. ownLine says the line
+// is the turn's own end (`supervise: a turn ended`). Any other line, a leave, a new turn on the
+// claim, a suspend, a process end, a claim failure or a check's close, shows only that the turn
+// had ended by then, so a turn whose end is unknown (Turn.EndUnknown) keeps it unknown.
 func (b *traceBuilder) turnEnds(ref ClaimRef, at time.Time, by string, ownLine bool) {
 	open, ok := b.turns[ref.Token]
 	if !ok {
@@ -1554,7 +1706,11 @@ func (b *traceBuilder) turnEnds(ref ClaimRef, at time.Time, by string, ownLine b
 		return
 	}
 	turns := b.t.issues[open.issue].turns
-	turns[open.index].End, turns[open.index].EndedBy = at, by
+	if turns[open.index].EndUnknown && !ownLine {
+		return
+	}
+	turns[open.index].End, turns[open.index].EndedBy, turns[open.index].EndUnknown = at, by, false
+	delete(b.unknownEnds, open)
 }
 
 func (b *traceBuilder) finish() {
@@ -1597,6 +1753,9 @@ func (b *traceBuilder) finish() {
 		for i := range iss.turns {
 			if iss.turns[i].EndedBy == "" {
 				iss.turns[i].EndedBy = "open"
+			}
+			if iss.turns[i].EndUnknown {
+				b.t.unplaced = append(b.t.unplaced, b.unknownEnds[turnAt{issue: key, index: i}])
 			}
 		}
 		b.forWait(iss)

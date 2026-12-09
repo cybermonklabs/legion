@@ -186,7 +186,9 @@ func recordTimeline(w window.Window) Timeline {
 		Queues: make(map[string]*QueueCourse, len(w.Repositories)),
 	}
 	tl.Incomplete = workflowProjections(w, w.From, w.To)
-	tl.ObservedActivity = observedActivity(w, w.From, w.To)
+	var unknownTurns []ProjectionGap
+	tl.ObservedActivity, unknownTurns = observedActivity(w, w.From, w.To)
+	tl.Incomplete = append(tl.Incomplete, unknownTurns...)
 	recorded := recordedRules(w, Rules)
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		in := w.Issues[key]
@@ -230,6 +232,26 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	stood := phaseCourse(in)
 	readiness := recordedSlotReadiness(in, stages, end)
 	var gaps []ProjectionGap
+	// A turn whose end the record cannot show leaves unknown, from its start, whether a worker of
+	// the issue is in a turn wherever the issue is in flight (Stand.InTurn). The measures that read
+	// it are withheld there, as workflowProjections withholds a flight the record cannot show.
+	turns := in.Timeline.Turns
+	if slices.ContainsFunc(turns, func(t window.Turn) bool { return t.EndUnknown }) {
+		turns = slices.DeleteFunc(slices.Clone(turns), func(t window.Turn) bool { return t.EndUnknown })
+	}
+	for at := range in.Timeline.Turns {
+		turn := &in.Timeline.Turns[at]
+		if !turn.EndUnknown {
+			continue
+		}
+		for _, flight := range flights {
+			from, to := maxTime(maxTime(turn.Start, flight.From), w.From), minTime(orEnd(flight.To, end), end)
+			if to.After(from) {
+				gaps = append(gaps, ProjectionGap{Input: unknownTurnInput(in.Key, turn, "whether a worker of it is in a turn"),
+					From: from, To: to, Measures: []string{"waitOnlyForSlot", "priorityTaken", "waitingPods", "slotHours"}})
+			}
+		}
+	}
 	moments := recordTreeFacts(w, in, end)
 	moments = append(moments, w.From, end)
 	for _, state := range readiness {
@@ -249,7 +271,10 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 		moments = append(moments, slot.Start, orEnd(slot.End, end))
 	}
 	for _, turn := range in.Timeline.Turns {
-		moments = append(moments, turn.Start, orEnd(turn.End, end))
+		moments = append(moments, turn.Start)
+		if !turn.EndUnknown {
+			moments = append(moments, orEnd(turn.End, end))
+		}
 	}
 	// A segment's end moves where the line places the issue (recordPlace), with no
 	// stand of its own changing there.
@@ -284,7 +309,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 		inPhase := stood.in(at)
 		stand := Stand{
 			InFlight:   inSpans(flights, at, func(f window.Span) (time.Time, time.Time) { return f.From, f.To }),
-			InTurn:     inSpans(in.Timeline.Turns, at, func(t window.Turn) (time.Time, time.Time) { return t.Start, t.End }),
+			InTurn:     inSpans(turns, at, func(t window.Turn) (time.Time, time.Time) { return t.Start, t.End }),
 			Holds:      inSpans(in.Timeline.Slots, at, func(s window.SlotSpan) (time.Time, time.Time) { return s.Start, s.End }),
 			Blocked:    inSpans(in.Timeline.Waits, at, func(w window.Wait) (time.Time, time.Time) { return w.Start, w.End }),
 			Pod:        inSpans(in.Timeline.Pods, at, func(p window.PodSpan) (time.Time, time.Time) { return p.Start, p.End }),
@@ -1112,9 +1137,11 @@ func workflowBlocked(w window.Window, in *window.Issue, at time.Time) bool {
 // observedActivity preserves actual source lengths outside executable workflow
 // history. Turns are clipped only to history belonging to their start-containing
 // run; pods retain their overlap-based clipping. No rule retimes these spans,
-// and no forecast calls this reader.
-func observedActivity(w window.Window, from, to time.Time) []ObservedActivity {
+// and no forecast calls this reader. A turn whose end the record cannot show has
+// no length to preserve: it is withheld, and its span is a gap of its own.
+func observedActivity(w window.Window, from, to time.Time) ([]ObservedActivity, []ProjectionGap) {
 	var observed []ObservedActivity
+	var gaps []ProjectionGap
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		in := w.Issues[key]
 		activity := ObservedActivity{Issue: key}
@@ -1137,8 +1164,15 @@ func observedActivity(w window.Window, from, to time.Time) []ObservedActivity {
 					runEnd = entry.At
 				}
 			}
-			for _, turn := range in.Timeline.Turns {
+			for at, turn := range in.Timeline.Turns {
 				if turn.Start.Before(runStart) || !runEnd.IsZero() && !turn.Start.Before(runEnd) {
+					continue
+				}
+				if turn.EndUnknown {
+					if left := maxTime(turn.Start, start); end.After(left) {
+						gaps = append(gaps, ProjectionGap{Input: unknownTurnInput(key, &in.Timeline.Turns[at], "its observed activity"),
+							From: left, To: end, Measures: []string{"observedActivity"}})
+					}
 					continue
 				}
 				left, right := maxTime(turn.Start, start), minTime(orEnd(turn.End, to), end)
@@ -1159,5 +1193,5 @@ func observedActivity(w window.Window, from, to time.Time) []ObservedActivity {
 			observed = append(observed, activity)
 		}
 	}
-	return observed
+	return observed, gaps
 }

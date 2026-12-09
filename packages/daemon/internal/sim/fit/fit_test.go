@@ -1,6 +1,8 @@
 package fit
 
 import (
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -331,5 +333,43 @@ func TestTheChancesOfASendBackHoldNoConflictCause(t *testing.T) {
 	if models.Conflicts.Conflicts != 1 {
 		t.Errorf("the conflict model was fitted on %d conflicts; want the one the record shows",
 			models.Conflicts.Conflicts)
+	}
+}
+
+// A fitted segment is one length with its turns, taken whole, so a segment that a turn with no
+// end the record shows may reach gives neither: the fit holds one sample fewer for each such
+// segment, and the send-back chances, which need no turn, stand. The turn is read from JSON, so
+// the test compiles against a window type without the field.
+func TestAFitTakesNoSegmentAnUnknownTurnEndMayReach(t *testing.T) {
+	t.Parallel()
+	samples := func(models Models) int {
+		count := 0
+		for _, each := range models.Segments {
+			for _, outcome := range each.Outcomes {
+				count += len(outcome.Lengths)
+			}
+		}
+		return count
+	}
+	before := Fit([]Window{fixture(t, "one", "2001-03-05", 0)}, "abc1234")
+	changed := fixture(t, "one", "2001-03-05", 0)
+	iss := changed.W.Issues["ACME-1"]
+	from := iss.Timeline.Segments[0].Start
+	var turn window.Turn
+	text := fmt.Sprintf(`{"role":"tester","generation":1,"start":%q,"endedBy":"open","endUnknown":true}`, from.Format(time.RFC3339))
+	if err := json.Unmarshal([]byte(text), &turn); err != nil {
+		t.Fatal(err)
+	}
+	iss.Timeline.Turns = append(iss.Timeline.Turns, turn)
+	reached := 0
+	for _, segment := range iss.Timeline.Segments {
+		if holdsSpan(changed.W, segment.Start, segment.End) && segment.End.After(from) {
+			reached++
+		}
+	}
+	after := Fit([]Window{changed}, "abc1234")
+	if reached == 0 || samples(after) != samples(before)-reached || !reflect.DeepEqual(after.SendBacks, before.SendBacks) {
+		t.Fatalf("the fit holds %d segment samples, %d before the turn; want %d fewer, and send-backs %+v unchanged from %+v",
+			samples(after), samples(before), reached, after.SendBacks, before.SendBacks)
 	}
 }

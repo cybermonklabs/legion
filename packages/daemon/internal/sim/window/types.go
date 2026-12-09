@@ -431,6 +431,10 @@ type RootHandover struct {
 	At        time.Time `json:"at"`
 	From      string    `json:"from"`
 	RunningBy time.Time `json:"runningBy,omitzero"`
+	// Source identifies how an orphan's former tree was resolved: "native-leave",
+	// "native-line" or "stored-tree", a pre-reach orphan's included; "native-handover" names an
+	// explicit hand-over line. Empty is a window built before the field.
+	Source string `json:"source,omitempty"`
 }
 
 // WorkflowSpan describes a generation-fenced interval independently of work segments.
@@ -513,6 +517,12 @@ type Turn struct {
 	Start      time.Time `json:"start"`
 	End        time.Time `json:"end,omitzero"`
 	EndedBy    string    `json:"endedBy"`
+	// EndUnknown says the record cannot show where the turn ended: it stood open at a production
+	// check's close under a build whose check role the reader cannot read, an unread build or
+	// candidate builds that disagree, so that close may have retired it. End stays zero, and every
+	// reader of the turn's length or end refuses or withholds what needs it, rather than running
+	// the turn to the window's end. False in a window built before the field.
+	EndUnknown bool `json:"endUnknown,omitempty"`
 }
 
 // Wait is one wait of an issue on blockers, open children, a person, or a hold.
@@ -874,6 +884,10 @@ const (
 	QueuedRootInput         = "queued-root"
 	UnplacedQueuedRootInput = "unplaced-" + QueuedRootInput
 )
+
+// TurnEndInput is the input kind of a turn whose end the record cannot show (Turn.EndUnknown):
+// the reader reports each such turn under it, and a run refuses under it what needs that end.
+const TurnEndInput = "turn-end"
 
 // UnknownInitialHandover records the interval with no established promotion clear.
 func UnknownInitialHandover(subject string, since, until time.Time) UnreadableInput {
