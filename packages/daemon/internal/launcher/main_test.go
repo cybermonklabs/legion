@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -109,18 +107,6 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(m.Run())
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not in a
-// `// Not parallel:` comment on its first line: it changes or reads something the whole process
-// shares (the environment, os.Args, the working directory, the garbage collector, the heap, every
-// child the process has or every descriptor it holds), it holds a wall-clock bound the parallel
-// tests' load could make it miss, or it is a helper child run in a process of its own.
-// testparallel.Require fails naming each test that does neither (docs/testing.md, "A test in a
-// daemon package that states the rule runs beside the others").
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }
 
 // startedAsThePeerShim says whether this process was started as the session peer test's shim

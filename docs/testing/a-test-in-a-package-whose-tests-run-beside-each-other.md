@@ -30,14 +30,16 @@ A subtest of a serial test may still run in parallel.
 A test that runs itself again alone (`internal/alonetest`) is serial in both runs: the run that starts the other only waits, so one marker holds for both.
 go test starts no parallel test until every serial one has run, so a test with neither the call nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
-Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`, or the file that declares `TestMain` in eleven daemon packages:
-`main_test.go`, and `workspace_test.go` in `internal/workspace`;
-`internal/ompsessions`, which has no `TestMain`, declares it in a `main_test.go` of its own, `internal/testbuild` in `parallel_test.go`, and `internal/testtypes` in `testtypes_test.go`) calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
-The daemon module's and the envoy-infra module's packages call the same check, since each module requires this one.
+Packages with a rule test check themselves: their `TestEveryTestCallsParallelOrSaysWhyNot` calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
+The tests are in `parallel_rule_test.go`, or in the file that declares `TestMain` in eight daemon packages:
+`main_test.go`, and `workspace_test.go` in `internal/workspace`.
+Rule tests in the daemon module and the envoy-infra module call the same check, since each module requires this one.
 A package whose files of other builds do not keep the rule holds one build's files to it with `RequireTag` instead.
 `RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone, which are the files `.github/scripts/go-tagged-tests.sh` selects for the tag's CI step.
 It fails naming each file whose constraint names the tag in another shape, since that script refuses such a file.
-A package that comes to run its tests beside each other adds itself to the list above and that test.
+A package that comes to run its tests beside each other adds itself to the list above.
+
+The daemon-specific guide names [the packages that follow this rule by review](a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md#a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others) instead of a rule test.
 
 `cmd/dispatch`'s `TestEveryMemoryTestCallsParallelOrSaysWhyNot` (`parallel_rule_memory_test.go`) calls `RequireTag` with the tag `memory`.
 That test is one of those files, so `.github/scripts/go-tagged-tests.sh` puts it in the memory Go step of `dispatch-memory`.

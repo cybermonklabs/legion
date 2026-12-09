@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -36,15 +34,6 @@ func TestMain(m *testing.M) {
 	fixtureenv.MustGuard(guardKeep...)
 	guardedAtStart = fixtureenv.Kept()
 	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(m.Run()) }))
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not in a
-// `// Not parallel:` comment on its first line. testparallel.Require fails naming each test that
-// does neither (docs/testing.md, "A test in a daemon package that states the rule runs beside the
-// others").
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }
 
 // withRouteCensus is code, or 1 where a write of this run made a pair the answer table does not

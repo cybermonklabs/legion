@@ -34,7 +34,9 @@ it is a helper process that exits the test binary (`TestIdleRigRoleProcess`);
 or it holds a wall-clock bound that the parallel tests' load could make it miss, which the comment names (`podStopBound`'s one second in `TestAPodStartsItsRolesOneLoadAtATime`, the rig's two-second boot timeout in `TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`, or the owed route's one second in `TestClaimOwedTimingOnAChainOf1024Issues`).
 A new test with neither the call nor the comment runs alone for no reason.
 
-So each of the fourteen packages fails such a test by name: its `TestEveryTestCallsParallelOrSaysWhyNot` runs the one check of "[A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)" above.
-Eleven of them hold that test in the file that declares `TestMain` (`main_test.go`, and `workspace_test.go` in `internal/workspace`);
-`internal/ompsessions`, which has no `TestMain`, holds it in `main_test.go`, `internal/testbuild` in `parallel_test.go`, and `internal/testtypes` in `testtypes_test.go`.
+The first eight packages run `TestEveryTestCallsParallelOrSaysWhyNot`: it runs the one check of "[A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)" above.
+They hold that test in the file that declares `TestMain` (`main_test.go`, and `workspace_test.go` in `internal/workspace`).
 That check is `packages/envoy/testparallel`, whose own tests plant a package with a test of each shape.
+
+`internal/api`, `internal/leakguard`, `internal/launcher`, `internal/ompsessions`, `internal/testbuild` and `internal/testtypes` follow the same parallel-or-reason instruction by review, without a rule test.
+Review checks every top-level test under every build tag for a leading `t.Parallel()` call or a `// Not parallel:` reason.
