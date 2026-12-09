@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestCancelledRunDoesNotPreventALaterOutcomeAtTheSameHead(t *testing.T) {
+func TestUnboundCancelledDepartureRemainsWhenTheSameHeadLaterMerges(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
@@ -21,8 +21,9 @@ func TestCancelledRunDoesNotPreventALaterOutcomeAtTheSameHead(t *testing.T) {
 	gh.runs["cancelled"] = []mergebot.GroupRun{{ID: 1, Attempt: 1, Completed: true, Conclusion: "cancelled"}}
 	evaluate(t, pool, bot)
 	bot.Step(t.Context())
-	if got := recordedOutcomes(t, s); len(got) != 0 {
-		t.Fatalf("cancelled run recorded outcome: %v", got)
+	first := recordedOutcomes(t, s)
+	if len(first) != 1 {
+		t.Fatalf("proved removal without failure authority was not recorded: %v", first)
 	}
 	queueRead(t, pool, botRepo, botPassAt.Add(-40*time.Minute), group("landed", 1, 1))
 	queueRead(t, pool, botRepo, botPassAt.Add(-20*time.Minute))
@@ -31,7 +32,7 @@ func TestCancelledRunDoesNotPreventALaterOutcomeAtTheSameHead(t *testing.T) {
 	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	got, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-24*time.Hour), botPassAt.Add(time.Hour))
-	if err != nil || len(got) != 1 || got[0].Kind != mergebot.OutcomeLanded || got[0].Run != 2 {
-		t.Fatalf("cancelled run suppressed later established outcome: %+v, %v", got, err)
+	if err != nil || len(got) != 1 || got[0].Kind != mergebot.OutcomeLeftOther || got[0].Run != 0 || !got[0].At.Equal(botPassAt.Add(-50*time.Minute)) {
+		t.Fatalf("later merge replaced the first proved removal: %+v, %v", got, err)
 	}
 }

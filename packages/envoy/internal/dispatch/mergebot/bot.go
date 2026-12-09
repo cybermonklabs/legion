@@ -24,6 +24,10 @@ type GitHubReads interface {
 	// MergeGroupRuns is every attempt of the required ci.yaml workflow's
 	// merge_group runs at sha, in a caller-owned slice; none where GitHub made none.
 	MergeGroupRuns(ctx context.Context, repo, sha string) ([]GroupRun, error)
+	// RemovalEvent reads the whole bounded removal timeline and answers only a
+	// unique event whose beforeCommit is groupSHA. Missing/ambiguous evidence
+	// answers false; an incomplete read returns an error.
+	RemovalEvent(ctx context.Context, repo string, number int, groupSHA string) (RemovalEvent, bool, error)
 	// FailedTargets is what run's jobs say of its failure (RunFailures).
 	FailedTargets(ctx context.Context, repo string, run GroupRun) (RunFailures, error)
 	// Changes is the change of pull request number of repo at head, FindCause's MemberChange. A
@@ -38,6 +42,13 @@ type PullRequestState struct {
 	Head     string
 	Merged   bool
 	MergedAt time.Time
+}
+
+// RemovalEvent is GitHub's authoritative queue-removal reason and time. Its
+// clock is shared with Actions completion times, not database queue snapshots.
+type RemovalEvent struct {
+	Reason string
+	At     time.Time
 }
 
 // RunFailures is what a failed run's jobs say of its failure: Files, the failed-target file of

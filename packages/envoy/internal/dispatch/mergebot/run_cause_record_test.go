@@ -103,6 +103,7 @@ func TestFailedRunCauseRecordRetriesBeforeItsOutcome(t *testing.T) {
 	queueRead(t, pool, botRepo, botPassAt.Add(-time.Hour), group("g", 1, 1))
 	queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute))
 	gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1)}
+	gh.removals["1/g"] = mergebot.RemovalEvent{Reason: "failed_checks", At: botPassAt.Add(-30 * time.Minute)}
 	gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-31 * time.Minute)}}
 	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 	gh.changes[1] = change(1, "a/a.go")

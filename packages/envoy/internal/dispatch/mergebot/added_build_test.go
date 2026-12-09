@@ -34,6 +34,8 @@ func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 	g.files[3] = []map[string]any{{"filename": added, "status": "added"}}
 	g.pulls[3]["changed_files"] = 1
 	g.run("g2", 21, "failure", "go (leg 1)")
+	g.failedCheckRemoval(2, "g2")
+	g.failedCheckRemoval(3, "g2")
 	g.targets[21] = zipOf(t, mergebot.FailedTargetsName, failedTargets(t, true, aTest))
 	reads := mergebotgithub.New(client)
 

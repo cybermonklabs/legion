@@ -22,19 +22,17 @@ const (
 
 // The conclusions of a merge group's run the bot reads.
 const (
-	runSuccess        = "success"
 	runFailure        = "failure"
 	runTimedOut       = "timed_out"
 	runStartupFailure = "startup_failure"
-	runCancelled      = "cancelled"
 )
 
 // outcomeState is what one repository's outcome step has walked: the last queue read (read, its
 // ReadAt the moment the next walk goes on from), whether it has walked one yet (walked), the heads
 // that left or could have left the queue whose outcome is not decided yet (ended),
 // and each recorded head with when it was recorded (decided). An incomplete read
-// never proves absence. Cancellation and an unobserved end past the recovery
-// reach record no outcome and cannot suppress a later observed end at that head.
+// never proves absence. An unobserved end past the recovery reach records no
+// outcome and cannot suppress a later observed end at that head.
 type outcomeState struct {
 	read       QueueRead
 	walked     bool
@@ -75,6 +73,17 @@ type endedHead struct {
 	members    []QueueEntry
 	gone       time.Time
 	unobserved bool
+	decision   *departureDecision
+}
+
+// The decision retains removal evidence; associated freezes the run choice
+// (including no association). Once ready, its exact outcome is retried as-is.
+type departureDecision struct {
+	event      RemovalEvent
+	associated bool
+	run        GroupRun
+	outcome    Outcome
+	ready      bool
 }
 
 // recordOutcomes walks repo's queue reads since the last one its state walked, at most
@@ -155,7 +164,7 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 			kept = append(kept, state.ended[k:]...)
 			break
 		}
-		outcome, verdict, err := b.decideEnd(ctx, repo, h, state, runs)
+		outcome, verdict, err := b.decideEnd(ctx, repo, &h, state, runs)
 		switch {
 		case errors.Is(err, errOutcomeReadBudget):
 			retry = append(retry, h)
@@ -165,6 +174,10 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 		case verdict == endWaits:
 			retry = append(retry, h)
 		case verdict == endRecords:
+			if h.decision == nil {
+				h.decision = &departureDecision{}
+			}
+			h.decision.outcome, h.decision.ready = outcome, true
 			decided, heads = append(decided, outcome), append(heads, h)
 		}
 	}
@@ -204,7 +217,9 @@ func (s *outcomeState) walk(next QueueRead) {
 			held[headKey{e.Number, e.Head}] = true
 		}
 	}
-	s.ended = slices.DeleteFunc(s.ended, func(h endedHead) bool { return held[headKey{h.entry.Number, h.entry.Head}] })
+	s.ended = slices.DeleteFunc(s.ended, func(h endedHead) bool {
+		return h.decision == nil && held[headKey{h.entry.Number, h.entry.Head}]
+	})
 	if complete {
 		for i := range s.ended {
 			if s.ended[i].unobserved {
@@ -239,73 +254,65 @@ const (
 	endRecordsNone
 )
 
-// decideEnd binds an observed departure to the one required-CI run that has a
-// concluded attempt at its group commit, using that run's earliest concluded
-// attempt. Later attempts cannot erase or replace it. A proved removal with
-// no unique ending run is left_other at gone-at, without an invented cause.
-func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *outcomeState, reads map[string]groupRunRead) (Outcome, endVerdict, error) {
+// decideEnd binds a departure only to an exact-group failed_checks removal and
+// its unique prior failed required-CI attempt. Association and final outcome
+// stay fixed across cause-read and persistence retries. Other proved removals
+// are left_other at gone-at without an invented cause.
+func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *outcomeState, reads map[string]groupRunRead) (Outcome, endVerdict, error) {
+	if h.decision != nil && h.decision.ready {
+		return h.decision.outcome, endRecords, nil
+	}
 	outcome := Outcome{Repo: repo, Number: h.entry.Number, Head: h.entry.Head, GroupSHA: h.group, At: h.gone}
-	pr, err := readOutcome(ctx, state, func(readCtx context.Context) (PullRequestState, error) {
-		return b.GitHub.PullRequest(readCtx, repo, h.entry.Number)
-	})
-	if h.unobserved {
-		if err == nil && pr.Merged && pr.Head == h.entry.Head {
-			// The merge is proved, but no queue read identifies the group or run
-			// it ended in. Do not attach the last observed group's evidence.
-			outcome.Kind, outcome.GroupSHA = OutcomeLanded, ""
-			outcome.At = pr.MergedAt.UTC()
-			if pr.MergedAt.IsZero() {
-				outcome.At = b.now()
+	if h.decision == nil || !h.decision.associated {
+		pr, err := readOutcome(ctx, state, func(readCtx context.Context) (PullRequestState, error) {
+			return b.GitHub.PullRequest(readCtx, repo, h.entry.Number)
+		})
+		if h.unobserved {
+			if err == nil && pr.Merged && pr.Head == h.entry.Head {
+				// The merge is proved, but no queue read identifies the group or run
+				// it ended in. Do not attach the last observed group's evidence.
+				outcome.Kind, outcome.GroupSHA = OutcomeLanded, ""
+				outcome.At = pr.MergedAt.UTC()
+				if pr.MergedAt.IsZero() {
+					outcome.At = b.now()
+				}
+				return outcome, endRecords, nil
+			}
+			if waited := b.now().Sub(h.gone); waited >= OutcomeReach {
+				b.log().Warn("dispatch: merge bot: unobserved queue end expired",
+					"repo", repo, "number", h.entry.Number, "head", h.entry.Head, "waited", waited)
+				return Outcome{}, endRecordsNone, nil
+			}
+			return Outcome{}, endWaits, err
+		}
+		if err != nil {
+			return Outcome{}, endWaits, err
+		}
+		if pr.Merged && pr.Head == h.entry.Head {
+			outcome.Kind = OutcomeLanded
+			if !pr.MergedAt.IsZero() {
+				outcome.At = pr.MergedAt.UTC()
 			}
 			return outcome, endRecords, nil
 		}
-		if waited := b.now().Sub(h.gone); waited >= OutcomeReach {
-			b.log().Warn("dispatch: merge bot: unobserved queue end expired",
-				"repo", repo, "number", h.entry.Number, "head", h.entry.Head, "waited", waited)
-			return Outcome{}, endRecordsNone, nil
-		}
+	}
+	if err := b.associateDeparture(ctx, repo, h, state, reads); err != nil {
 		return Outcome{}, endWaits, err
 	}
-	if err != nil {
-		return Outcome{}, endWaits, err
-	}
-	runs, err := b.groupRuns(ctx, repo, h.group, h.members, state, reads)
-	if err != nil && !reads[h.group].listed {
-		return Outcome{}, endWaits, err
-	}
-	run, found := departureRun(runs)
-	if pr.Merged && pr.Head == h.entry.Head {
-		outcome.Kind = OutcomeLanded
-		if !pr.MergedAt.IsZero() {
-			outcome.At = pr.MergedAt.UTC()
-		}
-		if found && run.Completed && run.Conclusion == runSuccess {
-			outcome.Run = run.ID
-		}
-		return outcome, endRecords, nil
-	}
-	if !found {
+	run := h.decision.run
+	if run.ID == 0 {
 		outcome.Kind = OutcomeLeftOther
 		return outcome, endRecords, nil
 	}
-	if run.Conclusion == runCancelled {
-		return Outcome{}, endRecordsNone, nil
-	}
-	if failedConclusion(run.Conclusion) {
-		outcome.Kind, outcome.Run = OutcomeLeftOther, run.ID
-		if !run.CompletedAt.IsZero() {
-			outcome.At = run.CompletedAt.UTC()
-		}
-		cause, held := state.causes[runKey{run.ID, max(run.Attempt, 1)}]
-		if !held {
-			return Outcome{}, endWaits, err
-		}
-		if _, leaving := cause.Verdict(); slices.Contains(leaving, h.entry.Number) {
-			outcome.Kind, outcome.Test = OutcomeLeftOwnFailure, namingTest(cause, h.entry.Number)
-		}
-		return outcome, endRecords, nil
+	if err := b.recordCause(ctx, repo, h.group, run, h.members, state); err != nil {
+		return Outcome{}, endWaits, err
 	}
 	outcome.Kind, outcome.Run = OutcomeLeftOther, run.ID
+	outcome.At = run.CompletedAt.UTC()
+	cause := state.causes[runKey{run.ID, max(run.Attempt, 1)}]
+	if _, leaving := cause.Verdict(); slices.Contains(leaving, h.entry.Number) {
+		outcome.Kind, outcome.Test = OutcomeLeftOwnFailure, namingTest(cause, h.entry.Number)
+	}
 	return outcome, endRecords, nil
 }
 
@@ -315,92 +322,25 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 	if group == "" {
 		return nil, nil
 	}
-	read, held := reads[group]
-	if held && !errors.Is(read.err, errOutcomeReadBudget) {
+	read := b.readGroupRuns(ctx, repo, group, state, reads)
+	if !read.listed {
 		return read.runs, read.err
 	}
-	if !read.listed {
-		read.runs, read.err = readOutcome(ctx, state, func(readCtx context.Context) ([]GroupRun, error) {
-			return b.GitHub.MergeGroupRuns(readCtx, repo, group)
-		})
-		read.listed = read.err == nil
-		// Read original attempts before their reruns, so a later attempt cannot
-		// consume the whole budget before the departure's cause can progress.
-		slices.SortFunc(read.runs, func(a, b GroupRun) int {
-			if a.ID < b.ID {
-				return -1
-			}
-			if a.ID > b.ID {
-				return 1
-			}
-			if a.Attempt < b.Attempt {
-				return -1
-			}
-			if a.Attempt > b.Attempt {
-				return 1
-			}
-			return 0
-		})
-	}
-	if !read.listed {
-		reads[group] = read
-		return read.runs, read.err
-	}
+	// A prior phase may have completed the metadata but exhausted its budget.
+	// Retry cause work with the successful per-run/member reads still cached.
 	read.err = nil
 	for _, run := range read.runs {
 		if !run.Completed || !failedConclusion(run.Conclusion) {
 			continue
 		}
-		key := runKey{run.ID, max(run.Attempt, 1)}
-		if _, held := state.causes[key]; held {
-			continue
-		}
-		cause, err := b.cause(ctx, repo, run, members, state)
-		if err != nil {
-			if errors.Is(err, errOutcomeReadBudget) {
-				if read.err == nil {
-					read.err = err
-				}
-				break
-			}
-			if ctx.Err() != nil || b.now().Before(run.CompletedAt.Add(OutcomeReach)) {
-				if read.err == nil {
-					read.err = err
-				}
-				continue
-			}
-			cause.Unknown = "a cause read still failed when the recovery reach ended"
-			cause.Complete = false
-		}
-		verdict, named := cause.Verdict()
-		record := RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group,
-			At: run.CompletedAt, Verdict: string(verdict), Named: named, Cancelled: cause.Cancelled}
-		if cause.Unknown != "" {
-			record.Verdict, record.Named = "unknown", nil
-		}
-		for _, target := range cause.Targets {
-			record.Tests = append(record.Tests, target.Label)
-			if record.Verdict == string(CauseSplits) {
-				record.Named = append(record.Named, target.Members...)
-			}
-		}
-		slices.Sort(record.Named)
-		record.Named = slices.Compact(record.Named)
-		slices.Sort(record.Tests)
-		record.Tests = slices.Compact(record.Tests)
-		if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
+		if err := b.recordCause(ctx, repo, group, run, members, state); err != nil {
 			if read.err == nil {
 				read.err = err
 			}
-			continue
+			if errors.Is(err, errOutcomeReadBudget) {
+				break
+			}
 		}
-		if cause.Unknown != "" {
-			b.log().Warn("dispatch: merge bot: a failed run's cause is unknown", "repo", repo,
-				"run", run.ID, "attempt", key.attempt, "reason", cause.Unknown)
-		}
-		state.causes[key] = cause
-		// The final, small cause replaces the possibly large artifact payload.
-		delete(state.failures, key)
 	}
 	reads[group] = read
 	return read.runs, read.err
@@ -465,27 +405,6 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 // requests from the queue.
 func failedConclusion(conclusion string) bool {
 	return conclusion == runFailure || conclusion == runTimedOut || conclusion == runStartupFailure
-}
-
-// departureRun uses GitHub's own run/attempt order, never comparing its clock
-// with the database's queue-read clock. A conclusion does not require a known
-// completion time. Multiple concluded run ids cannot identify which run ended
-// the entry, so only a single run id supplies an ending attempt.
-func departureRun(runs []GroupRun) (GroupRun, bool) {
-	var first GroupRun
-	found := false
-	for _, run := range runs {
-		if !run.Completed || run.Conclusion == "" {
-			continue
-		}
-		if found && run.ID != first.ID {
-			return GroupRun{}, false
-		}
-		if !found || max(1, run.Attempt) < max(1, first.Attempt) {
-			first, found = run, true
-		}
-	}
-	return first, found
 }
 
 // namingTest is the label of the first failed target of cause that number's change alone reaches.

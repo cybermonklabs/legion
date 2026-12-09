@@ -75,7 +75,7 @@ func TestPartialQueueWaitsForACompleteReadBeforeEndingTheHead(t *testing.T) {
 	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
 	outcomes, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
-	if err != nil || len(outcomes) != 1 || outcomes[0].Kind != mergebot.OutcomeLeftOther || !outcomes[0].At.Equal(gone) || outcomes[0].Run != 21 {
+	if err != nil || len(outcomes) != 1 || outcomes[0].Kind != mergebot.OutcomeLeftOther || !outcomes[0].At.Equal(gone) || outcomes[0].Run != 0 {
 		t.Fatalf("complete read did not establish the later exit: %+v, %v", outcomes, err)
 	}
 }

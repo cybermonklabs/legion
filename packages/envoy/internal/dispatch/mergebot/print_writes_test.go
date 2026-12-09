@@ -41,11 +41,12 @@ type recordingGitHub struct {
 	writes []string
 	// The fixture GitHub answers: each pull request, the runs of each merge group, the jobs and
 	// the failed-target files of each run, and each pull request's files.
-	pulls   map[int]map[string]any
-	runs    map[string][]map[string]any
-	jobs    map[int64][]map[string]any
-	targets map[int64][]byte
-	files   map[int][]map[string]any
+	pulls    map[int]map[string]any
+	runs     map[string][]map[string]any
+	jobs     map[int64][]map[string]any
+	targets  map[int64][]byte
+	files    map[int][]map[string]any
+	removals map[int][]map[string]any
 }
 
 // granted is every permission the fake's installation holds, writes among them.
@@ -54,7 +55,7 @@ var granted = map[string]string{"actions": "write", "checks": "write", "contents
 func newRecordingGitHub(t *testing.T) (*recordingGitHub, *githubapp.Client) {
 	t.Helper()
 	g := &recordingGitHub{t: t, pulls: map[int]map[string]any{}, runs: map[string][]map[string]any{},
-		jobs: map[int64][]map[string]any{}, targets: map[int64][]byte{}, files: map[int][]map[string]any{}}
+		jobs: map[int64][]map[string]any{}, targets: map[int64][]byte{}, files: map[int][]map[string]any{}, removals: map[int][]map[string]any{}}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubapptest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base)
@@ -78,6 +79,14 @@ func (g *recordingGitHub) pull(number int, mergedAt time.Time, files ...string) 
 	for _, f := range files {
 		g.files[number] = append(g.files[number], map[string]any{"filename": f, "status": "modified"})
 	}
+}
+
+func (g *recordingGitHub) failedCheckRemoval(number int, group string) {
+	g.removals[number] = append(g.removals[number], map[string]any{
+		"__typename": "RemovedFromMergeQueueEvent", "id": fmt.Sprintf("removal-%d-%s", number, group),
+		"reason": "failed_checks", "createdAt": botPassAt.Add(-21 * time.Minute).Format(time.RFC3339),
+		"beforeCommit": map[string]any{"oid": group},
+	})
 }
 
 // run makes run id, of the merge group at sha, completed with conclusion, its failed jobs failed,
@@ -145,6 +154,19 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch tail, ours := strings.CutPrefix(path, repo); {
+	case path == "/graphql":
+		var asked struct {
+			Variables struct {
+				Number int `json:"number"`
+			} `json:"variables"`
+		}
+		if err := json.Unmarshal(body, &asked); err != nil {
+			g.t.Errorf("decode removal query: %v", err)
+		}
+		g.encode(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+			"timelineItems": map[string]any{"nodes": append([]map[string]any{}, g.removals[asked.Variables.Number]...),
+				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}},
+		}}}})
 	case path == repo:
 		// A scoped token's mint reads the repository's id first.
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "full_name": botRepo})
@@ -281,6 +303,8 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			g.pull(2, time.Time{}, "b/b.go")
 			g.pull(3, time.Time{}, "a/a.go")
 			g.run("g2", 21, "failure", "go (leg 1)", mergebot.CIOKCheck)
+			g.failedCheckRemoval(2, "g2")
+			g.failedCheckRemoval(3, "g2")
 			g.targets[21] = zipOf(t, mergebot.FailedTargetsName, failedTargets(t, true, aTest))
 			return mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA}, mergewindow.Evaluation{}
 		},
@@ -305,7 +329,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 		},
 		reads: []string{"GET /repos/" + botRepo + "/pulls/1", "GET /repos/" + botRepo + "/actions/workflows/ci.yaml/runs"},
 		reached: func(t *testing.T, s *mergebotstore.Store) {
-			want := []string{outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1", Run: 11})}
+			want := []string{outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1"})}
 			if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
 				t.Fatalf("the bot recorded\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 			}

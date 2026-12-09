@@ -22,20 +22,21 @@ import (
 // it does not hold fails the test. Where hold is set, each read sends what it reads on arrived and
 // waits until hold is closed or its context ends.
 type fakeReads struct {
-	t       *testing.T
-	mu      sync.Mutex
-	pulls   map[int]mergebot.PullRequestState
-	runs    map[string][]mergebot.GroupRun
-	files   map[int64][][]byte
-	changes map[int]mergebot.MemberChange
-	asked   []string
-	hold    chan struct{}
-	arrived chan string
+	t        *testing.T
+	mu       sync.Mutex
+	pulls    map[int]mergebot.PullRequestState
+	runs     map[string][]mergebot.GroupRun
+	files    map[int64][][]byte
+	changes  map[int]mergebot.MemberChange
+	removals map[string]mergebot.RemovalEvent
+	asked    []string
+	hold     chan struct{}
+	arrived  chan string
 }
 
 func newFakeReads(t *testing.T) *fakeReads {
 	return &fakeReads{t: t, pulls: map[int]mergebot.PullRequestState{}, runs: map[string][]mergebot.GroupRun{},
-		files: map[int64][][]byte{}, changes: map[int]mergebot.MemberChange{}}
+		files: map[int64][][]byte{}, changes: map[int]mergebot.MemberChange{}, removals: map[string]mergebot.RemovalEvent{}}
 }
 
 // read records what, and waits where the fake holds its reads.
@@ -86,6 +87,16 @@ func (f *fakeReads) MergeGroupRuns(ctx context.Context, _ string, sha string) ([
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.runs[sha]), nil
+}
+
+func (f *fakeReads) RemovalEvent(ctx context.Context, _ string, number int, group string) (mergebot.RemovalEvent, bool, error) {
+	if err := f.read(ctx, fmt.Sprintf("removal %d %s", number, group)); err != nil {
+		return mergebot.RemovalEvent{}, false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	event, found := f.removals[fmt.Sprintf("%d/%s", number, group)]
+	return event, found, nil
 }
 
 func (f *fakeReads) FailedTargets(ctx context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
@@ -204,8 +215,8 @@ func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo s
 // read holds #6 alone. On GitHub #1 merged; g2's run failed, and its one failed test reads a/a.go,
 // which #3's change touches and neither #1's nor #2's does; g4's ending run was
 // cancelled, and g5 has no concluded attempt. Record #1 landed, #3 own failure,
-// #2 non-own failure, and #5's proved removal with no bound run. Record nothing
-// for cancelled #4 or still-queued #6. A later conclusion at g5 records its cause
+// #2 non-own failure, and #4 and #5's proved removals with no bound run.
+// Record nothing for still-queued #6. A later conclusion at g5 records its cause
 // but cannot reclassify or retime that already observed removal.
 func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	t.Parallel()
@@ -228,6 +239,9 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1), Merged: true, MergedAt: botPassAt.Add(-25 * time.Minute)}
 	gh.runs["g1"] = []mergebot.GroupRun{{ID: 11, Attempt: 1, Completed: true, Conclusion: "success", CompletedAt: botPassAt.Add(-26 * time.Minute)}}
 	gh.runs["g2"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-22 * time.Minute)}}
+	for _, number := range []int{2, 3} {
+		gh.removals[fmt.Sprintf("%d/g2", number)] = mergebot.RemovalEvent{Reason: "failed_checks", At: botPassAt.Add(-21 * time.Minute)}
+	}
 	gh.runs["g4"] = []mergebot.GroupRun{{ID: 41, Attempt: 1, Completed: true, Conclusion: "cancelled", CompletedAt: botPassAt.Add(-24 * time.Minute)}}
 	gh.runs["g5"] = []mergebot.GroupRun{{ID: 51, Attempt: 1}}
 	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
@@ -248,9 +262,10 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	}
 
 	want := []string{
-		outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1", Run: 11}),
+		outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1"}),
 		outcomeText(mergebot.Outcome{Number: 2, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21}),
 		outcomeText(mergebot.Outcome{Number: 3, Kind: mergebot.OutcomeLeftOwnFailure, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21, Test: "//a:a_test"}),
+		outcomeText(mergebot.Outcome{Number: 4, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-20 * time.Minute), GroupSHA: "g4"}),
 		outcomeText(mergebot.Outcome{Number: 5, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-20 * time.Minute), GroupSHA: "g5"}),
 	}
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {

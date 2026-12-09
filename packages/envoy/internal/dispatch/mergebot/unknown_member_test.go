@@ -36,6 +36,11 @@ func TestFinalUnknownMemberRemainsUnknown(t *testing.T) {
 			gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1), Merged: tc.merged, MergedAt: botPassAt.Add(-31 * time.Minute)}
 			gh.pulls[2] = mergebot.PullRequestState{Head: botHead(2)}
 			gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: tc.conclusion, CompletedAt: botPassAt.Add(-31 * time.Minute)}}
+			wantRun := int64(0)
+			if tc.conclusion == "failure" {
+				gh.removals["1/g"] = mergebot.RemovalEvent{Reason: "failed_checks", At: botPassAt.Add(-30 * time.Minute)}
+				wantRun = 21
+			}
 			gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 			gh.changes[1] = change(1, tc.namedPath)
 			gh.changes[2] = change(2, "b/b.go")
@@ -55,8 +60,8 @@ func TestFinalUnknownMemberRemainsUnknown(t *testing.T) {
 					named = o
 				}
 			}
-			if named.Kind != tc.kind || named.Run != 21 {
-				t.Fatalf("unknown tested member was erased before attribution: outcome=%+v want kind=%s run=21", named, tc.kind)
+			if named.Kind != tc.kind || named.Run != wantRun {
+				t.Fatalf("unknown tested member was erased before attribution: outcome=%+v want kind=%s run=%d", named, tc.kind, wantRun)
 			}
 			causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 			if err != nil {

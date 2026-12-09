@@ -88,7 +88,7 @@ func TestMergeBotUnreadChangesNeverNameAnOwnFailure(t *testing.T) {
 	}
 }
 
-func TestDepartureRequiresOneConcludedRunWithoutAgeGuess(t *testing.T) {
+func TestDepartureWithoutRemovalAuthorityDoesNotGuessFromRunsOrAge(t *testing.T) {
 	for _, conclusion := range []string{"", "cancelled", "success"} {
 		t.Run("latest="+conclusion, func(t *testing.T) {
 			t.Parallel()
@@ -110,9 +110,6 @@ func TestDepartureRequiresOneConcludedRunWithoutAgeGuess(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantRun := int64(0)
-			if conclusion == "" {
-				wantRun = 1 // only the original run has a concluded attempt
-			}
 			if len(got) != 1 || got[0].Run != wantRun || got[0].Kind != mergebot.OutcomeLeftOther || !got[0].At.Equal(botPassAt.Add(-8*time.Hour)) {
 				t.Fatalf("departure was guessed from age or superseded by another run: %+v; want left_other run=%d at the observed exit", got, wantRun)
 			}
