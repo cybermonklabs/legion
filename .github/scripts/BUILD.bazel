@@ -1285,7 +1285,6 @@ exports_files(
         "dispatch-browser-visual-suite.sh",
         "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",
-        "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
@@ -1327,6 +1326,21 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+    ],
+)
+
+# The audit parser harness also copies this helper into its fixture repository.
+exports_files(
+    ["fetch-depth-if-shallow.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//bazel:__pkg__",
+        "//docs/site:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
     ],
 )
 

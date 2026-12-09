@@ -3353,7 +3353,9 @@ The five Bazel units `broker-multiprocess/core`, `broker-multiprocess/backfill`,
 `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps`.
 The latter holds the job's actions and scripts, plus the native audit build's source inputs,
 including test-only imports and the module files.
-The job needs no NATS or test-container pull: the broker starts nothing in a container.
+The job needs a container runtime.
+Its audit rigs reuse the Postgres service's already-pulled pinned image through `AUDIT_PG_SERVICE_CONTAINER`.
+It adds no NATS setup or separate test-image pull.
 It sets up Bazel through `.github/actions/setup-bazel` with `export-go-env: 'true'` and calls
 `.github/actions/bazel-test` with `--config=multiprocess`.
 The step runs only the tests the tag adds, not the untagged tests envoy-go already ran:

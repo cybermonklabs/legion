@@ -241,7 +241,6 @@ go_test(
         "//packages/envoy/cmd/cipher:go_files",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/scripts:all_files",  # keep
-        "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

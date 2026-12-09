@@ -24,6 +24,7 @@ on:
         default: ''
 
 env:
+  # |direct falls through on any proxy error. Go still verifies source bytes against go.sum.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:

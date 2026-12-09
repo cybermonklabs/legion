@@ -79,7 +79,10 @@ harness_test(
 harness_test(
     name = "audit_check_test",
     src = "audit-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+    ],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for backend-count.sh
@@ -687,7 +690,6 @@ all_files()
 # keep
 exports_files(
     [
-        "audit-check.sh",
         "backend-count.sh",
         "build-dispatch-build.sh",
         "corpus-copy.sh",
