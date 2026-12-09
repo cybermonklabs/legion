@@ -1,5 +1,5 @@
 kind: Fixed
-body: The session registry's late-write and connection-loss tests now wait until the test's deadline for each answer, for each delete made again after the reconnect, and for the read that shows the delete landed. The late-write test's bucket keeps a write that landed over the delete until the test reads it. The connection-loss tests keep their reconnect and completion bounds.
+body: The session registry's late-write and connection-loss tests use the test's shared give-up for the selected registries' JetStream request waits and the connection-loss client's independent bucket-read fallback, so their default waits do not cut off late replies. They wait for each answer, each delete made again after the reconnect, and the read that confirms the delete marker. The late-write test's bucket keeps a write that landed over the delete until the test reads it. The connection-loss tests keep their reconnect and completion bounds.
 time: 2026-12-08T07:36:56Z
 custom:
     Issue: pr8124
