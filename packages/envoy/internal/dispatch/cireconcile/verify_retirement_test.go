@@ -287,6 +287,66 @@ func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	h.requireProofReads(1, 1)
 }
 
+func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		outcome cistore.Retirement
+	}{
+		{name: "answered", outcome: cistore.RetirementAnswered},
+		{name: "refused", outcome: cistore.RetirementRefused},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+			request := h.waitForRequest(0)
+			writer := h.interposeProofWriter()
+			deletes := 0
+			writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+				deletes++
+				return writer.Writer.DoneVerifying(ctx, head, revision)
+			}
+			h.duringProofRead(namedPullPath, h.verifyPass, func() {
+				if row.outcome == cistore.RetirementAnswered {
+					if changed, err := writer.MarkVerified(h.ctx, request.Head, request.Revision, request.Stream); err != nil || !changed {
+						t.Fatalf("answer the real request without deleting it: changed %v, %v", changed, err)
+					}
+				} else {
+					state, _, ok := h.record()
+					if !ok || state.Claim == nil {
+						t.Fatal("the refusal needs the real listener's claimed record")
+					}
+					state.SettledEmitted = true
+					h.putProofRecord(state)
+				}
+				if outcome, revision, err := writer.RetireVerify(h.ctx, request); err != nil || outcome != row.outcome || revision != 0 {
+					t.Fatalf("the interleaved record's retirement = %v at revision %d (%v), want %v with no write",
+						outcome, revision, err, row.outcome)
+				}
+				entry, err := h.ci.Get(verifyRequestKey(request.Head))
+				if err != nil || entry.Revision() != request.Revision {
+					t.Fatalf("the interleaving did not retain the real request at revision %d: %v, %v", request.Revision, entry, err)
+				}
+			})
+			if deletes != 0 {
+				t.Errorf("delete attempts after retirement %v = %d, want 0", row.outcome, deletes)
+			}
+			entry, err := h.ci.Get(verifyRequestKey(request.Head))
+			if err != nil {
+				t.Fatalf("retirement %v lost the real request at revision %d: %v", row.outcome, request.Revision, err)
+			}
+			if entry.Revision() != request.Revision {
+				t.Fatalf("retirement %v left request revision %d, want %d", row.outcome, entry.Revision(), request.Revision)
+			}
+			if lines := h.lines(verifyRetired); len(lines) != 0 {
+				t.Fatalf("retirement %v logged %d retirements, want none:\n%s", row.outcome, len(lines), h.logs.String())
+			}
+			h.requireProofReads(1, 1)
+		})
+	}
+}
+
 func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
