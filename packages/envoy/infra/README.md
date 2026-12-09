@@ -203,7 +203,7 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `namespace` | required | The existing namespace every child is created in, a DNS label. The component never creates it. |
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
-| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
+| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on. Five `core` `natslive` tests run authorization, callout, timeout and Dispatch checks in-process on the linked nats-server and, in CI, on 2.15.3. Container-backed `core` and `seed` live tests use the published NATS images on Docker. Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
@@ -5910,9 +5910,13 @@ The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
-The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
-takes minutes on a cold cache.
+The `natslive` tests run a real nats-server.
+Five `core` tests run it in-process, using the release the test binary links:
+`TestRenderedAuthorizationOnRealServers`, `TestSubscribeDenyOnRealServers`,
+`TestAuthCalloutOnTheHubServer`, `TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient`
+and `TestDispatchPermissionsOnRealServers`.
+The container-backed `core` and `seed` tests use the published NATS images on Docker.
+The `gcp` tests use helm and the NATS tools they `go install` first, which takes minutes on a cold cache.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
@@ -5920,6 +5924,8 @@ Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
 CI runs the unit and `natslive` tests in `.github/workflows/ci-job-envoy-infra-go.yaml` at the
 repository root, and the `pulumilive` tests in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
+A separate step in that workflow rebuilds and runs the five in-process `core` tests against
+nats-server 2.15.3 as well.
 
 A plugin release is cut by a commit that changes a file in a package directory that
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build

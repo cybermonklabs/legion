@@ -686,6 +686,7 @@ exports_files(
         "database-skips.sh",
         "dev-postgres.sh",
         "e2e-local.sh",
+        "forced-order.sh",
         "legacy-subjects-gate.sh",
         "legacy-subjects-purge.sh",
         "lib/pg-url.sh",

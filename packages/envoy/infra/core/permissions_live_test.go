@@ -40,9 +40,6 @@ const (
 	liveMachineID = "example-host-a"
 	liveSession   = "s1"
 	liveRole      = "example-role"
-	// liveHealthWindow is how long the listener has to answer "healthy" (its durable bound under
-	// the grant).
-	liveHealthWindow = 60 * time.Second
 )
 
 // hubServerArgs are the arguments the VM hub (gcp:NatsHub, gcp/cloudconfig.go) runs nats-server
@@ -53,9 +50,25 @@ var hubServerArgs = []string{"-js", "--store_dir", "/data", "-m", "8222"}
 // Subscription) and the subject it names.
 var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
-// natsServer is a NATS test container, read for what its server logged.
-type natsServer interface {
-	Logs(context.Context) (io.ReadCloser, error)
+// natsServer reads everything a test's NATS server has logged, whether it runs in this process
+// or in a container.
+type natsServer func(*testing.T) string
+
+// containerLog returns a callback that reads the container's logs under the test context and
+// fails the test if a read fails.
+func containerLog(logs func(context.Context) (io.ReadCloser, error)) natsServer {
+	return func(t *testing.T) string {
+		t.Helper()
+		ctx := testwait.Context(t)
+		reader, err := logs(ctx)
+		require.NoError(t, err)
+		defer reader.Close()
+		stop := context.AfterFunc(ctx, func() { _ = reader.Close() })
+		defer stop()
+		text, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		return string(text)
+	}
 }
 
 func TestHostPermissionsOnRealServers(t *testing.T) {
@@ -72,7 +85,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
 					MachineID: liveMachineID,
 				})
-				t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, liveHealthWindow, listenerHealthy))
+				t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
 				// A session on a host user shares that user, and the operations of its own hold:
 				// it reads its agent stream's control subject and writes that stream's frames.
@@ -80,7 +93,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				_, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
 				require.NoError(t, err)
 				require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
-				require.NoError(t, conn.Flush())
+				require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 
 				// The host's set holds no session consumer's call, so this listener can give no
 				// session a consumer, and a session is reached through its own consumer and
@@ -104,7 +117,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				// on the subject itself, whoever is registered.
 				adhoc, err := conn.SubscribeSync("notifications.team.>")
 				require.NoError(t, err)
-				require.NoError(t, conn.Flush())
+				require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 				postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
 				team, _ := nextEnvelope(t, process, adhoc)
 				require.Equal(t, "notifications.team.deploy-squad", team.Topic)
@@ -165,7 +178,7 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			t.Parallel()
 			seed, server, uri := startSplitServer(t, image.Ref)
 			process, port := startListener(t, listener, uri, seed)
-			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, liveHealthWindow, listenerHealthy))
+			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
 			// The session's set holds no notification topic of its own: it reads its relay
 			// subject, the one the listener publishes its consumer's messages on.
@@ -175,7 +188,7 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			_, err = conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
 			require.NoError(t, err)
 			require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
-			require.NoError(t, conn.Flush())
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 
 			answer := postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+liveSession+
 				`","topics":["notifications.team.deploy-squad"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
@@ -213,7 +226,7 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+offline+`","message":"example missed message"}`)
 			missedRelay, err := conn.SubscribeSync(bus.DeliverSubject(offline))
 			require.NoError(t, err)
-			require.NoError(t, conn.Flush())
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 			missed := nextRelayed(t, process, missedRelay)
 			require.Equal(t, contracts.LegacyAgentSubject(offline), missed.Topic)
 			require.Equal(t, "example missed message", missed.PayloadSummary)
@@ -243,14 +256,15 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			t.Parallel()
 			seed, server, uri := startGrantServer(t, image.Ref, core.ListenerPermissions(liveMachineID))
 			conn, errs := connect(t, uri, seed)
-			js, err := conn.JetStream()
+			ctx := testwait.Context(t)
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			require.NoError(t, err)
 			config := &natsgo.KeyValueConfig{
 				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
 			}
-			_, err = bus.EnsureKeyValue(t.Context(), conn, js, config)
+			_, err = bus.EnsureKeyValue(ctx, conn, js, config)
 			require.NoError(t, err, "create the %s bucket", bus.ListenerStateBucket)
-			kv, err := bus.EnsureKeyValue(t.Context(), conn, js, config)
+			kv, err := bus.EnsureKeyValue(ctx, conn, js, config)
 			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
 
 			lease := "lease." + bus.ListenerDurable(liveMachineID)
@@ -269,7 +283,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			released, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef","released":true}`), renewed)
 			require.NoError(t, err, "release the lease")
 			readBack(released, "releasing it")
-			lastSeen, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
+			lastSeen, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{
 				Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
 			})
 			require.NoError(t, err, "create the %s bucket", bus.LastSeenBucket)
@@ -307,14 +321,14 @@ func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 			process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
 				MachineID: liveMachineID,
 			})
-			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, liveHealthWindow, listenerHealthy))
+			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
 			// The session connects as the credential-free session user, as a session on another
 			// machine does, and reads its relay subject, which consumer delivery sends it on.
 			conn, errs := connect(t, uri, "")
 			relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
 			require.NoError(t, err)
-			require.NoError(t, conn.Flush())
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 
 			answer := postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+liveSession+
 				`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
@@ -369,7 +383,7 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 			_, err = conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
 			require.NoError(t, err)
 			require.NoError(t, conn.Publish(natsgo.InboxPrefix+"example.1", nil))
-			require.NoError(t, conn.Flush())
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 
 			item := contracts.Envelope{
 				EventID:        "evt-session-grant",
@@ -388,10 +402,10 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 			listener, _ := connect(t, uri, listenerSeed)
 			answers, err := listener.SubscribeSync(natsgo.NewInbox())
 			require.NoError(t, err)
-			require.NoError(t, listener.Flush())
+			require.NoError(t, listener.FlushWithContext(testnats.Context(t)))
 			require.NoError(t, listener.PublishRequest(bus.DeliverSubject(liveSession), answers.Subject, data))
-			require.NoError(t, listener.Flush())
-			frame, err := relayed.NextMsg(10 * time.Second)
+			require.NoError(t, listener.FlushWithContext(testnats.Context(t)))
+			frame, err := relayed.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "no relay frame reached %s", bus.DeliverSubject(liveSession))
 			var received contracts.Envelope
 			require.NoError(t, json.Unmarshal(frame.Data, &received))
@@ -402,8 +416,8 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 			// the server refuses is reported on the connection's error handler and never by
 			// Respond, so the answer arriving at the listener is what says the entry is held.
 			require.NoError(t, frame.Respond([]byte("done")))
-			require.NoError(t, conn.Flush())
-			answer, err := answers.NextMsg(10 * time.Second)
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+			answer, err := answers.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "the session's answer never reached the listener's inbox %s", answers.Subject)
 			require.Equal(t, "done", string(answer.Data))
 
@@ -467,7 +481,7 @@ func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (
 	}, NoAuthUser: "example-sessions"}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, true)
-	return seed, server, uri
+	return seed, containerLog(server.Logs), uri
 }
 
 // buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
@@ -491,7 +505,7 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions) (strin
 	}}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	return seed, server, uri
+	return seed, containerLog(server.Logs), uri
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment
@@ -520,10 +534,21 @@ func startListenerConfig(t *testing.T, binary, uri, seed string, held *cmdtest.H
 	return cmdtest.Start(t, "the listener", cmd)
 }
 
-// healthz returns the status and body /healthz answers on port.
+// healthz returns the status and body /healthz answers on port within a 3 s probe,
+// for negative checks that poll a process that must not become healthy.
 func healthz(port int) (int, string, error) {
-	client := http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return healthzWithContext(ctx, port)
+}
+
+// healthzWithContext returns the status and body /healthz answers on port under ctx.
+func healthzWithContext(ctx context.Context, port int) (int, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/healthz", nil)
+	if err != nil {
+		return 0, "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -535,27 +560,31 @@ func healthz(port int) (int, string, error) {
 // listenerHealthy is the answer the listener's /healthz gives once its durable is bound.
 func listenerHealthy(_ int, body string) bool { return strings.Contains(body, `"status":"healthy"`) }
 
-// requireHealthy waits up to window for /healthz to answer a response healthy accepts and returns
+// requireHealthy waits for /healthz to answer a response healthy accepts and returns
 // that body, failing at once when process exits first.
-func requireHealthy(t *testing.T, process *cmdtest.Process, port int, window time.Duration, healthy func(status int, body string) bool) string {
+func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy func(status int, body string) bool) string {
 	t.Helper()
-	deadline := time.Now().Add(window)
-	var status int
-	var body string
-	var err error
-	for time.Now().Before(deadline) {
-		if status, body, err = healthz(port); err == nil && healthy(status, body) {
-			return body
+	ctx := testwait.Context(t)
+	var readyBody string
+	testwait.Until(t, "/healthz to answer healthy", func() (string, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("the process exited before /healthz answered healthy:\n%s", process.Output.String())
+		default:
+		}
+		status, body, err := healthzWithContext(ctx, port)
+		if err == nil && healthy(status, body) {
+			readyBody = body
+			return body, true
 		}
 		select {
 		case <-process.Exited:
 			t.Fatalf("the process exited before /healthz answered healthy:\n%s", process.Output.String())
-		case <-time.After(500 * time.Millisecond):
+		default:
 		}
-	}
-	t.Fatalf("/healthz did not answer healthy within %s: last status %d, body %q, error %v\n%s",
-		window, status, body, err, process.Output.String())
-	return ""
+		return fmt.Sprintf("last status %d, body %q, error %v\n%s", status, body, err, process.Output.String()), false
+	})
+	return readyBody
 }
 
 // requireFailedExitNeverHealthy waits for the process to exit, and requires that it exited
@@ -589,7 +618,10 @@ func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port 
 // answer.
 func postListener(t *testing.T, process *cmdtest.Process, port int, path, body string) string {
 	t.Helper()
-	resp, err := http.Post("http://127.0.0.1:"+strconv.Itoa(port)+path, "application/json", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(resp.Body)
@@ -614,12 +646,11 @@ func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscriptio
 // that read the answer itself, the listener's host guard's and a route's own refusal alike.
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
 	require.NoError(t, err)
 	req.Host = host
 	req.Header.Set("Content-Type", "application/json")
-	client := http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(resp.Body)
@@ -631,8 +662,9 @@ func postListenerHost(t *testing.T, port int, path, body, host string) (int, str
 // it answered, requiring nothing: it is for the checks that read the answer itself.
 func getListener(t *testing.T, port int, path string) (int, string) {
 	t.Helper()
-	client := http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + path)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(resp.Body)
@@ -640,16 +672,16 @@ func getListener(t *testing.T, port int, path string) (int, string) {
 	return resp.StatusCode, string(answer)
 }
 
-// nextEnvelope returns the next message sub receives within 10 s that is not the listener's
+// nextEnvelope returns the next message sub receives that is not the listener's
 // connection probe, with the envelope it carries. A send to a session whose entry records
 // consumer delivery probes the session's relay subject (bus.ConnectionProbeHeader) before it
 // stores the message, so the probe can arrive ahead of the frame: it is answered done, as a plugin
-// answers it, and the wait goes on for the frame within the same 10 s.
+// answers it, and the wait goes on for the frame.
 func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) (contracts.Envelope, *natsgo.Msg) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	ctx := testwait.Context(t)
 	for {
-		msg, err := sub.NextMsg(time.Until(deadline))
+		msg, err := sub.NextMsgWithContext(ctx)
 		require.NoError(t, err, "no message reached %s:\n%s", sub.Subject, process.Output.String())
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			if msg.Reply != "" {
@@ -663,24 +695,13 @@ func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscripti
 	}
 }
 
-// serverLog returns everything the server has logged so far.
-func serverLog(t *testing.T, server natsServer) string {
-	t.Helper()
-	logs, err := server.Logs(context.Background())
-	require.NoError(t, err)
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
-	require.NoError(t, err)
-	return string(text)
-}
-
 // violationsOnceLogged waits for the server to log a violation naming subject, then returns all
 // the violations it has logged, each as the matched text, its kind and its subject.
 func violationsOnceLogged(t *testing.T, server natsServer, subject string) [][]string {
 	t.Helper()
 	var logged [][]string
 	testwait.Until(t, fmt.Sprintf("the server to log a violation naming %s", subject), func() (string, bool) {
-		log := serverLog(t, server)
+		log := server(t)
 		logged = serverViolation.FindAllStringSubmatch(log, -1)
 		return log, slices.ContainsFunc(logged, func(v []string) bool { return v[2] == subject })
 	})
@@ -737,8 +758,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(consumers.Close)
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			agent := contracts.LegacyAgentSubject(liveSession)
 			filters := []string{agent, "notifications.github.example.repo.>"}
 			start, err := consumers.Ensure(ctx, liveSession, filters, 0)
@@ -763,10 +783,13 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			require.NoError(t, msg.Ack())
 			pull.Stop()
 			// An ack is a publish the server answers nothing to; the floor shows it was taken.
-			require.Eventually(t, func() bool {
+			testwait.Until(t, fmt.Sprintf("the ack of %d to reach the consumer", msg.StreamSeq), func() (string, bool) {
 				info, err := consumers.Info(ctx, liveSession)
-				return err == nil && info.AckFloor.Stream == msg.StreamSeq
-			}, 10*time.Second, 50*time.Millisecond, "the ack of %d never reached the consumer", msg.StreamSeq)
+				if err != nil {
+					return fmt.Sprintf("err=%v", err), false
+				}
+				return fmt.Sprintf("ack_floor=%d", info.AckFloor.Stream), info.AckFloor.Stream == msg.StreamSeq
+			})
 			restarted, err := consumers.RestartAtFloor(ctx, liveSession, filters)
 			require.NoError(t, err)
 			require.Equal(t, msg.StreamSeq+1, restarted.StartSeq)
@@ -797,7 +820,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			listenerConn, listenerErrs := connect(t, uri, seed)
 			_, err = listenerConn.QueueSubscribe(contracts.RoleTopicPrefix+">", bus.ListenerQueue(liveMachineID), func(*natsgo.Msg) {})
 			require.NoError(t, err)
-			require.NoError(t, listenerConn.Flush())
+			require.NoError(t, listenerConn.FlushWithContext(testnats.Context(t)))
 			select {
 			case err := <-listenerErrs:
 				t.Fatalf("the server refused the listener's user something: %v", err)

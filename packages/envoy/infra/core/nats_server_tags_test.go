@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -135,7 +136,10 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	require.NoError(t, err)
 	go server.Start()
 	t.Cleanup(server.Shutdown)
-	require.True(t, server.ReadyForConnections(10*time.Second), "nats-server did not start")
+	testwait.Until(t, "nats-server to accept connections", func() (bool, bool) {
+		ready := server.ReadyForConnections(time.Millisecond)
+		return ready, ready
+	})
 
 	service, err := testnats.ConnectSeed(t, server.ClientURL(), serviceSeed)
 	require.NoError(t, err, "the auth service's user, in auth_users, connects without a callout")
@@ -143,20 +147,14 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	requests := make(chan *jwt.AuthorizationRequestClaims, 1)
 	_, err = service.Subscribe("$SYS.REQ.USER.AUTH", refuseEachClient(curve, issuer, requests, t.Errorf))
 	require.NoError(t, err)
-	require.NoError(t, service.Flush())
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
 
-	client, err := natsgo.Connect(server.ClientURL(), natsgo.Token("example-client-token"), natsgo.NoReconnect(), natsgo.Timeout(5*time.Second))
+	client, err := testnats.ConnectSeed(t, server.ClientURL(), "", natsgo.Token("example-client-token"))
 	if err == nil {
 		client.Close()
 	}
 	require.Error(t, err, "the stub refuses every client")
-	select {
-	case claims := <-requests:
-		return claims.Server.Tags
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server sent the auth service no authorization request for the client")
-		return nil
-	}
+	return testwait.Receive(t, "the authorization request the server sends the auth service for the client", requests).Server.Tags
 }
 
 // refuseEachClient is the stub auth service: it opens each sealed authorization request, answers
