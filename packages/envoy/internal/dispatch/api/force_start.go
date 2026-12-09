@@ -310,23 +310,11 @@ func (s *server) replayForceStart(w http.ResponseWriter, r *http.Request, point 
 	s.answerForceStart(w, r, point.RequestID)
 }
 
+// replayForceStartDecision answers a repeat of the daemon's keyed decision with its stored result,
+// read as the first publication wrote it rather than through person visibility. Only a keyed
+// request reaches it, through the keyed layer, and gateForceStartPublisher has held every keyed
+// request to the issue's project's own daemon before that layer read its key.
 func (s *server) replayForceStartDecision(w http.ResponseWriter, r *http.Request, point forceStartRecoveryRequestID, _ []byte) {
-	writer, err := s.requestWriter(r, nil)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !ownProjectDaemon(writer, project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only this project's proven daemon may publish its decision")
-		return
-	}
-	// The publisher is authorized above by its own-project daemon credential, not by person
-	// visibility, so the replay reads the stored result as the first publication wrote it.
 	if _, err := uuid.Parse(point.RequestID); err != nil {
 		s.writeHandlerError(w, r, errForceStartRequestNotFound())
 		return
@@ -339,7 +327,16 @@ func (s *server) replayForceStartDecision(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, http.StatusOK, state.Result)
 }
 
-func (s *server) putForceStartDecision(w http.ResponseWriter, r *http.Request) {
+// forceStartPublisher is the writer of a Force start decision PUT and the decision its body
+// carries, once that writer is held to the route's one rule: the broker-proven Legion daemon of the
+// issue's own project (ownProjectDaemon). It answers the refusal itself, and false, for a caller
+// that does not resolve or names a session it may not act as, an issue no one has, and any other
+// writer, 403 ROLE_HOLDER_FORBIDDEN. It is the one check of the rule ahead of the write's
+// transaction: gateForceStartPublisher makes it for a keyed request before the keyed layer reads
+// the key, and putForceStartDecision for every request, an unkeyed one among them.
+// storeForceStartDecision holds the writer to ownProjectDaemon again under the issue's owner lock,
+// against the project the request recorded.
+func (s *server) forceStartPublisher(w http.ResponseWriter, r *http.Request) (issueWriter, forceStartDecisionInput, bool) {
 	var input forceStartDecisionInput
 	switch body := v2BodyArm(r).(type) {
 	case forceStartStartedInput:
@@ -349,25 +346,62 @@ func (s *server) putForceStartDecision(w http.ResponseWriter, r *http.Request) {
 			Code: body.Code, Message: body.Message, Actor: body.Actor}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("Force start state body was decoded as %T", body))
-		return
+		return issueWriter{}, input, false
 	}
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return
+		return issueWriter{}, input, false
 	}
 	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return issueWriter{}, input, false
 	}
 	if project == "" {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
-		return
+		return issueWriter{}, input, false
 	}
 	if !ownProjectDaemon(writer, project) {
 		writeError(w, r, apicode.RoleHolderForbidden,
 			"only this project's Legion daemon may publish a Force start decision, using its own broker credential holding legion-status")
+		return issueWriter{}, input, false
+	}
+	return writer, input, true
+}
+
+// gateForceStartPublisher holds a keyed Force start decision PUT (apiRoute.ForceStartPublisher) to
+// its one writer (forceStartPublisher) before the keyed layer looks its key up, claims it or
+// replays what it holds. A key belongs to its caller's owner or service, not its session
+// (requestKeyLogin), and the daemon publishes under the fixed key legion-force-start:<request id>
+// (packages/daemon/internal/dispatch/force_start.go). Without this gate another session of the
+// daemon's owner that sent the PUT first would have its 403 kept under that key for 24 hours, and
+// the daemon's own publication would be answered that 403, or 422 KEY_REUSED for another body.
+//
+// register wraps it just outside the keyed layer, after the decoder has read the body within its
+// bound, so it reads the body's actor as the handler reads it. A request with no key, or with a
+// malformed one, is not judged here: the first does no keyed lookup and the handler holds it to
+// the same check, and the second is the keyed layer's 400 KEY_INVALID before any key is read. The
+// daemon's own repeat passes, so the keyed layer answers it from its key as it answers every
+// repeat (replayForceStartDecision).
+func (s *server) gateForceStartPublisher(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if !route.ForceStartPublisher {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, keyed, err := requestKeyHeader(r); !keyed || err != nil {
+			next(w, r)
+			return
+		}
+		if _, _, held := s.forceStartPublisher(w, r); held {
+			next(w, r)
+		}
+	}
+}
+
+func (s *server) putForceStartDecision(w http.ResponseWriter, r *http.Request) {
+	writer, input, held := s.forceStartPublisher(w, r)
+	if !held {
 		return
 	}
 	if (input.State != "started" && input.State != "refused") ||

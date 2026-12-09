@@ -24,7 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 		}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.ForceStartResult{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Replay: replayRecovered(s, s.replayForceStartDecision),
+		Replay:              replayRecovered(s, s.replayForceStartDecision),
+		ForceStartPublisher: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, actingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},

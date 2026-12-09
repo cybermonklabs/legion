@@ -23,8 +23,11 @@ There is no model-provider credential or deployed-service input.
 
 ## The bus and its restarts
 
-Without external bus settings, the script builds the existing `natsd` fixture and starts it with its own persistent JetStream directory.
-Otherwise set `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_E2E_FORCE_START_NATS_RESTART` together.
+Without external bus settings, the script starts a `nats-server` of its own, with JetStream on, listening on `127.0.0.1` alone, and with its own persistent JetStream directory.
+It runs the binary `LEGION_E2E_FORCE_START_NATS_SERVER` names, an absolute path, or the `nats-server` on `PATH` when that is unset.
+Before any build, it refuses a missing binary and one whose `--version` names no release or a release older than 2.15.3, the oldest server `packages/daemon/internal/testnats` runs its tests on.
+A prerelease of 2.15.3 counts as older, as it does in `testnats`.
+With an external bus, set `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_E2E_FORCE_START_NATS_RESTART` together.
 The restart executable must keep that isolated server's ports and JetStream store.
 `force-start-nats.sh` implements that lifecycle for a script-owned server.
 The test pauses the actual durable consumer rather than acknowledging and discarding events.

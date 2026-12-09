@@ -404,6 +404,69 @@ func TestForceStartDecisionIsOwnProjectDaemonOnlyAndWriteOnce(t *testing.T) {
 	}
 }
 
+// TestForceStartDecisionRefusesTheOwnersOtherSessionBeforeItsKey holds a keyed decision PUT to the
+// issue's project's own daemon before the keyed layer reads its key (gateForceStartPublisher). The
+// daemon publishes under legion-force-start:<request id> (packages/daemon/internal/dispatch/
+// force_start.go), and a key is its caller's owner's, not its session's (requestKeyLogin): the
+// phase worker below is a session of the daemon's own person. Its PUT under that key, with a
+// decision of its own, is refused and leaves no request_keys row, so the daemon's own PUT under
+// the key then publishes. The daemon's repeat of that PUT, as after an answer it lost, passes the
+// same check to the keyed layer's replay and writes no second decision.
+func TestForceStartDecisionRefusesTheOwnersOtherSessionBeforeItsKey(t *testing.T) {
+	t.Parallel()
+	rig := newForceStartAPIRig(t, true, testServerOptions{})
+	state := rig.pendingAndDisconnect(t)
+	path := forceStartRequestPath(rig.issue, state.Request.RequestID) + "/state"
+	key := "legion-force-start:" + state.Request.RequestID
+	publish := func(token string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.caller.presenting(t, http.MethodPut, path, token, body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.serve(request)
+	}
+	keyRows := func() int {
+		t.Helper()
+		var rows int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+
+	rig.saySession("phase-worker", brokerTestProject, "phase-worker-session")
+	forged := publish("phase-worker", map[string]any{"state": "refused", "code": "PAUSED", "message": "project pause prevents the run"})
+	requireRefused(t, forged, http.StatusForbidden, apicode.RoleHolderForbidden.Name())
+	if rows := keyRows(); rows != 0 {
+		t.Fatalf("the refused session left %d request_keys rows under the daemon's key %s, want none", rows, key)
+	}
+
+	decision := map[string]any{"state": "started", "generation": 5}
+	first := publish("daemon-"+brokerTestProject, decision)
+	requireTaken(t, "the daemon's own decision under its key", first, http.StatusOK)
+	if replayed(first) {
+		t.Fatalf("the daemon's first decision was answered from its key: %s", first.Body.String())
+	}
+	stored := rig.read(t, rig.handler, rig.issue, state.Request.RequestID)
+	if stored.Result == nil || stored.Result.State != "started" || stored.Result.Generation == nil || *stored.Result.Generation != 5 {
+		t.Fatalf("the daemon's decision was not stored: %+v", stored.Result)
+	}
+	if counts := forceStartCounts(t, rig); counts != [3]int{1, 1, 2} {
+		t.Fatalf("the daemon's decision wrote requests, decisions and events %v, want [1 1 2]", counts)
+	}
+
+	again := publish("daemon-"+brokerTestProject, decision)
+	if again.Code != http.StatusOK || !replayed(again) || again.Body.String() != first.Body.String() {
+		t.Fatalf("the daemon's repeat under its key: %d replayed=%v %s, want the first answer %s replayed",
+			again.Code, replayed(again), again.Body.String(), first.Body.String())
+	}
+	if counts := forceStartCounts(t, rig); counts != [3]int{1, 1, 2} {
+		t.Fatalf("the daemon's repeat wrote requests, decisions and events %v, want [1 1 2]", counts)
+	}
+	if recovered := rig.read(t, rig.handler, rig.issue, state.Request.RequestID); !reflect.DeepEqual(recovered.Result, stored.Result) {
+		t.Fatalf("the daemon's repeat changed the stored decision: %+v, want %+v", recovered.Result, stored.Result)
+	}
+}
+
 func TestForceStartWaitKeepsTheOuterKeyedRunBound(t *testing.T) {
 	t.Parallel()
 	rig := newForceStartAPIRig(t, true, testServerOptions{})

@@ -465,10 +465,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	// The store holds every migration, and seeded first runs the ways back it needs before block
 	// A, newest release first, as the guide orders them. It runs none of the ways back of
-	// 20261206053940_sign_off_wake, the production check of each merge
-	// (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt, and
-	// 20261205224500_pod_releases_issue_suspending carries none. This test compares the store only
-	// with itself before block B.
+	// 20261208143936_step_commits, 20261207052802_status_write_ids, 20261206053940_sign_off_wake,
+	// the production check of each merge (20261207001429_production_check_of_each_merge) and
+	// 20261204085751_cap_prompt, and 20261205224500_pod_releases_issue_suspending carries none.
+	// This test compares the store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
@@ -565,11 +565,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // alone, as their way back leaves one, is rolled forward and compared with the store migrated
 // through them in migration_20261203030347_test.go, and migration_20261204000100_test.go,
 // migration_20261204000200_test.go, migration_20261204000201_test.go,
-// migration_20261204000300_test.go, migration_20261205154717_test.go and
-// migration_20261205212853_test.go build databases through the versions below
-// 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
-// 20261204000300_delivery_branch, 20261205154717_claim_starting_since and
-// 20261205212853_claim_launch_failure_times and migrate them.
+// migration_20261204000300_test.go, migration_20261205154717_test.go,
+// migration_20261205212853_test.go and migration_20261208143936_test.go build databases through the
+// versions below 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
+// 20261204000300_delivery_branch, 20261205154717_claim_starting_since,
+// 20261205212853_claim_launch_failure_times and 20261208143936_step_commits and migrate them.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

@@ -20,10 +20,11 @@ const releaseHoldsRelease = "the release that holds claims for OpenAI's cyber-po
 
 // runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
 // on conn: a test that walks the ways back of every migration above an older one down to that one
-// runs it after the three of runTheClaimTokenWaysBack, whose releases reached main later, then
-// 20261207001429_production_check_of_each_merge and 20261205212853_claim_launch_failure_times, before the way back of
-// 20261205154717_claim_starting_since and the older ones, since a rollback runs the ways back
-// newest release first.
+// runs it after the step commits' (20261208143936_step_commits) and then the three of
+// runTheClaimTokenWaysBack, whose releases reached main later, then
+// 20261207001429_production_check_of_each_merge and 20261205212853_claim_launch_failure_times,
+// before the way back of 20261205154717_claim_starting_since and the older ones, since a rollback
+// runs the ways back newest release first.
 func runTheReleaseHoldsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, releaseHoldsVersion, releaseHoldsRelease), ""); err != nil {
