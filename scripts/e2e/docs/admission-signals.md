@@ -22,6 +22,8 @@ LEGION_E2E_ADMISSION_DISPATCH_BIN="$TMPDIR/admission-signals-bin/dispatch" \
 
 `LEGION_E2E_ADMISSION_DISPATCH_BIN` is required and must be executable.
 The other two binaries are optional: the harness builds its driver when `ADMISSION_SIGNALS_DRIVER` is unset, and the shared build helper builds the CLI when `LEGION_E2E_ADMISSION_CURRENT_BIN` is unset.
+The entry script sets `LEGION_E2E_REPO_ROOT` to its checkout.
+The prebuilt driver reads that checkout's launch golden independently of its working directory.
 The default test deadline is 20 minutes; `ADMISSION_SIGNALS_TIMEOUT` changes that deadline, not the row selection.
 A missing prerequisite, a skipped test or a selection that runs no test is a failure, not a pass.
 

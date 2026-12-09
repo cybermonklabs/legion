@@ -185,8 +185,9 @@ func newDispatchBrokerRigConfigured(t *testing.T, lifetime time.Duration, natsUR
 	if _, err := exec.LookPath("bun"); err != nil {
 		t.Fatalf("bun is not on PATH, and the dispatch command and the clients' driver run under it: %v", err)
 	}
-	// testbuild.RootEnv names another checkout to build Dispatch from and run the clients out of,
-	// as the handoff records proof reads it; unset, the checkout is four directories up.
+	// testbuild.RootEnv names another checkout to build Dispatch from, run the clients out of and
+	// read the launch golden from, as the handoff records proof reads it; unset, the checkout is
+	// four directories up.
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -199,7 +200,7 @@ func newDispatchBrokerRigConfigured(t *testing.T, lifetime time.Duration, natsUR
 		t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
 	}
 	r := &dispatchBrokerRig{
-		t: t, root: root, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
+		t: t, root: root, dir: t.TempDir(), launch: launchVariables(t, root), tokens: map[string]rigToken{},
 		direct: &http.Client{Timeout: 30 * time.Second},
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
@@ -267,9 +268,11 @@ func newDispatchBrokerRigConfigured(t *testing.T, lifetime time.Duration, natsUR
 // launchVariables is every DISPATCH_ and AGENT_SECRETS_ variable the launch golden
 // pod-with-dispatch-broker.json (t-5) names, with its value there: the environment a role starts
 // with under dispatch_token_broker, read from that file so the rig cannot drift from the launch.
-func launchVariables(t *testing.T) map[string]string {
+// The file is root's, the checkout the rig runs the clients out of, so a driver run from any
+// directory reads the golden of the launch those clients belong to.
+func launchVariables(t *testing.T, root string) map[string]string {
 	t.Helper()
-	path := filepath.Join("..", "runtime", "sandbox", "testdata", "golden", "pod-with-dispatch-broker.json")
+	path := filepath.Join(root, "packages", "daemon", "internal", "runtime", "sandbox", "testdata", "golden", "pod-with-dispatch-broker.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the launch golden: %v", err)
