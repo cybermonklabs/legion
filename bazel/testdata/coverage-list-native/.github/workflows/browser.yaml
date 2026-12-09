@@ -1,0 +1,17 @@
+jobs:
+  native:
+    if: inputs.lane == 'pull-request'
+    steps:
+      - name: Native browser listing
+        working-directory: web
+        run: bun run browser
+  modelled:
+    env:
+      BAZEL_UNIT: browser/modelled
+      BAZEL_TARGETS: //scripts:modelled_test
+    steps:
+      - run: scripts/modelled.test.sh
+  full-only:
+    if: inputs.lane == 'full'
+    steps:
+      - run: scripts/full.test.sh
