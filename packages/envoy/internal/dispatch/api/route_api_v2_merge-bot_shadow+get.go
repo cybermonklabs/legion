@@ -32,9 +32,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"The proposal inherits a verdict only when its base commit, ordered member numbers and heads match the run's group. Otherwise it is not_tested. " +
 			"Outcomes are read through six hours after the day, for runs that end after midnight. " +
 			"bot_runs lists ci.yaml push and workflow_dispatch runs on automation/merge-bot/ branches created on the day. " +
-			"failures lists no_group, no_run, memberships_unknown, bot_ran_ci, day_not_over, groups_not_tested or no_known_cause. " +
-			"The day needs a nonempty recorded group, a tested proposal, a known failed-run cause and no staging CI to stand. " +
-			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown, cancelled and running runs supply no tested outcome. " +
+			"failures lists only no_group, no_run, memberships_unknown, bot_ran_ci or day_not_over. " +
+			"diagnostics separately lists groups_not_tested or no_known_cause, with fixed codes and explanations. They do not fail the day. " +
+			"A day with no failed run, an unknown failure cause or no tested proposal can stand when the approved recording predicates hold. " +
+			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE.",

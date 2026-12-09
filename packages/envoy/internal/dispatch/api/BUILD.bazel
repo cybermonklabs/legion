@@ -1276,6 +1276,7 @@ go_test(
         "merge_bot_groups_test.go",
         "merge_bot_rank_test.go",
         "merge_bot_shadow_checks_test.go",
+        "merge_bot_shadow_diagnostics_test.go",
         "merge_bot_shadow_test.go",
         "message_accept_test.go",
         "message_attempt_bounds_test.go",

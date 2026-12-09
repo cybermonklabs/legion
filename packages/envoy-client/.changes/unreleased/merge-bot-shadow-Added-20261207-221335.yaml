@@ -7,7 +7,7 @@ body: |-
   Each merge-group run has its members (or unknown), each member's outcome, the proposal in effect
   at its current queue entry and the cause recorded for its run, attempt and merge-group commit.
   The report lists push and workflow_dispatch staging CI and each reason the day fails.
-  The day stands only with a nonempty proposal, a known outcome comparison and a known failed-run cause.
+  The day stands when no approved failure is recorded. Coverage diagnostics remain explicit and imply no agreement.
   `--json` prints the wire answer. `DispatchClient.mergeBotShadow` reads the `/api/v2` route.
 time: 2026-12-07T22:13:35Z
 custom:

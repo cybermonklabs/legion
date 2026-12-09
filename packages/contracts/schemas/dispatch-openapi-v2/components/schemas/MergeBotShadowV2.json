@@ -7,6 +7,12 @@
       },
       "type": "array"
     },
+    "diagnostics": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowDiagnosticV2"
+      },
+      "type": "array"
+    },
     "failures": {
       "items": {
         "$ref": "#/components/schemas/MergeBotShadowFailureV2"
@@ -44,7 +50,8 @@
     "outcomes",
     "runs",
     "bot_runs",
-    "failures"
+    "failures",
+    "diagnostics"
   ],
   "type": "object"
 }

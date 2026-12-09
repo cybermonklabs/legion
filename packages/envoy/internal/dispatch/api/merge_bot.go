@@ -35,15 +35,16 @@ type mergeBotGroupsV2 struct {
 // mergeBotShadowV2 is GET /api/v2/merge-bot/shadow's answer: the day's groups, the queue reads
 // that hold which pull requests each of GitHub's merge groups held, and the outcome of each
 // pull-request head that ended, each oldest first; GitHub's merge-group runs of the day beside
-// them, and the CI runs the bot started, oldest first; and each reason the day fails as the bot's
-// print-only day, none where it stands.
+// them, and the CI runs the bot started, oldest first. Failures decide whether the print-only
+// record stands; diagnostics describe comparison coverage without changing that decision.
 type mergeBotShadowV2 struct {
-	Groups     []mergeBotGroupV2         `json:"groups" nullable:"false"`
-	QueueReads []mergeBotQueueReadV2     `json:"queue_reads" nullable:"false"`
-	Outcomes   []mergeBotOutcomeV2       `json:"outcomes" nullable:"false"`
-	Runs       []mergeBotShadowRunV2     `json:"runs" nullable:"false"`
-	BotRuns    []mergeBotRunV2           `json:"bot_runs" nullable:"false"`
-	Failures   []mergeBotShadowFailureV2 `json:"failures" nullable:"false"`
+	Groups      []mergeBotGroupV2            `json:"groups" nullable:"false"`
+	QueueReads  []mergeBotQueueReadV2        `json:"queue_reads" nullable:"false"`
+	Outcomes    []mergeBotOutcomeV2          `json:"outcomes" nullable:"false"`
+	Runs        []mergeBotShadowRunV2        `json:"runs" nullable:"false"`
+	BotRuns     []mergeBotRunV2              `json:"bot_runs" nullable:"false"`
+	Failures    []mergeBotShadowFailureV2    `json:"failures" nullable:"false"`
+	Diagnostics []mergeBotShadowDiagnosticV2 `json:"diagnostics" nullable:"false"`
 }
 
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
