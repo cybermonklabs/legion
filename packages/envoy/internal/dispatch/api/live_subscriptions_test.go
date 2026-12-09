@@ -395,6 +395,9 @@ type idleWriterHold struct {
 	// streamFirst counts the looks that found a frame on the hub's queue and none on the stream
 	// while the stream was shut: a writer holding a stream frame its pick took first.
 	streamFirst atomic.Int32
+	// onArm, when set, runs at each holdNext once the hold is armed, on the caller's goroutine: a
+	// row that wraps beforePick learns from it when a hold it waits for is armed.
+	onArm func()
 }
 
 func newIdleWriterHold(t *testing.T) *idleWriterHold {
@@ -423,7 +426,12 @@ func (writer *idleWriterHold) beforePick(socket *liveSocket, takesStream bool) {
 	}
 }
 
-func (writer *idleWriterHold) holdNext() { writer.armed.Store(true) }
+func (writer *idleWriterHold) holdNext() {
+	writer.armed.Store(true)
+	if writer.onArm != nil {
+		writer.onArm()
+	}
+}
 
 // waitHeld waits until the writer is held at a look that found nothing waiting. Its one bound is
 // the test binary's deadline (testwait.Receive).

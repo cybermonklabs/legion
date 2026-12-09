@@ -372,6 +372,17 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
+exports_files(
+    [
+        "testdata/display.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
 filegroup(
     name = "files_testdata_corpus_any_md",
     srcs = glob(["testdata/corpus/*.md"]),

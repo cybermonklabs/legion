@@ -502,18 +502,89 @@ func countText(count *int) string {
 	return strconv.Itoa(*count)
 }
 
-// holdWriterIdle holds client's socket's writer at its next look that finds nothing waiting
-// (idleWriterHold): it arms the hold and sends a subscribe the socket refuses itself, whose refusal
-// is the frame that takes the writer round to that look, and reads that refusal, which went out
-// before the hold.
-func holdWriterIdle(t *testing.T, client *socketClient, writer *idleWriterHold) {
+// holdWriterIdle holds client's socket's writer at a look that finds nothing waiting
+// (idleWriterHold), after the writer has written every frame the socket was sent before the call:
+// it arms the hold and sends a subscribe the socket refuses itself, whose refusal is the frame that
+// takes the writer round to that look, and reads that refusal, which went out before the hold.
+//
+// The client reads a frame as soon as the writer has written it, so the writer's look after the
+// frame before the nudge can come after the arm, and the hold is then taken at that look, with the
+// refusal still to come. Held there, the writer leaves the refusal on the hub's queue, where the
+// helper finds it: it arms the hold again and lets the writer go, and the writer writes the
+// refusal and is held at the look after it.
+func holdWriterIdle(t *testing.T, client *socketClient, socket *liveSocket, writer *idleWriterHold) {
 	t.Helper()
 	writer.holdNext()
 	client.send(t, liveSubscribe("nudge", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: "no-such-view"}}, ""))
+	arrived := client.arrival()
 	writer.waitHeld(t)
-	if refusal := awaitDocumentRefusal(t, client, "nudge"); refusal.Code != "INVALID_FRAME" {
+	var arrival socketArrival
+	written := false
+	waitUntil(t, "the nudge's refusal at the client, or on the hub's queue behind the held writer", func() bool {
+		select {
+		case arrival = <-arrived:
+			written = true
+			return true
+		default:
+			return len(socket.queue) > 0
+		}
+	})
+	if !written {
+		writer.holdNext()
+		writer.release()
+		writer.waitHeld(t)
+		arrival = testwait.Receive(t, "the error frame of nudge", arrived)
+	}
+	if arrival.ended {
+		t.Fatalf("the socket ended (%v) waiting for the error frame of nudge", arrival.err)
+	}
+	frame := decodeSocketFrame(t, arrival.data)
+	refusal, ok := frame.(LiveError)
+	if !ok || refusal.Sub != "nudge" {
+		t.Fatalf("frame = %+v, want an error frame refusing nudge", frame)
+	}
+	if refusal.Code != "INVALID_FRAME" {
 		t.Fatalf("the nudge's refusal = %+v, want INVALID_FRAME", refusal)
 	}
+}
+
+// holdWriterIdle holds the writer after the nudge's refusal also where the writer's look after
+// the frame before the nudge comes only once the hold is armed. A wrap of the writer's beforePick
+// makes that look, the first one after document_start, wait until holdWriterIdle arms the hold,
+// so the hold is first taken there, before the refusal is written. A helper that keeps that hold
+// waits for the refusal until the test binary's deadline.
+func TestHoldWriterIdleHoldsTheWriterAfterTheNudgesRefusal(t *testing.T) {
+	t.Parallel()
+	rig := newDocumentViewRig(t, clocktest.New(documentViewEpoch))
+	writer := newIdleWriterHold(t)
+	armed := make(chan struct{})
+	var watching atomic.Bool
+	rig.served.liveWriterBeforePick = func(socket *liveSocket, takesStream bool) {
+		if takesStream && len(socket.stream) == 0 && watching.CompareAndSwap(true, false) {
+			select {
+			case <-armed:
+			case <-writer.done:
+				return
+			}
+		}
+		writer.beforePick(socket, takesStream)
+	}
+	issue := createInteractionIssue(t, rig.handler, "TEST", "A held writer", "The watched text.")
+	// The writer is held at its first look, before the socket is sent anything, so the next look
+	// that finds nothing waiting is the one after document_start.
+	writer.holdNext()
+	client := rig.dial(t)
+	writer.waitHeld(t)
+	watching.Store(true)
+	writer.onArm = sync.OnceFunc(func() { close(armed) })
+	writer.release()
+	subscribeDocument(t, client, "doc-1", issue.PrimaryArtifactID)
+	socket := rig.socket(t)
+	holdWriterIdle(t, client, socket, writer)
+	if queued := len(socket.queue); queued != 0 {
+		t.Fatalf("the writer is held with %d frames on the hub's queue, want none: it was held before a frame the socket was sent", queued)
+	}
+	writer.release()
 }
 
 // awaitStreamed waits until the socket's stream queue holds n entries, the writer being held.
@@ -1024,7 +1095,7 @@ func TestADocumentViewSendsNoFrameForAChangeUndoneBeforeItsSend(t *testing.T) {
 	start := subscribeDocument(t, client, "doc-1", artifactID)
 	requireEditors(t, "the start", start.Editors, 0)
 	socket := rig.socket(t)
-	holdWriterIdle(t, client, writer)
+	holdWriterIdle(t, client, socket, writer)
 
 	editor := connectBrowserPeer(t, rig.documents, artifactID)
 	awaitStreamed(t, socket, 1, "doc-1 ready once the watch read alice's editor")
@@ -1070,7 +1141,7 @@ func TestADocumentViewSendsTheUndoAsItsOwnFrameWhenItsNoticeComesLate(t *testing
 	reread := documentViewEpoch.Add(documentViewReread)
 	rereads.AwaitArmedAt(t, "the watch's reread", reread)
 	socket := rig.socket(t)
-	holdWriterIdle(t, client, writer)
+	holdWriterIdle(t, client, socket, writer)
 
 	editor := connectBrowserPeer(t, rig.documents, artifactID)
 	awaitStreamed(t, socket, 1, "doc-1 ready once the watch read alice's editor")
@@ -1109,7 +1180,7 @@ func TestADocumentViewSendsTheNewestStateToASocketBehind(t *testing.T) {
 	client := rig.dial(t)
 	subscribeDocument(t, client, "doc-1", artifactID)
 	socket := rig.socket(t)
-	holdWriterIdle(t, client, writer)
+	holdWriterIdle(t, client, socket, writer)
 
 	rig.edit(t, artifactID, "The first change.\n")
 	awaitStreamed(t, socket, 1, "doc-1 ready once the watch read the first change")
