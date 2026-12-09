@@ -135,7 +135,6 @@ jobs:
         -//packages/envoy/scripts/...
         -//packages/envoy/deploy/scripts:all
         -//packages/envoy/internal/dispatch/pmdoc/gen:all
-        -//packages/envoy/loadtest:common_test
         -//packages/envoy/loadtest:run_step_test
         -//packages/envoy/loadtest:cluster_test
         -//packages/envoy/loadtest:vm_test
