@@ -68,7 +68,8 @@ function toPosixPath(path: string): string {
  *   optional `x`, in any case: Playwright 1.64.1, `lib/common/index.js` (`testMatch` and
  *   `createFileMatcher` with `nocase: true`).
  * - bun test's `.test`, `_test`, `.spec`, `_spec` names with `ts`, `tsx`, `js`, `jsx`, `mjs`,
- *   `cjs`, `mts`, or `cts` extensions, in any case: `e2e/row-limits.ts` (`collectedTestFile`).
+ *   `cjs`, `mts`, or `cts` extensions, in any case: the files bun 1.4.4's `bun test <directory>`
+ *   collects, including a name that is the token alone, such as `.test.ts`.
  * - Playwright's unanchored `.e2e.ts` match (also taking `.e2e.tsx`):
  *   `e2e/playwright.config.ts`; its project matchers and those in `e2e/configurations.ts` narrow
  *   this pattern, including plain-HTTP, visual, stub, bus, clock and multiprocess specs.
