@@ -142,7 +142,7 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	// My Pi resolves none of their imports from the repository's node_modules: a bundle missing a
 	// dependency fails here as it would where it is installed.
 	checkout := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	plugins := testtmp.WithoutAccepting(t, "", "?", func(dir string) error { return outsideCheckout(checkout, dir) })
+	plugins := testtmp.WithoutAccepting(t, "", "?\\", func(dir string) error { return outsideCheckout(checkout, dir) })
 	envoy, legion := packedPlugin(t, plugins, "pi-envoy", "envoy"), packedPlugin(t, plugins, "pi-legion", "legion")
 	for _, testCase := range []struct {
 		name      string

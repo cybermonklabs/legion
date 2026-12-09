@@ -21,7 +21,7 @@ import (
 // naming what each base answered, when none qualifies; it never skips.
 func OMPDir(t testing.TB) string {
 	t.Helper()
-	dir := testtmp.Without(t, "", "?")
+	dir := testtmp.Without(t, "", "?\\")
 	t.Setenv("TMPDIR", dir)
 	return dir
 }
