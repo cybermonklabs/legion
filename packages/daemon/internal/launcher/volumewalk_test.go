@@ -237,13 +237,16 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	}
 
 	results := make(chan walkResult, 1)
+	// The tick's bound is read before the walk starts: beforeDeadline fails the case when no time
+	// is left, and a walk started before that read would be left blocked on a budget no tick ends.
+	offerBound := beforeDeadline(t)
 	go func() { results <- walkOf(root, clock, ticks, measure).run(context.Background()) }()
 	<-reached
 
 	if period := ticks.periodOf(0); period != volumeWalkBudget {
 		t.Errorf("the walk asked for a budget of %s, want the %s the rule names", period, volumeWalkBudget)
 	}
-	if !ticks.offer(t, 0, beforeDeadline(t)) {
+	if !ticks.offer(t, 0, offerBound) {
 		t.Fatal("the walk is not waiting on its budget: nothing took the tick")
 	}
 	var result walkResult

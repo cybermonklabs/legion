@@ -1754,7 +1754,7 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 	done := make(chan error, 1)
 	go func() { done <- consumers.Run(ctx, handlers...) }()
 	var once sync.Once
-	return func() {
+	stop := func() {
 		once.Do(func() {
 			cancel()
 			if err := <-done; err != nil {
@@ -1762,6 +1762,8 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 			}
 		})
 	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
