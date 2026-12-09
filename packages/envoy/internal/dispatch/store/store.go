@@ -82,6 +82,17 @@ func (s *Store) clk() clock.Clock {
 	return s.locking.Clock
 }
 
+// lockTimeout is the bound the store gives each wait of its own that pgmigrate's lock discipline
+// bounds for the runner: the close of a connection whose session state is unknown (closeAndDrop),
+// the search index build's wait for a connection of the shared pool for its lock watch
+// (searchIndexWatchConn), and the read and the close that end an outlived build
+// (logOutlivedBuildEnd, buildOutlivingContext). It is the Timeout of locking, the one a test set,
+// or pgmigrate.LockTimeout where none is set, as in every Store Open returns, which is every
+// deployment.
+func (s *Store) lockTimeout() time.Duration {
+	return cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout)
+}
+
 // Every file in migrations, so the store's tests judge each one with pgmigrate.Load
 // (TestTheEmbeddedMigrationsPassEveryCheckLoadMakes) and a start reads each one with
 // pgmigrate.LoadBuilt; pgmigratetest.CheckEmbedsEveryFile states why the pattern is all:migrations
@@ -568,16 +579,15 @@ func unlockMigrations(conn *pgxpool.Conn) {
 // pool's, which ConnectionsPerProcess counts; pgxpool's Hijack would free its place in the pool for
 // another while it was still open, so no caller here hijacks one while its process serves
 // (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool holds that for the search index
-// build's two). The close runs on a context a cancelled ctx does not cancel, bounded like each lock
-// wait of this runner: by its lock discipline's Timeout (locking), pgmigrate.LockTimeout where the
-// store sets none, as in every deployment. The bound runs on the wall clock, not on the store's
-// clock: it guards a transport that has failed, which no test waits out, and on a fake clock that a
-// test never moves it would bound nothing, as pgmigrate's lock watch says of the bound on the close
-// of its own connection. Its callers: a failed lock, whose connection may hold the key
-// (inMigrationLockTx, applyNonTransactionalMigration, BuildSearchIndexes), and freeKeyThenClose,
-// which ends a connection that held a key once it has tried to free it.
+// build's two). The close runs on a context a cancelled ctx does not cancel, bounded like each
+// lock wait of this runner, by the store's lockTimeout. The bound runs on the wall clock, not on
+// the store's clock: it guards a transport that has failed, which no test waits out, and on a fake
+// clock that a test never moves it would bound nothing, as pgmigrate's lock watch says of the
+// bound on the close of its own connection. Its callers: a failed lock, whose connection may hold
+// the key (inMigrationLockTx, applyNonTransactionalMigration, BuildSearchIndexes), and
+// freeKeyThenClose, which ends a connection that held a key once it has tried to free it.
 func (s *Store) closeAndDrop(ctx context.Context, pooled *pgxpool.Conn) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
 	defer cancel()
 	_ = pooled.Conn().Close(cleanup)
 	pooled.Release()

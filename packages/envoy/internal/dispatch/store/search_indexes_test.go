@@ -663,14 +663,9 @@ func TestAnOutlivedSearchIndexBuildThatBuiltItsIndexAndThenFailedSaysSo(t *testi
 	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
 	store := openTestStore(t)
 	slow := slowSearchIndex(t, store, false)
-	config := store.Pool.Config()
-	config.ConnConfig.Tracer = closeAfterBuild{}
-	pool, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open the pool whose sessions break after the build: %v", err)
-	}
-	defer pool.Close()
-	breaking := &Store{Pool: NewPool(pool)}
+	breaking := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = closeAfterBuild{}
+	})
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	pid, oid := endSlowBuildInMidway(t, breaking, slow)
@@ -721,16 +716,12 @@ func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) 
 		}
 	}
 	// A pool of its own, opened after the defaults, so every session the build takes holds them.
-	pool, err := pgxpool.NewWithConfig(ctx, store.Pool.Config())
-	if err != nil {
-		t.Fatalf("open the pool whose sessions take the defaults: %v", err)
-	}
-	defer pool.Close()
+	defaulted := storeWithPool(t, store.Pool.Config().ConnString(), func(*pgxpool.Config) {})
 	var statement, transaction string
-	if err := pool.QueryRow(ctx, "select current_setting('statement_timeout'), current_setting('transaction_timeout')").Scan(&statement, &transaction); err != nil || statement != "1s" || transaction != "1s" {
+	if err := defaulted.Pool.QueryRow(ctx, "select current_setting('statement_timeout'), current_setting('transaction_timeout')").Scan(&statement, &transaction); err != nil || statement != "1s" || transaction != "1s" {
 		t.Fatalf("a new session's statement_timeout and transaction_timeout are %q and %q, %v; want the database's 1s, or the build cannot meet them", statement, transaction, err)
 	}
-	built, err := (&Store{Pool: NewPool(pool)}).buildSearchIndexes(ctx, []SearchIndex{slow})
+	built, err := defaulted.buildSearchIndexes(ctx, []SearchIndex{slow})
 	if err != nil || !slices.Equal(built, []string{slow.Name}) {
 		t.Fatalf("the build under the database's 1 s timeouts answered %q, %v; want %s built", built, err, slow.Name)
 	}
@@ -794,13 +785,13 @@ func commentBM25Index(t *testing.T, store *Store) SearchIndex {
 }
 
 // A real bm25 build sends its client no message before its answer: client_min_messages at error
-// has Postgres send none of the NOTICEs pg_textsearch raises in a build (pgmigrate's
-// indexBuildSettings lists them: three as the build begins and one once the index is valid), so a
-// client that has gone, as a stopped or killed process's has, is never written to before the index
-// is valid (TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid). The build runs on a
-// pool whose connections record every notice they receive; a NOTICE raised on that pool first shows
-// that the record sees one. Control: without client_min_messages in the build settings, the record
-// holds "BM25 index build started for relation search_items_bm25_comment" and the three after it.
+// has Postgres send none of the NOTICEs pg_textsearch raises in a build, which pgmigrate's
+// indexBuildSettings lists, so a client that has gone, as a stopped or killed process's has, is
+// never written to before the index is valid
+// (TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid). The build runs on a pool whose
+// connections record every notice they receive; a NOTICE raised on that pool first shows that the
+// record sees one. Control: without client_min_messages in the build settings, the record holds
+// "BM25 index build started for relation search_items_bm25_comment" and the three after it.
 func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -808,19 +799,14 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 	index := commentBM25Index(t, store)
 	var mu sync.Mutex
 	var notices []string
-	config := store.Pool.Config()
-	config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-		mu.Lock()
-		defer mu.Unlock()
-		notices = append(notices, notice.Message)
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open the pool that records notices: %v", err)
-	}
-	defer pool.Close()
-	recording := &Store{Pool: NewPool(pool)}
-	if _, err := pool.Exec(ctx, `do $$ begin raise notice 'the record sees a notice'; end $$`); err != nil {
+	recording := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			mu.Lock()
+			defer mu.Unlock()
+			notices = append(notices, notice.Message)
+		}
+	})
+	if _, err := recording.Pool.Exec(ctx, `do $$ begin raise notice 'the record sees a notice'; end $$`); err != nil {
 		t.Fatalf("raise the notice that shows the record works: %v", err)
 	}
 	mu.Lock()

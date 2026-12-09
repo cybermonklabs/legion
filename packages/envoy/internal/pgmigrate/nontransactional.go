@@ -143,13 +143,10 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // l's Timeout, which the statement's own lock_timeout then replaces, the text settings
 // (textSettings), so Postgres reads the statement as the census read it, and
 // session_authorization, role and search_path at the values that RESET gives them
-// (resetSettings), so the statement resolves its names as the census did. A build runs with
-// maintenance_work_mem at IndexBuildMaintenanceWorkMem or the session's own, whichever is larger,
-// with max_parallel_maintenance_workers, statement_timeout and transaction_timeout at 0, and with
-// client_min_messages at error (indexBuildSettings), which IndexBuildMaintenanceWorkMem and
-// indexBuildSettings say why; a drop builds nothing and leaves all five as the session has them.
-// Each takes its value whatever the session, a connection option or a database default set.
-// Each setting it sets, twelve for a build and seven for a drop, is read first and given its value
+// (resetSettings), so the statement resolves its names as the census did. A build also runs with
+// the settings indexBuildSettings sets, each stated with its reason there; a drop builds nothing
+// and leaves them as the session has them. Each takes its value whatever the session, a connection
+// option or a database default set. Each setting it sets is read first and given its value
 // back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session
 // before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among
 // them, whatever code the statement ran set. The same lock watch diagnoses failures, the
@@ -164,19 +161,22 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 }
 
 // ExecNonTransactionalOutlivingCancel runs migration as ExecNonTransactional does, except that a
-// build's own CREATE INDEX CONCURRENTLY runs on a context that ctx's end does not reach
-// (context.WithoutCancel), and sent is called just before that statement is sent. When a context
-// ends during a statement, pgx breaks the statement's read, and a broken read makes it send
-// Postgres a CancelRequest for the backend (pgconn's asyncClose), which stops the build and leaves
-// its index INVALID. Here ctx's end does neither: the statement reads on until Postgres answers,
-// and the caller, which holds the connection, decides what becomes of it (store.Store's search
-// index build leaves it to run past the process's exit). Every step before the statement keeps ctx
-// and its cancellation: reading and pinning the session's settings, its lock_timeout and build
-// settings, and the drop of the build's INVALID leftover; so does a drop migration's statement,
-// for which sent is never called. Where ctx has ended once those steps are done, it sends no
-// statement and returns ctx's error, so a stop before the build starts nothing for a caller to
-// leave running (execWatched). So sent tells the caller the moment from which ctx's end no longer
-// ends the call.
+// build's own CREATE INDEX CONCURRENTLY outlives ctx's end.
+//
+// When a context ends during a statement, pgx breaks the statement's read, and a broken read makes
+// it send Postgres a CancelRequest for the backend (pgconn's asyncClose), which stops the build and
+// leaves its index INVALID. Here the build's statement runs on a context that ctx's end does not
+// reach (context.WithoutCancel), so it reads on until Postgres answers, and the caller, which holds
+// the connection, decides what becomes of it (store.Store's search index build leaves it to run
+// past the process's exit). A timed-out wait's diagnosis runs on that context too (watchExec),
+// which LockTimeout bounds.
+//
+// Every step before that statement keeps ctx and its cancellation: reading and pinning the
+// session's settings, its lock_timeout and build settings, and the drop of the build's INVALID
+// leftover; so does a drop migration's statement, for which sent is never called. Where ctx has
+// ended once those steps are done, it sends no statement and returns ctx's error, so a stop before
+// the build starts nothing for a caller to leave running. sent is called just before the statement
+// is sent, so it tells the caller the moment from which ctx's end no longer ends the call.
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, sent)
 }

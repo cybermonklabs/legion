@@ -111,7 +111,10 @@ const IndexBuildMaintenanceWorkMem = "1GB"
 // statement_timeout and transaction_timeout at 0: a build of minutes outlasts a bound that a role
 // or a database default may give the session, and either bound ends the session before the build
 // commits, which leaves the index INVALID. lock_timeout still bounds each wait of the build
-// (IndexBuildLockTimeout).
+// (IndexBuildLockTimeout). transaction_timeout exists from PostgreSQL 17, and on an older server
+// the read of the session's settings (currentSettings, which passes no missing_ok) would fail
+// 42704 at the first build migration; 17 is the floor already, since pg_textsearch needs it, so
+// no supported server meets that.
 //
 // client_min_messages at error, so the build sends its client no NOTICE and no WARNING. Postgres
 // sends each message it sends the client at once (send_message_to_frontend, elog.c), and learns
@@ -729,12 +732,11 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 // a lock timeout's error names that bound: l's Timeout for a transactional migration, and l's
 // IndexBuildTimeout for a non-transactional one, its concurrent build or drop or the drop of a
 // build's leftover (ExecNonTransactional). The watch reads every watchInterval of that bound.
-// sent, where it is not nil, makes a non-transactional statement outlive ctx's end: where ctx has
-// already ended, the statement is not sent and ctx's error comes back, so a stop before it starts
-// nothing a caller would leave running; otherwise sent is called, just before the statement is
-// sent, and the statement runs on context.WithoutCancel(ctx), as does a timed-out wait's diagnosis
-// (watchExec), which LockTimeout bounds (ExecNonTransactionalOutlivingCancel). Every other caller
-// passes nil, and its statement keeps ctx and its cancellation.
+// sent, where it is not nil, makes a non-transactional statement outlive ctx's end, which
+// ExecNonTransactionalOutlivingCancel states whole: where ctx has already ended, this sends no
+// statement and answers ctx's error; otherwise it calls sent, runs the statement on
+// context.WithoutCancel(ctx), and tells watchExec that the statement outlives ctx. Every other
+// caller passes nil, and its statement keeps ctx and its cancellation.
 func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
@@ -751,9 +753,11 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				statementCtx = context.WithoutCancel(ctx)
 				sent()
 			}
-			// concurrentIndex refused any text of more than one statement before the session was
-			// touched (execNonTransactional): pgx sends a call with no arguments as one simple
-			// Query, which runs every statement of its text.
+			// pgx sends a call with no arguments as one simple Query, which runs every statement of
+			// its text, and each text here holds one: a migration's own, which concurrentIndex
+			// refused for more than one statement before the session was touched
+			// (execNonTransactional), and the drop of a build's leftover, which dropOwnLeftover
+			// writes from one sanitized identifier.
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)

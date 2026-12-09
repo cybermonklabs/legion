@@ -249,8 +249,9 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 // error (indexBuildSettings), whatever the session set, and gives the session each setting back
 // after, its own lock_timeout of 123ms among them. The event trigger fails the build where one of
 // them differs: it compares search_path, role, current_user and session_user with what the
-// connection read when it was new, before the session set all ten to other values. The session sets
-// session_authorization to the role other and role to group, a role that other is a member of.
+// connection read when it was new, before the session set each of them to another value. The
+// session sets session_authorization to the role other and role to group, a role that other is a
+// member of.
 // Each role takes the name of the test's own database, which is random, since a role spans the
 // cluster that every test shares.
 func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {

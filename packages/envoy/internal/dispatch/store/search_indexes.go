@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -221,10 +220,9 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 // For each index it reads the catalog (searchIndexState): one valid and ready is skipped; any other
 // is built through the migration runner's own path for a concurrent build
 // (pgmigrate.Locking.ExecNonTransactionalOutlivingCancel), which gives the session the runner's
-// build settings (maintenance_work_mem at pgmigrate.IndexBuildMaintenanceWorkMem or the session's
-// own, whichever is larger, no parallel maintenance worker, client_min_messages at error, each lock
-// wait bounded by pgmigrate.IndexBuildLockTimeout) and first drops an INVALID index of the same
-// name on search_items with DROP INDEX CONCURRENTLY:
+// build settings, each stated with its reason beside pgmigrate's indexBuildSettings, bounds each
+// lock wait by pgmigrate.IndexBuildLockTimeout, and first drops an INVALID index of the same name
+// on search_items with DROP INDEX CONCURRENTLY:
 // the leftover of a build that failed, which IF NOT EXISTS would skip over. It logs each build's
 // start, and its end with how long it took. A build that fails returns its error at once, with the
 // names built before it; the next call drops the INVALID index it left and builds it again.
@@ -353,7 +351,7 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 		if err := <-done; err != nil {
 			s.logOutlivedBuildEnd(index.Name, backend, err)
 		}
-		closing, cancel := context.WithTimeout(context.Background(), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
+		closing, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 		defer cancel()
 		_ = conn.Close(closing)
 	}()
@@ -364,20 +362,15 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 // buildErr, while the process still runs. buildErr is the statement's own failure, or one that came
 // after it, such as a failed restore of the session's settings (pgmigrate's ExecNonTransactional),
 // so it reads the catalog's state of the index before it names it, on a connection of the shared
-// pool, since the build's own may be what failed, within the store's Timeout: valid
-// (searchIndexOutlivedBuildEndedLine, at WARN), not valid (searchIndexOutlivedBuildFailedLine, at
-// ERROR), or unread (searchIndexOutlivedBuildUnreadLine, at ERROR).
+// pool, since the build's own may be what failed, within the store's lockTimeout.
 func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error) {
-	reading, cancel := context.WithTimeout(context.Background(), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
+	reading, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 	defer cancel()
-	state, err := func() (searchIndexCondition, error) {
-		pooled, err := s.Pool.Acquire(reading)
-		if err != nil {
-			return searchIndexMissing, fmt.Errorf("take a connection to read the search index %s: %w", name, err)
-		}
-		defer pooled.Release()
-		return searchIndexState(reading, pooled.Conn(), name)
-	}()
+	var state searchIndexCondition
+	err := s.Pool.AcquireFunc(reading, func(pooled *pgxpool.Conn) (err error) {
+		state, err = searchIndexState(reading, pooled.Conn(), name)
+		return err
+	})
 	switch {
 	case err != nil:
 		slog.Error(searchIndexOutlivedBuildUnreadLine, "index", name, "pid", backend, "error", buildErr, "read_error", err)
@@ -405,7 +398,7 @@ func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error)
 // closed it, so the pool drops it: closeAndDrop's protocol, which ends the builds' own connection
 // too, with the close pgmigrate's own.
 func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
-	waiting, cancel := s.clk().WithTimeout(ctx, cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
+	waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
 	defer cancel()
 	pooled, err := s.Pool.Acquire(waiting)
 	if err != nil {
