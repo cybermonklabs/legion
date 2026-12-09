@@ -164,6 +164,7 @@ go_test(
         "repoint_test.go",
         "restart_news_copy_test.go",
         "restored_doubt_test.go",
+        "resume_directory_test.go",
         "resume_task_news_test.go",
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",

@@ -889,6 +889,7 @@ go_test(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",

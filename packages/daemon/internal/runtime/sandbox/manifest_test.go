@@ -3686,7 +3686,9 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 
 // Every Oh My Pi launch of a role whose settings name no model runs the model the pod's overlay
 // puts on the `default` role, @default in Oh My Pi's own name, resuming or not: without the flag a
-// resumed session runs the session file's recorded model.
+// resumed session runs the session file's recorded model. Every role's resume carries
+// --resume-in-cwd after the session it names, a worker's and a reviewer's alike, and a fresh
+// launch carries none.
 func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3714,13 +3716,13 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(fresh.spec.Generation))},
 		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
-			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
+			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
 		{"a fresh reviewer", reviewerFresh, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerFresh.spec.Generation))},
 		{"a reviewer that resumes", reviewerResumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
-			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
+			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
 		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},

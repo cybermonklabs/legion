@@ -2340,12 +2340,23 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		fact.Role, issue.Key, strconv.Quote(fact.Detail))
 	line := "workflow: a worker's recorded session was in no session store"
 	fields := []any{"issue", issue.Key, "role", fact.Role, "detail", fact.Detail}
-	if fact.Cause == supervise.SessionLossNotResumedByID {
+	switch fact.Cause {
+	case supervise.SessionLossNotResumedByID:
 		kind = "session-forgotten"
 		told = fmt.Sprintf("The %s of %s forgot the session it recorded, %s: its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id. "+
 			"The daemon deleted nothing of that session. The %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
 			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
 		line = "workflow: a worker forgot its recorded session, which its pod's launcher could not look up and Oh My Pi did not resume by its id"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+	case supervise.SessionLossResumeDirectoryUnknown:
+		// Told as forgotten, in the existing kind: the session was not lost, and the store still
+		// holds it. The words say why it was not resumed.
+		kind = "session-forgotten"
+		told = fmt.Sprintf("The %s of %s did not resume the session it recorded, %s: its pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, "+
+			"and without that option the session could run in the directory it was saved in rather than the workspace. "+
+			"The daemon deleted nothing of that session or of the workspace. The %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.",
+			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
+		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {

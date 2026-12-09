@@ -697,7 +697,7 @@ So the value is kept (`probeReservation`, `packages/daemon/internal/daemon/kuber
 A check stopped by the probe's aggregate deadline (`--probe-budget`) has no verdict.
 This includes the launch probes (`daemon.ProbeImage`, recorded as `launch probes: …`), a later capability row (`unanswered`), and a role's overlay read.
 It also includes reads of `omp --version` or `omp --help` that fail after the deadline.
-The latter reads are recorded as `omp-version: …` and `omp-session-id: …`.
+The latter reads are recorded as `omp-version: …`, `omp-session-id: …` and `omp-resume-in-cwd: …`.
 A failure seen before the deadline still fails, and a failure decides over a check with no verdict.
 Where nothing failed and something has no verdict, `legion probe-image` prints `legion probe-image: worker probe has no verdict: <check>: <detail>; …` and exits 75, `EX_TEMPFAIL` (`bootprobe.NoVerdictExit`); every failure still exits 1.
 The boot log names a derived bound when it applies, and so does `legion config check`.
@@ -802,12 +802,13 @@ The tools on `PATH` are these:
 - `dig`
 
 It then prints the table, one `probe-image: capability <name>: <status> (<detail>)` line per row, before the OK line:
-`probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/18.18.6 omp-session-id=<state> daemon-api-version=<N>` (`model-fallback=on` is Oh My Pi's own default for `retry.modelFallback`:
+`probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/18.18.6 omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>` (`model-fallback=on` is Oh My Pi's own default for `retry.modelFallback`:
 the build runs under no operator overlay, where a probe pod reads the operator's value;
 the mark reads `unread` when the probe could not read `retry.modelFallback` under the pod's Oh My Pi settings
 — the probe pod's log says why — and the daemon's report shows the row open).
 `omp-version` is the first non-blank line that the image's `omp --version` prints, with each run of whitespace in it written as `_`.
-`omp-session-id` is the state read from `omp --help`: `taken`, `absent`, or `unread` when that help read failed before the probe's deadline.
+`omp-session-id` and `omp-resume-in-cwd` are the two states read from one `omp --help`.
+Each is `taken`, `absent`, or `unread` when that help read failed before the probe's deadline.
 The probe pod's log says why a read failed.
 `omp-version` reads `unread` the same way.
 A help read cut by the deadline has no verdict, so the probe prints no OK line and exits 75.
@@ -824,7 +825,7 @@ It does not make the `pi.agents` probe, the session-storage probe or the Claude 
 For a derived image ([Per-deployment toolchains layer on top](#per-deployment-toolchains-layer-on-top)), that build is the derived image's own build, not the published image's.
 Every check after the launch probes runs as in the image build: the capability table with its `claude-code` row, the read of `retry.modelFallback`, the reads of `omp --version` and `omp --help`, and the roles' overlays.
 Its OK line says `session-storage=skipped`:
-`probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=<state> omp-version=<version> omp-session-id=<state> daemon-api-version=<N>`.
+`probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=<state> omp-version=<version> omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>`.
 Any other value of `LEGION_IMAGE_PROBE_RUN` makes the command exit 2 before any check runs, with `legion probe-image: LEGION_IMAGE_PROBE_RUN is "<value>": it takes only boot, which the daemon's probe Sandbox sets, or no value`.
 The variable is the daemon's alone: `CheckPod` refuses the name in `runtime.kubernetes.pod.env` and as a `provider_keys` variable (`packages/daemon/internal/runtime/sandbox/operatorpod.go`).
 A daemon whose build predates the variable sets none, and an image whose `legion` predates it ignores it.
@@ -851,7 +852,13 @@ It refuses `absent`, `unread`, or no `omp-session-id` mark, and names the Oh My 
 The first cybermonklabs/oh-my-pi release that takes that flag is `v18.18.6-sami.20261117-074351`; the version does not distinguish fork revisions, because each release of the fork's 18.18.6 line prints `omp/18.18.6`.
 An older worker `legion` is refused first for its daemon API contract.
 Without an exchange audience, the runtime does not judge `omp-session-id`.
-The pass log names the version and session-id mark: `sandbox runtime: the worker image passed its probe`.
+The runtime also requires `omp-resume-in-cwd=taken` whenever a role of the deployment runs on Oh My Pi.
+Every deployment has one, since the architect runs on Oh My Pi alone.
+It refuses `absent`, `unread`, or no `omp-resume-in-cwd` mark, and names the Oh My Pi version where the line carries one.
+Every Oh My Pi resume carries `--resume-in-cwd`, and an Oh My Pi without the flag stops at it, so no resumed role would start.
+The first cybermonklabs/oh-my-pi release that takes the flag is `v18.18.6-sami.20261203-024609`, and the Oh My Pi that this release's `.omp-pin` names takes it.
+A daemon built before the mark reads a line that carries it as before: each mark reader looks only at the line's end.
+The pass log names the version and both flag marks: `sandbox runtime: the worker image passed its probe`.
 A probe pod whose container exits 75 (`bootprobe.NoVerdictExit`) is a transient attempt, not a refusal: the daemon logs `boot probe failed transiently; waiting to run it again` with the detail `pod <name> exited 75 with no verdict: …`, and runs a new probe pod after the retry's wait, 10 s doubling, within the six attempts.
 After the sixth such attempt the boot exits with `the worker image probe never completed within its retry budget (6 attempts): pod <name> exited 75 with no verdict: …`, which names each step with no verdict.
 Any other exit of the probe container, exit 1 included, is the image's refusal.
@@ -1198,6 +1205,24 @@ Under it that resume exits non-zero after the wait and moves nothing, and a leas
 A process that ends on SIGTERM or SIGINT gives its lease back before it exits, so a resume after an ordinary stop waits for no lease: measured on 2026-11-19 on `18.18.6-sami.20261119-162325` in an issue pod, an exclusive resume launched right after its holder ended on SIGTERM finished a one-turn run 4.0 and 4.8 seconds after its launch in two runs, and an RPC resume answered `get_state` 7.0 seconds after its launch in one, where the holder's own first start had taken 3.9 seconds.
 A resume after the process that held the session was killed (the memory guard, an out-of-memory kill, a stop grace that ran out) waits, up to 30 seconds after the dead process's last heartbeat, before the agent starts: measured the same way, an exclusive resume launched right after such a kill finished a one-turn run 24.1 and 25.6 seconds after its launch, and an RPC resume answered `get_state` 28.7 seconds after its launch, well inside the registration deadline (`worker_boot_timeout_seconds` × `worker_boot_registration_deadline_intervals`, 360 seconds by default).
 The runtime sets the variable after the operator's: neither `runtime.kubernetes.pod.env` nor `runtime.tmux.pane_env` may name it, and neither runtime's `provider_keys` may name it either.
+
+Every Oh My Pi resume carries `--resume-in-cwd` right after the session it names, in each form a pod's launch sends: `--resume=<file>`, `--resume <id>` and `--resume=<id>` (`agentArgv`, `packages/daemon/internal/runtime/sandbox/manifest.go`).
+Without the flag, Oh My Pi runs a resumed session in the directory it was saved in while that directory still exists, whatever directory the launch starts it in.
+With it, the session runs in the issue workspace the launcher starts it in.
+The flag picks the directory and nothing else: it grants no permission and adds no mount or command filter.
+A fresh launch's `--session-id <id>` names an id the runtime chose just then, which no stored session holds, so it resumes nothing and carries no such flag.
+
+A pod this daemon makes runs the configured image, which the image probe held to `omp-resume-in-cwd=taken`.
+A pod that a daemon at or above the `review-shared-workspace` entry made runs an image that its own maker's probe held to the flag, whatever image the deployment runs since.
+A launch that keeps a live pod on another image than the configured one, whose Sandbox records its maker below that entry or records none, cannot show that the pod's Oh My Pi takes the flag (`Contracts.BelowResumeInCWD`, `resumeDirectoryUnknown` in `packages/daemon/internal/runtime/sandbox/relaunch.go`).
+It sends that pod neither the flag nor a resume without it.
+The launch is refused before anything of the pod is touched, and the claim starts a fresh agent in the pod's launch directory in the same try, charged nothing (`SessionLossResumeDirectoryUnknown`).
+That launch installs the current plugin pair into the kept pod, as a stale-plugin resume does, so the fresh agent registers on this daemon's contract and no stale-plugin relaunch follows it.
+The issue and its architect are told in a `session-forgotten` notice that names the session and says why it was not resumed.
+The saved session stays in the session store, and the workspace's files stay where they are.
+Only the agent's conversation starts again, and any task the claim holds goes to the fresh agent.
+So each resume of an Oh My Pi role in such a pod starts a fresh session, until the pod's idle release or update round replaces the pod.
+No launch waits for that replacement.
 
 ### Refusals
 

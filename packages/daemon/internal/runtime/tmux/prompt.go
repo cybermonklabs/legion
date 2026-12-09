@@ -7,8 +7,13 @@ import (
 )
 
 // innerCommand is the Oh My Pi command the shim runs for spec. It names the model and enters
-// RPC mode with the prompt file. A resume names the recorded session file.
-// The model is quoted when necessary, and @default is bare.
+// RPC mode with the prompt file. A resume names the recorded session file, which launch resolves
+// for a resume by the file and by the id alike, and `--resume-in-cwd`, so the session runs in the
+// directory the pane starts it in (Runtime.workspaceDir) and not in the directory it was saved in
+// while that directory still exists. The daemon's boot gate refuses a configured Oh My Pi that does
+// not take the flag (internal/daemon's checkPaneResumeInCWD), so no pane is handed a flag its Oh My
+// Pi does not know. The flag picks the directory alone. The model is quoted when necessary, and
+// @default is bare.
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
 	model := spec.OhMyPiModel()
 	if model != runtime.OhMyPiDefaultModel {
@@ -16,7 +21,7 @@ func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, pr
 	}
 	resume := ""
 	if spec.ResumeSessionFile != "" {
-		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile)
+		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile) + " --resume-in-cwd"
 	}
 	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }

@@ -2127,12 +2127,16 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
 			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: cfg.StateDir}
 		// The role overlays first: a cheap read whose refusal names the operator's file, before the
-		// plugin gate's slower load probes.
+		// plugin gate's slower load probes. Then whether the pane's Oh My Pi takes the
+		// --resume-in-cwd every resume carries, once the plugin gate has seen it load.
 		p.gate = func(ctx context.Context) error {
 			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
 				return err
 			}
-			return gate.verify(ctx)
+			if err := gate.verify(ctx); err != nil {
+				return err
+			}
+			return checkPaneResumeInCWD(ctx, cfg, image)
 		}
 		p.modelFallback = func(ctx context.Context) string {
 			state, err := capabilities.ReadModelFallback(ctx, image)
@@ -2146,6 +2150,43 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			p.deploymentApps, log)
 	}
 	return nil
+}
+
+// checkPaneResumeInCWD is the boot gate's read of whether the host's Oh My Pi, run as a pane runs
+// it (image: the configured invocation behind omp_launch_prefix, under the pane's environment),
+// takes --resume-in-cwd, which every Oh My Pi resume a pane makes carries (tmux's innerCommand), so
+// the resumed session runs in the pane's launch directory and not in the directory it was saved
+// in. One `--help` read answers it (capabilities.ReadOmpSessionFlags). Help that lists no such
+// flag refuses the boot, and so does help that could not be read, since an Oh My Pi that does not
+// take the flag stops at it and no resumed role would start: the refusal names the invocation as
+// Image.Shown has it, never a launch-prefix argument, and its version, or that the version could
+// not be read. A deployment that runs no role on Oh My Pi resumes none (config.Backends) and
+// reads nothing; the architect runs on Oh My Pi alone, so every deployment reads it today.
+func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabilities.Image) error {
+	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
+		return nil
+	}
+	flags, err := capabilities.ReadOmpSessionFlags(ctx, image)
+	if err == nil && flags.ResumeInCWD == bootprobe.OmpFlagTaken {
+		return nil
+	}
+	shown := image.Shown
+	if shown == "" {
+		shown = image.Launch
+	}
+	version, versionErr := capabilities.ReadOmpVersion(ctx, image)
+	if versionErr != nil {
+		version = "whose version could not be read"
+	} else {
+		version = "version " + version
+	}
+	const why = "every Oh My Pi resume a pane makes carries --resume-in-cwd, so the session runs in the pane's launch directory rather than in the directory it was saved in, " +
+		"and an Oh My Pi without the flag stops at it, so no resumed role would start: install an Oh My Pi that takes --resume-in-cwd " +
+		"(the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609; the release's .omp-pin names one) and point omp_invocation or LEGION_OMP_PATH at it"
+	if err != nil {
+		return fmt.Errorf("boot gate: the daemon could not read whether the configured Oh My Pi invocation %s, %s, takes --resume-in-cwd: %v; %s", shown, version, err, why)
+	}
+	return fmt.Errorf("boot gate: the configured Oh My Pi invocation %s, %s, does not take --resume-in-cwd (its help lists no such flag); %s", shown, version, why)
 }
 
 // checkPaneRoleOverlays is the boot gate's read of the overlays each role names beyond the

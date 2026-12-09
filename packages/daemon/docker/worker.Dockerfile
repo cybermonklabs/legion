@@ -2429,8 +2429,8 @@ ARG BAZEL_VERSION
 # one `probe-image: capability <name>: <status> (<detail>)` line per row, then
 # `probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered
 # agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/<version>
-# omp-session-id=<taken|absent|unread>
-# daemon-api-version=<N>` — the flag mark comes from `omp --help`; `on` is Oh My Pi's
+# omp-session-id=<taken|absent|unread> omp-resume-in-cwd=<taken|absent|unread>
+# daemon-api-version=<N>` — both flag marks come from one `omp --help`; `on` is Oh My Pi's
 # own default for retry.modelFallback because the build runs under no operator overlay; a probe
 # pod reads the operator's value — and a build whose image lacks a capability fails here, the
 # probe naming every failure. The daemon's probe Sandbox runs it again at every boot with its own

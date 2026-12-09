@@ -16,12 +16,13 @@ import (
 	"testing"
 )
 
-// contractComparisonRow is one row of the Design's table of what each comparison of a contract
-// number reads (dispatch://INFRA-1569/spec, "What each comparison reads"), under that row's own
-// name. compares are the comparisons of the code the row names. declares are the declarations
-// it names where its code is no comparison of its own: a number or a table that another row's
-// comparison reads, a check that the walk cannot read as Go (a script the daemon renders), or a
-// call of a check another row holds. A row holds at least one of the two.
+// contractComparisonRow is one row of the table of what each comparison of a contract number
+// reads, under that row's own name. The Design (dispatch://INFRA-1569/spec, "What each comparison
+// reads") began the table; contractComparisonRows is its live record, which a change that adds or
+// moves a comparison keeps current. compares are the comparisons of the code the row names.
+// declares are the declarations it names where its code is no comparison of its own: a number or
+// a table that another row's comparison reads, a check that the walk cannot read as Go (a script
+// the daemon renders), or a call of a check another row holds. A row holds at least one of the two.
 type contractComparisonRow struct {
 	row      string
 	compares []comparisonSite
@@ -48,11 +49,13 @@ func comparedIn(file, function string, forms ...string) comparisonSite {
 // name the name it declares at package scope (`T.name` for a method of T).
 type declarationSite struct{ file, name string }
 
-// contractComparisonRows is the Design's table, one row for each of its rows, in its order. Each
-// comparison the walk lists (walkContractComparisons) is named by a row here, and each site of a
-// row names a comparison the walk lists or a declaration the code holds. A comparison that
-// arrives with no row fails TestEveryContractComparisonHasARow, so the change that adds it says
-// which row of the Design's table it belongs to, or adds one there and here.
+// contractComparisonRows is the table of what each comparison of a contract number reads, the
+// live record of it, one row for each kind of comparison. Its first rows are the Design's, in its
+// order; rows and sites added since are kept here alone. Each comparison the walk lists
+// (walkContractComparisons) is named by a row here, and each site of a row names a comparison the
+// walk lists or a declaration the code holds. A comparison that arrives with no row fails
+// TestEveryContractComparisonHasARow, so the change that adds it says which row it belongs to, or
+// adds one here.
 //
 // The rows name DaemonAPIVersion as the call DaemonAPIVersion(), as the code calls it once the
 // registry counts its entries (contractExpr writes the constant the same way), and the stand-ins
@@ -174,7 +177,12 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
 		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
+		// A launch installs the current pair for a registered claim on another plugin, and for the
+		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
+		// A reviewer on a plugin other than this daemon's gets the launcher's supplementary read of
+		// the ordinary issue workspace when its own shim answers clean.
+		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.WorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
 	}},
 	{row: "A current registration", compares: []comparisonSite{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
@@ -197,12 +205,13 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 }
 
-// Every comparison of a contract number in the daemon's code has a row of the Design's table
-// (contractComparisonRows), so a comparison that changes what a contract number means is read
-// against that table before it merges. The test walks every Go file of packages/daemon that is
-// not a test (walkContractComparisons) and fails on each comparison no row names, by its file,
-// line and function, and on each site of a row that names no comparison or declaration the code
-// holds, so neither the table nor the code moves alone.
+// Every comparison of a contract number in the daemon's code has a row of the table
+// (contractComparisonRows, the live record of what each comparison reads), so a comparison that
+// changes what a contract number means is read against that table before it merges. The test
+// walks every Go file of packages/daemon that is not a test (walkContractComparisons) and fails on
+// each comparison no row names, by its file, line and function, and on each site of a row that
+// names no comparison or declaration the code holds, so neither the table nor the code moves
+// alone.
 //
 // It also refuses a comparison with an entry's id constant (build-contract: the untyped constant
 // of a contract_<id>_<slug>.go file, whose value is the 14-digit id), which is a time and no
@@ -230,7 +239,7 @@ func TestEveryContractComparisonHasARow(t *testing.T) {
 				}
 			}
 			if !found {
-				t.Errorf("row %q names %s in %s of %s, and the walk lists no such comparison there: correct the site to the code, or take it out of the Design's table and this one if the comparison is gone",
+				t.Errorf("row %q names %s in %s of %s, and the walk lists no such comparison there: correct the site to the code, or take it out of contractComparisonRows if the comparison is gone",
 					row.row, strings.Join(site.forms, " or "), site.function, site.file)
 			}
 		}
@@ -242,7 +251,7 @@ func TestEveryContractComparisonHasARow(t *testing.T) {
 	}
 	for i, c := range walk.comparisons {
 		if !named[i] {
-			t.Errorf("%s:%d, in %s: %s compares a contract number, and no row of the table names it: name it in the row of the Design's table (dispatch://INFRA-1569/spec, \"What each comparison reads\") whose code it is, or add a row there and here",
+			t.Errorf("%s:%d, in %s: %s compares a contract number, and no row of the table names it: name it in the row of contractComparisonRows (internal/api/contract_comparisons_test.go) whose code it is, or add a row there",
 				c.file, c.line, c.function, c.expr)
 		}
 	}

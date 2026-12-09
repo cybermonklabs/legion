@@ -26,23 +26,27 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 }
 
 // The OMP command inside the shim, as runtime-tmux.ts:430 builds it: prefix and invocation,
-// `--model @default`, `--resume=<file>` when resuming, `--mode rpc` (processes.test.ts:1126 fresh,
-// :3950 resumed), then `--append-system-prompt` on the path of the claim's prompt file, one word
-// quoted for the pane's shell when it needs to be, never the prompt's text. The model flag rides
-// both launches: a resumed session would otherwise run its recorded model rather than the one the
-// pod's overlay puts on the `default` role. From Oh My Pi 18.18.6 of the fork
-// (upstream oh-my-pi #18534), a resumed launch under the role alias appends a replacement
-// `model_change` for its resolved model, which later launches without the flag read.
+// `--model @default`, `--resume=<file> --resume-in-cwd` when resuming, `--mode rpc`
+// (processes.test.ts:1126 fresh, :3950 resumed), then `--append-system-prompt` on the path of the
+// claim's prompt file, one word quoted for the pane's shell when it needs to be, never the
+// prompt's text. The model flag rides both launches: a resumed session would otherwise run its
+// recorded model rather than the one the pod's overlay puts on the `default` role. From Oh My Pi
+// 18.18.6 of the fork (upstream oh-my-pi #18534), a resumed launch under the role alias appends a
+// replacement `model_change` for its resolved model, which later launches without the flag read.
+// Every role's resume keeps the pane's launch directory, the reviewer's and the architect's
+// alike, and a fresh launch carries no such flag.
 func TestInnerCommand(t *testing.T) {
 	const promptFile = "/state/secrets/legion-omp-legion-42-architect-system-prompt.md"
 	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, promptFile),
 		"/opt/oh-my-pi/18.0.3/omp --model @default --mode rpc --append-system-prompt "+promptFile; got != want {
 		t.Errorf("fresh: got %q, want %q", got, want)
 	}
-	resuming := runtime.SpawnSpec{Role: claim.RoleReviewer, ResumeSessionFile: "/state/trees/x/.omp/s 1.jsonl"}
-	if got, want := innerCommand([]string{"env", "K=v", "--"}, "/opt/oh-my-pi/18.0.3/omp", resuming, "/state dir/secrets/p-system-prompt.md"),
-		"env 'K=v' -- /opt/oh-my-pi/18.0.3/omp --model @default --resume='/state/trees/x/.omp/s 1.jsonl' --mode rpc --append-system-prompt '/state dir/secrets/p-system-prompt.md'"; got != want {
-		t.Errorf("resumed: got %q, want %q", got, want)
+	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleArchitect} {
+		resuming := runtime.SpawnSpec{Role: role, ResumeSessionFile: "/state/trees/x/.omp/s 1.jsonl"}
+		if got, want := innerCommand([]string{"env", "K=v", "--"}, "/opt/oh-my-pi/18.0.3/omp", resuming, "/state dir/secrets/p-system-prompt.md"),
+			"env 'K=v' -- /opt/oh-my-pi/18.0.3/omp --model @default --resume='/state/trees/x/.omp/s 1.jsonl' --resume-in-cwd --mode rpc --append-system-prompt '/state dir/secrets/p-system-prompt.md'"; got != want {
+			t.Errorf("resumed %s: got %q, want %q", role, got, want)
+		}
 	}
 }
 

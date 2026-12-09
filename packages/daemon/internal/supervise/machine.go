@@ -191,6 +191,12 @@ const (
 	SessionLossNotResumedByID SessionLoss = "not-resumed-by-id"
 	// SessionLossClaudeNoFile: a Claude Code claim records a session with no transcript file.
 	SessionLossClaudeNoFile SessionLoss = "claude-no-file"
+	// SessionLossResumeDirectoryUnknown: the runtime refused the Oh My Pi resume, having started
+	// nothing, because the pod it would keep cannot show that its Oh My Pi takes --resume-in-cwd
+	// (runtime.ErrResumeDirectoryUnknown): a pod an earlier release made on another image. Without
+	// the flag the session could run in the directory it was saved in. Nothing of the session was
+	// deleted, and its store still holds it.
+	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
 )
 
 // Claim is one role claim as the supervisor holds and persists it.
@@ -5241,6 +5247,18 @@ const (
 // session of its own (startFresh, SessionLossGone). It is charged nothing: a store that lost a
 // session is not the claim failing.
 //
+// A Resume the runtime answers with runtime.ErrResumeDirectoryUnknown was never sent either: the
+// pod the runtime would keep cannot show that its Oh My Pi takes --resume-in-cwd, which every Oh
+// My Pi resume carries, and a resume without it could run the session in the directory it was
+// saved in. The session is still in its store, but no resume of it in that pod is safe, so the
+// same try forgets it and spawns a fresh agent in the pod's launch directory, charged nothing and
+// told in words that say the session was not lost (startFresh,
+// SessionLossResumeDirectoryUnknown). That Spawn, and every launch of the fresh agent until it is
+// ready, carries runtime.SpawnSpec.InPlaceOfResume (spawnSpec), so the current plugin pair is
+// installed into the kept pod and the fresh agent registers on this daemon's contract: the
+// stale-plugin relaunch a registration on the image's older plugin would raise is a Resume the
+// runtime would refuse again. It is the same for a resume by the file and by the id (resumeByID).
+//
 // A store that could not answer at all is not that fact and never gets here: it wraps
 // runtime.ErrSessionStore and the caller waits for the store (startWaitsForStore). Any other
 // refusal of a Resume is a launch failure the caller charges, and the claim keeps its session: a
@@ -5275,15 +5293,20 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
-	if !errors.Is(err, runtime.ErrSessionFileMissing) {
-		return loc, wayFile, spec.Repository, err
+	switch {
+	case errors.Is(err, runtime.ErrSessionFileMissing):
+		return m.startFresh(ctx, token, SessionLossGone, err)
+	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
-	return m.startFresh(ctx, token, SessionLossGone, err)
+	return loc, wayFile, spec.Repository, err
 }
 
 // resumeByID is start's resume of the session a claim records with no file, by its id alone,
 // once the names it runs under are held to the claim (holdByID). A Resume the runtime answers
-// with runtime.ErrSessionFileMissing forgets the session, as a missing file does (start).
+// with runtime.ErrSessionFileMissing forgets the session, as a missing file does, and one it
+// answers with runtime.ErrResumeDirectoryUnknown forgets it as a resume by the file does (start),
+// whichever of the two Resumes below answers it.
 //
 // One it answers with runtime.ErrSessionLookupUnavailable was never sent: the pod's launcher is
 // older than the lookup and has not said in its hello that it can make it (dispatch://INFRA-4108
@@ -5317,6 +5340,8 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
+	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
@@ -5328,6 +5353,9 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
 	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+	}
 	if err != nil {
 		return loc, wayAgentLookup, spec.Repository, err
 	}
@@ -5349,7 +5377,10 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 // itself (resumeByID), and the builder adds the sentence that the workspace may have been
 // recreated. The claim the machine keeps is marked only once that start has succeeded, after its
 // build, and each later try moves the generation before it builds, so no other build finds the
-// mark equal to the generation.
+// mark equal to the generation. A launch that follows a forget whose resume the runtime refused
+// for a pod that cannot show its Oh My Pi takes --resume-in-cwd (SessionLossResumeDirectoryUnknown)
+// carries runtime.SpawnSpec.InPlaceOfResume, so its Spawn keeps the plugin pair the builder gives
+// it for that cause (start).
 func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (runtime.SpawnSpec, error) {
 	building := m.claim
 	building.SessionLost = m.lostCause
@@ -5364,6 +5395,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
@@ -5455,15 +5487,18 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 // forgetLine is the warning line of a forget for cause (startFresh). For a session no store holds
 // it keeps the words it had before there was a cause, with the prefix a production check reads
 // ("supervise: the recorded session is found nowhere"). startFresh writes the runtime's answer
-// beside it, which for a session the pod's launcher could not look up names the pod, and writes
-// none for a Claude Code claim's session with no file (SessionLossClaudeNoFile): the runtime was
-// asked nothing.
+// beside it, which for a session the pod's launcher could not look up names the pod, and for a pod
+// that cannot show its Oh My Pi takes --resume-in-cwd names the pod, its image and its record of
+// its maker, and writes none for a Claude Code claim's session with no file
+// (SessionLossClaudeNoFile): the runtime was asked nothing.
 func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossClaudeNoFile:
 		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
+	case SessionLossResumeDirectoryUnknown:
+		return "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
 	}
 	return "supervise: the recorded session is found nowhere the runtime can resume it, so the claim starts a fresh agent, charged nothing"
 }
@@ -5476,7 +5511,10 @@ func forgetLine(cause SessionLoss) string {
 // look up, neither says that the session was lost or that no store holds it, and neither carries
 // the answer, which could: nothing of the session was deleted, and a store may still hold it. For
 // a Claude Code claim's session with no file (SessionLossClaudeNoFile), both say that the claim
-// recorded the session with no transcript file.
+// recorded the session with no transcript file. For a session the runtime would not resume in a
+// pod that cannot show its Oh My Pi takes --resume-in-cwd (SessionLossResumeDirectoryUnknown),
+// both say why it was not resumed, neither says it was lost, and neither carries the answer: the
+// store still holds the session, and the workspace's files are where they were.
 func forgetWords(cause SessionLoss, session, answer string) (why, detail string) {
 	switch cause {
 	case SessionLossNotResumedByID:
@@ -5485,6 +5523,9 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossClaudeNoFile:
 		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
 			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
+	case SessionLossResumeDirectoryUnknown:
+		return fmt.Sprintf("the pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s was not resumed there: without that option it could run in the directory it was saved in rather than the workspace", session),
+			fmt.Sprintf("the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s this claim recorded was not resumed there, since without that option it could run in the directory it was saved in rather than the workspace; the session and the workspace's files are kept, and it runs a fresh agent in the workspace that has read none of its own earlier turns", session)
 	}
 	return "no session store the runtime could resume it from holds it any more: " + answer,
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)

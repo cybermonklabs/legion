@@ -703,6 +703,16 @@ func SessionFromVolume(file, root string) (string, error) {
 // the launcher looks the session up. A launch that trades nothing names no chosen id:
 // `--resume=<file>` on the recorded session when it resumes, and nothing when it starts one.
 //
+// Each of the three resume forms is followed by `--resume-in-cwd`, so the resumed session runs in
+// the directory the launcher starts it in, an issue pod role's issue workspace, and not in the
+// directory it was saved in while that directory still exists: Oh My Pi enters a resumed
+// session's saved directory otherwise, by file and by id alike. Nothing reaches this argv for a
+// resume into a pod whose Oh My Pi is not known to take the flag (relaunch's
+// resumeDirectoryUnknown): the pod a launch makes runs the image the boot probe held to the flag.
+// `--session-id <id>` starts a session under an id prepare chose just now (ompSessionOf), which no
+// stored session holds, so it resumes nothing and carries no such flag. The flag picks the
+// directory alone, and grants or withholds nothing.
+//
 // Oh My Pi 18.16.0 reads an `--append-system-prompt` value with no newline as a path and appends
 // that file's contents, so the prompt meets no argv bound however long the deployment's
 // instructions grow (TestOhMyPiAppendsTheWholePromptFileItIsNamed). Were the file missing, Oh My
@@ -726,6 +736,7 @@ func (l launch) agentArgv(agent []string) []string {
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
@@ -733,8 +744,14 @@ func (l launch) agentArgv(agent []string) []string {
 		argv = append(argv, "--resume", l.omp.session)
 	case l.omp.session != "":
 		argv = append(argv, "--session-id", l.omp.session)
+		resumed = false
 	case l.spec.ResumeSessionFile != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSessionFile)
+	default:
+		resumed = false
+	}
+	if resumed {
+		argv = append(argv, "--resume-in-cwd")
 	}
 	return append(argv, "--mode", "rpc", "--append-system-prompt", systemPromptPath(l.spec.Generation))
 }

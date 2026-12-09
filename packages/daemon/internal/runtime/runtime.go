@@ -60,8 +60,10 @@ type Runtime interface {
 	// Resume by the id alone that the runtime could not send, because the pod's launcher has not
 	// said it can look a session up by its id, is ErrSessionLookupUnavailable, having started
 	// nothing; only the sandbox runtime answers it, and the caller's next Resume has the agent's own
-	// command resolve the id (ResumeByAgent). On an error the caller owns stopping prev (Suspend),
-	// and Resume has stopped any process it started itself.
+	// command resolve the id (ResumeByAgent). An Oh My Pi Resume into a kept pod that cannot show
+	// its Oh My Pi takes --resume-in-cwd is ErrResumeDirectoryUnknown, having started nothing; only
+	// the sandbox runtime answers it, and the caller starts a fresh agent instead. On an error the
+	// caller owns stopping prev (Suspend), and Resume has stopped any process it started itself.
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
 	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
 	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
@@ -252,6 +254,19 @@ func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingP
 // the id instead (supervise's start). The sandbox runtime wraps it in an error that names the
 // claim, the Sandbox and the pod uid.
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
+
+// ErrResumeDirectoryUnknown is an Oh My Pi Resume the runtime refused because the place it would
+// start the agent cannot show that its Oh My Pi takes --resume-in-cwd: the Sandbox runtime keeps a
+// live issue pod on another image than the configured one whose record of its maker is below the
+// first contract whose pods all take the flag (sandbox.Contracts.BelowResumeInCWD). Every Oh My Pi
+// resume carries that flag, since a resumed session otherwise runs in the directory it was saved
+// in while that directory exists, and an Oh My Pi without it stops at the flag; a resume without
+// the flag could run the agent in a stale directory. So the runtime sends neither, and nothing was
+// started. The session is still in its store: the caller starts a fresh agent in the pod's launch
+// directory in its place, charged nothing and reported in true words (supervise's start,
+// SessionLossResumeDirectoryUnknown), and that Spawn carries SpawnSpec.InPlaceOfResume. The
+// Sandbox runtime wraps it in an error that names the claim, the pod, its image and its record.
+var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")
 
 // BreakingDrift is the mark a round's recorded reasons put at the start of each reason of a kind
 // that breaks the pod (DriftKind.Drains false: no role can keep working in it, R7 of #5285 and
@@ -986,12 +1001,19 @@ func (k Known) Validate() error {
 // image's own copies; nil for every launch that installs nothing — every tmux launch, and every
 // Kubernetes launch that is not replacing a process on another plugin contract. The tmux runtime
 // ignores it: a pane always resumes on the plugin installed on the daemon's host, which the boot
-// gate already holds to the daemon's contract. Variants are the arms of the project's declared
-// experiments this launch's unit was drawn into, in the order the project's file declares the
-// experiments (internal/daemon's specs reads them): such a launch names each variant's overlays
-// last in PI_CONFIG_FILES, in that order, and ends its system prompt with each variant's
-// instructions in that same order; empty for a launch in no experiment and for the controller,
-// which runs in no tree. IssueTrailer is the issue key this pane stamps into its
+// gate already holds to the daemon's contract. A Spawn installs no pair, so a fresh agent loads
+// the image's copies, save one that carries InPlaceOfResume: supervise's Machine sets it on the
+// Spawn of a fresh agent in place of a Resume the runtime refused with ErrResumeDirectoryUnknown,
+// and on that agent's later launches until it is ready, and the spec builder then sets Plugins to
+// the current pair. Such a Spawn installs the pair into the kept pod as a stale-plugin Resume
+// does, so the fresh agent registers on the daemon's contract and no stale-plugin relaunch, which
+// would be another Resume the runtime refuses, follows it. A launch that replaces the pod installs
+// nothing either way, and a Resume reads no InPlaceOfResume. Variants are the arms of the
+// project's declared experiments this launch's unit was drawn into, in the order the project's
+// file declares the experiments (internal/daemon's specs reads them): such a launch names each
+// variant's overlays last in PI_CONFIG_FILES, in that order, and ends its system prompt with each
+// variant's instructions in that same order; empty for a launch in no experiment and for the
+// controller, which runs in no tree. IssueTrailer is the issue key this pane stamps into its
 // commits, as the `Dispatch: <KEY>` trailer the agent's jj overlay writes (LEGION_ISSUE_TRAILER,
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
@@ -1034,6 +1056,7 @@ type SpawnSpec struct {
 	ResumeSession     string
 	ResumeByAgent     bool
 	Plugins           *PluginInstall
+	InPlaceOfResume   bool
 	Variants          []Variant
 	IssueTrailer      string
 	Backend           Backend

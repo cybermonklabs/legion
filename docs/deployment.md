@@ -1231,6 +1231,22 @@ provider_keys:
   every launch of that role fail. `docs/kubernetes.md` ("Operator configuration") has the rest of
   the key's rules. Every pane runs as the daemon's Unix user, so each role can read every role's
   overlay file; only loading is per role, so never put a secret in one.
+- **A resumed pane keeps its launch directory.** Every Oh My Pi resume a pane makes carries
+  `--resume-in-cwd` after `--resume=<file>`, whether the claim recorded the file or only the
+  session's id, so the session runs in the directory the pane starts it in, an issue role's issue
+  workspace, and not in the directory it was saved in while that directory still exists. The flag picks the
+  directory alone: it grants no permission and adds no mount or command filter. A fresh pane
+  carries no such flag. An Oh My Pi that does not take the flag stops at it, so after the plugin
+  gate passes, the boot gate reads one `--help` of the configured invocation, under the pane
+  environment, and refuses the boot where that help lists no `--resume-in-cwd` or could not be
+  read (`boot gate: the configured Oh My Pi invocation <invocation>, version <version>, does not
+  take --resume-in-cwd …`, or `boot gate: the daemon could not read whether …`). The refusal
+  names the version, or that it could not be read, and the invocation as the daemon shows it
+  with `omp_launch_prefix`: the prefix's program and how many arguments follow, never an
+  argument. Every deployment reads it, since the architect runs on Oh My Pi alone. Install an
+  Oh My Pi that takes the flag (the cybermonklabs/oh-my-pi releases from
+  `v18.18.6-sami.20261203-024609`; the one this release's `.omp-pin` names takes it) and point
+  `omp_invocation` or `LEGION_OMP_PATH` at it.
 - **A role's system prompt is a file.** Each launch's composed system prompt — the role's prompt
   files, the sentence that says which claim it is, an owner's `plan_guidance` where the deployment
   sets one, the deployment's `instructions`, then each drawn arm's — is written to

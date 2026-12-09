@@ -615,10 +615,17 @@ var stallLimitVariables = []string{
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
 // with Contract already api.DaemonAPIVersion, iff the launch runs on Oh My Pi, the runtime is
-// Kubernetes, c has registered a session, and its recorded contract differs from this daemon's —
-// never for a launch that is not replacing a process on another plugin contract, and never when
-// the daemon knows no pair (s.plugins nil, the degraded mode). A fresh copy, so a caller mutating
-// one launch's spec never reaches another's.
+// Kubernetes, and either c has registered a session whose recorded contract differs from this
+// daemon's, or c's launch follows a forget whose resume the runtime refused in a kept pod that
+// cannot show its Oh My Pi takes --resume-in-cwd (supervise.SessionLossResumeDirectoryUnknown) —
+// never for another launch that is not replacing a process on another plugin contract, and never
+// when the daemon knows no pair (s.plugins nil, the degraded mode). A fresh copy, so a caller
+// mutating one launch's spec never reaches another's.
+//
+// The fresh agent of that forget records no session yet, and the kept pod's image carries an
+// older plugin: its launch installs the pair (runtime.SpawnSpec.InPlaceOfResume), so it registers
+// on this daemon's contract and no stale-plugin relaunch, a Resume the runtime would refuse again,
+// follows it.
 //
 // backend is the launch's, as SpawnSpec resolved it (launchBackend). A Claude Code launch gets
 // nothing: that install is `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` from npm
@@ -629,10 +636,10 @@ var stallLimitVariables = []string{
 // controller runs on Oh My Pi (runtime.Backends runs Claude Code for phase workers alone), so its
 // launch is covered here exactly as before.
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) == runtime.BackendClaude {
+	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
-	if s.runtimeName != "kubernetes" || c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || s.plugins == nil {
+	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
 		return nil
 	}
 	install := *s.plugins
@@ -790,6 +797,11 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	case supervise.SessionLossClaudeNoFile:
 		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
 			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossResumeDirectoryUnknown:
+		fragment += fmt.Sprintf(" The pod you run in, which an earlier release made on another worker image, cannot show that its Oh My Pi resumes a session in its launch directory, "+
+			"so the session %q this claim recorded was not resumed: it could have run in the directory it was saved in rather than this workspace. "+
+			"The session and the workspace's files are kept, but this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
+			"and you know only what the workspace, your pushes and Dispatch hold. ", c.Abandoned.Session) + readFirst
 	default:
 		fragment += " The session this claim recorded was found in no session store, so this is a new session: " +
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst

@@ -565,10 +565,11 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
 // the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch), and MergedHeads the first whose pods' shim and launcher leave a workspace
-// read's merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads,
-// BelowMergedHeads); zero holds no pod below either.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads int }
+// BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
+// merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
+// and ResumeInCWD the first whose pods' Oh My Pi is known to take --resume-in-cwd
+// (api.DaemonAPIReviewSharedWorkspace, BelowResumeInCWD); zero holds no pod below any of them.
+type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
 // whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
@@ -628,6 +629,18 @@ func (c Contracts) BelowTaskBranch(pod PodContract) bool {
 // takes (Runtime.PodLacksMergedHeads), read by belowEntry.
 func (c Contracts) BelowMergedHeads(pod PodContract) bool {
 	return c.belowEntry(c.MergedHeads, pod)
+}
+
+// BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's
+// ResumeInCWD, read by belowEntry. A daemon at or above that entry boots only on a worker image
+// whose probe showed its Oh My Pi takes --resume-in-cwd (ImageProbe.RequireResumeInCWD), which
+// every deployment requires since the architect runs on Oh My Pi alone, and makes each pod on that
+// image alone, so a pod recorded at or above it takes the flag, whatever image the deployment has
+// moved to since. A pod below it, or recording none, may run an Oh My Pi without the flag, so an
+// Oh My Pi resume into it is refused unless it runs the configured image this daemon's own probe
+// passed (resumeDirectoryUnknown), and the claim starts a fresh agent there instead.
+func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
+	return c.belowEntry(c.ResumeInCWD, pod)
 }
 
 // belowEntry is whether pod was made below entry, the number of a contract entry from which a

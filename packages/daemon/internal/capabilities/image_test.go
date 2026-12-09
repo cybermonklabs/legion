@@ -850,35 +850,59 @@ FLAGS
 Plugin Options:
   --plugin-dir <path>        Load plugin from directory (repeatable)`
 
-// ReadSessionIDFlag is taken when a line of Oh My Pi's help names --session-id in its flag column
-// — with its value, after a short flag, or alone at the line's end — and absent when the help
-// lists no such flag, though a description mentions the words or a longer flag begins with them.
-func TestReadSessionIDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
+// The one help read recognizes each session flag only where its own line of the flags table
+// defines it — with its value, after a short flag, or alone at the line's end — and reads it
+// absent where the help lists no such flag, though a description mentions the words or a longer
+// flag begins with them.
+func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
-		help, want string
+		help string
+		want OmpSessionFlags
 	}{
-		"the first release with the flag": {withoutSessionID + "\n      --session-id=<value>              Start a new session under this id (a lowercase UUID); refused when a stored session already holds it", bootprobe.SessionIDFlagTaken},
-		"after a short flag":              {withoutSessionID + "\n  -s, --session-id=<value>  Start a new session under this id", bootprobe.SessionIDFlagTaken},
-		"alone at the line's end":         {"FLAGS\n      --session-id", bootprobe.SessionIDFlagTaken},
-		"a release before the flag":       {withoutSessionID, bootprobe.SessionIDFlagAbsent},
-		"the words in a description":      {withoutSessionID + "\n      --fork=<value>   Start a session under a new id, as --session-id does", bootprobe.SessionIDFlagAbsent},
-		"a longer flag":                   {withoutSessionID + "\n      --session-id-file=<value>   Read the session id from a file", bootprobe.SessionIDFlagAbsent},
+		"the first release with --session-id": {
+			withoutSessionID + "\n      --session-id=<value>              Start a new session under this id (a lowercase UUID); refused when a stored session already holds it",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"both flags": {
+			withoutSessionID + "\n      --session-id=<value> Start a session\n      --resume-in-cwd Resume in the current working directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"both after short flags": {
+			withoutSessionID + "\n  -s, --session-id=<value> Start a session\n  -C, --resume-in-cwd Resume in the current working directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"only --resume-in-cwd, alone at the line's end": {
+			"FLAGS\n      --resume-in-cwd",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"neither on a release before both": {
+			withoutSessionID,
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"descriptions that mention both": {
+			withoutSessionID + "\n      --fork=<value> Start a session as --session-id does\n      --continue Resume as --resume-in-cwd does",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"longer flags": {
+			withoutSessionID + "\n      --session-id-file=<value> Read a session ID\n      --resume-in-cwd-file=<value> Read a launch directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = scriptedOmp(t, "omp/18.18.6", testCase.help, 0)
-			got, err := ReadSessionIDFlag(context.Background(), img)
-			if err != nil || got != testCase.want {
-				t.Errorf("ReadSessionIDFlag = %q, %v, want %q", got, err, testCase.want)
+			if got, err := ReadOmpSessionFlags(context.Background(), img); err != nil || got != testCase.want {
+				t.Errorf("ReadOmpSessionFlags = %+v, %v, want %+v", got, err, testCase.want)
 			}
 		})
 	}
 }
 
 // A help Oh My Pi did not give — a run that fails, prints nothing, or cannot start — is an error
-// naming the command and what it printed, never a state: the probe writes it as unread.
-func TestReadSessionIDFlagIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
+// naming the command and what it printed, never a state: the probe writes it as unread, and the
+// tmux boot gate refuses the deployment.
+func TestReadOmpSessionFlagsIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
 		launch func(t *testing.T) string
@@ -900,9 +924,9 @@ func TestReadSessionIDFlagIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = testCase.launch(t)
-			got, err := ReadSessionIDFlag(context.Background(), img)
-			if want := testCase.want(img.Launch); err == nil || got != "" || !strings.HasPrefix(err.Error(), want) {
-				t.Errorf("ReadSessionIDFlag = %q, %v, want no state and an error beginning %q", got, err, want)
+			got, err := ReadOmpSessionFlags(context.Background(), img)
+			if want := testCase.want(img.Launch); err == nil || got != (OmpSessionFlags{}) || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("ReadOmpSessionFlags = %+v, %v, want no state and an error beginning %q", got, err, want)
 			}
 		})
 	}
@@ -989,11 +1013,11 @@ func TestACheckQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 }
 
 // ReadModelFallback's and CheckOverlays' refusals, which run the daemon's own launch under tmux,
-// and ReadOmpVersion's and ReadSessionIDFlag's, which only `legion probe-image` runs, name the
-// launch as Image.Shown and quote a failing launch prefix's output without its words: a wrapper
-// handed a made-up token as `--token=<token>` that echoes its argument and exits 3, as a refusing
-// proxy would, and one that echoes it and exits 0 having printed nothing on stdout, which each of
-// the three reads refuses as no answer.
+// and ReadOmpVersion's and ReadOmpSessionFlags', which `legion probe-image` and the tmux boot gate
+// run, name the launch as Image.Shown and quote a failing launch prefix's output without its
+// words: a wrapper handed a made-up token as `--token=<token>` that echoes its argument and exits
+// 3, as a refusing proxy would, and one that echoes it and exits 0 having printed nothing on
+// stdout, which each of the three reads refuses as no answer.
 func TestTheLaunchChecksQuoteNoWordOfTheLaunchPrefix(t *testing.T) {
 	const token = "madeUpPrefixToken0123456789"
 	dir := t.TempDir()
@@ -1011,9 +1035,9 @@ func TestTheLaunchChecksQuoteNoWordOfTheLaunchPrefix(t *testing.T) {
 			Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 		_, fallbackErr := ReadModelFallback(context.Background(), img)
 		_, versionErr := ReadOmpVersion(context.Background(), img)
-		_, flagErr := ReadSessionIDFlag(context.Background(), img)
+		_, flagErr := ReadOmpSessionFlags(context.Background(), img)
 		printed := map[string]string{"ReadModelFallback": fmt.Sprint(fallbackErr), "ReadOmpVersion": fmt.Sprint(versionErr),
-			"ReadSessionIDFlag": fmt.Sprint(flagErr)}
+			"ReadOmpSessionFlags": fmt.Sprint(flagErr)}
 		if exit != 0 {
 			refused, overlaysErr := CheckOverlays(context.Background(), img, []string{overlay}, []string{overlay})
 			printed["CheckOverlays"] = refused + fmt.Sprint(overlaysErr)

@@ -26,6 +26,17 @@ body: |-
   If a legacy or unrecorded-contract reviewer's shim answers clean, the launcher also checks the ordinary issue workspace in the same recorded pod.
   A work-bearing or failed shim read returns directly.
   Head changes still relaunch the reviewer on its recorded session before the next review task or merge-forward message.
+  Every Oh My Pi resume of every role carries `--resume-in-cwd`, on tmux and in issue pods, by file and by session id.
+  So a resumed session runs in its launch directory, the issue workspace, and not in the directory it was saved in.
+  The option picks the directory alone; it adds no permission, mount or command restriction.
+  `legion probe-image` adds the mark `omp-resume-in-cwd=<taken|absent|unread>` to its OK line, read from the same `omp --help` as `omp-session-id`.
+  The Kubernetes image probe refuses an image whose Oh My Pi does not take the option, naming its version.
+  The tmux boot gate refuses a configured Oh My Pi that does not take it, naming its version and the invocation without the launch prefix's arguments.
+  The Oh My Pi that `.omp-pin` names takes the option, from `v18.18.6-sami.20261203-024609` on.
+  An issue pod an earlier release made on another worker image cannot show that its Oh My Pi takes the option.
+  An Oh My Pi resume into such a pod starts a fresh session in the workspace instead, charged nothing, with the current plugin installed.
+  That role's conversation starts again once for each such resume, until the pod is replaced; its saved session and the workspace's files are kept.
+  The issue and its architect get a `session-forgotten` notice that says why, and no launch waits for the pod's replacement.
 time: 2026-12-01T10:42:39Z
 custom:
   Issue: review-shared-workspace
