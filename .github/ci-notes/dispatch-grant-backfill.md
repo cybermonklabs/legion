@@ -101,6 +101,11 @@ whose list then passes over the releases the first run filled.
 
 ## What upload checks and writes
 
+upload opens and always closes the API recorder through `release-push.sh api-record-open` and
+`api-record-close`, the route of the release workflows' credentialed jobs, and its gh calls go
+through `release-push.sh gh`; render's release reads go through the recorder's own `bin/gh`
+(.github/ci-notes/api-record.md#job-classes-and-routes).
+
 render ran the module's code, so upload acts on nothing render handed over before it has checked
 all of it. The artifact must hold at least one entry, and each is checked by `release-push.sh
 handed`, the check release-envoy-listener.yaml's release_publish runs on what its build jobs hand

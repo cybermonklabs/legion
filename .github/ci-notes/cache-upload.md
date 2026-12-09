@@ -10,7 +10,8 @@ The upload writes each run of ci.yaml into the remote cache's bucket after the r
 It runs on `workflow_run` of `CI` with `types: [completed]`, so once for each attempt of each run, and on `workflow_dispatch` with the run's id and attempt as its only inputs, which is the route of `.github/workflows/cache-sweep.yaml` for an upload that did not reach the bucket.
 GitHub starts a `workflow_run` workflow from the default branch's copy alone, so the upload of a pull request's run is main's, whatever the pull request changes.
 
-Its checkout is main's head (the default ref of both events on main), sparse to `tools/` and the root's files, with no credential kept, and it builds `bazel-cache` from that checkout.
+Its checkout is main's head (the default ref of both events on main), sparse to `tools/`, the API recorder's action and the root's files, with no credential kept, and it builds `bazel-cache` from that checkout.
+The checkout and the recorder after it run even when the writer's names are empty, so the job's record opens and closes with no request rather than leaving no record (.github/ci-notes/api-record.md#job-classes-and-routes).
 No step checks out, builds or runs a file of the run it uploads, whose artifacts the program reads as data.
 
 A `workflow_run` of a fork's run skips the job, by the job's `if:` on the event's head repository: the program writes nothing for a fork's run anyway, and the skip spares each fork pull request's run a checkout, a Go download and a build.

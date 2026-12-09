@@ -13,6 +13,7 @@
 # the run fails naming the tag when the registry has none. Both arms run this checkout's script and
 # its driver, which build the same pod for both images: the pod template, the init container's flags
 # and its environment are the same at both commits.
+# gh_read_curl records the compare as anonymous when CI's recorder is ready, with no credential.
 #
 # The pods are built by Legion's own code, as shared-clone-kind.sh's are: the daemon's loader reads
 # the driver's legion.yaml, and its sandboxOptions builds the Agent Sandbox runtime that launches
@@ -63,6 +64,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/gh-read.sh
+. "$root/.github/scripts/gh-read.sh"
 repository=rust-lang/crates.io-index default_branch=master verdict=half proof="issue pod start kind e2e"
 evidence=${ISSUE_POD_START_EVIDENCE_DIR:-}
 if [ "$#" -gt 0 ]; then
@@ -392,7 +395,7 @@ pass
 
 begin arms
 head=$(git -C "$root" rev-parse HEAD)
-compare=$(curl -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
+compare=$(gh_read_curl '' -- -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
   "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
   fail "GitHub's compare of main...$head could not be read"
 code=${compare##*$'\n'} answer=${compare%$'\n'*}

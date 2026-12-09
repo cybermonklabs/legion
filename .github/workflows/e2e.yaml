@@ -99,7 +99,7 @@ jobs:
     needs: select
     if: needs.select.outputs.head_worker_image == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45 # the build step's 42 and the checkout's 3
+    timeout-minutes: 45 # the build step's 42 and the checkout's 3; the recorder's main and post parts are not yet measured
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
@@ -113,6 +113,12 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/e2e.yaml
+          github-token: ${{ github.token }}
 
       - name: Build this head's worker image
         timeout-minutes: 42 # the build job of the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30; 12 more for runners
@@ -175,6 +181,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       # Only a proof whose own header asks for a package pays for it: stage1-skeleton.sh needs
       # tmux, which the daemon refuses to start without, and dispatch-claimant-delivery.sh needs

@@ -129,6 +129,28 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/api-record/
+            .github/scripts/api-trace-preload.cjs
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/docs-pages.yaml
+          github-token: ${{ github.token }}
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
+      - name: Print the independent GitHub API trace
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/api-trace.tsv" ]; then
+            while IFS= read -r line; do printf 'api-trace: %s\n' "$line"; done < "$RUNNER_TEMP/api-trace.tsv"
+          fi

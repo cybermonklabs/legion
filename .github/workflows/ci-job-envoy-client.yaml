@@ -44,6 +44,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-envoy-client.yaml
+          github-token: ${{ github.token }}
       - name: Pre-pull the NATS image the credential tests run
         # The nats:2.10 copy in .github/ci-images.yaml matches NATS_IMAGE in
         # packages/envoy-client/test/nats-server.ts.

@@ -313,6 +313,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/release-envoy-infra.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: envoy-infra-assets
@@ -365,9 +371,15 @@ jobs:
       # packages/envoy/infra/README.md ("Install") gives for each. It runs after "Tag release", so a
       # run whose tag step refuses (the tag already names another commit) leaves no attestation for
       # archives no release carries.
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        env:
+          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
+          push-to-registry: false
+          create-storage-record: true
+          show-summary: true
+          github-token: ${{ github.token }}
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -382,3 +394,6 @@ jobs:
             [ -z "$file" ] || assets+=("$file")
           done <<< "$FILES"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v$VERSION" "${assets[@]}"
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'

@@ -3696,8 +3696,8 @@ request, so a pull request that is opened, reopened or pushed to gets its
 pr-title from this job, and a fork's head gets one too: a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
 not carry. A dispatched run and a scheduled run carry
-neither a pull request nor a group and have no text to check, so there the checkout and the check
-are skipped and the job does nothing: it runs on them only so that GitHub evaluates its name,
+neither a pull request nor a group and have no text to check, so only the text check is skipped.
+The own-commit checkout and recorder still run; the job also lets GitHub evaluate its name,
 `pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. Its `if:` is the draft
 term alone, since the job runs on every event this workflow runs on. A job GitHub skips still posts
 a check run, and a skipped one is a pass; GitHub does not evaluate the name of a job it skips,
@@ -3735,11 +3735,13 @@ once it has failed.
 
 ## What the pr-title job checks out
 
-The job reads nothing of the tree but pr-title-check.sh, the find-pr-payload.sh and
+The job reads the API recorder, pr-title-check.sh, the find-pr-payload.sh and
 check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private-names.sh that
 check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
-runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
-is the whole checkout it needs.
+runs, with the edited-migrations-base.sh that one runs and its fetch helper.
+The `.github` cone holds all of them.
+The checkout and recorder run on dispatched and scheduled runs too, so the recorder's files exist even when the text-check step has no pull request to check.
+That step keeps its event guard and those runs keep their distinct job names.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
@@ -3800,11 +3802,12 @@ The job follows these rules:
     against a public repository the token holds no grant on at all, which succeeded;
   * it carries no ci-ok-report step and reports nothing to ci-ok, so its id is in
     CI_OK_EXEMPT in this file's env, outside ci-ok's accounting;
-  * it runs this repository's own .github/scripts/cancel-started-act.sh, and the
-    merge-group-cancels.sh that script runs, out of the run's own checkout and nothing else:
-    no bun, no go, no node, no installed dependency, no npm or
-    bunx tool. A merge-group run checks out the queued tree, so the script it runs is the
-    queued change's copy, which that change's review has read;
+  * it runs this repository's own .github/scripts/cancel-started-act.sh and the
+    merge-group-cancels.sh and gh-read.sh that it reaches, out of the run's own checkout.
+    The recorder action and its post part run with the runner's Node, as do its gh forwarder
+    and independent head-only tap. It installs no Bun, Go, npm or bunx dependency.
+    A merge-group run checks out the queued tree, so those files are the queued change's
+    copies, which that change's review has read;
   * its step's token is ${{ github.token }}, and its time limit is short: the act is a
     handful of API calls.
 
@@ -3823,8 +3826,9 @@ ladder, and a read still refused there ends its job red with nothing cancelled.
 
 ## What the cancel-started job checks out
 
-The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
-merge-group-cancels.sh it runs, so the .github cone is the whole checkout it needs.
+The job reads .github/scripts/cancel-started-act.sh, merge-group-cancels.sh and gh-read.sh,
+the recorder action and its client files, and .github/scripts/api-trace-tap.cjs.
+The .github cone contains them all; the recorder changes no cancel condition or grant.
 
 ## The verdict, one of the checks main's ruleset requires of this router
 
@@ -3887,12 +3891,13 @@ the reconcile step reads this head's ci-ok check runs and PATCHes them with that
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
 
-## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
+## What the ci-ok job checks out
 
-The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
-the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
-it needs.
+The job reads ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq, ci-ok-hold.sh,
+ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), gh-read.sh and
+runner-shutdown.sh, together with the recorder action, its Node client files and the copied
+api-trace-tap.cjs. Its recorder main and post use the runner's Node.
+The .github cone contains that runtime inventory.
 
 ## Why a draft pull request is refused in a step
 

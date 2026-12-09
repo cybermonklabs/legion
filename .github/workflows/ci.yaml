@@ -211,8 +211,6 @@ jobs:
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -223,6 +221,12 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      - &api-record
+        uses: &api-record-action ./.github/actions/api-record
+        with: &api-record-inputs
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci.yaml
+          github-token: ${{ github.token }}
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
@@ -349,6 +353,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       # why: .github/ci-notes/ci.md#priority-fetch
       - name: Check this change against every approved or queued priority pull request
         env:
@@ -1047,11 +1052,11 @@ jobs:
           exit 1
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
-      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -1074,6 +1079,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
@@ -1095,6 +1101,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       - name: Warn about added changelog fragments
         # why: .github/ci-notes/ci.md#changelog-base
         env:
@@ -1118,6 +1125,10 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - uses: *api-record-action
+        with: *api-record-inputs
+        env:
+          API_RECORD_TRACE: '1'
       - env:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
@@ -1192,11 +1203,12 @@ jobs:
       actions: read
       checks: write
     steps:
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
+      # why: .github/ci-notes/ci.md#what-the-ci-ok-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
 
       # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
       - name: Refuse a draft pull request
@@ -1280,6 +1292,7 @@ jobs:
             .github
             bazel
           persist-credentials: false
+      - *api-record
       - name: Delete this pull request's Bazel disk entries that its new ones supersede
         env:
           GH_TOKEN: ${{ github.token }}

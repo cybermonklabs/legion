@@ -87,6 +87,12 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/large-pr-lanes.yaml
+          github-token: ${{ github.token }}
       - name: Wait for the approval-time run's verdict and conclude as it did
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,6 +130,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       - name: Run the suites, or follow the approval-time run already at this head
         id: lead
         env:

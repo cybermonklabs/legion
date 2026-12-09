@@ -4,6 +4,8 @@
 # image must cover every file the build reads: each context source a `COPY`, `ADD` or
 # `RUN --mount=type=bind` names, the Dockerfile, the `.dockerignore` that shapes the context, and
 # the workflow file that runs the build.
+# actions/attest signs existing artifacts and builds no image; it replaces the
+# provenance composite in NON_BUILDING_ACTIONS without changing any trigger rule.
 #
 # The one build form this check READS is a `docker/build-push-action` step, whose `context` and
 # `file` name the tree and the Dockerfile: literal paths, or a called workflow's string inputs,
@@ -839,7 +841,11 @@ def classify_run_step(step: dict) -> list[tuple[str, bool]]:
     return found
 
 NON_BUILDING_ACTIONS = {
-    "actions/attest-build-provenance",
+    # This repository's Node action records API requests and builds no image; private-names.yaml
+    # runs main's copy of it from that job's trusted/ checkout.
+    "./.github/actions/api-record",
+    "./trusted/.github/actions/api-record",
+    "actions/attest",
     "actions/cache",
     "actions/cache/restore",
     "actions/cache/save",

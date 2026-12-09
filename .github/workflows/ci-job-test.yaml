@@ -75,11 +75,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-test.yaml
+          github-token: ${{ github.token }}
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - uses: ./.github/actions/install-changie
+
+      - name: Set up Node24 for the API recorder and independent traces
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          token: ''
 
       # These three harnesses run on the step's shell before the pool starts any other work.
       # The first reads Runner.Worker among its parents; the first two judge real-clock waits.
@@ -89,11 +101,19 @@ jobs:
         run: .github/scripts/dispatch-browser-run-reads.test.sh
       - name: Test the harness pool
         run: .github/scripts/harness-pool.test.sh
+      - name: Test the independent HTTP API trace (a stand-in GitHub)
+        run: bash .github/scripts/api-trace-tap.test.sh
+      - name: Test the independent Node API trace
+        run: node --test .github/scripts/api-trace-preload.test.cjs
 
       # Every surviving native harness keeps its command and runs on every admitted call.
       # The pool's final wait is the verdict, not the queueing step.
       - name: Test release scripts
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
+      - name: Test gh request recording through the unix socket
+        run: .github/scripts/harness-pool.sh start .github/scripts/api-record-gh.test.sh .github/scripts/api-record-gh.test.sh
+      - name: Test curl request recording through the unix socket
+        run: .github/scripts/harness-pool.sh start .github/scripts/api-record-curl.test.sh .github/scripts/api-record-curl.test.sh
       - name: Test the release version bump
         run: .github/scripts/harness-pool.sh start .github/scripts/release-bump.test.sh .github/scripts/release-bump.test.sh
       - name: Test the harness case time reader
@@ -164,6 +184,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
       - name: Test the release credential check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
+      - name: Test the image candidate's inline archive reads (a stand-in GitHub)
+        run: .github/scripts/harness-pool.sh start .github/scripts/image-candidate-listener.test.sh .github/scripts/image-candidate-listener.test.sh
       - name: Test the private-names sweep
         run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
       - name: Test the repository path derivation
@@ -346,6 +368,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       # The fragment fold renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie

@@ -359,11 +359,7 @@ jobs:
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
         run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
+          # why: .github/ci-notes/release.md#packed-manifests
           jq '.omp.extensions = ["dist/envoy.js"]' \
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
@@ -380,11 +376,7 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # Read repository.url back out of the tarball the publish job will hand npm, not out of
-          # the working tree the step above wrote: npm refuses a publish with provenance whose url
-          # is not the publishing repository's, so this is the check that catches a regression at
-          # the moment it would refuse the publish, here in the build job rather than in the job
-          # holding the credentials.
+          # why: .github/ci-notes/release.md#packed-manifests
           url=$(.github/scripts/repo-paths.sh repository_url)
           tar -xzOf packages/pi-envoy/*.tgz package/package.json \
             | jq -e --arg u "$url" '.repository.url == $u'
@@ -480,9 +472,7 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: bun install --frozen-lockfile
 
-      # The committed manifest declares no contract number: the pack writes the one of this tree
-      # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
-      # manifest, as it writes the version.
+      # why: .github/ci-notes/release.md#packed-manifests
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:
@@ -500,12 +490,7 @@ jobs:
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
-          # gives: npm refuses a publish with
-          # provenance whose repository.url is not the publishing repository's, case for case, and
-          # the publish job packs nothing of its own. The committed manifest keeps today's
-          # repository; this writes whichever one the job runs in, and this job's tree is
-          # discarded.
+          # why: .github/ci-notes/release.md#packed-manifests
           url=$(.github/scripts/repo-paths.sh repository_url)
           jq --arg u "$url" '.repository.url = $u' \
             packages/pi-legion/package.json > tmp.json \
@@ -632,8 +617,7 @@ jobs:
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
 
-      # What it writes: release-push.sh extract-built. The package tracks neither directory, so
-      # this is what puts the checked build where `bun pm pack` finds it.
+      # why: .github/ci-notes/release.md#publish-handover
       - name: Put the checked build into the checkout
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
@@ -739,12 +723,18 @@ jobs:
       version: ${{ steps.legion_release.outputs.version }}
       tag: ${{ steps.legion_release.outputs.tag }}
     steps:
-      # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
-      # No credential is left in the checkout: the deploy key reaches the push steps alone.
+      # why: .github/ci-notes/release.md#publish-handover
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      # why: .github/ci-notes/release.md#how-release-jobs-record-github-api-requests
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/release.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
 
       # Only the npm publishes use node.
       - if: (needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true') || (needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true') || (needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true')
@@ -753,8 +743,7 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      # Each artifact goes under the runner's temporary directory, outside the checkout, so no
-      # package's reset of the checkout removes it and no git command sees it.
+      # why: .github/ci-notes/release.md#publish-handover
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
         if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
@@ -824,8 +813,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "Pi Envoy v$VERSION" "$RUNNER_TEMP/pi-envoy-tarball/$STEM.tgz"
 
-      # The entries pi_envoy_build rendered from this release's fragments, under the runner's
-      # temporary directory as the tarball is, outside the checkout.
+      # why: .github/ci-notes/release.md#publish-handover
       - name: "pi-envoy: Download the changelog entries"
         id: pi_envoy_notes
         if: ${{ !cancelled() && steps.pi_envoy_release.outcome == 'success' && needs.pi_envoy_build.outputs.notes == 'true' }}
@@ -1175,9 +1163,15 @@ jobs:
       - name: "legion: Attest the archives"
         id: legion_attest
         if: ${{ !cancelled() && steps.legion_tag.outcome == 'success' }}
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        env:
+          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
         with:
           subject-path: ${{ steps.legion_assets.outputs.subjects }}
+          push-to-registry: false
+          create-storage-record: true
+          show-summary: true
+          github-token: ${{ github.token }}
 
       # why: .github/ci-notes/release.md#what-legions-github-release-step-does-on-a-re-run
       - name: "legion: Create GitHub release"
@@ -1214,6 +1208,10 @@ jobs:
           # legion_build's one rendered file, written into the body as the plugins' are above.
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/legion-notes/release-notes.md"
+
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
 
   # why: .github/ci-notes/release.md#what-the-worker-image-build-is-given-and-what-it-pushes
   worker_image:
@@ -1282,6 +1280,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/release.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -1291,7 +1295,8 @@ jobs:
 
       - name: Verify the image's attestation
         run: |
-          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh attestation verify "oci://$IMAGE@$DIGEST" \
+            --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
             --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
             --source-ref refs/heads/main --deny-self-hosted-runners
 
@@ -1316,3 +1321,7 @@ jobs:
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
           printf '`%s`\n' "$REF" |
             "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$RELEASE_TAG" '## Worker image' -
+
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'

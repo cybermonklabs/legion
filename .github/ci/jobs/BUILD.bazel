@@ -34,6 +34,21 @@ filegroup(
 # Each local action a job's steps use: its directory, and the files it reads in turn (the scripts
 # and the pins its steps name from $GITHUB_ACTION_PATH/../..).
 filegroup(
+    name = "action_api_record",
+    srcs = [
+        # The files the recorder's own lines and fixtures name: its preload's note, the workflow
+        # its canonical fixtures name, the README a test's comment names, gh-read.sh, whose
+        # parent walk the recorder repeats, and the independent tap it starts for a traced gh.
+        "//:.github/ci-notes/api-record.md",
+        "//:.github/workflows/ci.yaml",
+        "//:README.md",
+        "//.github/actions/api-record:all_files",
+        "//.github/scripts:api-trace-tap.cjs",
+        "//.github/scripts:gh-read.sh",
+    ],
+)
+
+filegroup(
     name = "action_architecture_check",
     srcs = [
         "//.github/actions/architecture-check:all_files",
@@ -412,6 +427,7 @@ filegroup(
 job_steps_test(
     name = "broker-client_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -423,6 +439,7 @@ job_steps_test(
 job_steps_test(
     name = "broker-multiprocess_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -437,6 +454,7 @@ job_steps_test(
 job_steps_test(
     name = "browser-image_steps",
     data = [
+        ":action_api_record",
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
@@ -451,6 +469,7 @@ job_steps_test(
 job_steps_test(
     name = "ci-filters_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -463,6 +482,7 @@ job_steps_test(
 job_steps_test(
     name = "ci-images_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_crane",
@@ -478,6 +498,7 @@ job_steps_test(
 job_steps_test(
     name = "claude-envoy_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
@@ -494,6 +515,7 @@ job_steps_test(
 job_steps_test(
     name = "conflicts-script_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -505,6 +527,7 @@ job_steps_test(
 job_steps_test(
     name = "contracts_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
@@ -519,6 +542,7 @@ job_steps_test(
 job_steps_test(
     name = "daemon-go_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
@@ -545,6 +569,7 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-browser_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -584,6 +609,7 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-browser-pr_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -614,6 +640,7 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-memory_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -629,6 +656,7 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-multiprocess_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -643,6 +671,7 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-two-builds_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -666,6 +695,7 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_zsh",
@@ -686,6 +716,7 @@ job_steps_test(
 job_steps_test(
     name = "docs_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -702,6 +733,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-client_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_pull_test_images",
@@ -714,6 +746,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-e2e-local_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -736,6 +769,7 @@ go_srcs(
 job_steps_test(
     name = "envoy-go_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_go_cpu_report",
@@ -777,6 +811,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
+        ":action_api_record",
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
@@ -803,6 +838,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-checks_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_go_cpu_report",
@@ -820,6 +856,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-claim-model_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -833,6 +870,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -846,6 +884,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race-api_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -867,11 +906,13 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race-docs_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        "//:.github/workflows/ci-job-envoy-go-race-docs.yaml",
         "//.github/scripts:go_legs.py",
         "//.github/scripts:race_memory.py",
         "//:native_go_legs",
@@ -883,6 +924,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-infra-build_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_go_test_events_upload",
@@ -905,6 +947,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_pull_test_images",
@@ -928,6 +971,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-refill_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -940,6 +984,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-session-stall_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -954,6 +999,7 @@ job_steps_test(
 job_steps_test(
     name = "envoy-smoke_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_docker_plugin",
@@ -999,6 +1045,7 @@ go_srcs(
 job_steps_test(
     name = "formal-models_steps",
     data = [
+        ":action_api_record",
         ":action_ci_ok_report",
         ":action_go_test_events_upload",
         ":action_install_elan",
@@ -1006,6 +1053,7 @@ job_steps_test(
         ":action_setup_bun",
         ":formal_models_go_srcs",
         ":postgres_service_settings",
+        "//:.github/workflows/ci-job-formal-models.yaml",
         "//:go_work",
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/fold:all_files",
@@ -1021,6 +1069,7 @@ job_steps_test(
 job_steps_test(
     name = "listener-server-change_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1034,6 +1083,7 @@ job_steps_test(
 job_steps_test(
     name = "merge-window-image_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1045,6 +1095,7 @@ job_steps_test(
 job_steps_test(
     name = "pgvector-textsearch-image_steps",
     data = [
+        ":action_api_record",
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
@@ -1059,6 +1110,7 @@ job_steps_test(
 job_steps_test(
     name = "pi-envoy_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_omp",
@@ -1072,6 +1124,7 @@ job_steps_test(
 job_steps_test(
     name = "pi-legion_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
@@ -1086,6 +1139,7 @@ job_steps_test(
 job_steps_test(
     name = "pi-legion-build_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1097,6 +1151,7 @@ job_steps_test(
 job_steps_test(
     name = "pi-shared_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
@@ -1113,6 +1168,7 @@ job_steps_test(
 job_steps_test(
     name = "plugin-pack_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_omp",
@@ -1128,6 +1184,7 @@ job_steps_test(
 job_steps_test(
     name = "private-names-port_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1145,8 +1202,10 @@ job_steps_test(
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [
+        ":action_api_record",
         ":action_ci_ok_report",
         ":action_setup_bun",
+        "//:.github/workflows/ci-job-proof-sdk-offline.yaml",
         "//:bun_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
         "//packages/contracts:api_documents",
@@ -1157,6 +1216,7 @@ job_steps_test(
 job_steps_test(
     name = "sessions-script_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1170,6 +1230,7 @@ job_steps_test(
 job_steps_test(
     name = "step-models-chain_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
@@ -1190,14 +1251,17 @@ job_steps_test(
 job_steps_test(
     name = "test_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_changie",
         ":action_setup_bazel",
         ":action_setup_bun",
+        "//:.github/workflows/ci-job-test.yaml",
         "//:bun_install_inputs",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/harness-times-upload:all_files",
+        "//.github/scripts:api-trace-preload.test.cjs",
         "//.github/scripts:bun_test_record.py",
         "//.github/scripts:bun_test_run.py",
         "//.github/scripts:check-go-work-sum.sh",
@@ -1215,6 +1279,7 @@ job_steps_test(
 job_steps_test(
     name = "test-fixtures_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1228,6 +1293,7 @@ job_steps_test(
 job_steps_test(
     name = "text-checks_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
@@ -1253,6 +1319,7 @@ job_steps_test(
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
+        ":action_api_record",
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
@@ -1288,6 +1355,7 @@ job_steps_test(
 job_steps_test(
     name = "tool-fallback-arm_steps",
     data = [
+        ":action_api_record",
         ":action_ci_ok_report",
         ":action_install_changie",
         ":action_install_crane",
@@ -1297,6 +1365,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":ci_tools_proof",
+        "//:.github/workflows/ci-job-tool-fallback-arm.yaml",
         "//.github/scripts:disk_watch.py",
     ],
 )
@@ -1305,6 +1374,7 @@ job_steps_test(
 job_steps_test(
     name = "tooling-checks_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_changie",
@@ -1317,6 +1387,7 @@ job_steps_test(
 job_steps_test(
     name = "typecheck_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1329,6 +1400,7 @@ job_steps_test(
 job_steps_test(
     name = "worker-image_steps",
     data = [
+        ":action_api_record",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
@@ -1474,6 +1546,7 @@ go_srcs(
 job_steps_test(
     name = "dispatch-two-builds-same_steps",
     data = [
+        ":action_api_record",
         ":dispatch_two_builds_same_go_srcs",
         "//:bun_install_inputs",
         "//:go_work",

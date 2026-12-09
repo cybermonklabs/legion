@@ -5,6 +5,7 @@
   on two throwaway kind clusters under gVisor, the restarted daemon updates two issue pods' boot Secrets after their shared cache is remade.
   The head recovers an issue pod that already loops on the old token.
   The base leaves that pod and a second replacement pod on the cache's 401.
+  Its merge-base compare sources `.github/scripts/gh-read.sh` and calls `gh_read_curl '' -- …`, so CI records that API request as anonymous and sends no credential.
 
 ```sh
 bash scripts/e2e/cache-remake-kind.sh     # → "cache remake kind e2e: PASS in <n>s", exit 0

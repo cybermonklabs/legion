@@ -7,6 +7,7 @@
 # Run on amd64 Linux from a checkout whose HEAD is pushed to cybermonklabs/legion. The runner
 # needs docker, go, git, kubectl, curl, jq, zstd and tar with --zstd. This script installs kind
 # unless LEGION_E2E_KIND names a binary. GitHub's anonymous compare provides the merge base.
+# With the CI recorder ready, gh_read_curl records that compare as anonymous; no credential is added.
 # The script fetches the merge base from origin only when it is missing from the checkout.
 # A 403 or 429 from that call voids the run (exit 2).
 #
@@ -18,6 +19,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/gh-read.sh
+. "$root/.github/scripts/gh-read.sh"
 evidence=${CACHE_REMAKE_EVIDENCE_DIR:-$(mktemp -d /tmp/legion-e2e-cache-remake-evidence.XXXXXXXX)}
 mkdir -p "$evidence"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
@@ -110,7 +113,7 @@ pass
 
 begin arms
 head=$(git -C "$root" rev-parse HEAD)
-compare=$(curl -sS --max-time 60 -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
+compare=$(gh_read_curl '' -- -sS --max-time 60 -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
   "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") || fail "could not read GitHub's compare of main...$head"
 code=${compare##*$'\n'} answer=${compare%$'\n'*}
 case $code in

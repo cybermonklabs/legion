@@ -8,4 +8,5 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/github",
     visibility = ["//visibility:public"],
+    deps = ["//tools/internal/apirecord"],
 )

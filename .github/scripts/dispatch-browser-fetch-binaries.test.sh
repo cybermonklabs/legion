@@ -17,6 +17,8 @@
 #
 # The stall case has a control: the same stall with a low-speed bound longer than the case's
 # limit never completes, which shows the stand-in really stalls and the bound is what ends it.
+# Recorder-enabled clean, resumed and 503-then-200 cases also use api.github.com's Host and
+# the real socket forwarder, comparing its journal with this server's independent API/blob trace.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-binaries.test.sh
 # CI runs it in ci.yaml's test job.
@@ -67,6 +69,8 @@ cat > "$work/server.py" <<'PY'
 # artifact read, binaries or dashboard: this caller's is dispatch-browser-pr-<kind>.
 import hashlib, http.server, json, sys, time, urllib.parse
 mode, kind, fixtures, port_file, log_path = sys.argv[1:6]
+recording = mode.startswith("record-")
+mode = mode.removeprefix("record-")
 name = f"dispatch-browser-pr-{kind}"
 other_kind = "dashboard" if kind == "binaries" else "binaries"
 blob = open(f"{fixtures}/{kind}/new.zip", "rb").read()
@@ -76,6 +80,7 @@ old_digest = "sha256:" + hashlib.sha256(old).hexdigest()
 served = blob if mode != "corrupt" else blob[:100] + bytes([blob[100] ^ 0xFF]) + blob[101:]
 STALL_AT = 65_536
 blob_reads = 0
+list_reads = 0
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -88,14 +93,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def note(self, what):
         auth = "yes" if self.headers.get("Authorization") == "Bearer test-token" else (
             "other" if self.headers.get("Authorization") else "no")
-        self.write_log(f"{what} auth={auth} range={self.headers.get('Range', 'none')}")
+        suffix = f" host={self.headers.get('Host')} connection={self.headers.get('Connection')}" if recording else ""
+        self.write_log(f"{what} auth={auth} range={self.headers.get('Range', 'none')}{suffix}")
+
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        if recording and self.headers.get("Host") == "api.github.com":
+            for key, value in (("resource", "core"), ("limit", "15000"), ("remaining", "14999"),
+                               ("used", "1"), ("reset", "1800000000")):
+                self.send_header("X-RateLimit-" + key, value)
 
     def do_GET(self):
-        global blob_reads
+        global blob_reads, list_reads
         port = self.server.server_address[1]
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/repos/o/r/actions/runs/7/artifacts":
             self.note("list")
+            list_reads += 1
+            if mode == "retry" and list_reads == 1:
+                self.send_response(503)
+                self.send_header("Retry-After", "1")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
             asked = urllib.parse.parse_qs(url.query).get("name")
             self.write_log(f"query name={','.join(asked) if asked else 'none'}")
             if self.headers.get("Authorization") != "Bearer test-token":
@@ -113,7 +132,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             def this(id_, at, path, expired=False):
                 artifact = {"id": id_, "name": name, "expired": expired, "created_at": at,
                             "size_in_bytes": len(blob) if path == "/zip" else len(old),
-                            "archive_download_url": f"http://127.0.0.1:{port}{path}"}
+                            "archive_download_url": ("https://api.github.com/repos/o/r/actions/artifacts/1001/zip"
+                                                     if recording and path == "/zip" else f"http://127.0.0.1:{port}{path}")}
                 if mode != "nodigest":
                     artifact["digest"] = digest if path == "/zip" else old_digest
                 return artifact
@@ -138,12 +158,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/other-zip":
             self.note("other-zip")
             return self.send_error(404)
-        if self.path in ("/zip", "/old-zip"):
-            self.note(self.path[1:])
+        if self.path in ("/zip", "/old-zip", "/repos/o/r/actions/artifacts/1001/zip"):
+            self.note("old-zip" if self.path == "/old-zip" else "zip")
             if self.headers.get("Authorization") != "Bearer test-token":
                 return self.send_error(401)
             self.send_response(302)
-            self.send_header("Location", f"http://localhost:{port}/{'blob' if self.path == '/zip' else 'old-blob'}")
+            self.send_header("Location", f"http://localhost:{port}/{'old-blob' if self.path == '/old-zip' else 'blob'}")
             self.send_header("Content-Length", "0")
             return self.end_headers()
         if self.path == "/old-blob":
@@ -379,5 +399,45 @@ status=0
 output=$("$fetch" "$work/unused" 2>&1) || status=$?
 check "exits 1 ($status)" "$(is "$status" 1)"
 check "says what it takes" "$(contains "$output" "takes the directory to unzip into and the artifact's exact name")"
+
+echo "Recorder on: API attempts are recorded; blob bytes, credentials and resumed ranges stay on their own route"
+for mode in clean short retry; do
+  kind=binaries
+  artifact=dispatch-browser-pr-binaries
+  start binaries "record-$mode"
+  record_temp=$(mktemp -d "$work/record.XXXXXX")
+  env RUNNER_TEMP="$record_temp" API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID= NODE_OPTIONS= \
+    INPUT_MATRIX='{}' \
+    INPUT_GITHUB-TOKEN=test-token GITHUB_REPOSITORY=o/r GITHUB_REPOSITORY_ID=42 \
+    GITHUB_WORKFLOW_REF=o/r/.github/workflows/test.yaml@main GITHUB_EVENT_NAME=pull_request \
+    GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=test INPUT_JOB-WORKFLOW=.github/workflows/test.yaml \
+    node -e 'require(process.argv[1]).openJob()' \
+    "$script_dir/../actions/api-record/recorder.cjs"
+  fetch_as_step 30 GITHUB_API_URL=https://api.github.com RUNNER_TEMP="$record_temp" \
+    API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID= API_RECORD_TEST_UPSTREAM="127.0.0.1:$port" NODE_OPTIONS=
+  check "$mode with recorder exits 0 ($status)" "$(is "$status" 0)"
+  check "$mode with recorder unzips the same bytes" "$(same_tree)"
+  record_status=0
+  node - "$record_temp/api-record/journal.jsonl" "$log" "$mode" <<'JS' || record_status=$?
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const [journal, log, mode] = process.argv.slice(2);
+const text = fs.readFileSync(journal, 'utf8'), trace = fs.readFileSync(log, 'utf8').trim().split('\n');
+const rows = text.trim().split('\n').map(JSON.parse);
+const starts = rows.filter(r => r.kind === 'request_start'), answers = rows.filter(r => r.kind === 'response');
+const api = trace.filter(line => /^(list|zip) /.test(line)), blob = trace.filter(line => /^blob /.test(line));
+assert.equal(starts.length, api.length); assert.equal(answers.length, api.length);
+assert.equal(starts.length, mode === 'clean' ? 2 : 3);
+assert.ok(api.every(line => line.includes('auth=yes') && line.includes('host=api.github.com connection=close')));
+assert.ok(blob.every(line => line.includes('auth=no')));
+assert.equal(blob.length, mode === 'short' ? 2 : 1);
+if (mode === 'short') assert.ok(blob[1].includes('range=bytes=65536-'));
+assert.deepEqual(answers.map(r => r.status), mode === 'retry' ? ['503', '200', '302'] : mode === 'short' ? ['200', '302', '302'] : ['200', '302']);
+assert.ok(answers.every(r => r.rate_remaining === '14999' && r.budget_owner_id === '42'));
+assert.equal(starts.filter(r => r.route === '/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip').length, mode === 'short' ? 2 : 1);
+assert.equal(text.includes('test-token'), false);
+JS
+  check "$mode recorder rows equal the independent API trace, never blob reads" "$(is "$record_status" 0)"
+  stop
+done
 
 summary "dispatch-browser-fetch-artifact.sh"

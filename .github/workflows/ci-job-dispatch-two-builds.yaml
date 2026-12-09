@@ -169,6 +169,13 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
+      # why: .github/ci-notes/api-record.md#checkout-recovery-before-recording
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-dispatch-two-builds.yaml
+          github-token: ${{ github.token }}
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
@@ -457,6 +464,7 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
+      - *api-record
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh

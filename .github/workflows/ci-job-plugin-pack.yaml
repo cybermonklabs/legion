@@ -101,6 +101,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-plugin-pack.yaml
+          github-token: ${{ github.token }}
 
       # The pack: `bun pm pack` runs each plugin's prepack, which builds its bundle from the
       # installed workspace and t.Fatal rather than skips when the pack fails.
@@ -231,6 +237,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       # * The `dispatch` CLI the test reads each issue's records with.
       # * The packs of the two Oh My Pi plugins each Oh My Pi pane loads.

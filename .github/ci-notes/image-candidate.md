@@ -51,23 +51,63 @@ as `loadtest:<sha>` beside the two listener images. An image built in a workflow
 as a job of its own instead: its workflow's name under `workflow_run.workflows`, and an `if:` that
 names that workflow and holds the same terms, the dispatch-only one among them.
 
+## How a leg reads the run's archives
+
+The job holds `packages: write` and checks out nothing, so the recorder of the other jobs, `.github/actions/api-record`, cannot run in it (.github/ci-notes/api-record.md).
+This job keeps its `permissions:`, and rule 9 of .github/scripts/check-release-credentials.sh and that script's list of the actions a credentialed job may use stay as they were for it.
+Its step "Fetch the run's archives" makes the job's GitHub requests in its own `run:` body instead, and prints a line for each in the job's log, from which the reading counts them:
+
+- the run's artifact list, with `gh api -i`, a page of 100 at a time until a page holds fewer;
+
+- for the newest artifact of each name the row's pattern `<artifact>-*` matches, its archive's API address with `curl -D <file> --max-redirs 0`, the token's header read from a file in a mode-0700 directory and never on a command line, which answers a 302 carrying the rate headers; then the blob at the 302's address with no token, which is no API request; the blob's SHA-256 against the digest the list gives it; and `unzip` into `$RUNNER_TEMP/oci/<name>`, where the push step reads.
+
+Each request goes through the step's one function `call`, which takes the request's number and prints `api-inline: ` and the request's start before it is sent, and its response once its body has ended, with the time its headers came.
+A request that ends with no answer or a 5xx is sent again, three tries at most with sleeps of 1 and 2 seconds, each try a request of its own.
+The step's line function builds each line from a variable, `marker=api-inline`, never from a literal `api-inline: `.
+GitHub prints a step's `run:` text in its log, and the reading takes the first `api-inline: ` or `api-record: ` on a log line for a record, so a literal one in that text made each listener job of run 47710403333 unreadable.
+Rule 20 of .github/scripts/check-workflow-files.sh refuses either literal in the `run:` text of any job the census records (.github/scripts/api_caller_steps.py, case g).
+Each line holds one logical observation of the recorder's schema, every column of `.github/actions/api-record/recorder.cjs#COLUMNS` but `written_at` (.github/ci-notes/api-record.md#what-a-record-contains): the job's context as the recorder reads it; INT64 columns as decimal strings and times in UTC with six fractional digits; the status and the five `x-ratelimit-*` headers, null where absent.
+The job has no clock anchor (.github/ci-notes/api-record.md#the-shared-clock), so its `job_open` holds no summary, every offset is null and so is the job's start, which the reading fills from its inventory.
+The step reads `/proc/sys/kernel/random/uuid` only for its job-instance id, not a process start or a clock anchor.
+No line holds another header, a body or the token, and nothing of the list is printed but the names of the artifacts the leg reads.
+The step writes `job_open` first, and from its EXIT trap, so on a failure too, `job_close`, whose summary holds the number of requests, of responses, the last number, the digest of the lines it printed and the ids of those it did not.
+
+A response's `response_at` is the UTC time its header block arrived, floored to the microsecond, not the end of its body, and the step reads it with no second request.
+For a list page, gh writes the status line and the headers to its standard output before it copies the body, so the step reads gh's output through a pipe and takes bash's `$EPOCHREALTIME` (microseconds, with no fork) when it has read the blank line that ends the header block; the body then goes on, unread, into the file in the mode-0700 directory.
+That time is later than the headers' arrival by gh's write and the pipe's delivery.
+For an archive read, the step reads `$EPOCHREALTIME` just before curl starts and adds curl's `%{time_starttransfer}`, its time in microseconds from its own start to the first byte of the answer, which begins the header block.
+That time is earlier than the arrival by curl's start-up before its timer runs, a few milliseconds.
+Neither bias is measured or bounded here, and neither time is accurate beyond the runner's own wall clock.
+The request's start is the step's `$EPOCHREALTIME` just before the call.
+.github/scripts/image-candidate-listener.test.sh holds each answer's body 2 s behind its headers, through gh and through curl, and requires each `response_at` less than 1 s after its start and each response line after its body; a variant of the step that takes `response_at` when the call returns fails it.
+
+Each line is written whole, by one printf, to a descriptor the step opens on its standard output at its start, so a `$(…)` around a call never captures one.
+Each line is below 4,096 bytes, the pipe's PIPE_BUF, so no other write splits it.
+An observation whose line would be longer is not printed: a `collection_error` (`record_too_long`, the id it stands for and that line's length) takes its place and the close lists the id, so the reading reads the job incomplete, as it does for the recorder's own records (.github/ci-notes/api-record.md#the-job-log-the-only-transport).
+
+jq writes each line (`jq -cnS`) and the digest's input (`jq -sjcS` over the printed lines, each id once and in order, then `sha256sum`).
+For what the lines hold, strings of printable ASCII but DEL, null, booleans and the matrix's small integers, jq's compact output with sorted keys is RFC 8785's: keys sort by code point, which is RFC 8785's order for ASCII; a string of printable ASCII is escaped at its `"` and `\` alone in both; an integer below 2^53 is its decimal digits in both.
+.github/scripts/image-candidate-listener.test.sh holds the step's digest to the fixed vectors of .github/actions/api-record/testdata/canonical that lie in that range, which proves the digest for that range alone, and holds the step's close to Python's json over its own lines.
+Outside that range jq's bytes can still be RFC 8785's; where they are not, the close's digest differs from the one the reading computes over the printed lines, so the reading reads the job's coverage incomplete.
+A run from before this step, with no `api-inline: ` line, reads as unmeasured.
+
 ## Which leg may find no archive
 
 Only the loadtest row of the matrix carries `optional: true`. A run holds the loadtest archives only
 when its branch holds the Dockerfile's loadtest stage and the loadtest legs of
 release-envoy-listener.yaml (pull request #6800, dispatch://INFRA-7159). A branch that does not
 hold them, such as one made from main before they reached it, builds no loadtest image, so its
-runs hold no loadtest archive, and a loadtest leg that downloaded and counted its archives as the
-other legs do would fail on each of them. Before its download, the marked leg reads the names of
-the run's artifacts through the API, with the job's `actions: read`. When no name starts with the
-row's artifact and a hyphen, the pattern its download reads, the leg writes to the run summary that
-the run held no archive of that artifact, skips the download, the login and the push, and ends
-`success`. The skip hides no lost loadtest archive of a branch that holds the legs: they run on
-every run, with no `if:`, and the upload of each leg's archive sets `if-no-files-found: error`, so
-a run of such a branch that ended `success` holds both archives. A run that holds some of the row's
-archives but not `legs` of them is downloaded as before and still fails at the push's count. No
-listener row carries the mark: skipping any leg that finds no archive would hide a run that lost
-its envoy archive.
+runs hold no loadtest archive, and a loadtest leg that counted its archives as the other legs do
+would fail on each of them. When no name in the run's artifact list starts with the marked row's
+artifact and a hyphen, the pattern its archives are read by, the leg writes to the run summary that
+the run held no archive of that artifact, sets the step's `absent` output, which skips the login and
+the push, and ends `success`. The skip hides no lost loadtest archive of a branch that holds the
+legs: they run on every run, with no `if:`, and the upload of each leg's archive sets
+`if-no-files-found: error`, so a run of such a branch that ended `success` holds both archives. A
+run that holds some of the row's archives but not `legs` of them is read as any other row's and
+still fails at the push's count. No listener row carries the mark: a listener row that finds no
+archive reads none and fails at the push's count, since skipping it would hide a run that lost its
+envoy archive.
 
 ## What the push checks
 

@@ -62,11 +62,17 @@ jobs:
           or LEGION_CACHE_WRITER_ROLE is empty, so no writer signs in and nothing is written"
 
       # why: .github/ci-notes/cache-upload.md#when-the-upload-runs-and-the-one-copy-it-runs
-      - if: ${{ steps.writer.outputs.set == 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: tools
+          sparse-checkout: |
+            tools
+            .github/actions/api-record
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/cache-upload.yaml
+          github-token: ${{ github.token }}
 
       - if: ${{ steps.writer.outputs.set == 'true' }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

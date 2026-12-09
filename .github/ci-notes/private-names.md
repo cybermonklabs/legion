@@ -128,13 +128,16 @@ job then reads the repository secret of the same name while one exists. So the E
 their policies and their secrets come first, and the repository secrets are deleted last, once
 main's runs read the Environment copies.
 
-## The four steps, and why the head's files are only read
+## The steps, and why the head's files are only read
 
-1. main's commit at trusted/ (the event's `GITHUB_SHA`), whose two scripts run;
-2. the head at candidate/, with no credential left in its git config;
-3. trusted/'s check-private-names.sh over candidate/ (PRIVATE_NAME_SCAN_ROOT), which lists the
-   head's files with git and reads them with grep;
-4. trusted/'s check-pr-text.sh over the pull request's text, which it reads through GitHub's API
-   and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
+1. Check out main's commit at trusted/ (the event's `GITHUB_SHA`), whose scripts run.
 
-No step runs a file of candidate/, installs a dependency or uses an action but actions/checkout.
+2. Run main's API recorder, `./trusted/.github/actions/api-record`, before checking out the head.
+
+3. Check out the head at candidate/, with no credential left in its git config.
+
+4. Run trusted/'s check-private-names.sh over candidate/ (PRIVATE_NAME_SCAN_ROOT), which lists the head's files with git and reads them with grep.
+
+5. Run trusted/'s check-pr-text.sh over the pull request's text, which it reads through GitHub's API and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
+
+No step runs a file of candidate/ or installs a dependency.

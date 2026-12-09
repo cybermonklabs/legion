@@ -29,6 +29,13 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/merge-group-removed.yaml
+          github-token: ${{ github.token }}
+        env:
+          API_RECORD_TRACE: '1'
       - name: Cancel the removed group's ci.yaml run
         env:
           GH_TOKEN: ${{ github.token }}

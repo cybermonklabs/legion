@@ -1,0 +1,63 @@
+# Input URL<TAB>normalized route<TAB>census research_rows or proof source. Query values are never retained.
+# api-callers.yaml route means wiring, not endpoint. These inputs are synthetic examples of the endpoint groups
+# established by the API caller census research (api-census rows 1-49) and the pinned actions' sources.
+# client:none rows are deliberately excluded. Repeated groups share vectors; pagination/retry never changes a route.
+# Mise group 2 endpoint sources, at v2026.8.12:
+# https://github.com/jdx/mise/blob/v2026.8.12/src/github.rs#L455-L477 (release by tag/latest)
+# https://github.com/jdx/mise/blob/v2026.8.12/src/github.rs#L773-L776 (asset API path)
+# https://github.com/jdx/mise/blob/v2026.8.12/src/github/sigstore.rs#L262-L292 (digest-scoped attestation read)
+# https://docs.github.com/en/rest/repos/attestations#list-attestations (the digest endpoint template)
+https://api.github.com/repos/example/project/code-scanning/analysis/status	/repos/{owner}/{repo}/code-scanning/analysis/status	1 CodeQL status
+https://api.github.com/repos/example/project/code-scanning/analysis	/repos/{owner}/{repo}/code-scanning/analysis	1 CodeQL SARIF PUT (not the documented sarifs endpoint)
+https://api.github.com/repos/example/project/code-scanning/codeql-action/features	/repos/{owner}/{repo}/code-scanning/codeql-action/features	1 CodeQL features
+https://api.github.com/repos/example/project/properties/values	/repos/{owner}/{repo}/properties/values	1 CodeQL properties
+https://uploads.github.com/repos/example/project/code-scanning/codeql/databases/javascript?name=private&commit_oid=private	/repos/{owner}/{repo}/code-scanning/codeql/databases/{language}	1 CodeQL database upload; the codeql-action upload source
+https://api.github.com/repos/example/project/releases/tags/v1.2.3	/repos/{owner}/{repo}/releases/tags/{tag}	2,6,48 mise and release tag lookup
+https://api.github.com/repos/example/project/releases/123/assets	/repos/{owner}/{repo}/releases/{release_id}/assets	2 mise release assets
+https://api.github.com/repos/example/project/releases/assets/456	/repos/{owner}/{repo}/releases/assets/{asset_id}	2 mise asset API
+https://api.github.com/repos/example/project/attestations/sha256:abcdef	/repos/{owner}/{repo}/attestations/{subject_digest}	2 mise attestations
+https://api.github.com/graphql	/graphql	3,4,9,10,48,49 GraphQL queries and gh internal release lookup
+https://api.github.com/repos/example/project/compare/main...abc123?per_page=100	/repos/{owner}/{repo}/compare/{basehead}	1,5,23,37 CodeQL compare and retained anonymous curl
+https://api.github.com/repos/example/project/compare/feature/topic...abc123	/repos/{owner}/{repo}/compare/{basehead}	5,23,37 branch names may contain slashes
+https://api.github.com/repos/example/project/commits/abcdef?per_page=100	/repos/{owner}/{repo}/commits/{sha}	7 commit files
+https://api.github.com/repos/example/project/pulls/29/files?per_page=100&page=2	/repos/{owner}/{repo}/pulls/{pull_number}/files	8,11 PR file pages and paths-filter
+https://api.github.com/repos/example/project/git/ref/heads/main	/repos/{owner}/{repo}/git/ref/{ref}	12 ci-ok-report queue head
+https://api.github.com/repos/example/project/git/refs/heads/feature/topic	/repos/{owner}/{repo}/git/refs/{ref}	12 ref normalization variant
+https://api.github.com/repos/example/project/actions/runs/456/jobs?per_page=30&page=2	/repos/{owner}/{repo}/actions/runs/{run_id}/jobs	13,30,31 job pages
+https://api.github.com/repos/example/project/check-runs	/repos/{owner}/{repo}/check-runs	14,39 quality and ci-ok writes; proof check post
+https://api.github.com/repos/example/project/commits/abcdef/check-runs?filter=all	/repos/{owner}/{repo}/commits/{sha}/check-runs	15,18,26 check reads
+https://api.github.com/repos/example/project/check-runs/789/annotations?per_page=100	/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations	16 shutdown annotations
+https://api.github.com/repos/example/project/actions/runs/456	/repos/{owner}/{repo}/actions/runs/{run_id}	1,17 run metadata
+https://api.github.com/repos/example/project/check-runs/789	/repos/{owner}/{repo}/check-runs/{check_run_id}	19 reconcile PATCH
+https://api.github.com/repos/example/project/actions/workflows/ci.yaml	/repos/{owner}/{repo}/actions/workflows/{workflow_id}	1,20,25,27,45,46,47 workflow lookup
+https://api.github.com/repos/example/project/actions/workflows/123/runs?branch=private	/repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs	20,25,47 gh run list
+https://api.github.com/repos/example/project/actions/runs?branch=private	/repos/{owner}/{repo}/actions/runs	22,30 gh run list and approval runs
+https://api.github.com/repos/example/project/actions/runs/456/force-cancel	/repos/{owner}/{repo}/actions/runs/{run_id}/force-cancel	21,24 force-cancel; proof cancellation
+https://api.github.com/repos/example/project/actions/workflows/ci.yaml/dispatches	/repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches	27,45,46,47 workflow dispatch; proof refused dispatch
+https://api.github.com/repos/example/project/pulls/29	/repos/{owner}/{repo}/pulls/{pull_number}	28 large PR fallback
+https://api.github.com/repos/example/project/issues/29/labels	/repos/{owner}/{repo}/issues/{issue_number}/labels	29 add label
+https://api.github.com/repos/example/project/issues/29/labels/large-pr	/repos/{owner}/{repo}/issues/{issue_number}/labels/{label}	29 delete label
+https://api.github.com/repos/example/project/issues/29/labels/private%20label	/repos/{owner}/{repo}/issues/{issue_number}/labels/{label}	29 encoded label
+https://api.github.com/repos/example/project/actions/runs/456/attempts/2/jobs?per_page=100	/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs	32,36 dispatch-browser and quality Go transport
+https://api.github.com/repos/example/project/actions/runs/456/attempts/2	/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}	bazel-cache upload's attempt read through tools/bazelci/github
+https://api.github.com/repos/example/project/attestations	/repos/{owner}/{repo}/attestations	33 actions/attest; proof attest
+https://api.github.com/repos/example/project/pages	/repos/{owner}/{repo}/pages	34 configure-pages; proof configure-pages
+https://api.github.com/repos/example/project/pages/deployments	/repos/{owner}/{repo}/pages/deployments	34 deploy-pages POST
+https://api.github.com/repos/example/project/pages/deployments/123	/repos/{owner}/{repo}/pages/deployments/{deployment_id}	34 deploy-pages poll
+https://api.github.com/repos/example/project/pages/deployments/123/cancel	/repos/{owner}/{repo}/pages/deployments/{deployment_id}/cancel	34 deploy-pages timeout
+https://api.github.com/repos/example/project/actions/runs/456/artifacts?name=private&page=2	/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts	35,42,43 curl list and listener list pages; proof artifact
+https://api.github.com/repos/example/project/actions/artifacts/123/zip	/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip	35,43 curl archive API redirect and listener archive
+https://api.github.com/repos/example/project/actions/caches?per_page=100&page=2	/repos/{owner}/{repo}/actions/caches	1,40 cache list; proof gh cache list
+https://api.github.com/repos/example/project/actions/caches/567	/repos/{owner}/{repo}/actions/caches/{cache_id}	41 cache delete; proof scratch cache deletion
+https://api.github.com/users/example/packages/container/private%2Fpackage/versions?per_page=100	/users/{owner}/packages/container/{package_name}/versions	44 release package versions
+https://api.github.com/repos/example/project/releases	/repos/{owner}/{repo}/releases	48 gh release create; proof draft release
+https://api.github.com/repos/example/project/releases/123	/repos/{owner}/{repo}/releases/{release_id}	48,49 gh release view/edit/delete; proof draft release deletion
+https://uploads.github.com/repos/example/project/releases/123/assets?name=private	/repos/{owner}/{repo}/releases/{release_id}/assets	48 gh release upload; proof upload
+https://api.github.com/rate_limit	/rate_limit	all gh-read refusal reset checks; proof free request
+https://api.github.com/repos/example/project	/repos/{owner}/{repo}	proof single gh api and synthetic credential
+https://api.github.com/markdown	/markdown	proof body echo and forged-record negative control
+https://api.github.com/repos/example/project/actions/jobs/123/logs	/repos/{owner}/{repo}/actions/jobs/{job_id}/logs	proof readback; reading own calls
+https://api.github.com/repositories/42/actions/runs/123/artifacts?per_page=1&page=2	/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts	GitHub's numeric-repository pagination Link alias; independent host proof trace
+https://api.github.com/repositories/987654321/actions/runs/321/attempts/2/jobs	/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs	Synthetic numeric-repository alias of a known endpoint, independent of the proof repository
+https://api.github.com/repositories/42/private-synthetic-unknown	/{unrecognized}	Unknown numeric-repository paths remain scrubbed
+https://api.github.com/repositories/not-a-number/actions/runs/123/artifacts	/{unrecognized}	Only a numeric repository prefix is an alias

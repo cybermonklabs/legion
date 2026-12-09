@@ -10,6 +10,8 @@
 # hex characters — a tag, a branch, a short SHA, or an upper-case SHA all fail, so a pin cannot
 # half-drift back toward a moving ref. .github/dependabot.yml is what keeps a passing pin current;
 # this script only refuses a pin that has already drifted or was never made.
+# actions/attest, the direct JavaScript step of the provenance composite, is held
+# to this same SHA rule; its approved workflow pin is 508db95dd578ae2727ebd6217d5ba78e4fbda05d.
 #
 # One call is admitted at a ref that is no commit SHA: in .github/workflows/ci-results-push.yaml, a
 # job's `uses:` of exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main. Dispatch

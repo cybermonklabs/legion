@@ -108,6 +108,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-tool-fallback-arm.yaml
+          github-token: ${{ github.token }}
 
       # The same reading as the tool-fallback job's, over both halves of this one, and for the
       # same reason: no other arm64 job of this repository takes this reading of its runner, so
@@ -339,6 +345,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       # The healthy path, with nothing faulted: the action picks the -aarch64 rows from `uname -m`
       # and holds each binary to its row's digest before it puts it on PATH.

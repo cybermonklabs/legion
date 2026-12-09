@@ -514,10 +514,35 @@ jobs:
     # No cache is restored in a job that holds a credential.
     cache-mode: none
     steps:
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/api-record/
+            .github/scripts/release-push.sh
+            .github/scripts/gh-read.sh
+            .github/scripts/api-trace-tap.cjs
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/release-envoy-listener.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        env:
+          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
         with:
           subject-name: ${{ needs.targets.outputs.envoy_image }}
           subject-digest: ${{ needs.image_index.outputs.digest }}
+          push-to-registry: false
+          create-storage-record: true
+          show-summary: true
+          github-token: ${{ github.token }}
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
 
   merge_window_attest:
     needs: [merge_window_index, targets]
@@ -528,10 +553,35 @@ jobs:
       attestations: write
     cache-mode: none
     steps:
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/api-record/
+            .github/scripts/release-push.sh
+            .github/scripts/gh-read.sh
+            .github/scripts/api-trace-tap.cjs
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/release-envoy-listener.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        env:
+          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
         with:
           subject-name: ${{ needs.targets.outputs.envoy_image }}-merge-window
           subject-digest: ${{ needs.merge_window_index.outputs.digest }}
+          push-to-registry: false
+          create-storage-record: true
+          show-summary: true
+          github-token: ${{ github.token }}
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
 
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.
@@ -742,6 +792,12 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/release-envoy-listener.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
 
       - name: Determine latest
         id: latest
@@ -797,7 +853,7 @@ jobs:
               if [ "$latest_has_revision" = false ]; then
                 package=${IMAGE#"ghcr.io/$GITHUB_REPOSITORY_OWNER/"}
                 package=${package//\//%2F}
-                if ! legacy_source=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package/versions?per_page=100" --paginate --jq '.[] | select(.metadata.container.tags | index("latest")) | [.name, (.metadata.container.tags[] | select(test("^[0-9a-f]{40}$")))] | @tsv'); then
+                if ! legacy_source=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package/versions?per_page=100" --paginate --jq '.[] | select(.metadata.container.tags | index("latest")) | [.name, (.metadata.container.tags[] | select(test("^[0-9a-f]{40}$")))] | @tsv'); then
                   echo "::error title=Cannot establish latest provenance::Unable to resolve legacy latest through GHCR."
                   exit 1
                 fi
@@ -977,15 +1033,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if ! gh workflow run ci-caches.yaml --ref main -f only=dispatch-builds; then
+          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh workflow run ci-caches.yaml --ref main -f only=dispatch-builds; then
             echo "::warning::ci-caches.yaml was not dispatched, so dispatch-two-builds builds this release until the next push to main fills it"
           fi
       # Provenance for the host binaries, after Tag release, so a refused tag leaves no attestation.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-host-binaries-attestation-proves-and-how-to-verify-it
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        env:
+          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
         if: steps.confirm.outputs.release == 'true'
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
+          push-to-registry: false
+          create-storage-record: true
+          show-summary: true
+          github-token: ${{ github.token }}
       - name: Create or update GitHub release
         id: release
         if: steps.confirm.outputs.release == 'true'
@@ -1022,7 +1084,7 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/release-notes/release-notes.md"
       # Asks ci.yaml to run its dispatch-two-builds job alone at this release's tag, with the
-      # release before it as the previous build. Last, so a failure leaves the release whole.
+      # release before it as the previous build. Last release operation, before the recorder close.
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed
       - name: Run the two-build job at this release, beside the release before it
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}
@@ -1039,7 +1101,11 @@ jobs:
           fi
           commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")
           echo "the release before $TAG is $previous, commit $commit"
-          if ! gh workflow run ci.yaml --ref "$TAG" -f two-builds-previous="$commit"; then
+          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh workflow run ci.yaml --ref "$TAG" -f two-builds-previous="$commit"; then
             echo "::error::ci.yaml was not dispatched at $TAG; run: gh workflow run ci.yaml --repo $GH_REPO --ref $TAG -f two-builds-previous=$commit"
             exit 1
           fi
+
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'

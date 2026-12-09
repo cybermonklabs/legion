@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/tools/internal/apirecord"
 )
 
 type fakeJob struct {
@@ -45,7 +49,7 @@ func fakeAPI(t *testing.T, pages [][]fakeJob, asked *[]string) *httptest.Server 
 			}
 		}
 		if page < len(pages) {
-			w.Header().Set("Link", fmt.Sprintf(`<%s%s?per_page=100&page=%d>; rel="next"`, srv.URL, r.URL.Path, page+1))
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?per_page=100&page=%d>; rel="next"`, r.Host, r.URL.Path, page+1))
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"jobs": pages[page-1]}); err != nil {
 			t.Errorf("write jobs response: %v", err)
@@ -173,5 +177,72 @@ func TestWorkerStartWithNoRunnerWorkerIsAnError(t *testing.T) {
 	})
 	if _, err := WorkerStart(root, 10); err == nil || !strings.Contains(err.Error(), "Runner.Worker") {
 		t.Fatalf("err = %v, want one naming Runner.Worker", err)
+	}
+}
+
+// Each page is a real HTTP send to an independently traced local server, with GitHub's Host.
+func TestEachPageReadReadsIsARequest(t *testing.T) {
+	temp := t.TempDir()
+	for key, value := range map[string]string{
+		"RUNNER_TEMP": temp, "API_RECORD_TEST": "1", "API_RECORD_TEST_CHANNEL_PID": "",
+		"GITHUB_REPOSITORY": "example/project", "GITHUB_REPOSITORY_ID": "42",
+		"GITHUB_WORKFLOW_REF": "example/project/.github/workflows/test.yaml@main",
+		"GITHUB_EVENT_NAME":   "pull_request", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+		"GITHUB_JOB": "test", "INPUT_JOB-WORKFLOW": ".github/workflows/test.yaml", "INPUT_MATRIX": "{}",
+		"INPUT_GITHUB-TOKEN": "secret", "GH_TOKEN": "", "GITHUB_TOKEN": "", "NODE_OPTIONS": "",
+	} {
+		t.Setenv(key, value)
+	}
+	filename, err := filepath.Abs("../../../../.github/actions/api-record/recorder.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("node", "-e", `require(process.argv[1]).openJob()`, filename)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("open recorder: %v: %s", err, output)
+	}
+	var asked []string
+	srv := fakeAPI(t, [][]fakeJob{
+		{{Name: "changes", RunnerName: "other", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}},
+		{{Name: "lint", RunnerName: "wanted", CreatedAt: "2026-11-29T10:01:00Z", StartedAt: "2026-11-29T10:08:12Z"}},
+	}, &asked)
+	base := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}}
+	t.Cleanup(base.CloseIdleConnections)
+	q := query(srv, "wanted")
+	q.API = "http://api.github.com"
+	job, err := Read(context.Background(), &http.Client{Transport: apirecord.New(base)}, q)
+	if err != nil || job.Wait() != 7*time.Minute+12*time.Second {
+		t.Fatalf("Read = %+v, %v", job, err)
+	}
+	if len(asked) != 2 || !strings.Contains(asked[1], "page=2") {
+		t.Fatalf("upstream trace = %v, want both pages", asked)
+	}
+	data, err := os.ReadFile(filepath.Join(temp, "api-record", "journal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts, responses int
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		switch row["kind"] {
+		case "request_start":
+			starts++
+			if row["request_seq"] != strconv.Itoa(starts) || row["route"] != "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs" {
+				t.Fatalf("page start = %v", row)
+			}
+		case "response":
+			responses++
+			if row["status"] != "200" || row["rate_remaining"] != nil || row["budget_owner_id"] != "42" {
+				t.Fatalf("page response = %v", row)
+			}
+		}
+	}
+	if starts != len(asked) || responses != len(asked) {
+		t.Fatalf("%d traced pages, %d starts, %d responses", len(asked), starts, responses)
 	}
 }
