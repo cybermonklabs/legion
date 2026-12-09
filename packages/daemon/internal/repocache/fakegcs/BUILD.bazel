@@ -18,7 +18,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":fakegcs"],
     # Its tests start NATS containers through the runner's Docker (testnats), and run the host go
-    # with the runner's module cache.
+    # in the checkout (testcheckout) with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -26,6 +26,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testcheckout",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//iterator",

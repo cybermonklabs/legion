@@ -229,6 +229,10 @@ for (const module of MODULES) {
       expect(committedModule(repoRoot, module.output)).toBe("");
     });
 
+    test("the assembled OpenAPI document is not tracked", () => {
+      expect(committedModule(repoRoot, resolve(import.meta.dir, "..", module.document))).toBe("");
+    });
+
     // The control: a scratch repository whose commit holds the module is read as holding it.
     test("a commit that holds it is read as holding it", () => {
       const root = mkdtempSync(join(tmpdir(), "gen-api-committed-"));

@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test")
 
-# Job tooling-checks: the GitHub App registration script's
+# Job tooling-checks (unit tooling-checks/tooling-checks): the GitHub App registration script's
 # lint (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
 # scripts/github-apps` from the root).
 bun_script_test(
@@ -19,7 +19,7 @@ bun_script_test(
     directory = "",
 )
 
-# Job tooling-checks: the GitHub App registration script's
+# Job tooling-checks (unit tooling-checks/tooling-checks): the GitHub App registration script's
 # typecheck (`bunx tsc --noEmit -p scripts/github-apps` from the root).
 bun_script_test(
     name = "typecheck",

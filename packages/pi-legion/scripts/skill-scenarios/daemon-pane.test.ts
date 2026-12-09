@@ -335,7 +335,11 @@ test.skipIf(skip)(
       DAEMON_MODULE,
       {
         "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(import.meta.dir, "daemon-pane_test.go"),
+        "cmd/daemon-pane/main_test.go": path.join(
+          import.meta.dir,
+          "testdata",
+          "daemon-pane_test.go"
+        ),
       },
       "test",
       [
