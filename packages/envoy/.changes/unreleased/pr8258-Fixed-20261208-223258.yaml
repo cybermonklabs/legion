@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Envoy's Bazel process-registration test receives its check script at runtime.
-time: 2026-12-08T22:32:58Z
-custom:
-  Issue: pr8258
