@@ -383,9 +383,8 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		}
 		// HTTP readiness deliberately stays green while NATS is down. Admission through the
 		// broker is a separate fact, so require the publisher's actual NATS connection too.
-		ctx := testwait.Context(t)
 		testwait.Until(t, "Dispatch to connect through the broker's callout", func() (withOutput[healthBody], bool) {
-			status, health := process.healthUnder(t, ctx)
+			status, health := process.health(t)
 			return readWith(health, process.Output), status == http.StatusOK && health.NATS != nil && *health.NATS
 		})
 		return process
