@@ -1001,6 +1001,13 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "status transfer through an object-literal getter fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = { get text(): string { return statusLabel(status); } }; return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status words handed to a call beside an object around a drawn object fail as an unread transfer",
     file: "features/consumer/Consumer.tsx",
     source:
