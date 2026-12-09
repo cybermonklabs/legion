@@ -52,6 +52,30 @@ func (s *GitHubConnections) Get(ctx context.Context, principal auth.Principal) (
 	return c, err
 }
 
+// Disconnect ends the connection of principal, the caller's own verified principal, and answers
+// the connection as it stands after the end. It sets the state to unlinked, removes both sealed
+// tokens, the GitHub identity and the token expiries, and moves the connection generation, so no
+// proof, refresh or callback made under the earlier generation stands. It also deletes the reader
+// proofs of principal. It changes no row of another principal. A connection that is already
+// unlinked, or a principal with no row, is answered as it is, and nothing moves.
+func (s *GitHubConnections) Disconnect(ctx context.Context, principal auth.Principal) (GitHubConnection, error) {
+	var ended int64
+	err := s.pool.QueryRow(ctx, `with ended as (
+			update github_connections set state = 'unlinked', github_user_id = null, github_login = null,
+				access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
+				connection_generation = connection_generation + 1, updated_at = clock_timestamp()
+			where issuer = $1 and subject = $2 and state <> 'unlinked'
+			returning issuer, subject
+		), proofs as (
+			delete from github_reader_proofs p using ended e where p.issuer = e.issuer and p.subject = e.subject
+		)
+		select count(*) from ended`, principal.Issuer, principal.Subject).Scan(&ended)
+	if err != nil {
+		return GitHubConnection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
+	}
+	return s.Get(ctx, principal)
+}
+
 // githubConnectionOwner binds a seal to both the principal and GitHub identity. Length prefixes
 // prevent a delimiter inside an issuer or subject from making another pair's binding.
 func githubConnectionOwner(key githubauthority.ReaderKey) string {
