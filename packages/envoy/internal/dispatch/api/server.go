@@ -1131,6 +1131,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
+		// Beside it, so a keyed Force start decision from a caller that is not the issue's
+		// project's own Legion daemon is refused before the layer looks its key up, claims it or
+		// replays what it holds: a key is its caller's owner's, not its session's, and the daemon
+		// publishes under a key another session of its owner can name (force_start.go).
+		handler = s.gateForceStartPublisher(route, handler)
 	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)

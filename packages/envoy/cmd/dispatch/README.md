@@ -7302,6 +7302,7 @@ The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route 
 A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted, and belongs to the caller who sent it:
 a person's canonical login (from the dashboard or through a personal token), a CI job's run for its results token (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing), a service token's subject, or the shared agent token.
 Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`; the maintenance sweep deletes older rows, Background loops above).
+A key is its caller's and not its session's, so the Force start decision `PUT`, which one session alone may make, refuses every other caller before the layer looks its key up, claims it or replays what it holds (`gateForceStartPublisher`, Routes below).
 
 A keyed write finishes on the server whatever its client does.
 Its handler runs with the client's cancellation taken off, bounded at ten minutes (past which its work rolls back and the key is released, as for a 5xx) and counted in the server's background wait, so a shutdown lets it finish within its 30 s stop grace;
@@ -8005,6 +8006,9 @@ Refused requires the prerequisite `code` and `message`.
 Pending is not a daemon decision and is `400 STATE_INVALID` on this transition.
 Only the broker-proven `legion-daemon:<PROJECT>` session for the issue's own project, holding `legion-status`, can write it.
 Compatibility settings and phase-worker or operator grants do not widen that rule.
+A keyed `PUT` from any other caller is `403 ROLE_HOLDER_FORBIDDEN` before its `Idempotency-Key` is looked up, claimed or replayed (`gateForceStartPublisher`), so it keeps nothing under that key.
+The daemon publishes under `legion-force-start:<request id>`, and a key belongs to its caller's owner, not its session (Keyed writes, above), so without that check another session of the daemon's owner that sent the `PUT` first would have its refusal kept under the daemon's key for 24 hours, and the daemon's own publication would be answered that refusal or `422 KEY_REUSED`.
+An unkeyed `PUT` is held to the same check by its handler (`forceStartPublisher`), and the daemon's own repeat under its key is answered by the keyed layer's replay.
 The first decision and `issue.force_start_decided` commit together.
 The same decision returns unchanged, and a conflicting replacement is `409 FORCE_START_DECISION_CONFLICT`.
 An already committed daemon decision is accepted after the request deadline.

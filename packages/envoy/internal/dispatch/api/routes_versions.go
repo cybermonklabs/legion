@@ -478,6 +478,10 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
+	// ForceStartPublisher is the Force start decision PUT, whose keyed request is held to its one
+	// writer, the issue's project's own Legion daemon, before its key is looked up, claimed or
+	// replayed (gateForceStartPublisher).
+	ForceStartPublisher bool
 	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
 	NoRequestKey bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered

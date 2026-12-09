@@ -171,8 +171,10 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// (gateRouteScopes) and every other row runs. The walk's chain is one it builds, so each row is
 	// also sent through the server's own mux with a malformed key, which only the keyed layer
 	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
-	// fails here. That every write the server mounts is a row of this table is the routes package's
-	// TestAKeyedWriteNeverRunsUnkeyed.
+	// fails here. A row that holds a keyed request to one writer before its key is read, the Force
+	// start decision (gateForceStartPublisher), answers the resend of the probe's person, who is not
+	// that writer, its 403 and runs nothing. That every write the server mounts is a row of this
+	// table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
 		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 		// A successful identity lookup must pass every route's scope gate.
@@ -257,8 +259,17 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 					t.Fatalf("lookup failed: handler runs=%d status=%d body=%s, want the lookup's 503 and no run",
 						ran.Load()-before, refused.Code, refused.Body.String())
 				}
-				if response := send(key, false); ran.Load() != before+1 {
-					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
+				resent := send(key, false)
+				if route.ForceStartPublisher {
+					// The probe's person is not the issue's project's own Legion daemon, the one
+					// writer this row admits to its key; the daemon's own keyed write runs once in
+					// TestForceStartDecisionRefusesTheOwnersOtherSessionBeforeItsKey.
+					requireRefused(t, resent, http.StatusForbidden, apicode.RoleHolderForbidden.Name())
+					if ran.Load() != before {
+						t.Fatalf("resend: handler runs=%d, want none past the Force start publisher check", ran.Load()-before)
+					}
+				} else if ran.Load() != before+1 {
+					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, resent.Code, resent.Body.String())
 				}
 
 				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
