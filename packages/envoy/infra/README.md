@@ -83,8 +83,8 @@ while a writer runs.
   `envoy-listener.service`, run `envoy-infra buckets create` as that user with the inventory (the
   VM included, through `--host`), then start them all. Without such a seed, create each missing
   bucket on the same hub with the break-glass create below, which needs no listener stopped.
-- **A clustered hub's copied buckets restored from a backup** (`nats stream restore` of their
-  `KV_<bucket>` streams) come back as buckets created again from their snapshots. This procedure
+- **A clustered hub restored from a backup** (`nats stream restore` of its copied buckets'
+  `KV_<bucket>` streams) recreates each of them from its snapshot. This procedure
   requires a valid credential the destination hub accepts with `buckets.Grant` permissions, and a
   complete inventory of every place a writer runs ([`envoy-infra buckets`](#envoy-infra-buckets)).
   Do not start without both.
