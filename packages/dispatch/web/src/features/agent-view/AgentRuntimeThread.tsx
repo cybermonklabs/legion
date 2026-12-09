@@ -255,7 +255,6 @@ function storedDeliveryNotice(
   if (postDeletion(message) !== null || answered.has(message.id)) return undefined;
   const latest = latestAttemptTo(message, sessionId);
   if (latest === undefined) return undefined;
-  // A withdrawn attempt reads `withdrawn`, which has no notice (`nativeWriteNotice`).
   const outcome = attemptOutcome(deliveryOutcome(latest));
   return outcome === "refused"
     ? `Failed: ${latest.error ?? "delivery failed"}`

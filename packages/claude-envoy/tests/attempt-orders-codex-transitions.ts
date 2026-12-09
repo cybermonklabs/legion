@@ -24,12 +24,11 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { CODEX_ORDER_VARIANTS, CodexOrderDriver } from "./attempt-orders-codex-driver"
 
 /**
- * Each variant's count of seeded random orders: 8% of its transition cover's orders at cb323824
- * (5 684 and 851), rounded down to tens. A random order is a full one, on average 1.00 and 1.13
- * times as long as the variant's cover orders there, so the seeded orders add 7.9% and 8.0% to the
- * cover's steps. Steps are not time: each variant's last line prints the milliseconds its cover
- * orders and its seeded orders took, which CI's first run reads against the tenth of the cover's
- * time the seeded orders may add.
+ * Each variant's count of seeded random orders: 8% of its transition cover's orders, rounded down
+ * to tens. The seeded orders may add a tenth of the cover's time, so each variant's last line
+ * prints the milliseconds its cover orders and its seeded orders took
+ * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the counts
+ * and readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 450, command: 60 }
 

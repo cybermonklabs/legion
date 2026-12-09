@@ -200,7 +200,8 @@ func (b *bridge) expireSettling() {
 	b.startQueued()
 }
 
-// answerStop answers each request of p.
+// answerStop sends the same answer to every request that p holds. A stopped answer always carries
+// a withdrawn list, empty where the stop withdrew nothing.
 func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err error) {
 	answer := InboxAnswer{OK: err == nil, Outcome: outcome}
 	label := outcome

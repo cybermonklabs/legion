@@ -28,12 +28,11 @@ import {
 } from "./attempt-orders-claude-driver"
 
 /**
- * Each variant's count of seeded random orders: 8% of its transition cover's orders at cb323824
- * (13 923, 24 858, 13 973 and 13 973), rounded down to hundreds. A random order is a full one, on
- * average 1.09, 1.00, 1.10 and 1.10 times as long as the variant's cover orders there, so the
- * seeded orders add 8.6%, 7.7%, 8.6% and 8.6% to the cover's steps. Steps are not time: each
- * variant's last line prints the milliseconds its cover orders and its seeded orders took, which
- * CI's first run reads against the tenth of the cover's time the seeded orders may add.
+ * Each variant's count of seeded random orders: 8% of its transition cover's orders, rounded down
+ * to hundreds. The seeded orders may add a tenth of the cover's time, so each variant's last line
+ * prints the milliseconds its cover orders and its seeded orders took
+ * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the counts
+ * and readings).
  */
 const RANDOM_ORDERS: Readonly<
   Record<ClaudeOrderVariant["mode"], Readonly<Record<AttemptKind, number>>>
