@@ -1,0 +1,35 @@
+Original services-start.jsonl files of three separate Bazel invocations in one grade Job, copied
+byte for byte. They show the optional `server`, `stage` and `members` fields the producers write.
+They are parser input, not a pilot round, a timing comparison or a CI result.
+
+Source: commit 8e60ab853f2c716cd13ef71e3b41f499ad8f4121, tree aceba83f885b90035ead515df119c87e61df2a33,
+a token-free Git archive with SHA-256 af634e033f43e18cca3c6f7ff5ac1096606186d01e78886fd9c769877cad111f.
+Go 1.27.3 (stock, native linux/amd64), Bazel 8.9.0. Each BEP names the result PASSED with
+strategy linux-sandbox and not cached. The source was clean before and after.
+Job infra-8065-m2-capture-v2kzr in namespace grade, 1 CPU, 16 GiB. The Job's final checkpoint is
+gs://theorem-build-io/out/infra/infra-8065/producer-defaults-595867b3-list6/infra-8065-m2-capture-v2kzr-xzwgf/final.tar.gz
+at generation 1796789240532821, SHA-256 95e0810bd6fb505a6f10c177e27181ec46dd19770bd72f19084823a52ebf24f9.
+The same bytes are on dispatch://INFRA-8065/artifact/list6-capture-evidence-tar-gz.
+
+The three commands, each its own Bazel invocation with --config=ci:
+  bazel test --config=ci //bazel/postgres:server_test
+  bazel test --config=ci --test_filter='^TestAStartWritesItsTimingLine$' //packages/envoy/internal/testnats:testnats_test
+  bazel test --config=ci --test_filter='^(TestATemplateWritesItsTimingLineOnce|TestATemplateOnAnOwnServerNamesItsSocketEndpoint)$' //packages/envoy/internal/cipher/store/storetest:storetest_test
+Each is copied from <testlogs>/<package>/<target>/test.outputs/services-start.jsonl:
+  producer-timing/postgres-launcher.jsonl  SHA-256 cd4405ecaf8136fbb9565e4daec6216c019a5fb13f33a15940d873489dbe96c3
+  producer-timing/nats-embedded.jsonl      SHA-256 4145138d45e51c5905d6b1c89ec5aa9a4dad821203bb8b9a6866913438665b1e
+  producer-timing/broker-templates.jsonl   SHA-256 173696e40973aa40a8f23bb615abddf41a2c20c5b2405034e9408aa816fccf17
+
+What each file holds:
+- postgres-launcher.jsonl: the two servers of //bazel/postgres:server_test (pids 23 and 28). Each
+  writes initdb, start and healthy with server 127.0.0.1:<port>.
+- nats-embedded.jsonl: twelve embedded servers of one test process (pid 22), ids nats-1 to nats-12.
+  Constructor admission rows have stage "admission" and one server. The two cluster constructors
+  each write one stage "cluster" row with "members" and no "server".
+  nats-11 has a nats-accounts row. A server with no JetStream has no nats-jetstream row.
+- broker-templates.jsonl: the job's Postgres (pid 23, server 127.0.0.1:36261) with its template,
+  a process-prepare row with no server, and the test's own Postgres on a socket: process-start,
+  process-ready and its template all name the server /scratch/controls/tmp/lg4255559593:5432.
+  The template rows carry the test process's pid (69), so a template joins its server by the
+  server field and never by pid.
+The `server` text is opaque: a host:port, or a socket directory and a port.

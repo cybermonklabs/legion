@@ -1,0 +1,6 @@
+{"service":"postgres","part":"initdb","seconds":0.931506,"pid":28,"server":"127.0.0.1:35851"}
+{"service":"postgres","part":"initdb","seconds":0.945542,"pid":23,"server":"127.0.0.1:35135"}
+{"service":"postgres","part":"start","seconds":0.136879,"pid":23,"server":"127.0.0.1:35135"}
+{"service":"postgres","part":"healthy","seconds":0.136879,"pid":23,"server":"127.0.0.1:35135"}
+{"service":"postgres","part":"start","seconds":0.152469,"pid":28,"server":"127.0.0.1:35851"}
+{"service":"postgres","part":"healthy","seconds":0.152469,"pid":28,"server":"127.0.0.1:35851"}
