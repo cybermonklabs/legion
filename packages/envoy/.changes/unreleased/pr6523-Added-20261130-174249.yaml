@@ -12,7 +12,16 @@ body: |-
   Brief images and files carry only id, slug, name, kind, primary, version_count and the newest
   version's number. Brief documents keep their approval and newest version's dates.
   Narrowed decisions and coverage retain each node's state. Standing-only results retain why a
-  result counts for nothing, and the drawn result is the newest evidence that still counts.
+  result counts for nothing, and the drawn result is the newest evidence that still counts. A
+  standing-only result carries `id`, `commit_sha`, `verdict`, `created_at`, `commit_stands`,
+  `check_words_moved`, `retracted` and `not_counted` alone, beside `standing_only`. A check whose
+  words a results option sends carries `text` only where it carries no `text_tree`, so a reader
+  that sends `Dispatch-Trees: 1` reads the check's words from the tree alone.
+  The new issue page measures a row again when omitted words or cited names arrive, even if an
+  address has moved the row off screen. Its six-line cut and hidden-word count then match the
+  words it draws.
+  An address for a turn in a history-only thread opens Details and focuses Close before a pending
+  outline landing can select a row. The panel keeps the issue's facts instead of that row's.
   Each answer under an option marks what it left out (`standing_only`, `words_omitted`,
   `version_count`) and the server skips the work for it. Each option is absent by default.
   Requests without an option and all `/api/v2` answers are unchanged.
