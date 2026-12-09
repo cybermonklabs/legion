@@ -143,7 +143,7 @@ async function startedCodexServer(options: {
     args: options.args,
     command: process.execPath,
     cwd: options.cwd,
-    env: options.env,
+    env: { ...options.env, ...NO_TRANSPILER_CACHE },
     stderr: "pipe",
   })
   let stderr = ""
@@ -699,7 +699,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         PATH: process.env["PATH"] ?? "",
         PLUGIN_DATA: join(root, "plugin-data"),
         TMPDIR: root,
-        ...NO_TRANSPILER_CACHE,
       },
     })
   })
@@ -1151,7 +1150,6 @@ describe("the dispatch child's configuration is the server's, never its checkout
         PATH: process.env["PATH"] ?? "",
         PLUGIN_DATA: join(root, "plugin-data"),
         TMPDIR: root,
-        ...NO_TRANSPILER_CACHE,
       },
     })
   })
@@ -1313,7 +1311,6 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
         PLUGIN_DATA: join(root, "plugin-data"),
         TMPDIR: root,
         XDG_CONFIG_HOME: "rel-config",
-        ...NO_TRANSPILER_CACHE,
       },
     })
   })
@@ -1430,7 +1427,6 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
         PLUGIN_DATA: join(root, "plugin-data"),
         TMPDIR: root,
         TMUX_PANE: "%1",
-        ...NO_TRANSPILER_CACHE,
       },
     })
   })
@@ -1539,7 +1535,6 @@ describe("the routine refresh of the machine's existing device login through the
         PATH: process.env["PATH"] ?? "",
         PLUGIN_DATA: join(root, "plugin-data"),
         TMPDIR: root,
-        ...NO_TRANSPILER_CACHE,
       },
     })
   })
