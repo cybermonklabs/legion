@@ -6,7 +6,9 @@ description: >-
   targets ci.yaml's first job wrote for this leg,
   bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
   `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
-  file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
+  file kept. The `invocation` verb of bazel/bazel-select.sh supplies every argument after `bazel`,
+  including the test-output and optional CPU-wrapper flags. A file that reads `whole` and then
+  the unit's patterns is a unit the first job runs
   whole: this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
   patterns themselves for a build) and takes its share, the same contiguous run of the sorted
   labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split).
@@ -195,18 +197,15 @@ runs:
         fi
         echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
         cat "$out/targets.txt"
-        read -r -a startup <<<"$STARTUP_FLAGS"
-        read -r -a flags <<<"$FLAGS"
-        extra=()
-        [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
+        cpu=
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
           mkdir -p "$cpu"
-          extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
-          --build_event_json_file="$out/bep.json" \
-          --target_pattern_file="$out/targets.txt"
+        "$select" invocation --workspace "$GITHUB_WORKSPACE" --go-cpu-dir "$cpu" \
+          --bep-file "$out/bep.json" --target-pattern-file "$out/targets.txt" > "$out/argv"
+        mapfile -d '' -t argv < "$out/argv"
+        bazel "${argv[@]}"
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.

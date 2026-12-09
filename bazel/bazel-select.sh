@@ -11,7 +11,7 @@
 # are further units of the same sub-job. They are read at the head, from every workflow ci.yaml's
 # jobs call (and the workflows those call) and from ci.yaml's own jobs.
 #
-# THE VERBS, in the order the first job runs them.
+# THE VERBS: the first job's in run order, then the verbs its consumers use.
 #
 #   event-fields
 #       Prints, as one JSON object, the fields of the event this script and its harness read
@@ -113,9 +113,11 @@
 #       `{"<job>": {"<unit>": {"legs": n, "patterns": [...], "runs": [...]}}}`, where each run is
 #       a sub-job that writes the unit, with its workflow, its job id, its `runs-on`, whether it
 #       sets Bazel up (.github/actions/setup-bazel), and each .github/actions/bazel-test step of
-#       it that runs the unit, with its command and its flags as words (a step with `list-only`
-#       only reads the leg's targets, and is not one). It is the one reader of
-#       the units for the other readers too, each of which runs this verb:
+#       it that runs the unit, with its job, unit, list-only, command, flags and startup-flags
+#       as words, and go-cpu-exec (a step with `list-only` only reads the leg's targets, and is
+#       not one). Each step's unresolved list names fields still holding a ${{ expression;
+#       expressions stay intact within flag words and are not runnable arguments. It is the
+#       one reader of the units for the other readers too, each of which runs this verb:
 #       .github/scripts/ci-bazel-jobs.test.sh holds the jobs to them,
 #       .github/scripts/go_name_lists.py holds the race units' packages to a plain run of their
 #       plain-only tests, bazel/coverage-list.py --from-graph reads the tag sets and race flag
@@ -129,6 +131,17 @@
 #       Each run also reports its concrete matrix and setup_bazel_calls: each call's evaluated
 #       job, raw restore_cache and raw restore_disk_cache flags. The run-level restore_cache
 #       retains the cache fill's existing meaning (any call with restore-cache enabled).
+#
+#   invocation --workspace <root> [--go-cpu-dir <dir>] --bep-file <file>
+#              --target-pattern-file <file>
+#       Prints the complete argv after `bazel`, NUL-delimited, for one bazel-test step.
+#       Reads COMMAND, STARTUP_FLAGS, FLAGS and GO_CPU_EXEC from the environment, with the
+#       action's input defaults when absent. The action runs this argv without adding a word.
+#       Refuses a command other than test/build, an unresolved ${{ expression in any input,
+#       or a go-cpu-exec without --go-cpu-dir. No shell quoting or expansion is applied to flags.
+#       Local callers may add only these host/evidence options: --output_base <dir> and
+#       --batch before the command; --keep_going, --execution_log_compact_file <file> and
+#       --profile <file> after it. No free-form extra Bazel arguments are accepted.
 #
 # BAZEL names the Bazel command (default: bazel). BAZEL_SELECT_DIR, BAZEL_REACHED_DIR and
 # BAZEL_AFFECTED_DIR default to bazel-select, bazel-reached and bazel-affected under
@@ -192,9 +205,9 @@ case "$verb" in
     fi
     exit 0
     ;;
-  plan | answer | leg | units) ;;
+  plan | answer | leg | units | invocation) ;;
   *)
-    echo "usage: bazel/bazel-select.sh event-fields | plan | answer | leg <file> <legs> <leg> <command> | units" >&2
+    echo "usage: bazel/bazel-select.sh event-fields | plan | answer | leg <file> <legs> <leg> <command> | units | invocation <path/options>" >&2
     exit 2
     ;;
 esac
@@ -202,6 +215,7 @@ esac
 # The patterns' reader and `bazel query` are bazel_patterns.py's, beside this script; ci-ok's classes
 # of ci.yaml's jobs, which say the job each output selects, are .github/scripts/ci_ok_classes.py's.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir:$script_dir/../.github/scripts${PYTHONPATH:+:$PYTHONPATH}" exec python3 - "$@" <<'PY'
+import argparse
 import json
 import os
 import re
@@ -227,7 +241,10 @@ STEPS_PREFIX = "//.github/ci/jobs:"
 STEPS_SUFFIX = "_steps"
 RUN_SHAPE_FIELDS = {
     "setup-bazel": {"job": "", "restore-cache": "true", "restore-disk-cache": "true"},
-    "bazel-test": {"job": None, "unit": "", "list-only": "false", "command": "test", "flags": ""},
+    # Defaults are .github/actions/bazel-test/action.yml's inputs: section; None marks an
+    # input required there, not a fallback to the owning job or an empty unit.
+    "bazel-test": {"job": None, "unit": None, "list-only": "false", "command": "test", "flags": "",
+                   "startup-flags": "", "go-cpu-exec": ""},
 }
 BARE_FLAG_EXPRESSION = re.compile(r"(?<!\S)\$\{\{")
 
@@ -238,6 +255,15 @@ def is_steps_target(label):
 
 class Failed(Exception):
     """The first job cannot answer, so the selector fails open."""
+
+
+def flag_words(text):
+    """Whitespace words, with unresolved Actions expressions kept intact inside their word."""
+    if "${{" not in text:
+        return text.split()
+    from ci_router_outputs import EMBEDDED
+
+    return [match.group(0) for match in re.finditer(r"(?:" + EMBEDDED.pattern + r"|\S)+", text, re.S)]
 
 
 def output(pairs):
@@ -446,20 +472,23 @@ def read_units(runs=None):
 
 def run_of(path, sub_id, sub, unit, owner, context, unresolved):
     """One concrete runner/cache/configuration shape of a sub-job's unit."""
-    from ci_router_outputs import Evaluator, Refused, input_enabled, interpolate
+    from ci_router_outputs import Evaluator, Refused, input_enabled, interpolate, text_of
 
     def value(text, strict=True):
         try:
-            return str(interpolate(text, Evaluator(context)))
+            return text_of(interpolate(text_of(text), Evaluator(context)))
         except Refused as error:
             if strict:
                 raise Failed(f"{path} job {sub_id}: cannot resolve run shape {text!r}: {error}") from error
-            return str(text)
+            return text_of(text)
 
     def fields_of(step, action):
         given = step.get("with") or {}
-        return {name: given.get(name, owner if default is None else default)
-                for name, default in RUN_SHAPE_FIELDS[action].items()}
+        missing = [name for name, default in RUN_SHAPE_FIELDS[action].items()
+                   if default is None and name not in given]
+        if missing:
+            raise Failed(f"{path} job {sub_id}: {action} is missing required inputs: {', '.join(missing)}")
+        return {name: given.get(name, default) for name, default in RUN_SHAPE_FIELDS[action].items()}
 
     steps = [step for step in (sub.get("steps") or []) if isinstance(step, dict)]
     setup_steps = [step for step in steps if str(step.get("uses", "")).endswith("/actions/setup-bazel")]
@@ -474,19 +503,23 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
         if not str(step.get("uses", "")).endswith("/actions/bazel-test"):
             continue
         given = fields_of(step, "bazel-test")
-        if (value(given["unit"]) == unit
-                and value(given["job"]) == owner
-                and value(given["list-only"]).strip().lower() != "true"):
-            flags = str(given["flags"] or "")
+        evaluated = {name: value(text, strict=name in ("job", "unit"))
+                     for name, text in given.items() if name != "flags"}
+        if (evaluated["unit"] == unit
+                and evaluated["job"] == owner
+                and evaluated["list-only"].strip().lower() != "true"):
+            flags = text_of(given["flags"])
             # Runtime test filters do not change cache-fill's build configuration. A dynamic
             # configuration, matrix value or whole flags token can, and must resolve.
             strict = ("matrix." in flags or bool(re.search(r"--config=\S*\$\{\{", flags))
                       or bool(BARE_FLAG_EXPRESSION.search(flags)))
-            flags = value(flags, strict=strict)
-            if BARE_FLAG_EXPRESSION.search(flags):
-                raise Failed(f"{path} job {sub_id}: flags still contain an unresolved expression: {flags!r}")
-            runs_unit.append({"command": value(given["command"] or RUN_SHAPE_FIELDS["bazel-test"]["command"]),
-                              "flags": flags.split()})
+            evaluated["flags"] = value(flags, strict=strict)
+            if BARE_FLAG_EXPRESSION.search(evaluated["flags"]):
+                raise Failed(f"{path} job {sub_id}: flags still contain an unresolved expression: {evaluated['flags']!r}")
+            runs_unit.append({**evaluated,
+                              "flags": flag_words(evaluated["flags"]),
+                              "startup-flags": flag_words(evaluated["startup-flags"]),
+                              "unresolved": [name for name, text in evaluated.items() if "${{" in text]})
     return {"workflow": str(path), "job": sub_id, "runs_on": value(sub.get("runs-on", "")),
             "matrix": context["matrix"], "unresolved_matrix": unresolved,
             "setup_bazel": bool(setup_steps), "restore_cache": any(call["restore_cache"] for call in setup_calls),
@@ -802,6 +835,58 @@ def leg(path, legs, number, command):
     if picked:
         print("\n".join(picked))
 
+# ------------------------------------------------------------------ invocation
+def invocation(arguments):
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise Failed(message)
+
+    parser = Parser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--workspace", required=True)
+    parser.add_argument("--go-cpu-dir")
+    parser.add_argument("--bep-file", required=True)
+    parser.add_argument("--target-pattern-file", required=True)
+    parser.add_argument("--output_base")
+    parser.add_argument("--batch", action="store_true")
+    parser.add_argument("--keep_going", action="store_true")
+    parser.add_argument("--execution_log_compact_file")
+    parser.add_argument("--profile")
+    options = parser.parse_args(arguments)
+    inputs = {name: os.environ.get(name, RUN_SHAPE_FIELDS["bazel-test"][field])
+              for name, field in (("COMMAND", "command"), ("STARTUP_FLAGS", "startup-flags"),
+                                  ("FLAGS", "flags"), ("GO_CPU_EXEC", "go-cpu-exec"))}
+    for name, text in [*inputs.items(), *vars(options).items()]:
+        if isinstance(text, str) and "${{" in text:
+            raise Failed(f"{name} contains an unresolved expression")
+    command = inputs["COMMAND"]
+    if command not in ("test", "build"):
+        raise Failed(f"COMMAND is {command!r}; expected test or build")
+    if inputs["GO_CPU_EXEC"] and not options.go_cpu_dir:
+        raise Failed("GO_CPU_EXEC requires --go-cpu-dir")
+
+    argv = flag_words(inputs["STARTUP_FLAGS"])
+    if options.output_base is not None:
+        argv.append(f"--output_base={options.output_base}")
+    if options.batch:
+        argv.append("--batch")
+    argv.extend([command, "--config=ci", *flag_words(inputs["FLAGS"])])
+    if command == "test":
+        argv.append("--nozip_undeclared_test_outputs")
+    if inputs["GO_CPU_EXEC"]:
+        argv.extend([f"--run_under={options.workspace}/{inputs['GO_CPU_EXEC']} --bazel",
+                     f"--test_env=GO_CPU_DIR={options.go_cpu_dir}", "--test_env=GITHUB_JOB",
+                     "--test_env=GITHUB_ACTION", f"--sandbox_writable_path={options.go_cpu_dir}"])
+    if options.keep_going:
+        argv.append("--keep_going")
+    if options.execution_log_compact_file is not None:
+        argv.append(f"--execution_log_compact_file={options.execution_log_compact_file}")
+    if options.profile is not None:
+        argv.append(f"--profile={options.profile}")
+    argv.extend([f"--build_event_json_file={options.bep_file}",
+                 f"--target_pattern_file={options.target_pattern_file}"])
+    sys.stdout.buffer.write(b"\0".join(os.fsencode(word) for word in argv) + b"\0")
+
+
 
 verb = sys.argv[1]
 try:
@@ -809,6 +894,8 @@ try:
         plan()
     elif verb == "answer":
         answer()
+    elif verb == "invocation":
+        invocation(sys.argv[2:])
     elif verb == "units":
         where = {}
         found = read_units(where)
@@ -819,6 +906,8 @@ try:
             raise SystemExit("usage: bazel/bazel-select.sh leg <file> <legs> <leg> <command>")
         leg(*sys.argv[2:])
 except Failed as error:
-    print(f"::error::bazel-select {verb}: {error}", file=sys.stderr)
+    prefix = "bazel-select invocation:" if verb == "invocation" else f"::error::bazel-select {verb}:"
+    message = str(error).replace("\n", " ")
+    print(f"{prefix} {message}", file=sys.stderr)
     raise SystemExit(1)
 PY

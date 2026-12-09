@@ -91,10 +91,18 @@ A sub-job whose unit may be absent while its caller runs tests the unit's presen
 its caller's `if:` decides), and most units of more than one leg use `bazel_units[<job>][<unit>]`
 as their legs matrix (dispatch-browser.yaml's shard and alone legs use a fixed one).
 Each unit's sub-job sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
-and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `build`, expanding
-`whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
-the Build Event Protocol file and, for each target, its log (`test.log`), its JUnit report
-(`test.xml`) and its undeclared test outputs.
+and runs `.github/actions/bazel-test`, expanding `whole` files through
+`bazel/bazel-select.sh leg` and taking every argument after `bazel` from its `invocation` verb.
+The command is `bazel <startup-flags> <command> --config=ci <flags>`, where `command` is `test`
+or `build`; `test` adds `--nozip_undeclared_test_outputs`.
+When `go-cpu-exec` is set, the same verb adds the workspace-relative wrapper in `--run_under`,
+the `GO_CPU_DIR`, `GITHUB_JOB` and `GITHUB_ACTION` test environments, and the CPU directory's
+`--sandbox_writable_path`.
+It ends the argv with the BEP and target-pattern file options.
+The action reads the NUL-delimited argv from a file, so a refused invocation stops the step
+before Bazel runs, and it appends no Bazel arguments.
+It uploads `bazel-bep-<job>-<unit>-<leg>` with the Build Event Protocol file and, for each target,
+its log (`test.log`), its JUnit report (`test.xml`) and its undeclared test outputs.
 When `changes` did not succeed (no artifact at all when it failed before its upload step), when no
 `changes` was handed in and `bazel-reached` did not download, or `bazel-reached` holds no file for the leg
 (a fixed legs matrix wider than the legs the answer gave the unit), `.github/actions/bazel-test`
@@ -117,6 +125,21 @@ another unit runs (the memory, multiprocess, natslive, serverchange and twobuild
 the tests that tag adds, not the untagged ones again: its step derives its `--test_filter` at run
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
+
+`bazel/bazel-select.sh units` reports each concrete step's `job`, `unit`, `list-only`, `command`,
+`flags`, `startup-flags` and `go-cpu-exec`, using the defaults declared by the action's `inputs:`.
+Both flag fields are whitespace-split words with no shell quoting or expansion.
+Its `unresolved` list names every field still holding an Actions expression; those expressions
+stay intact within flag words rather than becoming fake arguments.
+The `invocation` verb reads `COMMAND`, `STARTUP_FLAGS`, `FLAGS` and `GO_CPU_EXEC` from the
+environment and splits flags by the same rule.
+Its explicit paths are `--workspace`, `--go-cpu-dir`, `--bep-file` and `--target-pattern-file`.
+It refuses commands other than `test`/`build`, any unresolved expression in its inputs, and
+`GO_CPU_EXEC` without a CPU directory.
+Local consumers may add only `--output_base` and `--batch` before the command, and
+`--keep_going`, `--execution_log_compact_file` and `--profile` after it.
+These host/evidence options do not select an action key or configuration, and no free-form
+extra Bazel arguments are accepted.
 
 `ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
 A different output can still suppress a native call when a full lane replaces it.

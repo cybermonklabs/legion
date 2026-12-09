@@ -941,6 +941,92 @@ printf '//a:b_test\n//a:c_test\n' > "$leg_dir/reached.txt"
 check "a reached file is the leg's targets as written" \
   "$(is "$("$select_script" leg "$leg_dir/reached.txt" 2 1 test | tr '\n' ' ')" "//a:b_test //a:c_test ")"
 
+echo "case: invocation gives the entire Bazel argv, without shell expansion or free-form additions"
+invocation_dir="$work/invocation"
+mkdir -p "$invocation_dir"
+invocation_paths=(--workspace "/checkout root" --bep-file "/out dir/bep.json" --target-pattern-file "/out dir/targets.txt")
+# run_invocation <command> <startup flags> <flags> <CPU wrapper> [path/host/evidence options].
+run_invocation() {
+  local command=$1 startup=$2 flags=$3 wrapper=$4
+  shift 4
+  invocation_status=0
+  env COMMAND="$command" STARTUP_FLAGS="$startup" FLAGS="$flags" GO_CPU_EXEC="$wrapper" \
+    "$select_script" invocation "${invocation_paths[@]}" "$@" \
+    > "$invocation_dir/argv" 2> "$invocation_dir/stderr" || invocation_status=$?
+  invocation_out=$(python3 - "$invocation_dir/argv" <<'PY'
+import json
+import sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+assert not data or data.endswith(b"\0"), "argv must end with NUL, not newline"
+print(json.dumps([word.decode() for word in data.split(b"\0")[:-1]], separators=(",", ":")))
+PY
+)
+  invocation_err=$(cat "$invocation_dir/stderr")
+}
+refused_invocation() {
+  check "refuses $1 with exit 1 and no argv" "$(is "$invocation_status/$invocation_out" '1/[]')"
+  check "  one stderr line names $1" \
+    "$(is "$(wc -l < "$invocation_dir/stderr")/$(contains "$invocation_err" "^bazel-select invocation: .*$2")" '1/true')"
+}
+run_invocation test "" $' \t--test_timeout=60  --test_env=EXAMPLE=value\t' ""
+check "plain test exits 0, without stderr" "$(is "$invocation_status/$invocation_err" '0/')"
+check "plain test has CI, its flags, unzipped outputs, BEP and targets in order" \
+  "$(is "$invocation_out" '["test","--config=ci","--test_timeout=60","--test_env=EXAMPLE=value","--nozip_undeclared_test_outputs","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation build "" "" ""
+check "build has no test-only output flag" \
+  "$(is "$invocation_status/$invocation_out" '0/["build","--config=ci","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation test $'--host_jvm_args=-Xmx1g\t--server_javabase=/jdk' '--config=race' ""
+check "startup flags precede the command and unit flags follow CI" \
+  "$(is "$invocation_out" '["--host_jvm_args=-Xmx1g","--server_javabase=/jdk","test","--config=ci","--config=race","--nozip_undeclared_test_outputs","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation test "" '--test_arg="two words" --test_arg=* --test_arg=\literal' ""
+check "flag quotes, globs and backslashes are literal, with whitespace alone splitting words" \
+  "$(is "$invocation_out" '["test","--config=ci","--test_arg=\"two","words\"","--test_arg=*","--test_arg=\\literal","--nozip_undeclared_test_outputs","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation test "" "" ""
+cp "$invocation_dir/argv" "$invocation_dir/default.argv"
+defaults_status=0
+env -u COMMAND -u STARTUP_FLAGS -u FLAGS -u GO_CPU_EXEC "$select_script" invocation "${invocation_paths[@]}" \
+  > "$invocation_dir/argv" 2> "$invocation_dir/stderr" || defaults_status=$?
+check "absent environment inputs use exactly the action's declared defaults" \
+  "$(is "$defaults_status/$(cmp -s "$invocation_dir/default.argv" "$invocation_dir/argv" && echo true || echo false)/$(cat "$invocation_dir/stderr")" '0/true/')"
+run_invocation test "" "" ".github/scripts/go-cpu-exec.py" --go-cpu-dir "/cpu dir"
+check "CPU wrapper and its environment/sandbox arguments are separate argv elements, with run_under kept whole" \
+  "$(is "$invocation_out" '["test","--config=ci","--nozip_undeclared_test_outputs","--run_under=/checkout root/.github/scripts/go-cpu-exec.py --bazel","--test_env=GO_CPU_DIR=/cpu dir","--test_env=GITHUB_JOB","--test_env=GITHUB_ACTION","--sandbox_writable_path=/cpu dir","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation test "--host_jvm_args=-Xmx1g" "--config=race" "" \
+  --output_base "/output base" --batch --keep_going \
+  --execution_log_compact_file "/out dir/execution.log" --profile "/out dir/profile.json"
+check "closed host/evidence options use startup and command segments without changing the unit flags" \
+  "$(is "$invocation_out" '["--host_jvm_args=-Xmx1g","--output_base=/output base","--batch","test","--config=ci","--config=race","--nozip_undeclared_test_outputs","--keep_going","--execution_log_compact_file=/out dir/execution.log","--profile=/out dir/profile.json","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation run "" "" ""
+refused_invocation "another command" "COMMAND.*expected test or build"
+run_invocation "" "" "" ""
+refused_invocation "an explicitly empty command" "COMMAND.*expected test or build"
+for field in COMMAND STARTUP_FLAGS FLAGS GO_CPU_EXEC; do
+  values=(test "" "" "")
+  case "$field" in
+    COMMAND) values[0]='${{ steps.mode.outputs.command }}' ;;
+    STARTUP_FLAGS) values[1]='--host_jvm_args=${{ steps.jvm.outputs.heap }}' ;;
+    FLAGS) values[2]='--test_filter=${{ steps.tagged-tests.outputs.filter }}' ;;
+    GO_CPU_EXEC) values[3]='${{ steps.cpu.outputs.wrapper }}' ;;
+  esac
+  run_invocation "${values[@]}" --go-cpu-dir "/cpu dir"
+  refused_invocation "unresolved $field" "$field contains an unresolved expression"
+done
+for option in workspace go-cpu-dir bep-file target-pattern-file output_base execution_log_compact_file profile; do
+  run_invocation test "" "" "" "--$option" '${{ steps.path.outputs.file }}'
+  refused_invocation "unresolved --$option" "${option//-/_} contains an unresolved expression"
+done
+run_invocation test "" "" ".github/scripts/go-cpu-exec.py"
+refused_invocation "CPU wrapper without a directory" "GO_CPU_EXEC requires --go-cpu-dir"
+run_invocation test "" "" ".github/scripts/go-cpu-exec.py" --go-cpu-dir ""
+refused_invocation "CPU wrapper with an empty directory" "GO_CPU_EXEC requires --go-cpu-dir"
+run_invocation test "" "" "" --config=other
+refused_invocation "an unlisted configuration option" "unrecognized arguments: --config=other"
+run_invocation test "" "" "" -- --config=other //extra:target
+refused_invocation "free-form words after --" "unrecognized arguments:"
+run_invocation test "" "" "" --out=/other
+refused_invocation "an abbreviated option" "unrecognized arguments: --out=/other"
+
 echo "case: the units verb: each unit as the answer reads it, with the runner, setup-bazel and bazel-test steps that run it"
 root=$(repo units)
 cat > "$root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
@@ -969,6 +1055,8 @@ jobs:
           job: daemon-go
           unit: legs
           flags: --config=race --test_timeout=60
+          startup-flags: --host_jvm_args=-Xmx1g
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
       - uses: ./.github/actions/bazel-test
         with:
           job: daemon-go
@@ -982,10 +1070,10 @@ check "a unit's legs and patterns are the answer's" \
   "$(is "$(jq -c '.["daemon-go"].legs | [.legs, .patterns]' <<<"$units_out")" '[3,["//packages/daemon/...","-//packages/daemon/internal/lookpath/..."]]')"
 check "  with the sub-job that writes it: its workflow, job id, runs-on and setup-bazel" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.workflow, .job, .runs_on, .setup_bazel, .restore_cache])' <<<"$units_out")" '[[".github/workflows/ci-job-daemon-go.yaml","daemon-go-legs","ubuntu-24.04",true,true]]')"
-check "  and the bazel-test step that runs it, its flags as words, and not the one that only lists the leg's targets (list-only)" \
-  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=60"]}]')"
-check "a second unit of the sub-job gets its own step, a build" \
-  "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[]}]')"
+check "  and the bazel-test step's action inputs, with both flag fields as words, excluding list-only steps" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=60"],"go-cpu-exec":".github/scripts/go-cpu-exec.py","job":"daemon-go","list-only":"false","startup-flags":["--host_jvm_args=-Xmx1g"],"unit":"legs","unresolved":[]}]')"
+check "a second unit of the sub-job gets its own build step and exactly the action's defaults" \
+  "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[],"go-cpu-exec":"","job":"daemon-go","list-only":"false","startup-flags":[],"unit":"services","unresolved":[]}]')"
 check "an inline job of ci.yaml that sets no Bazel up says so, and runs its unit with no step" \
   "$(is "$(jq -c '.["text-checks"]["text-checks"].runs | map([.workflow, .setup_bazel, .restore_cache, .steps])' <<<"$units_out")" '[[".github/workflows/ci.yaml",false,false,[]]]')"
 # setup-bazel with restore-cache: 'false' reports setup_bazel=true and restore_cache=false.
@@ -1006,6 +1094,22 @@ YAML
 units_out=$(cd "$root" && "$select_script" units)
 check "setup-bazel with restore-cache: 'false' sets restore_cache to false" \
   "$(is "$(jq -c '.["tool-fallback"]["tool-fallback"].runs | map([.setup_bazel, .restore_cache])' <<<"$units_out")" '[[true,false]]')"
+cat >> "$root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          command: ${{ steps.mode.outputs.command }}
+          startup-flags: --host_jvm_args=${{ steps.jvm.outputs.heap }}
+          go-cpu-exec: ${{ steps.cpu.outputs.wrapper }}
+          flags: --config=race --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=60
+YAML
+units_out=$(cd "$root" && "$select_script" units)
+check "each still-symbolic action field is named in unresolved" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps[1].unresolved | sort' <<<"$units_out")" '["command","flags","go-cpu-exec","startup-flags"]')"
+check "unresolved expressions stay intact in both flag fields, without fake split words" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps[1] | [.flags, .["startup-flags"], .["go-cpu-exec"], .command]' <<<"$units_out")" \
+    '[["--config=race","--test_filter=${{ steps.tagged-tests.outputs.filter }}","--test_timeout=60"],["--host_jvm_args=${{ steps.jvm.outputs.heap }}"],"${{ steps.cpu.outputs.wrapper }}","${{ steps.mode.outputs.command }}"]')"
 printf '      - uses: ./.github/actions/bazel-test\n        with:\n          job: daemon-go\n          unit: typo\n' >> "$root/.github/workflows/ci-job-daemon-go.yaml"
 units_status=0
 units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_status=$?
@@ -1018,6 +1122,17 @@ units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_statu
 check "a unit that names no job of ci.yaml: exit 1" "$(is "$units_status" 1)"
 check "  naming the unit and why" \
   "$(contains "$units_err" "::error::bazel-select units: the units cannot be read: .github/workflows/ci-job-daemon-go.yaml job no-such-job BAZEL_UNIT names no-such-job, which is no job of .github/workflows/ci.yaml that runs .github/workflows/ci-job-daemon-go.yaml")"
+
+required_root=$(repo required-action-input)
+cat >> "$required_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          unit: daemon
+YAML
+required_status=0
+required_err=$(cd "$required_root" && "$select_script" units 2>&1 >/dev/null) || required_status=$?
+check "a required action input has no invented owner default" \
+  "$(is "$required_status/$(contains "$required_err" 'bazel-test is missing required inputs: job')" '1/true')"
 
 echo "case: finite runner matrices retain irrelevant runtime-selected leg axes and every setup call"
 matrix_root=$(repo unit-matrices)
@@ -1051,6 +1166,8 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
         config: [race]
+        startup: [--host_jvm_args=-Xmx1g]
+        wrapper: [.github/scripts/go-cpu-exec.py]
         leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}
     env:
       BAZEL_UNIT: daemon-go/legs[3]
@@ -1070,6 +1187,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           leg: ${{ matrix.leg }}
           flags: --config=${{ matrix.config }}
+          startup-flags: ${{ matrix.startup }}
+          go-cpu-exec: ${{ matrix.wrapper }}
 YAML
 matrix_units=$(cd "$matrix_root" && "$select_script" units)
 check "both finite runners remain in the inventory without selected-leg outputs" \
@@ -1082,6 +1201,8 @@ check "each raw restore flag is kept per call, including the repository-only res
   "$(is "$(jq -c '.["daemon-go"].legs.runs[0].setup_bazel_calls' <<<"$matrix_units")" '[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":false},{"job":"","restore_cache":false,"restore_disk_cache":true}]')"
 check "the concrete matrix and build configuration are kept on both runs" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.matrix.runner,.steps[0].flags])' <<<"$matrix_units")" '[["ubuntu-24.04",["--config=race"]],["ubuntu-24.04-arm",["--config=race"]]]')"
+check "startup flags and CPU wrappers also resolve on each concrete matrix row" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.steps[0]["startup-flags"], .steps[0]["go-cpu-exec"], .steps[0].unresolved])' <<<"$matrix_units")" '[[["--host_jvm_args=-Xmx1g"],".github/scripts/go-cpu-exec.py",[]],[["--host_jvm_args=-Xmx1g"],".github/scripts/go-cpu-exec.py",[]]]')"
 
 cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
 on: workflow_call
@@ -1145,13 +1266,14 @@ cat > "$action_bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = query ]; then exec "$STAND_IN" "$@"; fi
 printf '%s\n' "$*" >> "$RAN_LOG"
+printf '%s\0' "$@" >> "$RAN_ARGV"
 for word; do
   case $word in --target_pattern_file=*) cat "${word#--target_pattern_file=}" >> "$RAN_TARGETS" ;; esac
 done
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
-# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download>]]: the step for
+# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download> [env...]]]: the step for
 # daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
 # list-only 'false' and the download step's outcome success unless given; sets action_status,
 # action_out (its output), ran (the targets bazel test was handed) and labels (the labels output it
@@ -1160,15 +1282,16 @@ run_action_step() {
   local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success}
   : > "$run/ran.log"
   : > "$run/ran.txt"
+  : > "$run/ran.argv"
   : > "$run/output"
   action_status=0
   action_out=$(cd "$action_root" &&
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
-      STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
+      STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_ARGV="$run/ran.argv" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
       GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
       GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
-      bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
+      "${@:6}" bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
   labels=$(sed -n 's/^labels=//p' "$run/output")
 }
@@ -1235,6 +1358,25 @@ check "  and says why" \
 run_action_step "$run" "$SUCCEEDED" 1
 check "changes succeeded, with that artifact: the leg runs the file's one test" \
   "$(is "$ran" //packages/daemon/internal/lookpath:lookpath_test)"
+printf '%s\0' test --config=ci --nozip_undeclared_test_outputs \
+  "--build_event_json_file=$run/bazel-test/daemon-go-legs-1/bep.json" \
+  "--target_pattern_file=$run/bazel-test/daemon-go-legs-1/targets.txt" > "$run/expected.argv"
+check "the stand-in sees the same complete test argv as the action's former assembly" \
+  "$(cmp -s "$run/expected.argv" "$run/ran.argv" && echo true || echo false)"
+run_action_step "$run" "$SUCCEEDED" 1 false success COMMAND=build STARTUP_FLAGS=--host_jvm_args=-Xmx1g \
+  FLAGS=--config=race GO_CPU_EXEC=.github/scripts/go-cpu-exec.py
+printf '%s\0' --host_jvm_args=-Xmx1g build --config=ci --config=race \
+  "--run_under=$action_root/.github/scripts/go-cpu-exec.py --bazel" \
+  "--test_env=GO_CPU_DIR=$run/go-test-events/cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION \
+  "--sandbox_writable_path=$run/go-test-events/cpu" \
+  "--build_event_json_file=$run/bazel-test/daemon-go-legs-1/bep.json" \
+  "--target_pattern_file=$run/bazel-test/daemon-go-legs-1/targets.txt" > "$run/expected.argv"
+check "the action passes startup flags and every CPU argument unchanged, including on build" \
+  "$(is "$action_status/$(cmp -s "$run/expected.argv" "$run/ran.argv" && echo true || echo false)" '0/true')"
+check "the action creates the CPU directory before running Bazel" "$([ -d "$run/go-test-events/cpu" ] && echo true || echo false)"
+run_action_step "$run" "$SUCCEEDED" 1 false success 'FLAGS=--test_filter=${{ steps.filter.outputs.value }}'
+check "an invocation refusal stops the action step and no Bazel command runs" \
+  "$(is "$action_status/$(cat "$run/ran.log")/$(contains "$action_out" '^bazel-select invocation: FLAGS contains an unresolved expression')" '1//true')"
 run_action_step "$run" "" 1
 check "a step handed no changes reads the artifact alone: the leg runs the file's one test" \
   "$(is "$action_status/$ran" 0///packages/daemon/internal/lookpath:lookpath_test)"
