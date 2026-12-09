@@ -708,6 +708,8 @@ A row such an exclusion may remove is only possible, so an include that matches 
 Other finite axes and known exclusions still apply, so an unrelated dynamic dimension cannot prevent checking a known cache family's paths.
 An unknown runner, cache input or build configuration that the reader needs is refused by name; a malformed relevant matrix is refused too.
 A part that reads a runtime-only value is still read whole, so a syntax error, an unknown function, a wrong number of arguments or invalid literal JSON in it is refused rather than left unknown.
+Only a part that is one whole expression can be runtime-only: a part that writes text around or between expressions is a string, so it is refused as no array or object whatever the run writes into it, and each expression in it is read for its form.
+An `||` or `&&` whose known left side decides it gives that known value, so a runtime-only side it never takes leaves the part known.
 A restore whose family is wholly runtime-selected remains unread when no literal family or known matrix value identifies it.
 The cache rules use expanded restores and saves for the family census, key comparison and path comparison alike, without evaluating event gates or changed-target selection.
 

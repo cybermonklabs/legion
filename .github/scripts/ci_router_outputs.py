@@ -349,10 +349,12 @@ def resolved_matrix(matrix, evaluator):
     Each part is read over the evaluator's context as GitHub reads a job's strategy
     (STRATEGY_CONTEXTS): a read of a context GitHub gives no strategy is refused. A refused
     runtime lookup, a read of a strategy context this reader does not model or of a repository
-    variable among them, is unknown; an evaluated value of the wrong type, invalid JSON or
-    unsupported syntax is malformed and remains a refusal, in a part that reads a runtime value
-    too. Callers choose which resulting properties their runner or cache contract needs; this
-    reader selects no event or targets.
+    variable among them, is unknown in a part that is one whole expression, which keeps its
+    native value; an evaluated value of the wrong type, invalid JSON or unsupported syntax is
+    malformed and remains a refusal, in a part that reads a runtime value too. A part that writes
+    text around or between expressions is a string, so it is refused as no array or object
+    whatever the run writes into it. Callers choose which resulting properties their runner or
+    cache contract needs; this reader selects no event or targets.
     """
     strategy = Evaluator(evaluator.context, strategy=True)
     unresolved = {}
@@ -361,6 +363,10 @@ def resolved_matrix(matrix, evaluator):
         try:
             return interpolate(raw, strategy)
         except Unresolved as failure:
+            if whole_expression(raw) is None:
+                # A string whatever values the run writes into it: kept as its text, the checks
+                # below refuse it, as no part of a matrix is a string.
+                return raw
             unresolved[where] = raw
             return Unknown(f"matrix.{where} cannot be resolved: {failure}" if where != "matrix"
                            else f"matrix cannot be resolved: {failure}")
@@ -407,9 +413,13 @@ class Evaluator:
                 raise
             # A strategy expression that reads a value only the run knows is read again whole, each
             # such value passing as itself, so a malformation that does not depend on one (its
-            # grammar, a function's name or arguments, literal JSON) is refused, not unknown.
+            # grammar, a function's name or arguments, literal JSON) is refused, not unknown. Where
+            # that reading holds no such value, as `||` and `&&` give when their known left side
+            # decides them, every run reads that value, so it is the expression's.
             self.shape = True
-            self.whole(text)
+            value = self.whole(text)
+            if unknown_in(value) is None:
+                return value
             raise
 
     def whole(self, text):
@@ -660,16 +670,36 @@ def formatted(template, values):
 EMBEDDED = re.compile(r"\$\{\{((?:" + STRING + r"|.)*?)\}\}", re.S)
 
 
-def interpolate(text, evaluator):
-    """Keep literal and whole-expression values typed, and write embedded values as text."""
-    if not isinstance(text, str):
-        return text
+def whole_expression(text):
+    """The expression of a text that is one `${{ }}` alone, blanks around it aside, else None."""
     stripped = text.strip()
     whole = EMBEDDED.match(stripped)
     # fullmatch could backtrack past the first closing delimiter and join several expressions.
-    if whole and whole.end() == len(stripped):
-        return evaluator.evaluate(whole.group(1))
-    return EMBEDDED.sub(lambda m: text_of(evaluator.evaluate(m.group(1))), text)
+    return whole.group(1) if whole and whole.end() == len(stripped) else None
+
+
+def interpolate(text, evaluator):
+    """Keep literal and whole-expression values typed, and write embedded values as text. Every
+    embedded expression is read, so a malformed one is refused even after one that reads a value
+    only the run knows; the first such read is raised (Unresolved) once every one is read."""
+    if not isinstance(text, str):
+        return text
+    expression = whole_expression(text)
+    if expression is not None:
+        return evaluator.evaluate(expression)
+    unresolved = []
+
+    def written(match):
+        try:
+            return text_of(evaluator.evaluate(match.group(1)))
+        except Unresolved as failure:
+            unresolved.append(failure)
+            return match.group(0)
+
+    out = EMBEDDED.sub(written, text)
+    if unresolved:
+        raise unresolved[0]
+    return out
 
 
 def workflow_inputs(document, given, context):
