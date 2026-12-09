@@ -19,7 +19,7 @@ import (
 func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	cluster := testnats.FileStoreLimit(1<<40).StartCluster(t, 3)
+	cluster := testnats.StartCluster(t, 3)
 	url := cluster.Servers[0].URL()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -31,10 +31,19 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open update-only JetStream: %v", err)
 	}
-	if _, err := reconcile.Apply(ctx, js, updater, topology.Declared(), reconcile.FixedNames); err != nil {
-		t.Fatalf("apply the topology: %v", err)
-	}
 	stream := "KV_" + bus.ListenerStateBucket
+	var row []topology.Store
+	for _, store := range topology.Declared() {
+		if store.Name() == stream {
+			row = append(row, store)
+		}
+	}
+	if len(row) != 1 {
+		t.Fatalf("topology.Declared() holds %d rows named %s, want 1", len(row), stream)
+	}
+	if _, err := reconcile.Apply(ctx, js, updater, row, reconcile.FixedNames); err != nil {
+		t.Fatalf("apply the topology's row of %s: %v", stream, err)
+	}
 	cluster.AwaitStream(t, stream, "$KV."+bus.ListenerStateBucket+".topology-settled")
 	info, err := js.StreamInfo(stream, natsgo.Context(ctx))
 	if err != nil {

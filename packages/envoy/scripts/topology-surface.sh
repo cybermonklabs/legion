@@ -348,11 +348,14 @@ printf 'topology-surface: nats-server %s, %s\n' "$server_bin" "$server_reports"
 
 natscli_zip="$work/downloads/$(basename "$natscli_url")"
 if [[ ! -e "$natscli_zip" ]]; then
-  run "$(shown curl -fsSL -o "$natscli_zip" "$natscli_url")" curl -fsSL -o "$natscli_zip" "$natscli_url"
+  # The download lands under a .part name and moves into place only once curl ends well, so an
+  # interrupted download is fetched again by the next run rather than refused by its SHA-256.
+  run "$(shown curl -fsSL -o "$natscli_zip.part" "$natscli_url")" curl -fsSL -o "$natscli_zip.part" "$natscli_url"
   if ((rc != 0)); then
     printf 'ERR: natscli %s could not be downloaded\n' "$natscli_version" >&2
     exit 3
   fi
+  mv -- "$natscli_zip.part" "$natscli_zip"
 fi
 run "$(shown sha256sum "$natscli_zip")" sha256sum "$natscli_zip"
 if [[ "$(cut -d' ' -f1 "$out")" != "$natscli_sha256" ]]; then
@@ -1177,7 +1180,7 @@ control_direct_get() {
   seq=$(jq -r '.seq' "$out" 2>/dev/null || true)
   if [[ ! "$seq" =~ ^[0-9]+$ ]]; then fault "the stream did not acknowledge the admin's revision"; fi
   # Each copy subscribes the direct get subject once it applies the update.
-  for try in $(seq 10); do
+  for _ in $(seq 10); do
     nats_as user admin request "$direct_subject" "{\"seq\":${seq:-0}}" --raw
     if [[ "$(cat "$out")" == "$payload" ]]; then break; fi
     sleep 0.5
@@ -1212,9 +1215,9 @@ control_admin_delete() {
   start_calloutd "${service_kinds[@]}"
   apply_as_topology "setup"
   publish_revision "the revision" "envoy.ci.revisions.rig.repo.$(revision_sha known)" '{"revision":"known"}'
-  local try pending=""
+  local pending=""
   # The server raises a consumer's pending count a moment after it acknowledges the publish.
-  for try in $(seq 20); do
+  for _ in $(seq 20); do
     nats_as service jsread consumer info ENVOY_CI_REVISIONS dispatch-ci-revisions --json
     pending=$(jq -r '.num_pending' "$out" 2>/dev/null || true)
     if [[ "$pending" == 1 ]]; then break; fi
