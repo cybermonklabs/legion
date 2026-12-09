@@ -13,11 +13,14 @@ import {
  * cells are rebuilt as DOM for the editor's parser, element by element, in a document of their
  * own, which has no window, so nothing in it runs or loads either. A cell is rebuilt without the
  * elements that would run, frame or embed something, without event handlers, and without a link's
- * or a form's script or `data:` URL. ./clipboard-paste.ts pastes what the parser reads as a grid.
+ * or a form's script or `data:` URL. A cell itself keeps only the attributes the table schema
+ * reads its alignment from. ./clipboard-paste.ts pastes what the parser reads as a grid, each cell
+ * with that alignment.
  */
 
 type HtmlElement = DefaultTreeAdapterTypes.Element;
 type HtmlParent = DefaultTreeAdapterTypes.ParentNode;
+type HtmlAttribute = HtmlElement["attrs"][number];
 
 /** The element clipboard HTML is parsed into the content of: a `<template>`, as a browser parses
  *  markup set on one, so rows and cells stand wherever they are written and a page's `<html>`,
@@ -57,6 +60,11 @@ const UNREAD_ELEMENTS: ReadonlySet<string> = new Set([
  *  too, in the XLink namespace. An image's `src` is not one: an image source runs no script, so a
  *  copied cell's image keeps it, `data:` too, as any other paste keeps it. */
 const NAVIGATION_URL_ATTRIBUTES: ReadonlySet<string> = new Set(["href", "action", "formaction"]);
+
+/** The attributes of a copied cell that the table cell schema reads its alignment from: the
+ *  editor's own `data-proof-text-align`, and the `style` whose `text-align` another page writes.
+ *  A cell is rebuilt with these alone. */
+const CELL_ALIGNMENT_ATTRIBUTES: ReadonlySet<string> = new Set(["data-proof-text-align", "style"]);
 
 function childElements(node: HtmlParent): HtmlElement[] {
   return node.childNodes.filter(defaultTreeAdapter.isElementNode);
@@ -100,6 +108,21 @@ function isUnsafeNavigationUrl(value: string): boolean {
   }
 }
 
+/** Sets each of `attrs` on `element`, but for event handlers and the unsafe URLs of links and
+ *  forms. */
+function setInertAttributes(element: Element, attrs: readonly HtmlAttribute[]): void {
+  for (const { name, namespace, prefix, value } of attrs) {
+    if (/^on/i.test(name)) continue;
+    if (NAVIGATION_URL_ATTRIBUTES.has(name) && isUnsafeNavigationUrl(value)) continue;
+    try {
+      if (namespace) element.setAttributeNS(namespace, prefix ? `${prefix}:${name}` : name, value);
+      else element.setAttribute(name, value);
+    } catch {
+      // An attribute name the DOM refuses names nothing the editor's parser reads.
+    }
+  }
+}
+
 /** `source` as an element of `inert`, without its event handlers and the unsafe URLs of its links
  *  and forms; null when the DOM refuses its name, which the HTML parser takes as it is written. */
 function inertElement(inert: Document, source: HtmlElement): Element | null {
@@ -112,16 +135,7 @@ function inertElement(inert: Document, source: HtmlElement): Element | null {
   } catch {
     return null;
   }
-  for (const { name, namespace, prefix, value } of source.attrs) {
-    if (/^on/i.test(name)) continue;
-    if (NAVIGATION_URL_ATTRIBUTES.has(name) && isUnsafeNavigationUrl(value)) continue;
-    try {
-      if (namespace) element.setAttributeNS(namespace, prefix ? `${prefix}:${name}` : name, value);
-      else element.setAttribute(name, value);
-    } catch {
-      // An attribute name the DOM refuses names nothing the editor's parser reads.
-    }
-  }
+  setInertAttributes(element, source.attrs);
   return element;
 }
 
@@ -142,8 +156,9 @@ function appendInert(target: Element, source: HtmlParent): void {
 }
 
 /** The cells of clipboard HTML that is only a copy of cells, row by row, each rebuilt as an
- *  element of a document that has no window; null for any other HTML. */
-export function inertCells(html: string): Element[][] | null {
+ *  element of a document that has no window, with the attributes its alignment is read from; null
+ *  for any other HTML. */
+export function inertCells(html: string): HTMLElement[][] | null {
   if (html.length === 0) return null;
   const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
   const rows = cellRows(fragment, []);
@@ -154,17 +169,50 @@ export function inertCells(html: string): Element[][] | null {
       .filter(isCell)
       .map((td) => {
         const cell = inert.createElement(td.tagName);
+        setInertAttributes(
+          cell,
+          td.attrs.filter(({ name }) => CELL_ALIGNMENT_ATTRIBUTES.has(name))
+        );
         appendInert(cell, td);
         return cell;
       })
   );
 }
 
+/** A cell of clipboard HTML that is only a copy of cells: what the editor's parser reads in it,
+ *  and the alignment the schema reads off it. */
+export interface CopiedCell {
+  alignment: unknown;
+  content: Fragment;
+}
+
+/** The `alignment` that the parse rule of the schema's cell or header cell type for `cell`'s tag
+ *  reads off it, so that the table schema's own `getFromDOM` is the one reader; null where that
+ *  rule reads none. */
+function cellAlignment(cell: HTMLElement, schema: Schema): unknown {
+  for (const type of Object.values(schema.nodes)) {
+    const role = type.spec.tableRole;
+    if (role !== "cell" && role !== "header_cell") continue;
+    for (const rule of type.spec.parseDOM ?? []) {
+      if (rule.tag === undefined || !cell.matches(rule.tag)) continue;
+      const attrs = rule.getAttrs ? rule.getAttrs(cell) : rule.attrs;
+      if (attrs === false) continue;
+      return attrs?.alignment ?? null;
+    }
+  }
+  return null;
+}
+
 /** What the editor's parser reads in each cell of clipboard HTML that is only a copy of cells,
- *  row by row; null for any other HTML. */
-export function htmlTableCells(html: string, schema: Schema): Fragment[][] | null {
+ *  with the cell's alignment, row by row; null for any other HTML. */
+export function htmlTableCells(html: string, schema: Schema): CopiedCell[][] | null {
   const rows = inertCells(html);
   if (rows === null) return null;
   const parser = DOMParser.fromSchema(schema);
-  return rows.map((cells) => cells.map((cell) => parser.parseSlice(cell).content));
+  return rows.map((cells) =>
+    cells.map((cell) => ({
+      alignment: cellAlignment(cell, schema),
+      content: parser.parseSlice(cell).content,
+    }))
+  );
 }

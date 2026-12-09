@@ -1,26 +1,20 @@
 import type { Clipboard } from "./paste";
 
 /**
- * The clipboard matrix of `packages/dispatch/e2e/editor-paste.e2e.ts`, moved here: every row of
- * it whose claim is the document the editor builds out of a clipboard runs headless, in a
- * fraction of the browser's time. The data tables below are that file's own, verbatim, each with
- * the comment that explains it; only the rows whose claim needs the server - Go's reading back
- * of the stored markdown, and the clipboard-to-server-to-reload path - stayed in the browser
- * (INFRA-1415), and the editor-side half of each of those is here too.
+ * The clipboard matrix: each case is a document, a caret or a cell selection in it, and a
+ * clipboard, which paste-matrix.test.ts pastes there in the editor Dispatch runs. The comment
+ * above each group of cases says what the group holds.
  *
- * Each case's `stored` is the markdown the e2e row asserted the *server* had stored, kept
- * verbatim so a reviewer can diff it against the deleted literal, but for the delimiter of each
- * column a paste fills from cells that set no alignment.
- * The e2e row recorded such a column as `:---` (left), and it is `---` here, since a cell with no
- * alignment reads as none (patches/@milkdown%2Fpreset-gfm@7.22.1.patch, hunk 1).
- * Here the editor's own serializer writes that same document, and the two writers spell it
+ * Each case's `stored` is the markdown the document service stores for the document the paste
+ * leaves, as its writer (the engine) spells it. A column a paste fills from cells that set no
+ * alignment is `---`, a column aligned nowhere.
+ * The editor's own serializer writes that same document, and the two writers spell it
  * differently, so paste-matrix.test.ts compares through a normaliser.
  * That normaliser collapses a row's padding, the editor's `<br />` for an empty cell, its
- * `&#x20;` against the engine's `&#32;`, its `*`
- * bullet against the engine's `-`, a directive attribute left bare against the engine's
- * `title=""`, and the blank line the engine writes after a table in a list item. It keeps each
- * column's alignment, which the test compares column by column against the delimiter row of
- * this `stored` string.
+ * `&#x20;` against the engine's `&#32;`, its `*` bullet against the engine's `-`, a directive
+ * attribute left bare against the engine's `title=""`, and the blank line the engine writes after
+ * a table in a list item. It keeps each column's alignment, which the test compares column by
+ * column against the delimiter row of `stored`.
  */
 
 export type PasteTarget =

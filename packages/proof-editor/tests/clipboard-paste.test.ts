@@ -3,12 +3,16 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import * as Y from "yjs";
 import { inertCells } from "../src/clipboard-html";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 import {
+  cellHolding,
   cellPositions,
+  clipboardOfCells,
+  delimiterCells,
   pasteClipboard,
   pasteHtml,
   pastePlainText,
@@ -23,7 +27,9 @@ import {
  * runs: a paste keeps the caret's typed block whole, a soft line break is pasted as a hard break,
  * and tab-separated text pasted onto selected cells is a grid. Those were two `legion:` regions of
  * a patch of `@milkdown/plugin-clipboard`, so the first row holds that no such region comes back
- * with a patch of that package. The rows after the TSV row hold each rule by which
+ * with a patch of that package. The rows after the TSV row hold the alignment a grid paste gives
+ * each cell it writes: a copied cell's own, and "none" for a cell with none of its own, a cell of
+ * a column the paste adds among them. The rows after those hold each rule by which
  * src/clipboard-html.ts rebuilds a copy of cells for the editor's parser, and the last row holds
  * the pastes the plugin leaves to Milkdown's own clipboard plugin, which stays installed after it.
  *
@@ -170,6 +176,116 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
         ["table_header:a", "table_header:b"],
         ["table_cell:c", "table_cell:d"],
       ]);
+    }
+  );
+});
+
+/** Each row of the first table of `view`'s document, as the alignment each of its cells holds. */
+function alignmentRows(view: EditorView): unknown[][] {
+  const rows: unknown[][] = [];
+  view.state.doc.descendants((node) => {
+    if (!node.type.name.endsWith("_row")) return true;
+    rows.push(node.children.map((cell) => cell.attrs.alignment));
+    return false;
+  });
+  return rows;
+}
+
+/** What `storedAlignmentRows` reads for a cell whose element stores no `alignment`. */
+const NOT_STORED = "not stored";
+
+/** Each row of the first table of the shared document, as the `alignment` each of its cells
+ *  stores. */
+function storedAlignmentRows(ydoc: Y.Doc): unknown[][] {
+  const elements = (parent: Y.XmlFragment | Y.XmlElement): Y.XmlElement[] =>
+    parent.toArray().filter((child): child is Y.XmlElement => child instanceof Y.XmlElement);
+  const table = elements(ydoc.getXmlFragment("prosemirror")).find(
+    (block) => block.nodeName === "table"
+  );
+  if (table === undefined) throw new Error("the shared document holds no table");
+  return elements(table).map((row) =>
+    elements(row).map((cell) =>
+      cell.hasAttribute("alignment") ? cell.getAttribute("alignment") : NOT_STORED
+    )
+  );
+}
+
+/** A table whose columns align left, centre, right and nowhere, each header cell named for its
+ *  column. */
+const ALIGNED_TABLE =
+  "| Left | Centre | Right | None |\n| :--- | :---: | ---: | --- |\n| l | c | r | n |\n";
+
+// A header cell copied as a cell selection carries its column's alignment in its clipboard HTML
+// (`data-proof-text-align`), and a paste of it onto itself keeps that alignment and the column's
+// delimiter. The header of a column aligned nowhere holds `null` and copies none, so its paste
+// writes the "none" of a pasted cell with no alignment, which the markdown spells `---` as well.
+for (const [index, [header, pasted]] of (
+  [
+    ["Left", "left"],
+    ["Centre", "center"],
+    ["Right", "right"],
+    ["None", "none"],
+  ] as const
+).entries()) {
+  test(`the header cell ${header}, copied and pasted onto itself, holds ${JSON.stringify(pasted)} and its column keeps its delimiter`, async () => {
+    const clipboard = await clipboardOfCells(ALIGNED_TABLE, header, header);
+    await withMarksEditor(ALIGNED_TABLE, ({ handle, view }) => {
+      const markdown = handle.getMarkdown();
+      const rows = tableRows(view.state.doc);
+      const cell = cellHolding(view.state.doc, header);
+      selectCells(view, cell, cell);
+      withHTMLElementGlobal(() => pasteClipboard(view, clipboard));
+
+      expect(tableRows(view.state.doc)).toEqual(rows);
+      // Milkdown's keepTableAlignPlugin gives each body cell its header cell's alignment.
+      const aligned: unknown[] = ["left", "center", "right", null];
+      aligned[index] = pasted;
+      expect(alignmentRows(view)).toEqual([aligned, aligned]);
+      expect(delimiterCells(handle.getMarkdown())).toEqual([":---", ":---:", "---:", "---"]);
+      expect(handle.getMarkdown()).toBe(markdown);
+    });
+  });
+}
+
+test("a header cell copied from another page keeps the alignment its style sets", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ handle, view }) => {
+    const cell = cellHolding(view.state.doc, "head");
+    selectCells(view, cell, cell);
+    withHTMLElementGlobal(() =>
+      pasteClipboard(view, {
+        html: '<table><tr><th style="text-align: center">A</th></tr></table>',
+      })
+    );
+
+    expect(tableRows(view.state.doc)).toEqual([["table_header:A"], ["table_cell:body"]]);
+    expect(alignmentRows(view)).toEqual([["center"], ["center"]]);
+    expect(delimiterCells(handle.getMarkdown())).toEqual([":---:"]);
+  });
+});
+
+test('a grid paste that adds a column writes "none" in each cell of it and leaves the other columns aligned as they were', async () => {
+  await withMarksEditor(
+    "| a | b |\n| :--- | ---: |\n| c | d |\n| e | f |\n",
+    ({ handle, view, ydoc }) => {
+      placeCaret(view, positionAfter(view, "d"));
+      // Two cells from the caret's column on: the second lands in a column the table lacks.
+      withHTMLElementGlobal(() =>
+        pasteClipboard(view, { html: "<table><tr><td>x</td><td>y</td></tr></table>" })
+      );
+
+      expect(tableRows(view.state.doc)).toEqual([
+        ["table_header:a", "table_header:b", "table_header:"],
+        ["table_cell:c", "table_cell:x", "table_cell:y"],
+        ["table_cell:e", "table_cell:f", "table_cell:"],
+      ]);
+      const aligned = [
+        ["left", "right", "none"],
+        ["left", "right", "none"],
+        ["left", "right", "none"],
+      ];
+      expect(alignmentRows(view)).toEqual(aligned);
+      expect(storedAlignmentRows(ydoc)).toEqual(aligned);
+      expect(delimiterCells(handle.getMarkdown())).toEqual([":---", "---:", "---"]);
     }
   );
 });

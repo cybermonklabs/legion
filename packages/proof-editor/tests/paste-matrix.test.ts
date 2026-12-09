@@ -266,12 +266,22 @@ function storedAlignments(markdown: string): ColumnAlignment[][] {
 /** Each table's column alignments as the editor holds them: the cells of its header row, which
  *  is the row both writers read a column's alignment from - the editor's serializer from the
  *  table's first row (@milkdown/preset-gfm's `table.toMarkdown`), the document service's writer
- *  from the first row of its grid (`table`, render_table.go). */
+ *  from the first row of its grid (`table`, render_table.go).
+ *
+ *  A header cell holding "none", which a paste writes in a cell it brings in with no alignment,
+ *  reads as a column aligned nowhere: both writers spell it `---`, as they spell `null`, so the
+ *  delimiter row of `stored` cannot tell the two apart. Which of the two a cell holds is held by
+ *  the grid alignment rows of tests/clipboard-paste.test.ts and the row of a table pasted with no
+ *  alignment in tests/table-alignment-peers.test.ts. */
 function columnAlignments(view: EditorView): ColumnAlignment[][] {
   const tables: ColumnAlignment[][] = [];
   view.state.doc.descendants((node) => {
     if (node.type.name !== "table_header_row") return true;
-    tables.push(node.children.map((cell) => (cell.attrs.alignment as ColumnAlignment) ?? null));
+    tables.push(
+      node.children.map((cell) =>
+        cell.attrs.alignment === "none" ? null : ((cell.attrs.alignment as ColumnAlignment) ?? null)
+      )
+    );
     return false;
   });
   return tables;

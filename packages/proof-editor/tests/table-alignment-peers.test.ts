@@ -14,24 +14,29 @@
  *
  * A cell that stores the document service's `"none"`, its value for a column with no alignment,
  * reads as `"none"` in both editors, and a text edit leaves it stored as it is.
+ *
+ * An editor built from an earlier release reads a cell that stores no alignment as `"left"`, so it
+ * reads a table loaded from Markdown as left-aligned, and its next edit of such a cell's text
+ * stores that reading. A table cell that a paste brings in with no alignment of its own stores
+ * `"none"`, which such an editor reads, and keeps through its edits, as no alignment.
  */
 
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorState } from "@milkdown/kit/prose/state";
-import { cellAround } from "@milkdown/kit/prose/tables";
 import type { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
 import { endOfTask } from "../src/progressive-build";
-import { serverBlockSchema } from "./block-schema-fixture";
-import { pressKey, typeText, withMarksEditor } from "./marks-editor";
+import { blocks, serverBlockSchema } from "./block-schema-fixture";
+import { pressKey, typeText } from "./marks-editor";
 import {
-  type Clipboard,
+  clipboardOfCells,
+  delimiterCells,
+  endOfText,
   pasteHtml,
   placeCaret,
-  selectCells,
   tableRows,
   withDomGlobals,
 } from "./paste";
@@ -200,54 +205,42 @@ function redoSteps(state: EditorState): number {
   return history.undone.popEvent(state, false)?.transform.steps.length ?? 0;
 }
 
-/** The position at the end of the one text node of `doc` that reads `text` whole. */
-function endOfText(doc: ProseMirrorNode, text: string): number {
-  const ends: number[] = [];
-  doc.descendants((node, pos) => {
-    if (node.isText && node.text === text) ends.push(pos + text.length);
-    return true;
+/** The fields of a node type that prosemirror-model reads to fill in an attribute a node is
+ *  created without, both marked `@internal`: each attribute's `default`, which `computeAttrs` reads
+ *  when y-prosemirror builds a node from the attributes a Yjs element stores, and `defaultAttrs`,
+ *  which a node created with no attributes at all takes whole (`createAndFill()`). */
+interface AttributeDefaults {
+  attrs: Record<string, { default: unknown }>;
+  defaultAttrs: Record<string, unknown> | null;
+}
+
+/** `view`'s table cell type and header cell type, each as the alignment its `alignment` attribute
+ *  defaults to and the alignment its `defaultAttrs` hold. */
+function defaultAlignments(view: EditorView): unknown[][] {
+  const { table_cell, table_header } = view.state.schema.nodes;
+  return [table_cell, table_header].map((type) => {
+    const { attrs, defaultAttrs } = type as unknown as AttributeDefaults;
+    return [attrs.alignment?.default, defaultAttrs?.alignment];
   });
-  if (ends.length !== 1) {
-    throw new Error(`the document holds ${ends.length} text nodes reading ${JSON.stringify(text)}`);
-  }
-  return ends[0];
 }
 
-/** The position of the cell that holds the text `text`. */
-function cellHolding(doc: ProseMirrorNode, text: string): number {
-  const $cell = cellAround(doc.resolve(endOfText(doc, text)));
-  if ($cell === null) throw new Error(`"${text}" stands in no cell`);
-  return $cell.pos;
-}
+/** The default alignment an editor built from an earlier release gives a table cell and a header
+ *  cell, `"left"`, which it reads in each cell that stores no alignment. */
+const DEPLOYED_DEFAULT = "left";
 
-/** The clipboard a reader's copy of the cells `1` to `6` of `COPIED_TABLE` writes: the cell
- *  selection a drag from `1` to `6` makes, copied through a real `copy` event, which
- *  prosemirror-view's copy handler answers by writing its clipboard serialization. */
-async function theClipboard(): Promise<Required<Clipboard>> {
-  let made: Required<Clipboard> | undefined;
-  await withMarksEditor(
-    "",
-    ({ handle, view }) => {
-      handle.setMarkdown(COPIED_TABLE);
-      const { doc } = view.state;
-      selectCells(view, cellHolding(doc, "1"), cellHolding(doc, "6"));
-      const clipboardData = new window.DataTransfer();
-      withDomGlobals(DOM_GLOBALS, () =>
-        view.dom.dispatchEvent(
-          new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
-        )
-      );
-      made = {
-        html: clipboardData.getData("text/html"),
-        text: clipboardData.getData("text/plain"),
-      };
-    },
-    { access: "edit", blockSchema: serverBlockSchema }
-  );
-  if (made === undefined || !made.html.includes(">6<")) {
-    throw new Error("the copy of the table's cells wrote no clipboard HTML holding them");
+/** Makes `view` read table cells as an editor built from an earlier release does: its schema's
+ *  cell and header cell types fill in a missing alignment with `DEPLOYED_DEFAULT`. Each editor of a
+ *  room has a schema of its own, so the other editor reads as before. */
+function readAsDeployed(view: EditorView): void {
+  const { table_cell, table_header } = view.state.schema.nodes;
+  for (const type of [table_cell, table_header]) {
+    const { attrs, defaultAttrs } = type as unknown as AttributeDefaults;
+    if (attrs.alignment === undefined || defaultAttrs === null) {
+      throw new Error(`the schema's ${type.name} has no default alignment to replace`);
+    }
+    attrs.alignment.default = DEPLOYED_DEFAULT;
+    defaultAttrs.alignment = DEPLOYED_DEFAULT;
   }
-  return made;
 }
 
 /**
@@ -295,7 +288,7 @@ for (const { loader, reader } of ROLES) {
   }
 
   test(`${reader} pastes into a table with short rows that ${loader} loaded by setMarkdown and undoes the paste: two selections of ${loader}'s write nothing to Yjs and leave ${reader}'s Redo whole`, async () => {
-    const clipboard = await theClipboard();
+    const clipboard = await clipboardOfCells(COPIED_TABLE, "1", "6");
     await withTwoEditors(
       "",
       async (room) => {
@@ -393,3 +386,76 @@ for (const [first, second] of [
     );
   });
 }
+
+/** A table whose cells set no alignment, as a page outside the editor writes one. */
+const UNALIGNED_TABLE_HTML = "<table><tr><th>A</th></tr><tr><td>B</td></tr></table>";
+
+test(`a table pasted with no alignment stores "none" in each cell, which an editor of an earlier release reads as "none" and keeps through its typing`, async () => {
+  // The simulation: Bob's schema alone fills in a missing alignment with the earlier release's
+  // "left", so Bob reads a table Alice loads from Markdown, which stores no alignment, as
+  // left-aligned, and Alice reads it as before.
+  await withTwoEditors(
+    "",
+    (room) => {
+      readAsDeployed(room.bob);
+      expect(room.alice.state.schema).not.toBe(room.bob.state.schema);
+      expect(defaultAlignments(room.alice), "Alice's default alignments").toEqual([
+        [null, null],
+        [null, null],
+      ]);
+      expect(defaultAlignments(room.bob), "Bob's default alignments").toEqual([
+        [DEPLOYED_DEFAULT, DEPLOYED_DEFAULT],
+        [DEPLOYED_DEFAULT, DEPLOYED_DEFAULT],
+      ]);
+      room.aliceHandle.setMarkdown(REGULAR.markdown);
+      room.sync();
+      expect(storedAlignments(room.server)).toEqual([
+        REGULAR.alignments.map((cells) => cells.map(() => NOT_STORED)),
+      ]);
+      expect(cellAlignments(room.alice.state.doc)).toEqual([REGULAR.alignments]);
+      expect(cellAlignments(room.bob.state.doc)).toEqual([
+        REGULAR.alignments.map((cells) => cells.map(() => DEPLOYED_DEFAULT)),
+      ]);
+    },
+    ROOM
+  );
+
+  await withTwoEditors(
+    "",
+    (room) => {
+      readAsDeployed(room.bob);
+      expect(blocks(room.alice.state.doc), "the document Alice pastes into").toEqual([
+        ["paragraph", ""],
+      ]);
+      placeCaret(room.alice, 1);
+      withDomGlobals(DOM_GLOBALS, () => pasteHtml(room.alice, UNALIGNED_TABLE_HTML));
+      room.sync();
+      const none = [[[SERVER_NONE], [SERVER_NONE]]];
+      expect(tableRows(room.bob.state.doc), "the paste as relayed").toEqual([
+        header("A"),
+        row("B"),
+      ]);
+      expect(storedAlignments(room.server)).toEqual(none);
+      expect(cellAlignments(room.alice.state.doc)).toEqual(none);
+      expect(cellAlignments(room.bob.state.doc)).toEqual(none);
+
+      const written = updatesOf(room.bobDoc);
+      const changes = alignmentChanges(room.server);
+      placeCaret(room.bob, endOfText(room.bob.state.doc, "A"));
+      typeText(room.bob, WORD);
+      room.sync();
+      expect(tableRows(room.alice.state.doc), "Bob's typing as relayed").toEqual([
+        header(`A${WORD}`),
+        row("B"),
+      ]);
+      expect(written.count, "the updates Bob's typing wrote").toBeGreaterThan(0);
+      expect(changes).toEqual([]);
+      expect(storedAlignments(room.server)).toEqual(none);
+      expect(cellAlignments(room.alice.state.doc)).toEqual(none);
+      expect(cellAlignments(room.bob.state.doc)).toEqual(none);
+      expect(delimiterCells(room.aliceHandle.getMarkdown()), "Alice's markdown").toEqual(["---"]);
+      expect(delimiterCells(room.bobHandle.getMarkdown()), "Bob's markdown").toEqual(["---"]);
+    },
+    ROOM
+  );
+});

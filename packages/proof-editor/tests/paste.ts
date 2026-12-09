@@ -1,8 +1,12 @@
 import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { CellSelection } from "@milkdown/kit/prose/tables";
+import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as proseView from "@milkdown/kit/prose/view";
+import * as Y from "yjs";
+import { createProofEditor } from "../src/lib";
+import { serverBlockSchema } from "./block-schema-fixture";
+import { withDomWindow } from "./dom-window";
 
 /** prosemirror-view's own clipboard parser. It is marked `@internal`, so the type re-export
  *  `@milkdown/kit/prose/view` builds omits it, while the runtime export is there: prosemirror-view
@@ -159,4 +163,106 @@ export function tableRows(doc: ProseMirrorNode): string[][] {
     return false;
   });
   return rows;
+}
+
+/** A table's delimiter row: every cell of it dashes, with a colon at either end or none. */
+const DELIMITER_ROW = /^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/;
+
+/** The cells of the first delimiter row of `markdown`, each as the alignment it spells without
+ *  the padding its writer gave it: `:---` left, `:---:` centre, `---:` right, and `---` none. */
+export function delimiterCells(markdown: string): string[] {
+  const row = markdown.split("\n").find((line) => DELIMITER_ROW.test(line));
+  if (row === undefined) {
+    throw new Error(`the markdown holds no table: ${JSON.stringify(markdown)}`);
+  }
+  return row
+    .trim()
+    .slice(1, -1)
+    .split("|")
+    .map((cell) => {
+      const written = cell.trim();
+      return `${written.startsWith(":") ? ":" : ""}---${written.endsWith(":") ? ":" : ""}`;
+    });
+}
+
+/** The position at the end of the one text node of `doc` that reads `text` whole. */
+export function endOfText(doc: ProseMirrorNode, text: string): number {
+  const ends: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isText && node.text === text) ends.push(pos + text.length);
+    return true;
+  });
+  if (ends.length !== 1) {
+    throw new Error(`the document holds ${ends.length} text nodes reading ${JSON.stringify(text)}`);
+  }
+  return ends[0];
+}
+
+/** The position of the cell that holds the text `text`. */
+export function cellHolding(doc: ProseMirrorNode, text: string): number {
+  const $cell = cellAround(doc.resolve(endOfText(doc, text)));
+  if ($cell === null) throw new Error(`"${text}" stands in no cell`);
+  return $cell.pos;
+}
+
+/** The names a copy of a table's cells reaches: `HTMLElement` for the DOM round trip of a table,
+ *  and `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets`
+ *  (tests/paste-matrix.test.ts). */
+const COPY_DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
+
+/**
+ * The clipboard a reader's copy of a table's cells writes: `markdown` loaded by `setMarkdown` into
+ * an editor of the document service's block schema, the cell selection a drag from the cell
+ * holding `from` to the cell holding `to` makes, copied through a real `copy` event, which
+ * prosemirror-view's copy handler answers by writing its clipboard serialization. It builds its
+ * editor as tests/marks-editor.ts does, which cannot be imported here, since that module imports
+ * this one.
+ */
+export async function clipboardOfCells(
+  markdown: string,
+  from: string,
+  to: string
+): Promise<Required<Clipboard>> {
+  const ydoc = new Y.Doc();
+  try {
+    const made = await withDomWindow(async (domWindow) => {
+      const root = domWindow.document.body.appendChild(domWindow.document.createElement("div"));
+      const handle = await createProofEditor(root as unknown as HTMLElement, {
+        access: "edit",
+        blockSchema: serverBlockSchema,
+        heatMapMode: "hidden",
+        onMarkClick: () => {},
+        onMarkHover: () => {},
+        user: { color: "#0369a1", name: "alice" },
+        ydoc,
+      });
+      try {
+        const { view } = handle;
+        handle.setMarkdown(markdown);
+        const { doc } = view.state;
+        selectCells(view, cellHolding(doc, from), cellHolding(doc, to));
+        const clipboardData = new window.DataTransfer();
+        withDomGlobals(COPY_DOM_GLOBALS, () =>
+          view.dom.dispatchEvent(
+            new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
+          )
+        );
+        return {
+          html: clipboardData.getData("text/html"),
+          text: clipboardData.getData("text/plain"),
+        };
+      } finally {
+        // The editor's own teardown runs after its view's, and its plugins' teardown needs the DOM.
+        await handle.destroy();
+      }
+    });
+    if (!made.html.includes(`>${to}<`)) {
+      throw new Error(
+        `the copy of the cells from ${JSON.stringify(from)} to ${JSON.stringify(to)} wrote no clipboard HTML holding them`
+      );
+    }
+    return made;
+  } finally {
+    ydoc.destroy();
+  }
 }
