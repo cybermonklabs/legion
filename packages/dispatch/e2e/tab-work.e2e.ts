@@ -103,6 +103,7 @@ import {
   type SignInSteps,
   type StepCompletion,
   unansweredPages,
+  UNMATCHED_CRASH_REASON,
   withinDeadline,
 } from "./tab-work/bounds";
 import {
@@ -966,7 +967,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const words = crashWords(bytes.subarray(chromiumLogFrom).toString("utf8"));
       chromiumLogFrom = bytes.length;
       lost.push({ cause: "crash", page: name, seq: log.length, where: stepNow, words });
-      diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? "Chromium wrote no reason"}`);
+      diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? UNMATCHED_CRASH_REASON}`);
       closeTab(name, page);
     });
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it

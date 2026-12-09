@@ -1049,10 +1049,14 @@ export function judgeSockets(
 // ---------------------------------------------------------------------------------------------
 // A tab lost to a renderer crash, to silence, or to a renderer that stopped answering
 
-/** A tab's renderer crash, with Chromium's words of it: null where Chromium wrote none. */
+/** A tab's renderer crash, with Chromium's recognized reason line, or null if none matched. */
 export interface TabCrash extends RendererCrash {
   readonly words: string | null;
 }
+
+/** What an unmatched crash reason says in the verdict and diagnostic. */
+export const UNMATCHED_CRASH_REASON =
+  "no known crash-reason line matched the captured Chromium log";
 
 /** What the measure waits for on a tab before the tab is silent, and how long in real time: the
  *  window's marker on a tab that holds the events view, and a heartbeat on a tab that holds a
@@ -1253,7 +1257,7 @@ function lostUnknowns(lost: LostTab, steps: readonly CrashWhere[]): GroupUnknown
 export function judgeCrash(crash: TabCrash, steps: readonly CrashWhere[]): CrashJudgment {
   const lost: LostTab = { ...crash, cause: "crash" };
   const unknowns = lostUnknowns(lost, steps);
-  const words = crash.words === null ? " (Chromium wrote no reason)" : `: ${crash.words}`;
+  const words = crash.words === null ? ` (${UNMATCHED_CRASH_REASON})` : `: ${crash.words}`;
   const named: Breach = {
     ...breach("requests", crash.page, `${lostWhy(lost)}${words}`, 1, {
       classType: isEventType(crash.where) ? crash.where : null,
@@ -1413,8 +1417,8 @@ export function withCrashes(
 const CRASH_LINE =
   /v8_oom\.cc|javascript OOM|Out of memory|FATAL|Check failed|chrome_debug_urls\.cc.*Intentionally crashing/u;
 
-/** Chromium's words of a crash: the newest line of its log `text` that says why a process died,
- *  with the log's `[pid:tid:time:LEVEL:file:line] ` prefix stripped; null where no line says. */
+/** The newest recognized crash-reason line in Chromium's log `text`, with its
+ *  `[pid:tid:time:LEVEL:file:line] ` prefix stripped; null where no known reason line matched. */
 export function crashWords(text: string): string | null {
   const line = text
     .split("\n")
