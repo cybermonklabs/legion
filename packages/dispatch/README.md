@@ -166,6 +166,7 @@ The run captures original list response bodies through a dedicated page CDP Netw
 It never repeats a request to count its answer.
 Buffer overflow, a failed body read or a body that holds no list leaves that original answer UNKNOWN; a later answer or crash cannot explain an earlier uncounted answer.
 A tab whose renderer crashes, which the run sees by Playwright's `page.on("crash")` alone, is a breach that names the page, the class or step and Chromium's own words: the run reads that tab no more, measures every other tab through every step and class, and prints each class and group the crashed tab could not then measure as UNKNOWN with that crash as its cause.
+The recorded words include a deliberate `chrome://crash` reason, but exclude OOM-score permission warnings.
 A tab that, with no crash, receives no frame of a window's marker or no heartbeat in the time the run waits for one went silent: the run reads that tab no more but leaves it open.
 Each measured-phase call through `e2e/api.ts`'s `request()` that carries no signal of its own has a deadline of 600 seconds for all shapes, including its shared authentication wait and complete response body.
 Calls with their own signal keep the caller's existing bound.

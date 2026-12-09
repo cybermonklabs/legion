@@ -1407,9 +1407,11 @@ export function withCrashes(
   });
 }
 
-/** What a line of Chromium's log holds where a process died: V8's line of its heap running out,
- *  a fatal error or a failed check — never Linux's container warning on adjusting OOM score. */
-const CRASH_LINE = /v8_oom\.cc|javascript OOM|Out of memory|FATAL|Check failed/u;
+/** Chromium's crash reasons: `v8_oom.cc`, `javascript OOM`, `Out of memory`, `FATAL`, `Check failed`,
+ *  or `chrome_debug_urls.cc`'s `Intentionally crashing` line. Linux's OOM-score permission warning
+ *  reports a failed container adjustment, not why a process died. */
+const CRASH_LINE =
+  /v8_oom\.cc|javascript OOM|Out of memory|FATAL|Check failed|chrome_debug_urls\.cc.*Intentionally crashing/u;
 
 /** Chromium's words of a crash: the newest line of its log `text` that says why a process died,
  *  with the log's `[pid:tid:time:LEVEL:file:line] ` prefix stripped; null where no line says. */
