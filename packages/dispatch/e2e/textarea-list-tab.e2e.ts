@@ -1,7 +1,12 @@
 /** @stack real
  * Dispatch stores or sends the actual Markdown written in each box, while a real browser
  * preserves native insertText undo and focus. */
-import { gfmItems, markdownItems } from "../web/src/__tests__/markdown-list-items";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import {
+  gfmItems,
+  type MarkdownNode,
+  markdownItems,
+} from "../web/src/__tests__/markdown-list-items";
 import { getSentMessages } from "./agents";
 import { createIssue, getArtifactText, getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
@@ -135,21 +140,57 @@ function strings(value: unknown): string[] {
   return Object.values(value).flatMap(strings);
 }
 
+/** The blocks CommonMark reads in `markdown`, in order: at its top level, or inside the node that
+ *  `path`, the index of each child down from the top, reaches. A paragraph reads as its words,
+ *  and any other block as its type. */
+function markdownBlocks(markdown: string, ...path: number[]): string[] {
+  let node: MarkdownNode | undefined = fromMarkdown(markdown);
+  for (const index of path) node = node?.children?.[index];
+  return (node?.children ?? []).map((block) =>
+    block.type === "paragraph"
+      ? (block.children ?? []).map((child) => child.value ?? "").join("")
+      : block.type
+  );
+}
+
+/** Where `box` sends its draft: the end of the path its send POSTs to, and a read of what
+ *  Dispatch stored or delivered for it. */
+function sendTarget(world: BoxWorld, box: Box) {
+  if (box === "ask answer" || box === "decline note") {
+    return {
+      endpoint: `/asks/${world.ask}/${box === "ask answer" ? "answer" : "decline"}`,
+      readSent: async (): Promise<unknown[]> => strings(await getAsk(world.ask)),
+    };
+  }
+  if (box === "broadcast" || box === "message" || box === "agent live composer") {
+    return {
+      endpoint: box === "broadcast" ? "/broadcasts" : "/messages",
+      readSent: async (): Promise<unknown[]> =>
+        (await getSentMessages()).map((sent) => sent.message),
+    };
+  }
+  return {
+    endpoint: "/comments",
+    readSent: async (): Promise<unknown[]> => strings(await listComments(world.host)),
+  };
+}
+
+/** The sends `page` makes from now on to `box`'s endpoint (`sendTarget`), each as its URL. */
+function recordSends(page: Page, world: BoxWorld, box: Box): string[] {
+  const { endpoint } = sendTarget(world, box);
+  const sent: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith(endpoint)) {
+      sent.push(request.url());
+    }
+  });
+  return sent;
+}
+
 /** Sends `field`'s draft with its box's send key, and reads `markdown` in what Dispatch stored or
  *  delivered for it. */
 async function expectSent(page: Page, world: BoxWorld, box: Box, field: Locator, markdown: string) {
-  let endpoint: string;
-  let readSent: () => Promise<unknown[]>;
-  if (box === "ask answer" || box === "decline note") {
-    endpoint = `/asks/${world.ask}/${box === "ask answer" ? "answer" : "decline"}`;
-    readSent = async () => strings(await getAsk(world.ask));
-  } else if (box === "broadcast" || box === "message" || box === "agent live composer") {
-    endpoint = box === "broadcast" ? "/broadcasts" : "/messages";
-    readSent = async () => (await getSentMessages()).map((sent) => sent.message);
-  } else {
-    endpoint = "/comments";
-    readSent = async () => strings(await listComments(world.host));
-  }
+  const { endpoint, readSent } = sendTarget(world, box);
   const response = page.waitForResponse(
     (answer) =>
       answer.request().method() === "POST" && new URL(answer.url()).pathname.endsWith(endpoint)
@@ -227,12 +268,26 @@ for (const box of boxes) {
       await expect(field).toHaveValue(nestedEmpty);
       await expect(field).toBeFocused();
       // Right after its parent's words CommonMark can read a bare nested marker as more of those
-      // words, yet the newline key still ends the list there, as an undo step of its own.
+      // words, yet the newline key still moves the empty item out to the first level, as Shift+Tab
+      // does, with the number Shift+Tab gives it. On the empty item there the key ends the list:
+      // the marker goes, and a blank line parts the line from Parent. Each key is an undo step of
+      // its own.
+      const lifted = `${list.parent}Parent\n${nestedEmptyMarker}`;
+      const ended = `${list.parent}Parent\n\n`;
       await field.press(newline);
-      await expect(field).toHaveValue(`${list.parent}Parent\n`);
-      await expectCaret(field, `${list.parent}Parent\n`.length);
+      await expect(field).toHaveValue(lifted);
+      await expectCaret(field, lifted.length);
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(nestedEmpty);
+      // Undo selects again the text the key replaced, so the caret goes back to the item's end.
+      await caret(field, nestedEmpty.length);
+      await field.press(newline);
+      await expect(field).toHaveValue(lifted);
+      await field.press(newline);
+      await expect(field).toHaveValue(ended);
+      await expectCaret(field, ended.length);
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(lifted);
 
       for (const key of ["Tab", "Shift+Tab"]) {
         await field.fill("Plain text");
@@ -290,8 +345,10 @@ for (const box of boxes) {
 }
 
 /** Each kind of list as the newline key continues it: the first item typed, the item the key makes
- *  after it, the second item once Tab nested it under the first, and the items the key makes after
- *  the second (`afterTwo`) and the third (`afterThree`). */
+ *  after it, the second item once Tab nested it under the first, the items the key makes after
+ *  the second (`afterTwo`) and the third (`afterThree`), and the marker of that last empty item
+ *  once the key moved it out to the first level (`outdented`). `box` is an item's box as GFM reads
+ *  it, and `split` is what the key makes of `alpha` after `Br`. */
 const continuations = [
   {
     kind: "bullet",
@@ -300,6 +357,10 @@ const continuations = [
     child: "  - ",
     afterTwo: "  - ",
     afterThree: "  - ",
+    outdented: "- ",
+    box: null,
+    alpha: "- Alpha\n- Bravo",
+    split: "- Alpha\n- Br\n- avo",
   },
   {
     kind: "numbered",
@@ -308,6 +369,10 @@ const continuations = [
     child: "   1. ",
     afterTwo: "   2. ",
     afterThree: "   3. ",
+    outdented: "3. ",
+    box: null,
+    alpha: "1. Alpha\n2. Bravo",
+    split: "1. Alpha\n2. Br\n3. avo",
   },
   {
     kind: "task",
@@ -316,6 +381,10 @@ const continuations = [
     child: "  - [ ] ",
     afterTwo: "  - [ ] ",
     afterThree: "  - [ ] ",
+    outdented: "- [ ] ",
+    box: false,
+    alpha: "- [ ] Alpha\n- [ ] Bravo",
+    split: "- [ ] Alpha\n- [ ] Br\n- [ ] avo",
   },
 ] as const;
 
@@ -336,28 +405,45 @@ for (const box of [...boxes, "issue page composer"] as const) {
       const one = `${list.first}One`;
       const two = `${one}\n${list.child}Two`;
       const three = `${two}\n${list.afterTwo}Three`;
-      /** The newline key at the end of `before` makes `after`. One undo takes back the key alone,
-       *  with the words typed before it kept, and the key then makes `after` again. */
+      const empty = `${three}\n${list.afterThree}`;
+      const lifted = `${three}\n${list.outdented}`;
+      const ended = `${three}\n\n`;
+      /** The newline key at the end of `before` makes `after`, with the caret at its end. One undo
+       *  takes back the key alone, with the words typed before it kept, and the key then makes
+       *  `after` again. Where the key only added text, undo leaves the caret at the end of
+       *  `before`; where it replaced some, undo selects that text again, and the caret goes back. */
       const continueList = async (before: string, after: string) => {
         await field.press(newline);
         await expect(field).toHaveValue(after);
         await expectCaret(field, after.length);
         await field.press("ControlOrMeta+z");
         await expect(field).toHaveValue(before);
-        await expectCaret(field, before.length);
+        if (after.startsWith(before)) await expectCaret(field, before.length);
+        else await caret(field, before.length);
         await field.press(newline);
         await expect(field).toHaveValue(after);
       };
+      // No key the row presses before its send key sends anything.
+      const sent = recordSends(page, world, box);
       await field.focus();
-      // Real typing before each key, so the undo after it has typing to keep apart from the key.
-      await field.pressSequentially(one);
       if (!sendsOnEnter(box)) {
-        // Shift+Enter is no newline key where Enter adds a line: it adds a plain line, no marker.
+        // Shift+Enter is no newline key where Enter adds a line: it adds a plain line, with no
+        // marker. Placing the caret ends the typing before it, so one undo takes back the line
+        // alone.
+        await field.pressSequentially(one);
+        await caret(field, one.length);
         await field.press("Shift+Enter");
         await expect(field).toHaveValue(`${one}\n`);
-        await field.press("Backspace");
+        await field.press("ControlOrMeta+z");
         await expect(field).toHaveValue(one);
+        await caret(field, one.length);
+        await field.press("Shift+Enter");
+        await field.pressSequentially("Two");
+        await expect(field).toHaveValue(`${one}\nTwo`);
+        await field.fill("");
       }
+      // Real typing before each key, so the undo after it has typing to keep apart from the key.
+      await field.pressSequentially(one);
       await continueList(one, `${one}\n${list.next}`);
       await field.pressSequentially("Two");
       await field.press("Tab");
@@ -366,21 +452,180 @@ for (const box of [...boxes, "issue page composer"] as const) {
       await continueList(two, `${two}\n${list.afterTwo}`);
       await field.pressSequentially("Three");
       await expect(field).toHaveValue(three);
-      await continueList(three, `${three}\n${list.afterThree}`);
-      // On the empty item the newline key ends the list: its marker goes, and no line is added.
-      await field.press(newline);
-      await expect(field).toHaveValue(`${three}\n`);
-      await expectCaret(field, three.length + 1);
-      // That is an undo step of its own, before the step of the key that made the item.
-      await field.press("ControlOrMeta+z");
-      await expect(field).toHaveValue(`${three}\n${list.afterThree}`);
-      await field.press("ControlOrMeta+z");
-      await expect(field).toHaveValue(three);
+      await continueList(three, empty);
+      // On the empty last item of the sublist the newline key moves the item out to the first
+      // level, as Shift+Tab does. On the empty item there it ends the list: the marker goes, and a
+      // blank line parts the line from the list.
+      await continueList(empty, lifted);
+      await continueList(lifted, ended);
+      // The words typed there are a paragraph after the list, which keeps its three items.
+      const four = `${ended}Four`;
+      await field.pressSequentially("Four");
+      await expect(field).toHaveValue(four);
+      const items = [
+        ["One", null, 1, list.box],
+        ["Two", "One", 2, list.box],
+        ["Three", "One", 2, list.box],
+      ];
+      expect(gfmItems(three)).toEqual(items);
+      expect(gfmItems(four)).toEqual(items);
+      expect(markdownBlocks(four)).toEqual(["list", "Four"]);
+      // Each key is an undo step of its own, after the typing and before the step of the key that
+      // made the empty item.
+      for (const step of [ended, lifted, empty, three]) {
+        await field.press("ControlOrMeta+z");
+        await expect(field).toHaveValue(step);
+      }
       await expectCaret(field, three.length);
+
+      // Inside an item's words the newline key splits the item there: the next item, a number
+      // counting on and a task getting an empty box, takes the rest of the line, and the words
+      // typed next go before it.
+      const inWords = list.alpha.indexOf("Bravo") + "Br".length;
+      await field.fill(list.alpha);
+      await caret(field, inWords);
+      await field.press(newline);
+      await expect(field).toHaveValue(list.split);
+      await expectCaret(field, list.split.indexOf("avo"));
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(list.alpha);
+      await caret(field, inWords);
+      await field.press(newline);
+      const zed = list.split.replace("avo", "Zedavo");
+      await field.pressSequentially("Zed");
+      await expect(field).toHaveValue(zed);
+      expect(gfmItems(zed)).toEqual([
+        ["Alpha", null, 1, list.box],
+        ["Br", null, 1, list.box],
+        ["Zedavo", null, 1, list.box],
+      ]);
+      await expect(field).toBeFocused();
+
       // At the end of a list item, Enter still sends where it sends, and Ctrl/Cmd+Enter elsewhere.
+      // Each earlier key is long past the task a send of its own would have left in.
+      await field.fill(three);
+      expect(sent).toEqual([]);
       await expectSent(page, world, box, field, three);
+      // The record holds this send, so it would have held a send an earlier key made.
+      expect(sent).not.toEqual([]);
     });
   }
+}
+
+// The newline key on an empty item and inside an item's words, in the comment box, as the
+// document editor's Enter does there. On an empty item of the first level with an item after it,
+// the key ends the list there: the marker goes, and a blank line goes between the line and each
+// item before and after it, so the words typed there are a paragraph between two lists. On an
+// empty item of a sublist with an item after it, the marker goes and the line stays in the parent
+// item at its content column, with a blank line before and after it, so the words typed there are
+// a paragraph of the parent between its two sublists. On the empty last item of a sublist the key
+// moves the item out to the first level, as Shift+Tab does. Inside an item's words the key splits
+// the item there: the next item takes the rest of the line, a number counting on and a task
+// getting an empty box, the items after it keep their numbers, and the words typed next go before
+// the moved words. The box keeps the focus, and one undo takes back the key. `path` leads from the
+// top of the typed Markdown to the node whose `blocks` CommonMark reads.
+for (const { after, at, before, blocks, items, path, rule, to, typed, word } of [
+  {
+    rule: "on an empty item of the first level between two items ends the list there",
+    before: "- One\n- \n- Three",
+    at: "- One\n- ".length,
+    after: "- One\n\n\n\n- Three",
+    to: "- One\n\n".length,
+    word: "Two",
+    typed: "- One\n\nTwo\n\n- Three",
+    items: [
+      ["One", null, 1, null],
+      ["Three", null, 1, null],
+    ],
+    path: [],
+    blocks: ["list", "Two", "list"],
+  },
+  {
+    rule: "on an empty item of a sublist with an item after it leaves a paragraph of the parent",
+    before: "- Parent\n  - Before\n  - \n  - Tail",
+    at: "- Parent\n  - Before\n  - ".length,
+    after: "- Parent\n  - Before\n\n  \n\n  - Tail",
+    to: "- Parent\n  - Before\n\n  ".length,
+    word: "Zed",
+    typed: "- Parent\n  - Before\n\n  Zed\n\n  - Tail",
+    items: [
+      ["Parent", null, 1, null],
+      ["Before", "Parent", 2, null],
+      ["Tail", "Parent", 2, null],
+    ],
+    path: [0, 0],
+    blocks: ["Parent", "list", "Zed", "list"],
+  },
+  {
+    rule: "on the empty last item of a sublist moves it out to the first level",
+    before: "- Parent\n  - Before\n  - ",
+    at: "- Parent\n  - Before\n  - ".length,
+    after: "- Parent\n  - Before\n- ",
+    to: "- Parent\n  - Before\n- ".length,
+    word: "Zed",
+    typed: "- Parent\n  - Before\n- Zed",
+    items: [
+      ["Parent", null, 1, null],
+      ["Before", "Parent", 2, null],
+      ["Zed", null, 1, null],
+    ],
+    path: [],
+    blocks: ["list"],
+  },
+  {
+    rule: "inside a numbered item's words splits it",
+    before: "1. Bravo\n2. Tail",
+    at: "1. Br".length,
+    after: "1. Br\n2. avo\n2. Tail",
+    to: "1. Br\n2. ".length,
+    word: "Zed",
+    typed: "1. Br\n2. Zedavo\n2. Tail",
+    items: [
+      ["Br", null, 1, null],
+      ["Zedavo", null, 1, null],
+      ["Tail", null, 1, null],
+    ],
+    path: [],
+    blocks: ["list"],
+  },
+  {
+    rule: "inside a checked task's words splits it into a checked and an unchecked task",
+    before: "- [x] Bravo",
+    at: "- [x] Br".length,
+    after: "- [x] Br\n- [ ] avo",
+    to: "- [x] Br\n- [ ] ".length,
+    word: "Zed",
+    typed: "- [x] Br\n- [ ] Zedavo",
+    items: [
+      ["Br", null, 1, true],
+      ["Zedavo", null, 1, false],
+    ],
+    path: [],
+    blocks: ["list"],
+  },
+] as const) {
+  // SLOW(>=2s): Opens a real comment, presses Enter in a list, undoes it, and types where it left the caret.
+  test(`comment: the newline key ${rule}: ${JSON.stringify(before)}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expectCaret(field, to);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+    // Undo selects again what the key's edit replaced, which can reach past the caret, so the
+    // caret goes back where it was.
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await field.pressSequentially(word);
+    await expect(field).toHaveValue(typed);
+    expect(gfmItems(typed)).toEqual(items);
+    expect(markdownBlocks(typed, ...path)).toEqual(blocks);
+    await expect(field).toBeFocused();
+  });
 }
 
 // A ten-digit number is no list marker, so the newline key adds a plain line and the list keeps
