@@ -442,7 +442,7 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // project its events name.
 // Mark all read takes neither step 2 nor step 4 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the dismissal and the individual reply read marks (createStoredMessage, own_dismiss.go).
+// writes the individual reply read marks and no dismissal (createStoredMessage, own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks

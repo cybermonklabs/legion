@@ -21,9 +21,9 @@ import (
 // POST /api/v1/me/inbox/dismiss takes a thread out of the person's Inbox, and puts it back, and so
 // do PATCH /api/v2/me/marks and PATCH /api/v2/me/marks/{kind}/{id} through this file's work
 // (dismissInboxThreads, dismissInboxThreadsIn).
-// Reading a thread leaves it in the Inbox.
-// A Dismiss press or the person's own eligible answer or reply takes it out (own_dismiss.go).
-// A reply from somebody else brings a dismissed thread back, unread.
+// Reading a thread leaves it in the Inbox, and so does the person's own reply in it.
+// A Dismiss press, or the person's own answer or decline of an ask, takes it out (own_dismiss.go).
+// A write by somebody else brings a dismissed thread back, unread.
 // A reply the person sends from the Dismissed view leaves the thread there.
 //
 // It is a file of its own rather than a third act in api/inbox_read.go: that file's subject is the
@@ -225,15 +225,14 @@ const (
 // inboxReadMarkAgentReplies sorts the replies it writes. A thread that came back carries no row at
 // all - the trigger of migration 20261105093507 deleted it when the session replied - so this
 // writes it again. A row already there is a dismissal another write committed after this request
-// read the thread as in the Inbox, such as the person's own reply under it, which takes the same
-// root lock (ownAgentDismissal, api/own_dismiss.go): a mark earlier than this one is moved to it,
-// and a mark at or after it is left alone and not returned.
+// read the thread as in the Inbox, such as another Dismiss of it, which takes the same root lock:
+// a mark earlier than this one is moved to it, and a mark at or after it is left alone and not
+// returned.
 //
-// Each row it returns says whether this statement inserted it (xmax = 0, the test
-// ownAgentDismissal counts its own insert by). The answer counts every row returned, a moved mark
-// among them, since the request changed that row; the request line counts only the inserted ones,
-// since a thread that already carried a mark was out of the Inbox before this request wrote
-// (dismissInboxAgentThreads).
+// Each row it returns says whether this statement inserted it (xmax = 0). The answer counts every
+// row returned, a moved mark among them, since the request changed that row; the request line
+// counts only the inserted ones, since a thread that already carried a mark was out of the Inbox
+// before this request wrote (dismissInboxAgentThreads).
 //
 // It asks nothing about the thread's replies. Which roots it may write was decided before it
 // ran, by inboxDismissCheckAgentRoots under the root lock, and a root that check did not answer

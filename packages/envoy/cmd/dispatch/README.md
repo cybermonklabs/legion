@@ -7529,11 +7529,12 @@ Each item below names a field of the line, then what it holds.
   How many Inbox threads the request dismissed, on a signed-in person's successful (`2xx`) request whose handler set it.
   The five `inbox_` fields come after every field above, in the order listed here; a failed, refused, aborted or client-closed (`499`) request names none of them.
   `POST /api/v1/me/inbox/dismiss` carries it, and so does `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
-  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, a comment reply or an answer comment, an issue message reply, and a reply under an Agent row.
-  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, or the writer had already dismissed it, as a reply sent from the Dismissed view has.
+  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, and a decline of an ask.
+  No comment or message write names it, since a person's own reply dismisses nothing.
+  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, or the writer had already dismissed it.
   An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
   A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
-  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by the person's own reply that committed first, names `0`, though its answer counts that thread as changed.
+  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by another Dismiss of it that committed first, names `0`, though its answer counts that thread as changed.
   A keyed replay names none: it runs no handler.
 
 - `inbox_state`
@@ -8436,9 +8437,10 @@ Each item below names a path with its method and identity, then its purpose.
   a row's version moves on every write by somebody else, and why no comparison of this request's mark with the row's own times can stand in for that check is written on migration `20261105093501`'s increment.
   Seven more `400 INVALID_QUERY`: a row `threads` names that `seen_replies` leaves out, a key naming a row `threads` does not, a `reply:` entry that is not that row's one `version` (of the wrong type, or missing it, as an Agent entry in its place does; a member this build does not declare is ignored there, as it is in a body), an `agent:` entry that is not the `newest_reply` and `unread_replies` the page drew (the same three), an id that is not a uuid, `seen_replies` on a `restore` (which draws the rows back and checks nothing), and `seen_replies` with the narrowing, where the server draws the rows itself.
   A dismissal marks the thread read as well, so a dismissed thread counts as unread nowhere.
-  A person's own answer or reply to an Inbox thread also dismisses it, at the write's timestamp and in the same transaction.
-  An Agent reply writes the unread replies' individual read marks, not a session-wide read mark.
-  A later reply from somebody else brings the thread back unread, and the person's own reply leaves it dismissed.
+  A person's own answer to an ask, through the answer route or as an approval review or a request for changes on its document, and their own decline of it also dismiss the ask's thread, at the answer's or the decline's time and in the same transaction.
+  A person's own reply dismisses no thread: a comment on an ask, a reply in a comment thread, a reply to an issue message and a reply under an Agent row leave the thread in the Inbox, read.
+  A reply under an Agent row writes the session's unread replies' individual read marks, not a session-wide read mark.
+  A later write by somebody else brings a dismissed thread back unread, and the person's own write leaves it dismissed.
   An Ask row's id, a row id of neither shape and an id that is not a uuid are each `400 INVALID_QUERY`.
   Answers `{dismissed}`, how many threads it changed; a request that changes nothing answers 0 and appends no event.
 

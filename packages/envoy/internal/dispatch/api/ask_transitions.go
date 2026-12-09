@@ -33,6 +33,10 @@ import (
 type askTransition struct {
 	EventType      string
 	ReplacesAnswer *time.Time
+	// Declines marks a person's decline of the ask (recordDecline): closeAskTx takes the ask's
+	// thread out of the Inbox of the person who declined, as it does for the person who answered.
+	// A resolve or a retraction appends the same event and takes it out of nobody's.
+	Declines bool
 	// Apply writes the transition's answer state through the one writer of an ask's answer state
 	// (docs.Ledger.PlanSettle, queued on ledger), and leaves what that write states on the ask's
 	// node in held: closeAskTx queues its append under the transition's event, right after that
@@ -573,6 +577,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	// person's words is refused for how they open.
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
+		Declines:  true,
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			// The kind is refused here, inside Apply, for the reason recordAnswer states for its
 			// own kind-dependent refusal: an ask's kind is known only once its row is read, and
@@ -639,11 +644,19 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	if transition.EventType == "ask.answered" && ask.Answer != nil {
-		login := directPersonLogin(actor)
-		if login != "" && login == model.CanonicalLogin(ask.Answer.User) {
+	// A person's own answer or decline takes the ask's thread out of their Inbox (own_dismiss.go),
+	// at the moment the close records; an answer or decline an agent makes for them does not.
+	if login := directPersonLogin(actor); login != "" {
+		var closedAt *time.Time
+		switch {
+		case transition.EventType == "ask.answered" && ask.Answer != nil && login == model.CanonicalLogin(ask.Answer.User):
+			closedAt = &ask.Answer.At
+		case transition.Declines && ask.Resolution != nil:
+			closedAt = &ask.Resolution.At
+		}
+		if closedAt != nil {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(ctx, b, "", login, ask.ID, ask.Answer.At)
+				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt)
 				return nil
 			}); err != nil {
 				return model.Ask{}, nil, err
