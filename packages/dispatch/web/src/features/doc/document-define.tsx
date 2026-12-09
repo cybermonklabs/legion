@@ -96,16 +96,20 @@ export function useDocumentDefine(
   };
 }
 
-/** Offers Define through the app's selected-words bar for a document drawn without an editor.
- *  A document with no Define records `null`, so an enclosing text cannot offer its actions on
- *  the document's words. */
+/** Define for a document drawn without an editor (`useDocumentDefine`), offered through the
+ *  app's selected-words bar, and the definition it opens. A document with no Define (`place`
+ *  undefined) records `null`, so an enclosing text cannot offer its actions on the document's
+ *  words. */
 export function useDisplayDocumentDefine(
   root: RefObject<HTMLElement | null>,
-  define: (() => void) | undefined
-): void {
+  place: DefinitionPlace | undefined,
+  asks: readonly Pick<Ask, "block_id" | "id">[],
+  retryKey: string
+): ReactNode {
+  const { define, popover } = useDocumentDefine(root, place, asks, retryKey);
   useQuoteTarget(
     root,
-    define === undefined
+    place === undefined
       ? null
       : {
           define: () =>
@@ -117,6 +121,7 @@ export function useDisplayDocumentDefine(
                 },
         }
   );
+  return popover;
 }
 
 /** `d`, on the editor host's Define path, while words of the document drawn under `root` are

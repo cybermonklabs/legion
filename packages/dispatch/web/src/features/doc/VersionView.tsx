@@ -10,7 +10,7 @@ import { Timestamp } from "../refs/Timestamp";
 import type { ChangeBaseline } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DocumentView } from "./DocumentView";
-import { useDisplayDocumentDefine, useDocumentDefine } from "./document-define";
+import { useDisplayDocumentDefine } from "./document-define";
 import type { Highlight } from "./highlight";
 import type { ServedAsk, TypedBlockNames } from "./typed-block-drawing";
 
@@ -62,13 +62,12 @@ export function VersionView({
   version,
 }: VersionViewProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { define, popover: definition } = useDocumentDefine(
+  const definition = useDisplayDocumentDefine(
     root,
     definePlace === undefined ? undefined : { ...definePlace, version },
     asks,
     "d"
   );
-  useDisplayDocumentDefine(root, definePlace === undefined ? undefined : define);
   // A past version draws its threads' anchor marks, so its read asks for them (`marks`), under a
   // key of its own: the compare, an earlier approval's diff and the Inbox's approval baseline read
   // the same version without them under `["artifact", id, "version", n]`.

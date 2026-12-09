@@ -20,7 +20,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { issueQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
@@ -28,7 +28,7 @@ import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
-import { documentPlace, useDisplayDocumentDefine, useDocumentDefine } from "../doc/document-define";
+import { documentPlace, useDisplayDocumentDefine } from "../doc/document-define";
 import { artifactQueryOptions, blockAsksOf, ownerAsksQueryOptions } from "../doc/document-queries";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
@@ -428,7 +428,6 @@ export function DocumentPane({
     queryKey: ["artifact", artifactId, "display-text"],
     queryFn: () => api.getArtifactText(artifactId, { blocks: true, marks: true }),
   });
-  const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: issueKey !== null });
   const artifact = artifactQuery.data;
   const text = textQuery.data;
@@ -443,7 +442,7 @@ export function DocumentPane({
     artifactQuery.isError ||
     textQuery.isError ||
     (refusal?.id === artifactId && refusal.token === text?.token);
-  const ready = !failed && artifact !== undefined && user !== undefined && text !== undefined;
+  const ready = !failed && artifact !== undefined && text !== undefined;
   const anchorId = anchoredThread === undefined ? undefined : blockId;
   const tree = text?.markdown_tree;
   const path = useQuery({
@@ -468,14 +467,12 @@ export function DocumentPane({
     ready,
     token: text?.token,
   });
-  const definePlace = documentPlace(artifact);
-  const { define, popover: definition } = useDocumentDefine(
+  const definition = useDisplayDocumentDefine(
     atBlock.content,
-    definePlace,
+    documentPlace(artifact),
     blockAsks,
     "d"
   );
-  useDisplayDocumentDefine(atBlock.content, definePlace === undefined ? undefined : define);
   const project = artifact?.project;
   const slug = artifact?.slug;
   const owner = useMemo(

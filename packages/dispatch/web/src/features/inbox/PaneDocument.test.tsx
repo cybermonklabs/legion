@@ -49,7 +49,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
+const inboxMocks = installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -264,6 +264,35 @@ test("P1: a row reads its document once, with its blocks, while the skeleton is 
     view.unmount();
   }
 });
+
+// The pane draws its document without the reader's identity, which the ask cards in it read
+// themselves. Held: the identity read is never answered. Refused: Dispatch answers it 500. The
+// file answers the identity through `api.whoAmI` (`installInboxApiMocks`), so the row answers it
+// there too.
+test.each(["held", "refused"])(
+  "the pane draws its document with the identity read %s",
+  async (identity) => {
+    if (identity === "held") {
+      inboxMocks.whoAmI.mockReturnValue(new Promise(() => {}));
+    } else {
+      inboxMocks.whoAmI.mockRejectedValue(new ApiError(500, { code: "TEST_REFUSED" }));
+    }
+    const { client, view } = renderPane(issueThread(), (cache) =>
+      cache.removeQueries({ exact: true, queryKey: ["whoami"] })
+    );
+    try {
+      await drawnDocument();
+      expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
+      // A component in the pane that reads the identity takes the refusal inside a wait, never
+      // after the row's last one, where React would report it outside `act`.
+      if (identity === "refused") {
+        await waitFor(() => expect(client.isFetching({ queryKey: ["whoami"] })).toBe(0));
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 // The pane draws its threads' anchor marks, so its read of the document's text asks Dispatch for
 // them (`Dispatch-Marks: 1`) beside the tree every request asks for (`Dispatch-Trees: 1`), with

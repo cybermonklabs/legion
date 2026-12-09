@@ -573,7 +573,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         }
         goTo(question.id);
       },
-      when: () => reading() && quotableSelection() === null,
+      when: () => reading() && quotableSelection()?.quote === undefined,
     },
     {
       effect: "moves the reader",
