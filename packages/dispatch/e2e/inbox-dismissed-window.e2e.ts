@@ -107,6 +107,63 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await expect(row(page, selected)).toBeFocused();
 
     // In a modal drawer the same scroll leaves the focus on the drawer itself.
+    // DIAG ONLY, never pushed: who scrolls, focuses or moves the scroll position from here on.
+    page.on("console", (message) => {
+      if (message.text().startsWith("DIAG")) console.log(`PAGE ${message.text()}`);
+    });
+    await page.addInitScript(() => {
+      const describe = (el: unknown): string => {
+        if (!(el instanceof Element)) return String(el);
+        const attrs = ["data-testid", "role", "aria-label", "data-inbox-row", "data-control"]
+          .map((name) => (el.hasAttribute(name) ? `${name}=${el.getAttribute(name)}` : ""))
+          .filter(Boolean)
+          .join(" ");
+        return `<${el.tagName.toLowerCase()} ${attrs} class=${String(el.getAttribute("class")).slice(0, 40)}>`;
+      };
+      const stack = () => (new Error().stack ?? "").split("\n").slice(2, 9).join(" <- ");
+      const log = (what: string) =>
+        console.debug(`DIAG ${Math.round(performance.now())} ${what}`);
+      const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      if (top?.set !== undefined && top.get !== undefined) {
+        const { get, set } = top;
+        Object.defineProperty(Element.prototype, "scrollTop", {
+          configurable: true,
+          get() {
+            return get.call(this);
+          },
+          set(value: number) {
+            log(`set scrollTop ${describe(this)} from ${get.call(this)} to ${value} ${stack()}`);
+            set.call(this, value);
+          },
+        });
+      }
+      for (const name of ["scrollTo", "scrollBy", "scroll", "scrollIntoView"] as const) {
+        const original = Element.prototype[name] as (...args: unknown[]) => void;
+        Element.prototype[name] = function (this: Element, ...args: unknown[]) {
+          log(`${name} ${describe(this)} ${JSON.stringify(args)} ${stack()}`);
+          return original.apply(this, args);
+        } as never;
+      }
+      const focus = HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+        log(`focus ${describe(this)} ${JSON.stringify(options ?? null)} ${stack()}`);
+        return focus.call(this, options);
+      };
+      document.addEventListener(
+        "scroll",
+        (event) => {
+          const target = event.target;
+          const at = target instanceof Element ? target.scrollTop : window.scrollY;
+          log(`scroll event ${describe(target)} at ${at}`);
+        },
+        true
+      );
+      document.addEventListener(
+        "focusin",
+        (event) => log(`focusin ${describe(event.target)}`),
+        true
+      );
+    });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
