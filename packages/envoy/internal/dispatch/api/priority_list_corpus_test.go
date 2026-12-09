@@ -148,8 +148,8 @@ var listCorpusStatuses = []struct {
 }
 
 // listCorpusCensus holds the physical table and column-width figures read back from the settled
-// corpus, so every test reports and holds them against production's shape, and the counts that
-// hold buildListCorpus to the side-table triggers it pauses.
+// corpus, so each test reports its counts and compares the physical shape with production.
+// Its six side-table row counts describe what the corpus's row triggers wrote.
 type listCorpusCensus struct {
 	heapPages        int64
 	toastPages       int64
@@ -560,9 +560,8 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	//     They are on again after the artifacts' insert and before settleSpeedCorpus, so every
 	//     clone holds each trigger the migrations made, on.
 	//
-	// hold checks the census counts and width floors, the heap page range and TOAST page floor,
-	// and that none of the six's side-table rows were written (C5a of #7215). It also checks the
-	// computed columns (C5b) and that no trigger of issues, artifacts or priority_tuples is off (C5c).
+	// hold checks corpus counts, width floors, the heap page range and TOAST page floor.
+	// It also checks computed columns and that no trigger of issues, artifacts or priority_tuples is disabled.
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
