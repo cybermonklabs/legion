@@ -290,9 +290,10 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 // TestTheResumedAgentRunsTheConfiguredModel gives: the flagged resume writes a `model_change` of
 // its own into the session.
 func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
+	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -362,9 +363,10 @@ func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
 // other model. The same launch of a spec that names no model is the control, and answers with the
 // role's.
 func TestAnAgentArgvNamingItsRolesModelRunsThatModel(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
+	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
