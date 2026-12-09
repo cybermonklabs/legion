@@ -77,9 +77,7 @@ type stepRecordsRig struct {
 	readClock *switchClock
 	// readHook is the hook onRead set, which each boot's overrides.totalsRead calls. It is nil
 	// while none is set.
-	readHook atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
-	// signOffHook is the hook onSignOffStatusWrite set, which each boot's
-	// overrides.afterSignOffStatusWrite calls. It is nil while none is set.
+	readHook    atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
 	signOffHook atomic.Pointer[func(ctx context.Context, issue string)]
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.

@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -159,16 +160,15 @@ func (l *stepRecordsLive) outage() {
 	l.dispatch.start()
 	l.note("the same Dispatch started for the acceptance status write")
 	key := l.key
-	stopped := make(chan bool, 1)
-	l.onSignOffStatusWrite(func(_ context.Context, issue string) {
-		if issue != key {
-			return
+	stopped := &seamAct{}
+	// The route cannot apply its fact until this act returns.
+	stopped.arm(key, func() seamAnswer {
+		if !l.dispatch.stop() {
+			return seamAnswer{err: errors.New("Dispatch did not stop cleanly after the acceptance status write and before the sign-off fact")}
 		}
-		// Disarm this one sign-off before stopping. The route cannot apply its fact until stop
-		// returns, and the buffered result lets the test report failure on its own goroutine.
-		l.onSignOffStatusWrite(nil)
-		stopped <- l.dispatch.stop()
+		return seamAnswer{}
 	})
+	l.onSignOffStatusWrite(func(_ context.Context, issue string) { stopped.run(issue) })
 	defer l.onSignOffStatusWrite(nil)
 	// Reuse the architect's answer from the refused request: this acceptance still has one model
 	// call, as every later read of its record requires. Each request redeems a fresh grant.
@@ -176,13 +176,12 @@ func (l *stepRecordsLive) outage() {
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", key, status, body)
 	}
-	select {
-	case clean := <-stopped:
-		if !clean {
-			t.Fatal("Dispatch did not stop cleanly after the acceptance status write and before the sign-off fact")
-		}
-	default:
+	ran, answer := stopped.result()
+	if !ran {
 		t.Fatal("the successful sign-off never stopped Dispatch after its acceptance status write")
+	}
+	if answer.err != nil {
+		t.Fatal(answer.err)
 	}
 	l.waitPhase(l.lastStepInto())
 	l.retro()
