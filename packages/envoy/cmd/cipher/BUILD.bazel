@@ -316,6 +316,7 @@ go_test(
         "secret_create_signal_linux_test.go",
         "secret_create_test.go",
         "secret_duplicates_test.go",
+        "secret_e2e_gcp_test.go",
         "secret_e2e_onepassword_live_test.go",
         "secret_e2e_onepassword_test.go",
         "secret_e2e_test.go",

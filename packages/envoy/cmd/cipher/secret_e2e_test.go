@@ -142,6 +142,8 @@ func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciph
 			},
 			restores: true,
 		}, stores
+	case "gcp":
+		return gcpE2ERig(t, options...)
 	case "onepassword":
 		return onePasswordE2ERig(t, options...)
 	}
@@ -167,9 +169,10 @@ func onePasswordE2ETitle(t *testing.T, prefix, name string) string {
 	return prefix + slug
 }
 
-// onE2EStores runs test on the stores the e2e tests cover, aws, memory and onepassword, by name.
+// onE2EStores runs test on every store of the registry, by name: the e2e tests cover each store
+// the deleted store-forms-check.sh covered, and each store's case expects what that store does.
 func onE2EStores(t *testing.T, test func(t *testing.T, store string)) {
-	for _, store := range []string{"aws", "memory", "onepassword"} {
+	for _, store := range []string{"aws", "gcp", "memory", "onepassword"} {
 		t.Run(store, func(t *testing.T) { test(t, store) })
 	}
 }
