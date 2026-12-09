@@ -796,10 +796,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setChatEndpoint(a)
 			a.ChatModel = pulumi.StringRef("")
 		}, err: []string{"chatModel is empty"}},
-		{name: "a chat endpoint without its quota", input: "chatTokensPerMinute", edit: func(a *gcp.DispatchArgs) {
-			setChatEndpoint(a)
-			a.ChatTokensPerMinute = nil
-		}, err: []string{"chatTokensPerMinute is required when chatEndpoint is set"}},
 		{name: "a zero chat quota", input: "chatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setChatEndpoint(a); a.ChatTokensPerMinute = pulumi.IntRef(0) }, err: []string{"chatTokensPerMinute 0", "positive integer"}},
 		{name: "a negative chat quota", input: "chatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setChatEndpoint(a); a.ChatTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"chatTokensPerMinute -1", "positive integer"}},
 	}
@@ -3201,6 +3197,39 @@ func TestDispatchPodWithChatEndpointMatchesGolden(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-chat-endpoint.golden")
+}
+
+// Without a quota, the endpoint form keeps its endpoint, model and mounted bearer token.
+// Only DISPATCH_CHAT_TOKENS_PER_MINUTE is absent from the app's pod template.
+func TestDispatchPodWithChatEndpointRendersNoQuotaWhenUnset(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setChatEndpoint(args)
+	configured, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.Equal(t, "120000", appEnv(t, configured)["DISPATCH_CHAT_TOKENS_PER_MINUTE"])
+
+	args.ChatTokensPerMinute = nil
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	got := deploymentPodTemplate(t, m, "example-dispatch")
+	env := containerEnv(t, podContainer(t, got, "envoy-dispatch"))
+	require.Equal(t, "endpoint", env["DISPATCH_ANSWERER"])
+	require.Equal(t, chatEndpointURL, env["DISPATCH_CHAT_ENDPOINT"])
+	require.Equal(t, "example-chat-model", env["DISPATCH_CHAT_MODEL"])
+	require.Equal(t, "/var/run/secrets/chat-token/token", env["DISPATCH_CHAT_TOKEN_FILE"])
+	require.NotContains(t, env, "DISPATCH_CHAT_TOKENS_PER_MINUTE")
+	class := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-chat-token").Inputs.Mappable()
+	require.Equal(t, "- resourceName: "+chatTokenSecret+"/versions/latest\n  path: token\n",
+		class["spec"].(map[string]any)["parameters"].(map[string]any)["secrets"])
+	require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch").RPC.GetDependencies(), chatTokenAccessorURN)
+
+	want := deploymentPodTemplate(t, configured, "example-dispatch")
+	app := podContainer(t, want, "envoy-dispatch")
+	app["env"] = slices.DeleteFunc(app["env"].([]any), func(item any) bool {
+		return item.(map[string]any)["name"] == "DISPATCH_CHAT_TOKENS_PER_MINUTE"
+	})
+	require.Equal(t, want, got)
 }
 
 // The endpoint answerer's token is read at run time from Secret Manager: its own

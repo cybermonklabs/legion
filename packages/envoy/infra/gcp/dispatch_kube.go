@@ -1015,12 +1015,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.answerer.place == dispatchAnswererEndpoint {
 		// The other form: an OpenAI-shaped service whose bearer token is read at run time from
 		// Secret Manager through its own SecretProviderClass and volume, as the Azure embedder's
-		// key is, and the pods wait for its grant (below). Its quota renders as the Azure form's
-		// does.
+		// key is, and the pods wait for its grant (below). Its quota renders only when supplied.
 		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererEndpoint),
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.ChatEndpoint, dispatch, "chatEndpoint")},
-			valueEnv("DISPATCH_CHAT_MODEL", s.answerer.model),
-			valueEnv("DISPATCH_CHAT_TOKENS_PER_MINUTE", strconv.Itoa(s.answerer.tokensPerMinute)))
+			valueEnv("DISPATCH_CHAT_MODEL", s.answerer.model))
+		if s.answerer.tokensPerMinute > 0 {
+			appEnv = append(appEnv, valueEnv("DISPATCH_CHAT_TOKENS_PER_MINUTE", strconv.Itoa(s.answerer.tokensPerMinute)))
+		}
 	}
 	if token, ok := secrets.byVolume(dispatchChatTokenVolume); ok {
 		// That form's bearer token, whose class and volume are named from its entry in secrets,

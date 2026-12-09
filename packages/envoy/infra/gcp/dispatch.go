@@ -776,13 +776,14 @@ type DispatchArgs struct {
 	// ChatEndpoint is the answerer's other form, any OpenAI-shaped chat completions service:
 	// DISPATCH_ANSWERER=endpoint and DISPATCH_CHAT_ENDPOINT, the base URL /chat/completions is
 	// appended to, which Dispatch takes as https, or as http on a cluster-local host such as a
-	// model gateway's Service. ChatModel (DISPATCH_CHAT_MODEL, the model each request names),
-	// ChatTokensPerMinute (DISPATCH_CHAT_TOKENS_PER_MINUTE, the chat model's quota, a positive
-	// integer, which paces the chat model's calls) and ChatTokenSecret come with it, and the form
-	// is refused together with AzureChatEndpoint: one deployment names one answerer. ChatTokenSecret
-	// is the Secret Manager secret's resource path (projects/<project>/secrets/<id>) whose value is
-	// the bearer token every call to that endpoint presents, the one secret of this group: it is
-	// mounted through the Secret Manager CSI driver as the file DISPATCH_CHAT_TOKEN_FILE names,
+	// model gateway's Service. ChatModel (DISPATCH_CHAT_MODEL, the model each request names) and
+	// ChatTokenSecret are required. ChatTokensPerMinute is optional and must be a positive integer
+	// when supplied. It renders as DISPATCH_CHAT_TOKENS_PER_MINUTE and paces the chat model's calls.
+	// Without it, Dispatch warns and serves short answers, but its background agent is unavailable.
+	// This form is refused together with AzureChatEndpoint: one deployment names one answerer.
+	// ChatTokenSecret is the Secret Manager secret's resource path (projects/<project>/secrets/<id>).
+	// Its value is the bearer token every call to that endpoint presents, the one secret of this group.
+	// It is mounted through the Secret Manager CSI driver as the file DISPATCH_CHAT_TOKEN_FILE names,
 	// which Dispatch re-reads on every call, so the token never enters the component or its state.
 	// Every other chat input needs the endpoint.
 	ChatEndpoint        pulumi.StringInput `pulumi:"chatEndpoint,optional"`
@@ -1272,9 +1273,8 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	return azure, nil
 }
 
-// requiredQuota is the tokens-per-minute quota the input name holds, which endpoint's form
-// requires: refused when it is unset, saying what the quota is, and when it is not a positive
-// integer. The embedder's quota and each answerer's are read through it.
+// requiredQuota refuses an unset quota or a value that is not a positive integer.
+// The Azure embedder and answerer require quotas. The endpoint answerer calls this only for a supplied quota.
 func requiredQuota(name, endpoint, what string, value *int) (int, error) {
 	if value == nil {
 		return 0, core.InputErrorf(name, "%s is required when %s is set: %s", name, endpoint, what)
@@ -1287,7 +1287,8 @@ func requiredQuota(name, endpoint, what string, value *int) (int, error) {
 
 // dispatchAnswerer is where Dispatch's server generates text, as newDispatchAnswerer checked it:
 // place is "" (no model configured and no DISPATCH_ANSWERER rendered), dispatchAnswererAzure or
-// dispatchAnswererEndpoint. tokensPerMinute, the chat model's quota, belongs to both places;
+// dispatchAnswererEndpoint. tokensPerMinute is the chat model's quota for either place.
+// It is zero when the endpoint form omits its optional quota.
 // apiVersion and scope belong to the azure place alone, each "" when its input is unset, where
 // the component renders no such variable and Dispatch takes its own default; model is the
 // endpoint place's chatModel, since the azure place's deployment name is an Input the rendering
@@ -1369,9 +1370,9 @@ func newDispatchAzureAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswere
 	return answerer, nil
 }
 
-// newDispatchEndpointAnswerer is newDispatchAnswerer for chatEndpoint: the bearer token's secret,
-// the model and the quota come with the endpoint, and the token is the one secret of the group,
-// read from Secret Manager at run time rather than carried as a value.
+// newDispatchEndpointAnswerer requires the bearer token's secret and model for chatEndpoint.
+// The token is read from Secret Manager at run time rather than carried as a value.
+// The quota is optional. Without it, Dispatch serves short answers with no background agent.
 func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 	answerer := dispatchAnswerer{place: dispatchAnswererEndpoint}
 	if args.ChatTokenSecret == nil {
@@ -1384,11 +1385,13 @@ func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is empty; it is the model each request names")
 	}
 	answerer.model = *args.ChatModel
-	tokensPerMinute, err := requiredQuota("chatTokensPerMinute", "chatEndpoint", "the chat model's tokens-per-minute quota, which Dispatch paces its answers by", args.ChatTokensPerMinute)
-	if err != nil {
-		return dispatchAnswerer{}, err
+	if args.ChatTokensPerMinute != nil {
+		tokensPerMinute, err := requiredQuota("chatTokensPerMinute", "chatEndpoint", "the chat model's tokens-per-minute quota, which Dispatch paces its answers by", args.ChatTokensPerMinute)
+		if err != nil {
+			return dispatchAnswerer{}, err
+		}
+		answerer.tokensPerMinute = tokensPerMinute
 	}
-	answerer.tokensPerMinute = tokensPerMinute
 	return answerer, nil
 }
 

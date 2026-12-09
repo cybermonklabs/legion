@@ -12,6 +12,8 @@ body: |-
   agent paces its model calls at floor(3Q/4), and server callers share floor(Q/4).
   `DISPATCH_CHAT_ENDPOINT` takes https or http on a cluster-local host: localhost, a loopback
   address, or a name ending `.svc` or `.cluster.local`. An http URL on any other host is
-  refused. `DISPATCH_AZURE_CHAT_ENDPOINT` takes https alone. The `gcp:Dispatch` component takes
-  the quota as `chatTokensPerMinute`, required with `chatEndpoint`, and renders it as
-  `DISPATCH_CHAT_TOKENS_PER_MINUTE`.
+  refused. `DISPATCH_AZURE_CHAT_ENDPOINT` takes https alone.
+  The `gcp:Dispatch` component accepts optional `chatTokensPerMinute` with `chatEndpoint`.
+  A supplied value must be a positive integer and renders as `DISPATCH_CHAT_TOKENS_PER_MINUTE`.
+  With no quota, the component leaves that variable unset.
+  The server warns and serves short answers with the agent unavailable.

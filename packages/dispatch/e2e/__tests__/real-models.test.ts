@@ -60,8 +60,8 @@ test(
       "these settings of theirs are missing: DISPATCH_AZURE_CHAT_DEPLOYMENT; DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE; DISPATCH_AZURE_TENANT_ID; DISPATCH_AZURE_CLIENT_ID; DISPATCH_AZURE_FEDERATED_TOKEN_FILE; DISPATCH_DECISION_MODEL_ENDPOINT; DISPATCH_DECISION_MODEL_TOKEN_FILE"
     );
 
-    // The endpoint form without the chat model's quota names it, as the server would refuse to
-    // start without it.
+    // The real-model harness requires the endpoint quota to exercise the background agent.
+    // The server can start without it, but its background agent is unavailable.
     const endpointModel = {
       DISPATCH_ANSWERER: "endpoint",
       DISPATCH_CHAT_ENDPOINT: "http://chat.models.svc.cluster.local:4000",
