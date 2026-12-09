@@ -22,24 +22,13 @@ row(n) := rows[first(n)] if n in names
 location(n, field) := sprintf("/tools/%d/%s", [first(n), field]) if n in names else := "/tools"
 problem(n, field, message) := {"at":["pairing", n, field, message], "msg":sprintf("%s %s: %s", [manifest_path, location(n, field), message])}
 release(v) if { is_string(v); regex.match(`^[0-9]+\.[0-9]+\.[0-9]+$`, v) }
-# Single-line diagnostics retain the familiar quoted release values without a TSV transport.
+# A value quoted into a diagnostic is escaped, so the diagnostic stays on one line.
 shown(v) := sprintf("'%s'", [strings.replace_n({"\\":"\\\\", "'":"\\'", "\n":"\\n", "\r":"\\r", "\t":"\\t"}, v)]) if is_string(v) else := sprintf("%v", [v])
 
-deny contains problem("manifest", "", "expected exactly one native object manifest in combined input") if {
-	count(records) != 1
-}
-deny contains problem("manifest", "", "expected exactly one native object manifest in combined input") if {
-	count(records) == 1
-	not is_object(records[0].contents)
-}
+deny contains problem("manifest", "", "expected exactly one native object manifest in combined input") if not manifest
 deny contains problem("manifest", "", "tools must be a nonempty native array") if {
 	manifest
-	not is_array(object.get(manifest, "tools", null))
-}
-deny contains problem("manifest", "", "tools must be a nonempty native array") if {
-	manifest
-	is_array(manifest.tools)
-	count(manifest.tools) == 0
+	count(rows) == 0
 }
 deny contains {"at":["pairing","shape",i],"msg":sprintf("%s /tools/%d/name: expected an object row with a nonblank string name",[manifest_path,i])} if {
 	some i, r in rows

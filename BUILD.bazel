@@ -17,7 +17,9 @@ load("//bazel/sh:defs.bzl", "step_test")
 # Every build tag of the repository's own Go files but the platforms', so each tagged file is in
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
-# .bazelrc names the tags a go vet target, the host go or a compile-only target sets instead.
+# .bazelrc names the tags a go vet target, the host go or a compile-only target sets instead, and
+# a go_test_part that sets its own gotags builds that tag's files into its own test binary (the
+# citoolsproof_* tags of tools/citoolsproof/BUILD.bazel).
 # gazelle:build_tags basebuild,benchdb,cipher_no_aws,cipher_no_gcp,cipher_no_memory,citoolsproof_native,citoolsproof_registry,citoolsproof_workflow,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
@@ -1255,8 +1257,6 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
-        "//bazel/bun:__pkg__",
-        "//bazel/tools:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",

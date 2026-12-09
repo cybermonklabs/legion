@@ -363,8 +363,9 @@ jobs:
           base_helper="$RUNNER_TEMP/registry-base-ci-tools.sh"
           git show "$base:.github/scripts/ci-tools.sh" > "$base_helper"
           target=//tools/citoolsproof:citoolsproof_registry_test
-          execroot=$(bazel info execution_root)
-          output_base=$(bazel info output_base)
+          info=$(bazel info execution_root output_base)
+          execroot=$(sed -n 's/^execution_root: //p' <<< "$info")
+          output_base=$(sed -n 's/^output_base: //p' <<< "$info")
           # Manual execution needs the cached executable and its runfiles on disk.
           bazel build --config=ci ${AUDIT:+--config=audit} --remote_download_outputs=toplevel "$target"
           binary=$(bazel cquery --config=ci ${AUDIT:+--config=audit} --output=files "$target")
@@ -377,7 +378,14 @@ jobs:
           listed=$("$binary" -test.list '^TestRegistryRoundtrip$')
           printf '%s\n' "$listed"
           test "$listed" = TestRegistryRoundtrip
-          "$binary" -test.run '^TestRegistryRoundtrip$' -test.v -base-helper "$base_helper"
+          # The test's context ends at its 15-minute bound or one second before -test.timeout,
+          # whichever is sooner, and the step's 15 minutes count the setup above too. So the binary
+          # gets the step's limit less the seconds the setup took (SECONDS) and a minute to exit in:
+          # the test's own deadline ends it, with its diagnostics and receipts, before the step's
+          # limit kills it.
+          budget=$(( 15 * 60 - SECONDS - 60 ))
+          (( budget > 0 )) || { echo "::error::the setup took ${SECONDS}s of the step's 15 minutes, leaving TestRegistryRoundtrip no time" >&2; exit 1; }
+          "$binary" -test.run '^TestRegistryRoundtrip$' -test.v -test.timeout "${budget}s" -base-helper "$base_helper"
       # Keep plain-step receipts outside the results root, whose directories are Bazel invocations.
       # why: .github/ci-notes/ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer
       - name: Keep the requested registry probe receipts

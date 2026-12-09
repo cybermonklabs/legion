@@ -33,15 +33,3 @@ go_test(
     ],
     embed = [":pins"],
 )
-
-# The golden fixtures MODULE.bazel exposes through @tool_row_fixture for the Starlark reader.
-# keep
-exports_files(
-    [
-        "testdata/rows.golden.json",
-        "testdata/rows.yaml",
-    ],
-    visibility = [
-        "//:__pkg__",
-    ],
-)

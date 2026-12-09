@@ -65,7 +65,7 @@ valid_contract if {
 	some platform in platforms
 	contract.platform == sprintf("%s-%s", [platform.os, platform.cpu])
 	every path in expected_paths { nonempty(path) }
-	every role in {"actionlint", "conftest", "golangci_lint", "shellcheck", "go", "gofmt", "bun"} {
+	every role in {"actionlint", "conftest", "golangci_lint", "jv", "shellcheck", "go", "gofmt", "bun"} {
 		tool := object.get(expected_tools, role, {})
 		nonempty(object.get(tool, "label", null))
 		valid_file(object.get(tool, "file", null))

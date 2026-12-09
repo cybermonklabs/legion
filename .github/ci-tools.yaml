@@ -7,11 +7,11 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote, mise, jj, uv, omp
-# and bazelisk rows are their own pins. Their installers read the row and hold no version of their
-# own, and neither does the worker image: packages/daemon/docker/worker.Dockerfile declares the
-# pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel as ARGs with no default, and each of its
-# builds passes them from these rows, as the `pins:` list below says.
+# the crane, changie, conftest, oras, jv, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote,
+# mise, jj, uv, omp and bazelisk rows are their own pins. Their installers read the row and hold no
+# version of their own, and neither does the worker image: packages/daemon/docker/worker.Dockerfile
+# declares the pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel as ARGs with no default, and
+# each of its builds passes them from these rows, as the `pins:` list below says.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
@@ -1144,9 +1144,9 @@ pins:
   # arm64, requires all four, at one release, before it fetches the one for its host, and
   # the native pin check (bazel/quality/defs.bzl, tool_pins_check) holds each to its release's
   # asset address. A Darwin row is fetched only on a macOS host, and no CI configuration runs on
-  # one, so CI reads those rows as text alone. No
-  # job installs any of them. Each digest is the one GitHub records for the release asset; where
-  # the release publishes a checksum file, the row says so, and that file gives the same digest.
+  # one, so CI reads those rows as text alone. No job installs any of them. Each digest is the one
+  # GitHub records for the release asset; where the release publishes a checksum file, the row
+  # says so, and that file gives the same digest.
 
   # ShellCheck for macOS, the release of the shellcheck row, for the native shellcheck checker.
   - name: shellcheck-darwin

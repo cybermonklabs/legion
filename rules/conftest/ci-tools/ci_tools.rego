@@ -4,7 +4,8 @@ import rego.v1
 
 # The native manifest/Dockerfile gate. Static shape lives in .github/ci-tools.schema.json;
 # these native class guards also prevent disagreements between the YAML readers from passing.
-# Supplemental original-byte/inventory/process facts live only in data.ci_tools_context.
+# .github/scripts/ci-tools-inputs.sh supplies the original bytes, the scan inventory and the
+# process facts in data.ci_tools_context.
 # Source locations are manifest JSON pointers or lines measured from original raw text.
 # Quint pairing is implemented only in the separately loaded ci_tools.pairing namespace.
 
@@ -28,7 +29,9 @@ repo_paths := ".github/scripts/repo-paths.sh"
 
 no_second_source := "no_second_source"
 
-entry_fields := "url, digest, pinned_in, why"
+entry_required := ["url", "digest", "pinned_in", "why"]
+
+entry_fields := concat(", ", entry_required)
 
 # The words whose side is read at an address the row writes out, minus github-release: the hosts
 # of those addresses are the download hosts rule 3 keeps.
@@ -184,7 +187,6 @@ manifest_records := native_records(ci_tools)
 worker_records := native_records(worker_dockerfile)
 root := manifest_records[0].contents if { count(manifest_records) == 1; is_object(manifest_records[0].contents) }
 worker := worker_records[0].contents if { count(worker_records) == 1; is_array(worker_records[0].contents) }
-valid_document if { root; worker }
 
 problems contains preparation("input", "expected native Conftest combined input") if not is_array(input)
 problems contains preparation(path, sprintf("%s: expected exactly one native input identity, found %d", [path,count(found)])) if {
@@ -229,13 +231,8 @@ readable_names := {name_of(i) | some i in readable}
 row_of_name(name) := rows[first_of_name(name)] if name in readable_names
 row_line(i) := sprintf("/tools/%d",[i])
 version_of(i) := text(rows[i],"version")
-key_line(node, field) := sprintf("/tools/%d/%s",[min({i | some i, r in rows; r == node}),field]) if {
-	some r in rows
-	r == node
-} else := sprintf("/no_second_source/%d/%s",[min({j | some j, e in entries; e == node}),field]) if {
-	some e in entries
-	e == node
-} else := sprintf("/%s",[field])
+tool_key(i, field) := sprintf("/tools/%d/%s",[i,field])
+entry_key(j, field) := sprintf("/no_second_source/%d/%s",[j,field])
 
 nonblank(value) if { is_string(value); py_strip(value) != "" }
 optional_text(value) if value == null
@@ -249,18 +246,18 @@ max_time(value) if nonblank(value)
 address_sources := url_sources | {"github-release"}
 second_sources := address_sources | {"ghcr-mirror","npm"}
 row_required := {"name","version","digest","digest_of","primary_source","primary","primary_digest","primary_digest_of","primary_member","second_source","max_time"}
-row_required_text := {"name","version","digest_of","mirror_from","npm_package","npm_member","second_url","pairing_read_from","evaluator_version","apalache_version"}
+row_text := {"name","version","digest_of","mirror_from","npm_package","npm_member","second_url","pairing_read_from","evaluator_version","apalache_version"}
 row_optional_text := {"primary","primary_digest_of","primary_member","mirror_member","second_member"}
 source_fields := {"ghcr-mirror":{"mirror_from","mirror_member"},"npm":{"npm_package","npm_member"}}
-required_for(row) := source_fields[row.second_source] if row.second_source in {"ghcr-mirror","npm"} else := {"second_url","second_member"} if row.second_source in address_sources else := set()
-class_valid(field,value) if { field in row_required_text; nonblank(value) }
+required_for(row) := fields if fields := source_fields[row.second_source] else := {"second_url","second_member"} if row.second_source in address_sources else := set()
+class_valid(field,value) if { field in row_text; nonblank(value) }
 class_valid(field,value) if { field in row_optional_text; optional_text(value) }
 class_valid("digest",value) if digest(value)
 class_valid("primary_digest",value) if optional_digest(value)
 class_valid("primary_source",value) if value in address_sources
 class_valid("second_source",value) if value in second_sources
 class_valid("max_time",value) if max_time(value)
-declared_fields := row_required_text | row_optional_text | {"digest","primary_digest","primary_source","second_source","max_time"}
+declared_fields := row_text | row_optional_text | {"digest","primary_digest","primary_source","second_source","max_time"}
 
 problems contains fatal("registry", "/registry: expected a nonblank string") if { root; not nonblank(object.get(root,"registry",null)) }
 problems contains fatal("tools", "/tools: expected a nonempty native array") if { root; not is_array(object.get(root,"tools",null)) }
@@ -272,10 +269,10 @@ problems contains fatal("declines", "/no_second_source: expected null or a nativ
 	not is_array(value)
 }
 problems contains fatal(["row",i],sprintf("/tools/%d: expected an object row",[i])) if { some i, row in rows; not is_object(row) }
-problems contains fatal(["class",i,field],sprintf("/tools/%d/%s: missing field or invalid native value class",[i,field])) if {
+problems contains fatal(["class",i,field],sprintf("/tools/%d/%s: invalid native value class",[i,field])) if {
 	some i, row in rows
 	is_object(row)
-	some field in row_required | required_for(row) | (object.keys(row) & declared_fields)
+	some field in object.keys(row) & declared_fields
 	not class_valid(field,object.get(row,field,null))
 }
 problems contains fatal(["class",i,field],sprintf("/tools/%d/%s: missing required native field",[i,field])) if {
@@ -288,7 +285,7 @@ problems contains fatal(["entry",j],sprintf("/no_second_source/%d: expected an o
 problems contains fatal(["entry",j,field],sprintf("/no_second_source/%d/%s: missing field or invalid native value class",[j,field])) if {
 	some j, entry in entries
 	is_object(entry)
-	some field in {"url","digest","pinned_in","why"}
+	some field in entry_required
 	not entry_class(field,object.get(entry,field,null))
 }
 entry_class("digest",value) if digest(value)
@@ -298,7 +295,7 @@ problems contains fatal(["entry",j,"pinned_as"],sprintf("/no_second_source/%d/pi
 	is_object(entry)
 	not optional_text(object.get(entry,"pinned_as",null))
 }
-entry_shaped contains j if { some j, entry in entries; every field in ["url","digest","pinned_in","why"] { nonblank(object.get(fields_of(entry),field,null)) } }
+entry_shaped contains j if { some j, entry in entries; every field in entry_required { nonblank(object.get(fields_of(entry),field,null)) } }
 pin_names := {text(entry,"pinned_in") | some entry in entries; text(entry,"pinned_in") != ""}
 
 # ---------------------------------------------------------- original bytes and inventories
@@ -327,25 +324,44 @@ valid_base64(encoded) if {
 	base64.is_valid(encoded)
 	base64.encode(base64.decode(encoded)) == encoded
 }
-valid_utf8(encoded) if {
-	valid_base64(encoded)
+# The text of a value that is canonical padded standard base64 of valid UTF-8, undefined for any
+# other value: the value must equal the re-encoding of its text after a JSON round trip, which
+# replaces invalid UTF-8 and writes none of line breaks, missing padding or nonzero trailing bits.
+utf8_text(encoded) := decoded if {
+	is_string(encoded)
+	base64.is_valid(encoded)
 	decoded := base64.decode(encoded)
 	base64.encode(json.unmarshal(json.marshal(decoded))) == encoded
 }
-# Cache successful decodes once per original path, including empty text.
-decoded_text := {path: base64.decode(encoded) | some path, encoded in file_bytes; valid_utf8(encoded)}
+valid_utf8(encoded) if is_string(utf8_text(encoded))
+# Each original path's text, decoded once, including empty text.
+decoded_text := {path: decoded | some path, encoded in file_bytes; decoded := utf8_text(encoded)}
 bazel_applies if "bazel" in readable_names
 bazel_applies if object.get(context,"ci_bazel_pin_present",null) == true
 required_paths := {ci_tools,bun_pin_path,worker_dockerfile,pulumitest} | pin_names | {render_nats | "helm" in readable_names} | {bazel_pin_path | bazel_applies}
-problems contains preparation(path,sprintf("%s: missing or invalid UTF-8 required input",[path])) if {
+problems contains preparation(path,concat("; ",array.concat([sprintf("%s: missing or invalid UTF-8 required input",[path])],required_readers(path)))) if {
 	some path in required_paths
 	not is_string(object.get(decoded_text,path,null))
 }
-problems contains preparation([j,path],sprintf("%s /no_second_source/%d/pinned_in: required pin %s is missing or is not valid UTF-8",[ci_tools,j,path])) if {
-	some j, entry in entries
-	path := text(entry,"pinned_in")
-	path != ""
-	not is_string(object.get(decoded_text,path,null))
+# What reads each required input, which its refusal names: the row that carries a version it pins,
+# and each no_second_source entry that names it as the pin of its digest.
+required_readers(path) := array.concat(
+	[reader | reader := pin_reader(path)],
+	[sprintf("%s %s names it as the pin that checks that entry's digest", [ci_tools, entry_key(j, "pinned_in")]) |
+		some j, entry in entries
+		text(entry, "pinned_in") == path
+	],
+)
+pin_reader(path) := sprintf("every bun row of %s carries the version it pins", [ci_tools]) if path == bun_pin_path
+else := sprintf("the pulumi-docker row of %s carries the version its const DockerPluginVersion pins", [ci_tools]) if {
+	path == pulumitest
+	"pulumi-docker" in readable_names
+} else := sprintf("the helm row of %s carries the version its HELM= line pins", [ci_tools]) if {
+	path == render_nats
+	"helm" in readable_names
+} else := sprintf("the bazel row of %s carries its pin", [ci_tools]) if {
+	path == bazel_pin_path
+	"bazel" in readable_names
 }
 problems contains preparation(path,sprintf("%s: malformed base64 file bytes",[path])) if {
 	some path, encoded in file_bytes
@@ -355,14 +371,13 @@ read_file(path) := {"path":path,"name":after_last(path,"/"),"state":"text","text
 	is_string(object.get(decoded_text,path,null))
 } else := {"path":path,"name":after_last(path,"/"),"state":"missing"} if not path in file_paths
 else := {"path":path,"name":after_last(path,"/"),"state":"undecodable"}
-# These are policy-local decoded views, not supplemental typed-node/read-state payloads.
-doc := {"files":[read_file(path) | some path in sort({p | some p in scan_paths; is_string(p)})]}
+doc := {"files":[read_file(path) | some path in sort(supplied)]}
 path_parts(path) := [part | some part in split(path,"/"); not part in {"","."}]
 canonical_path(path) := concat("/",path_parts(path)) if not startswith(path,"/")
 else := concat("",["/",concat("/",path_parts(path))])
 
 listing_encoded := object.get(context,"ci_scan_listing",null)
-listing_text := base64.decode(listing_encoded) if valid_utf8(listing_encoded)
+listing_text := utf8_text(listing_encoded)
 nul_fields(value) := trim_last_empty(split(value,"\u0000")) if endswith(value,"\u0000")
 else := [] if value == ""
 listed_paths := nul_fields(listing_text)
@@ -374,7 +389,7 @@ problems contains preparation("listing","ci_scan_listing: original filename list
 	not endswith(listing_text,"\u0000")
 }
 problems contains preparation("listing","ci_scan_listing: duplicate filename in original listing") if count(listed_paths) != count(listed)
-problems contains preparation("scan","ci_scan_paths: duplicate filename") if count(scan_paths) != count(supplied)
+problems contains preparation("scan","ci_scan_paths: duplicate filename") if count([p | some p in scan_paths; is_string(p)]) != count(supplied)
 problems contains preparation(["scan",i],"ci_scan_paths: expected string filename") if { some i, path in scan_paths; not is_string(path) }
 problems contains preparation(path,sprintf("%s: original listing and ci_scan_paths disagree",[path])) if some path in (listed - supplied) | (supplied - listed)
 problems contains preparation(path,sprintf("%s: wrong-directory filename in scan listing",[path])) if {
@@ -483,28 +498,20 @@ api_body := sprintf(`(?i:ap%s\.g%sthub\.com)\.?(?::(?:80|443))?/repos/%s/release
 # group 2 the consumed guard character and group 3 the body's own where it does not.
 sweep(body) := sprintf(`(?:%s%s)|(^|[^%s])(?:%s)`, [scheme, body, guard_class, body])
 
-# The patterns a whole value is read with, from its start: re.match and re.fullmatch.
-from_start(body) := sprintf(`^(?:%s)?(?:%s)`, [scheme, body])
-
-whole(body) := sprintf(`^(?:%s)?(?:%s)$`, [scheme, body])
-
-# The repository of the release-asset address this text begins with, read by either pattern.
-asset_at(url) := m[0][1] if {
-	m := regex.find_all_string_submatch_n(from_start(asset_body), url, 1)
+# The repository of the release-asset address this text begins with, read by either pattern from
+# the text's start as re.match reads; with end "$", only where the whole text is that one address
+# and nothing more, as re.fullmatch reads.
+asset_repository(url, end) := m[0][1] if {
+	m := regex.find_all_string_submatch_n(sprintf(`^(?:%s)?(?:%s)%s`, [scheme, asset_body, end]), url, 1)
 	count(m) == 1
 } else := m[0][1] if {
-	m := regex.find_all_string_submatch_n(from_start(api_body), url, 1)
+	m := regex.find_all_string_submatch_n(sprintf(`^(?:%s)?(?:%s)%s`, [scheme, api_body, end]), url, 1)
 	count(m) == 1
 }
 
-# The same, where the whole text is one address and nothing more.
-asset_whole(url) := m[0][1] if {
-	m := regex.find_all_string_submatch_n(whole(asset_body), url, 1)
-	count(m) == 1
-} else := m[0][1] if {
-	m := regex.find_all_string_submatch_n(whole(api_body), url, 1)
-	count(m) == 1
-}
+asset_at(url) := asset_repository(url, "")
+
+asset_whole(url) := asset_repository(url, "$")
 
 npm_url := sprintf(`(?:https://)?registry\.npmjs\.org/([^%s]+)`, [stop_class])
 
@@ -557,7 +564,7 @@ problems contains {"at": [3, i, 1], "msg": msg} if {
 	text(row, "primary_digest") == ""
 	msg := sprintf(
 		"%s %s: the %s row takes %s out of the primary's archive and carries no primary_digest, so nothing holds the archive that member came out of.",
-		[ci_tools, key_line(row, "primary_member"), name_of(i), one_line(member)],
+		[ci_tools, tool_key(i, "primary_member"), name_of(i), one_line(member)],
 	)
 }
 
@@ -568,7 +575,7 @@ problems contains {"at": [3, i, 2], "msg": msg} if {
 	text(row, "primary_digest_of") == ""
 	msg := sprintf(
 		"%s %s: the %s row carries a primary_digest and no primary_digest_of, so nothing says which bytes that digest is of.",
-		[ci_tools, key_line(row, "primary_digest"), name_of(i)],
+		[ci_tools, tool_key(i, "primary_digest"), name_of(i)],
 	)
 }
 
@@ -583,7 +590,7 @@ problems contains {"at": [3, i, 3, field], "msg": msg} if {
 	not contains(url, version_of(i))
 	msg := sprintf(
 		"%s %s: the %s row's %s is %s and this row's version is %s, which that URL does not hold. Move the URL or the row's version together.",
-		[ci_tools, key_line(row, field), name_of(i), field, one_line(url), version_of(i)],
+		[ci_tools, tool_key(i, field), name_of(i), field, one_line(url), version_of(i)],
 	)
 }
 
@@ -606,7 +613,7 @@ problems contains {"at": [3, i, 4, field], "msg": msg} if {
 	count(others) > 0
 	msg := sprintf(
 		"%s %s: the %s row's %s is %s, which holds the version %s, and this row's version is %s. Move this member to %s, or the row to the version its member holds.",
-		[ci_tools, key_line(row, field), name_of(i), field, one_line(member), others[0], version, version],
+		[ci_tools, tool_key(i, field), name_of(i), field, one_line(member), others[0], version, version],
 	)
 }
 # ------------------------------------------------------------- rule 5: the pins list
@@ -683,12 +690,11 @@ line_fields := [[owner,i,py_strip(parts[0]),trim(py_strip(concat(":",array.slice
 	owner in line_starts
 	parts := split(stripped,":")
 ]
-line_reading(start) := {field:record[3] |
-	some field in {r[2] | some r in line_fields; r[0] == start}
-	last := max({r[1] | some r in line_fields; r[0] == start; r[2] == field})
-	some record in line_fields
-	record[0] == start
-	record[1] == last
+line_records := {r[1]: r | some r in line_fields}
+line_reading(start) := {field: line_records[last][3] |
+	records := [r | some r in line_fields; r[0] == start]
+	some field in {r[2] | some r in records}
+	last := max({r[1] | some r in records; r[2] == field})
 }
 all_rows := array.concat(rows,pins)
 yaml_first(name) := min({i | some i, row in all_rows; text(row,"name") == name})
@@ -715,21 +721,7 @@ problems contains fatal(["reading",start,field],sprintf("%s:%d: the %s row's %s 
 
 
 # ------------------------------------------------------------- rule 2: the pins
-problems contains {"at": [4, bun_pin_path], "msg": msg} if {
-	read_file(bun_pin_path).state == "missing"
-	msg := sprintf("%s: this file is missing, and every bun row of %s carries the version it pins", [bun_pin_path, ci_tools])
-}
-
-problems contains {"at": [4, bun_pin_path], "msg": msg} if {
-	r := read_file(bun_pin_path)
-	r.state == "undecodable"
-	msg := sprintf(
-		"%s: this file cannot be read as text (%s), and every bun row of %s carries the version it pins",
-		[bun_pin_path, r.state, ci_tools],
-	)
-}
-
-bun_pin := py_strip(read_file(bun_pin_path).text) if read_file(bun_pin_path).state == "text"
+bun_pin := py_strip(decoded_text[bun_pin_path])
 
 problems contains {"at": [4, bun_pin_path, "blank"], "msg": msg} if {
 	bun_pin == ""
@@ -738,15 +730,6 @@ problems contains {"at": [4, bun_pin_path, "blank"], "msg": msg} if {
 
 # A text input's lines, undefined where that input is missing or not readable as text.
 lines_of(path) := splitlines(decoded_text[path]) if is_string(object.get(decoded_text,path,null))
-
-problems contains {"at": [4, pulumitest], "msg": msg} if {
-	not lines_of(pulumitest)
-	read_file(pulumitest)
-	msg := sprintf(
-		"%s: this file is missing or is not readable as text, and the pulumi-docker row of %s carries the version its const DockerPluginVersion pins",
-		[pulumitest, ci_tools],
-	)
-}
 
 # The value the last line matching a pattern captures. A later bare `ARG <name>` re-declares the
 # build argument in another stage and carries no value, so it is no match of these patterns.
@@ -802,10 +785,6 @@ problems contains preparation(path,sprintf("%s: cannot parse required Dockerfile
 
 
 bazel_pin := py_strip(decoded_text[bazel_pin_path]) if bazel_applies
-problems contains {"at":[4,bazel_pin_path],"msg":sprintf("%s: this file is missing or is not readable as text; the bazel row of %s carries its pin",[bazel_pin_path,ci_tools])} if {
-	bazel_applies
-	not is_string(object.get(decoded_text,bazel_pin_path,null))
-}
 problems contains {"at":[4,bazel_pin_path],"msg":sprintf("%s: this file pins Bazel %s and %s holds no bazel row, so bazelisk would download a Bazel no digest is held to",[bazel_pin_path,one_line(decoded_text[bazel_pin_path]),ci_tools])} if {
 	bazel_applies
 	is_string(object.get(decoded_text,bazel_pin_path,null))
@@ -847,16 +826,6 @@ problems contains problem if {
 
 # render-nats.sh is read only where a helm row exists: a tree that holds no helm row holds no
 # version that file decides.
-problems contains {"at": [6, render_nats], "msg": msg} if {
-	"helm" in readable_names
-	not lines_of(render_nats)
-	read_file(render_nats)
-	msg := sprintf(
-		"%s: this file is missing or is not readable as text, and the helm row of %s carries the version its HELM= line pins",
-		[render_nats, ci_tools],
-	)
-}
-
 helm_pattern := sprintf(`^HELM=["']?(helm\.sh/helm/v\p{Nd}+/cmd/helm@v[^%s"']+)["']?%s*$`, [space_class, sp])
 
 helm_module := last_arg(helm_pattern, lines_of(render_nats)) if "helm" in readable_names
@@ -889,7 +858,7 @@ problems contains row_pin_problem(i, msg) if {
 	version_of(i) != bun_pin
 	msg := sprintf(
 		"%s %s: the %s row's version is %s and %s pins %s. Move every Bun row with .bun-version in the second commit of a Bun raise, after the new oven/bun image row.",
-		[ci_tools, key_line(rows[i], "version"), name_of(i), version_of(i), bun_pin_path, bun_pin],
+		[ci_tools, tool_key(i, "version"), name_of(i), version_of(i), bun_pin_path, bun_pin],
 	)
 }
 
@@ -899,7 +868,7 @@ problems contains row_pin_problem(i,msg) if {
 	bazel_pin != ""
 	version_of(i) != bazel_pin
 	msg := sprintf("%s %s: the bazel row's version is %s and %s pins %s; bazelisk would download a Bazel no digest is held to. Move the bazel rows and the file together.",
-		[ci_tools,key_line(rows[i],"version"),version_of(i),bazel_pin_path,bazel_pin])
+		[ci_tools,tool_key(i,"version"),version_of(i),bazel_pin_path,bazel_pin])
 }
 
 problems contains row_pin_problem(i, msg) if {
@@ -909,7 +878,7 @@ problems contains row_pin_problem(i, msg) if {
 	version_of(i) != docker_plugin_version
 	msg := sprintf(
 		"%s %s: the pulumi-docker row's version is %s and %s pins const DockerPluginVersion = \"%s\". Move this row to the constant's version, or the constant to the row's.",
-		[ci_tools, key_line(rows[i], "version"), version_of(i), pulumitest, docker_plugin_version],
+		[ci_tools, tool_key(i, "version"), version_of(i), pulumitest, docker_plugin_version],
 	)
 }
 
@@ -920,7 +889,7 @@ problems contains row_pin_problem(i, msg) if {
 	version_of(i) != helm_version
 	msg := sprintf(
 		"%s %s: the helm row's version is %s and %s pins HELM=%s, whose version is %s. The render requires v%s: move this row to the HELM= line's version, or that line to the row's.",
-		[ci_tools, key_line(rows[i], "version"), version_of(i), render_nats, helm_module, helm_version, helm_version],
+		[ci_tools, tool_key(i, "version"), version_of(i), render_nats, helm_module, helm_version, helm_version],
 	)
 }
 
@@ -935,7 +904,7 @@ problems contains row_pin_problem(i, msg) if {
 	not base_name in readable_names
 	msg := sprintf(
 		"%s %s: the %s row is the arm64 build of a %s row this file does not hold. A row with this base name is required: add the %s row beside it.",
-		[ci_tools, key_line(rows[i], "name"), name, base_name, base_name],
+		[ci_tools, tool_key(i, "name"), name, base_name, base_name],
 	)
 }
 
@@ -949,16 +918,17 @@ problems contains row_pin_problem(i, msg) if {
 	version_of(i) != base_version
 	msg := sprintf(
 		"%s %s: the %s row's version is %s and the %s row's is %s. They are one release of one tool: move the two rows together.",
-		[ci_tools, key_line(rows[i], "version"), name, version_of(i), base_name, base_version],
+		[ci_tools, tool_key(i, "version"), name, version_of(i), base_name, base_version],
 	)
 }
 
 # ------------------------------------------------------------- rule 3: the addresses
 # This repository's own release assets are bytes it publishes and installs nowhere, and
-# .github/scripts/repo-paths.sh is the one place its own addresses are derived. The entry runs it
-# with GITHUB_REPOSITORY taken out of its environment: this gate reads the tree alone, so the
-# name it compares against is the one the tree carries, not the one a fork's runner was handed.
-own_url_answer := py_strip(base64.decode(context.ci_own_url)) if valid_utf8(object.get(context,"ci_own_url",null))
+# .github/scripts/repo-paths.sh is the one place its own addresses are derived.
+# .github/scripts/ci-tools-inputs.sh runs it with GITHUB_REPOSITORY taken out of its environment:
+# this gate reads the tree alone, so the name it compares against is the one the tree carries, not
+# the one a fork's runner was handed.
+own_url_answer := py_strip(utf8_text(object.get(context,"ci_own_url",null)))
 problems contains fatal("repo-paths","ci_own_url: missing, malformed base64 or invalid UTF-8 successful repo-paths output") if {
 	not valid_utf8(object.get(context,"ci_own_url",null))
 }
@@ -972,10 +942,10 @@ problems contains fatal("repo-paths", msg) if {
 	)
 }
 
+# Rule 3's sweeps, rule 4 and every decline_problem below are judged only where this name is
+# known, and where it is not, one of the two refusals above says why.
 own_repository := fold(asset_at(own_url_answer))
 
-# The rules below the gate's own name are judged only where that name is known, as the gate
-# stopped where it was not.
 row_addresses := [[i, k, field, side] |
 	some i in readable
 	some k, [field, side] in [["primary", "primary_source"], ["mirror_from", ""], ["second_url", "second_source"]]
@@ -1019,15 +989,18 @@ repository_claims contains [fold(bun_repository), [i, 3], sprintf("the %s row", 
 	startswith(name_of(i), "bun-")
 }
 
-row_repositories[repo] := claim[2] if {
-	some repo in {c[0] | some c in repository_claims}
-	first := min({c[1] | some c in repository_claims; c[0] == repo})
-	some claim in repository_claims
-	claim[0] == repo
+row_repositories := first_claims(repository_claims)
+
+# The claim of each key whose order, the second element, comes first.
+first_claims(claims) := {key: claim[2] |
+	some key in {c[0] | some c in claims}
+	first := min({c[1] | some c in claims; c[0] == key})
+	some claim in claims
+	claim[0] == key
 	claim[1] == first
 }
 
-# URL-source claims must have a parseable authority. Derive the host here, not in a collector.
+# URL-source claims must have a parseable authority.
 # Userinfo, port and brackets are authority syntax; the host itself is case-insensitive.
 authority(url) := found[0][1] if {
 	found := regex.find_all_string_submatch_n(`^(?i:https?)://([^/?#\s]+)(?:[/?#]|$)`,url,1)
@@ -1048,7 +1021,6 @@ host_claims contains [host,[i,k],sprintf("the %s row's %s",[name_of(i),field])] 
 	side != ""
 	text(rows[i],side) in url_sources
 	host := url_host(text(rows[i],field))
-	host != ""
 }
 problems contains {"at":[8,i,field],"msg":msg} if {
 	some [i,_,field,side] in row_addresses
@@ -1057,16 +1029,10 @@ problems contains {"at":[8,i,field],"msg":msg} if {
 	text(rows[i],field) != ""
 	not url_host(text(rows[i],field))
 	msg := sprintf("%s %s: the %s row's %s is %s; this gate cannot name the host its source serves from (malformed URL-source address)",
-		[ci_tools,key_line(rows[i],field),name_of(i),field,one_line(text(rows[i],field))])
+		[ci_tools,tool_key(i,field),name_of(i),field,one_line(text(rows[i],field))])
 }
 
-download_hosts[host] := claim[2] if {
-	some host in {c[0] | some c in host_claims}
-	first := min({c[1] | some c in host_claims; c[0] == host})
-	some claim in host_claims
-	claim[0] == host
-	claim[1] == first
-}
+download_hosts := first_claims(host_claims)
 
 # Go's QuoteMeta, with the Turkic i read as Python's IGNORECASE reads it.
 quote_host(host) := strings.replace_n(
@@ -1096,14 +1062,14 @@ reach contains i if {
 }
 
 # Rule 3's npm half claims every *.yml and *.yaml under .github/actions/ and .github/workflows/
-# and nothing else, for the measured reason the entry's header gives.
+# and nothing else: the class this rule closes is GitHub release assets, and this repository
+# writes the npm registry's address outside those two directories for reasons that fetch nothing
+# (.github/scripts/check-bun-version.sh detects the string registry.npmjs.org/@oven/bun).
 npm_reach contains i if {
 	some i in reach
 	path := doc.files[i].path
-	some suffix in [".yml", ".yaml"]
-	endswith(path, suffix)
-	some directory in [".github/actions/", ".github/workflows/"]
-	startswith(path, directory)
+	strings.any_suffix_match(path, [".yml", ".yaml"])
+	strings.any_prefix_match(path, [".github/actions/", ".github/workflows/"])
 }
 
 # Each sweep below runs over the files that hold a literal every match of its pattern holds,
@@ -1263,7 +1229,7 @@ problems contains {"at": [2, j], "msg": msg} if {
 	not asset_whole(url)
 	msg := sprintf(
 		"%s %s: this %s entry's url is %s, which is not a GitHub release-asset address. An entry declines one such URL, exactly as the fetching file writes it.",
-		[ci_tools, key_line(entries[j], "url"), no_second_source, one_line(url)],
+		[ci_tools, entry_key(j, "url"), no_second_source, one_line(url)],
 	)
 }
 
@@ -1275,7 +1241,7 @@ problems contains {"at": [2, j], "msg": msg} if {
 	earlier != j
 	msg := sprintf(
 		"%s %s: this URL is also declined by the %s entry at %s, and two entries for one URL carry two reasons a reader must choose between. Keep one.",
-		[ci_tools, sprintf("/no_second_source/%d/url",[j]), no_second_source, sprintf("/no_second_source/%d/url",[earlier])],
+		[ci_tools, entry_key(j, "url"), no_second_source, entry_key(earlier, "url")],
 	)
 }
 
@@ -1300,7 +1266,7 @@ problems contains decline_problem(j, 0, msg) if {
 	not j in written
 	msg := sprintf(
 		"%s %s: no file under .github writes %s, so this entry declines a second source for an install that is no longer here. Delete the entry, or correct its url.",
-		[ci_tools, key_line(entries[j], "url"), one_line(text(entries[j], "url"))],
+		[ci_tools, entry_key(j, "url"), one_line(text(entries[j], "url"))],
 	)
 }
 
@@ -1321,18 +1287,7 @@ problems contains decline_problem(j, 1, msg) if {
 	pinned_where_nothing_checks(j)
 	msg := sprintf(
 		"%s %s: this entry names %s as its pin, but that file fetches nothing and checks nothing. Name the workflow, action or Dockerfile whose install checks the digest.",
-		[ci_tools, key_line(entries[j], "pinned_in"), pinned(j).path],
-	)
-}
-
-problems contains decline_problem(j, 1, msg) if {
-	own_repository
-	some j in declines
-	not pinned_where_nothing_checks(j)
-	not pin_text(j)
-	msg := sprintf(
-		"%s %s: this entry names %s as its pin, but that file is missing or is not readable as text. One source never means no checksum.",
-		[ci_tools, key_line(entries[j], "pinned_in"), pinned(j).path],
+		[ci_tools, entry_key(j, "pinned_in"), pinned(j).path],
 	)
 }
 
@@ -1348,7 +1303,7 @@ problems contains decline_problem(j, 1, msg) if {
 	digest_unpinned(j)
 	msg := sprintf(
 		"%s %s: this entry's digest %s does not occur in %s, the file it names as the pin, so nothing checks those bytes. One source never means no checksum.",
-		[ci_tools, key_line(entries[j], "digest"), text(entries[j], "digest"), pinned(j).path],
+		[ci_tools, entry_key(j, "digest"), text(entries[j], "digest"), pinned(j).path],
 	)
 }
 
@@ -1389,7 +1344,7 @@ problems contains decline_problem(j, 1, msg) if {
 	found := holders(j)
 	msg := sprintf(
 		"%s %s: this entry names %s, a Dockerfile, as its pin and carries no `pinned_as: ARG <NAME>`. A digest in a comment is no checked ARG. %s",
-		[ci_tools, key_line(entries[j], "pinned_in"), pinned(j).path, holder_remedy(j, found)],
+		[ci_tools, entry_key(j, "pinned_in"), pinned(j).path, holder_remedy(j, found)],
 	)
 }
 
@@ -1412,7 +1367,7 @@ problems contains decline_problem(j, 1, msg) if {
 	not regex.match(pinned_as_form, pinned_as)
 	msg := sprintf(
 		"%s %s: this entry's pinned_as is %s, and the one form it takes is `ARG <NAME>`, the build argument of %s whose value is this entry's digest.",
-		[ci_tools, key_line(entries[j], "pinned_as"), one_line(pinned_as), pinned(j).path],
+		[ci_tools, entry_key(j, "pinned_as"), one_line(pinned_as), pinned(j).path],
 	)
 }
 
@@ -1426,7 +1381,7 @@ problems contains decline_problem(j, 1, msg) if {
 	value != text(entries[j], "digest")
 	msg := sprintf(
 		"%s %s: this entry's digest is %s and %s pins %s=%s. Move this digest to the ARG's value, or the ARG to this digest.",
-		[ci_tools, key_line(entries[j], "digest"), text(entries[j], "digest"), pinned(j).path, pinned_as, or_no_arg(value)],
+		[ci_tools, entry_key(j, "digest"), text(entries[j], "digest"), pinned(j).path, pinned_as, or_no_arg(value)],
 	)
 }
 
@@ -1444,7 +1399,7 @@ problems contains decline_problem(j, 2, msg) if {
 	covered_by := row_repositories[fold(repository)]
 	msg := sprintf(
 		"%s %s: %s already covers %s, so this tool has a second source and its call site reads it with %s. Delete this entry and fetch the bytes from the row.",
-		[ci_tools, key_line(entries[j], "url"), covered_by, repository, helper],
+		[ci_tools, entry_key(j, "url"), covered_by, repository, helper],
 	)
 }
 
@@ -1457,7 +1412,7 @@ problems contains decline_problem(j, 3, msg) if {
 	vacant(why)
 	msg := sprintf(
 		"%s %s: this entry's why is %s, which says nothing a reader could act on. Write at least %d characters naming the second source sought, why there is none and what building one takes.",
-		[ci_tools, key_line(entries[j], "why"), why, reason_minimum],
+		[ci_tools, entry_key(j, "why"), why, reason_minimum],
 	)
 }
 
@@ -1471,7 +1426,7 @@ deny contains problem if some problem in problems
 # The middle clause counts installs, not addresses: this manifest is not among the files rule 3
 # reads, so a row's own URL and an entry's own url are no part of it. A file that did not decode
 # is named at the end, and the clause is absent where there is none.
-unread := [f.path | some f in doc.files; f.state in {"undecodable", "missing"}]
+unread := [f.path | some f in doc.files; f.state == "undecodable"]
 
 unread_clause := "" if count(unread) == 0
 
@@ -1486,7 +1441,4 @@ entry_word := "entry" if count(declines) == 1
 
 else := "entries"
 
-warn contains summary if {
-	valid_document
-	count(problems) == 0
-}
+warn contains summary if count(problems) == 0

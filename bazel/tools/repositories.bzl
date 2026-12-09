@@ -102,7 +102,7 @@ def _validate_checker_rows(rctx, text):
         fail("ci_tool %s: native_checker requires an executable member" % rctx.attr.name)
 
 # The schema execution that identifies a checker printing no release version (jv), the documents
-# tools/citoolsproof's wfJVSmoke runs: the schema allows the first instance, which jv answers with
+# _schema_identity runs it with: the schema allows the first instance, which jv answers with
 # status 0, and refuses the second, which jv answers with status 1, its status for an instance that
 # fails (a usage error is 2).
 _SCHEMA_EXECUTION = {

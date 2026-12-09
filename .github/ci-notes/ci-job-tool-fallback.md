@@ -1,8 +1,8 @@
 # Tool fallback carriers
 
-The live-fetch targets remain `//.github/ci/jobs:tool_fallback_test` and `//.github/ci/jobs:tool_fallback_arm_test`.
-Their scripts run the real composite actions through `steps.sh` and the existing `ci-composite` program.
-Both retain `requires-network`, Bazel's `long` timeout, each install's `--timeout 660`, and the independent 600-second install/refusal bound.
+The live-fetch targets are `//.github/ci/jobs:tool_fallback_test` and `//.github/ci/jobs:tool_fallback_arm_test`.
+Their scripts run the real composite actions through `steps.sh` and the `ci-composite` program (`tools/cmd/ci-composite`).
+Both are tagged `requires-network` and have Bazel's `long` timeout, each install's `--timeout 660`, and the independent 600-second install/refusal bound.
 Checker tools come from the native graph, and neither carrier installs Conftest, ORAS or jv through mise.
 
 ## Declared programs and discovery
@@ -22,7 +22,7 @@ Conftest parses canonical YAML for the driver.
 install-jj installs its own mise from the canonical `mise` or `mise-aarch64` row, so the carriers declare no support mise.
 All relative program rootpaths resolve from the copied runfiles root before an action changes PATH.
 No program is compiled at test runtime.
-The independent `CI_COMPOSITE_GITHUB_TOKEN_FILE` grant route for install-jj is unchanged.
+ci-composite reads install-jj's `github.token` from the file `CI_COMPOSITE_GITHUB_TOKEN_FILE` names, a grant route of its own.
 Neither a token nor its contents enters a target's environment or key.
 
 Each carrier captures standard `-test.list '^Test'` once.
@@ -48,7 +48,7 @@ Source URLs, versions and digests stay solely in the canonical manifest.
 
 Declared support executables stay separate from each tested consumer's caches and installed outputs.
 The support Conftest on PATH cannot satisfy `install-model-tools`, which hands `install.sh` only the Conftest that `prepare-conftest.sh` verified.
-No retained carrier case needs command-lookup isolation from inherited OCI clients, so the carriers move and hide no client.
+No carrier case needs command-lookup isolation from inherited OCI clients, so the carriers move and hide no client.
 
 ## Origin, proxy and cleanup
 
@@ -68,17 +68,17 @@ It waits for exactly those owned processes.
 The carrier also restores owned host-detection state after a failure.
 No process-name scan or generic daemon manager is used.
 
-The workflow binary under the name `curl` remains the stand-in.
+The workflow binary under the name `curl` is the stand-in.
 It delegates the actual process and preserves its status and streams.
 `curl.log` records only request hosts, decisions, durations, statuses and the explicit ladder name.
 The direct credential/query/private-path canary case stays live.
-The x86 crane install alone retains `CI_TOOLS_PROOF_FULL_LADDER=crane-head`.
+The x86 crane install alone sets `CI_TOOLS_PROOF_FULL_LADDER=crane-head`.
 Its actual log must contain one measurement name, one to four named records, and a longest named duration within 45–150 seconds inclusive.
 Also inspect the remaining shortening decisions and their outcomes.
 No synthetic retry-ladder test or standalone ladder validator supplies this evidence.
 `TestRetryLadder/stand-in_decision_logs_only_the_request_host` checks only credential, query and private-path non-disclosure.
 `TestCurlStandIn/a_faulted_host_is_shortened_and_logged_by_its_host_alone` checks that protection in the actual stand-in process.
-The installed readings remain `TestInstalledTool/installed`, `TestSingleSourceInstall/installed` and `TestFinalInstalledTools/installed`; they read real caller outputs rather than constructed installation fixtures.
+The installed readings are `TestInstalledTool/installed`, `TestSingleSourceInstall/installed` and `TestFinalInstalledTools/installed`; they read real caller outputs rather than constructed installation fixtures.
 
 ## Real product cases
 
@@ -91,7 +91,7 @@ The x86 carrier keeps crane, changie, mise/jj, Bun/Bunx, elan, uv, the direct pu
 The arm carrier keeps its supported Bun/Bunx, crane, changie, mise/jj, elan and setup-bazel paths.
 Both run install-jj's healthy route before the fault, `healthy-jj`, where real mise installs jj through the row's github: spec from the release, and its outage route under the fault, `head-jj` on x86 and `fallback-jj` on arm64, where the action verifies the ghcr copy.
 On both, `TestHealthyJJ` requires the composite log's mise install line for that spec, its `ci_tools_verify` line for the machine's jj row and digest, no copy fallback line, and a pinned, mode 0755 `~/.local/bin/jj` beside the pinned mise.
-Setup-bazel retains `restore-cache=false` and exercises its bazelisk, seeded Bazel and bazel-diff rows on both architectures.
+Setup-bazel runs with `restore-cache=false` and exercises its bazelisk, seeded Bazel and bazel-diff rows on both architectures.
 It does not request the credentialed remote-cache route.
 The baseline Bun case changes only the real host-detection input and executes the selected pinned binary.
 It does not assume the two canonical Bun digests differ.
@@ -102,9 +102,9 @@ Cached jj and Bun are changed and checked before their real callers run.
 The cached jj refusal also requires the mise install-jj bootstrapped at `~/.local/bin/mise` in that step's window, as the mise row's pinned member, so a mise elsewhere on PATH proves nothing.
 Transferred corruption requires positive changed-body evidence for the matching row, source and request window.
 The actual failed composite output is captured in the test-side named-step log.
-`TestCorruptInstall` requires its source/integrity or member-refusal diagnostic, unchanged bound, untried alternate and required final state.
+`TestCorruptInstall` requires its source/integrity or member-refusal diagnostic, the 600-second refusal limit, an untried alternate and the required final state.
 A failure before received bytes, a local write error or unrelated setup failure is not a corruption pass.
-The jj seed spec comes from the canonical row, not a removed worker ARG default.
+The jj seed spec comes from the canonical row.
 Bun's refused bun/bunx pair disappears, while jj keeps its distinct verify-before-copy cleanup contract.
 
 Both architectures run Conftest's real-route refusals through `install-model-tools`, each from an empty prerequisite cache, so no verified archive serves it.
@@ -139,7 +139,6 @@ The uv, Pulumi CLI and Helm actions support x86-64 only.
 Their arm64 rows, and the arm64 pulumi-docker row, belong to native `MODULE.bazel#ci_tool` consumers.
 The x86 carrier fetches pulumi-docker directly with `ci_tools_fetch pulumi-docker`; no plugin-install action is required.
 
-Both carriers keep `restore-cache=false` while exercising setup-bazel's bazelisk, Bazel and bazel-diff rows.
 The bazel-remote rows belong to native `MODULE.bazel#ci_tool` consumers and setup-bazel's remote-cache read branch in remote-cache jobs, not these fallback runs.
 
 Oh My Pi is a two-source `omp` tools row, with GitHub release and GHCR mirror executions.
@@ -152,7 +151,7 @@ A source table or successful compilation is not live architecture execution.
 The two carriers' terminal events, case observations, step logs and source receipts identify the executed cases.
 Compare observations bidirectionally with the canonical required tuples; an unmatched tuple remains unproved even when every selected test passes.
 An omitted model or real-caller observation must make that comparison fail.
-The complete carrier path includes preparation, installations, observations and cleanup within its existing bounds.
+The complete carrier path includes preparation, installations, observations and cleanup within its stated bounds.
 Native cache/outage checks and the generated model Job have separate execution requirements.
 Shared-pod syntax, vet and loopback checks supply none of those results.
 
@@ -160,14 +159,14 @@ Shared-pod syntax, vet and loopback checks supply none of those results.
 
 Under Bazel, `carrier_start` selects `$TEST_UNDECLARED_OUTPUTS_DIR/ci-tools-proof`.
 Off Bazel, evidence is optional: only an explicit `CI_TOOLS_TEST_EVIDENCE_DIR` selects an output directory.
-Each `reading` invocation gives the existing `procEvidence` writer its own `readings/<sequence>-<test>-<case>/<test-or-subtest>/` directory.
+Each `reading` invocation gives the `procEvidence` writer its own `readings/<sequence>-<test>-<case>/<test-or-subtest>/` directory.
 The sequence separates repeated tests and repeated case names.
 
 Readings retain the input `wfMark`, input window, finish mark clocks and offsets, and a `wfCaseRecord` in `reading.json`, plus the request records, proxy lines and source receipts actually read.
 These raw receipts survive a failed Go reading too.
 The finish mark is retained even when a setup or cleanup reading keeps the previous mark for the following reading.
-`cases.jsonl` still contains only passed readings, and an unsuccessful install never gains a fabricated installation observation.
-Go testing's terminal results in `test.log` remain the verdict.
+`cases.jsonl` contains only passed readings, and an unsuccessful install never gains a fabricated installation observation.
+Go testing's terminal results in `test.log` are the verdict.
 The per-reading `curl.log` preserves the stream before either carrier clears it.
 
 Cached-corruption readings retain an unvalidated `cached.changed.json` mutation receipt immediately after changing the bytes.
@@ -177,7 +176,7 @@ Version receipts retain the actual row, case, command and resolved executable, s
 A command lookup failure retains its error instead of an invented process exit.
 Final-state and per-refusal receipts retain the actual `InstalledState` fields and reading errors while the paths still exist.
 A lookup that supplies no path is retained as that diagnostic, not as an absent object.
-The final-state reader still continues to later tools after an earlier failure.
+The final-state reader continues to later tools after an earlier failure.
 
 On success and failure, the exit trap copies only these surviving work files when present:
 
@@ -185,22 +184,21 @@ On success and failure, the exit trap copies only these surviving work files whe
 
 - `origin.ready.json`, `origin.pid`, `origin.stderr`, `fault.pid`, `fault.port`, `corrupt`, `single-corrupt` and `cached.json`.
 
-The trap also retains `step-maps.bash`, a declaration dump of all six existing `STEP_*` maps.
+The trap also retains `step-maps.bash`, a declaration dump of all six `STEP_*` maps.
 Each actual named step's `log`, `env`, `path` and `output` files go under `steps/<original-step-directory>/`.
 Resolve a `STEP_LOGS` path by its original directory basename there; the maps keep the actual status, outcome and process clocks.
 Missing optional work files supply no evidence.
 A selected file that cannot be copied fails an otherwise successful carrier, but cannot replace an existing nonzero exit status.
-Evidence failures still run host-detection restoration and the unchanged owned-server cleanup.
+An evidence failure skips neither the host-detection restoration nor the owned-server cleanup.
 
 No payload bodies, installed executables, model trees, caches, downloads, archives, carrier HOME, raw environment, Docker config, token file or response-header/token temporary files are exported.
-Go receipts use the existing canary transforms with the job token read only through its grant-file path.
+Go receipts use the shared canary transforms with the job token read only through its grant-file path.
 Exit-time copies reject a literal token occurrence without printing it.
-Existing canary checks remain unchanged.
 `curl.log` is host-only; `fault.log` can contain public plain-HTTP paths and queries and is not generally host-only sanitized.
 
-The existing `bazel-shards run` sets `--nozip_undeclared_test_outputs` and calls `bep.Bundle` after failed test commands as well as successful ones.
+`bazel-shards run` sets `--nozip_undeclared_test_outputs` and calls `bep.Bundle` after failed test commands as well as successful ones.
 The bundle copies the referenced testlogs directory, including `test.outputs/`.
-The existing 90-day `bazel-results-shard-<entry>-<attempt>` artifact therefore retains:
+The 90-day `bazel-results-shard-<entry>-<attempt>` artifact therefore holds:
 
 ```text
 <configuration>-0000/testlogs/dNNNNNN/test.outputs/ci-tools-proof/…
@@ -214,9 +212,9 @@ There is no inner `$RUNNER_TEMP/bazel-results` export or separate upload action.
 
 `TestRegistryMatrix` runs through the approved external builds route, not as an ordinary `ci.yaml` test.
 The native provider in `MODULE.bazel` acquires the pinned Distribution archive and exposes both the verified archive and extracted executable through `tools/citoolsproof/BUILD.bazel`.
-The test requires `CI_TOOLS_PROOF_REGISTRY_BINARY`, which `bazel/tools/defs.bzl`'s `distribution` tool binds, and checks its executable digest independently.
+The test requires `CI_TOOLS_PROOF_REGISTRY_BINARY` and `CI_TOOLS_PROOF_REGISTRY_ARCHIVE`, which `bazel/tools/defs.bzl`'s `distribution` and `distribution_archive` tools bind, and holds the executable and the archive each to its own pinned SHA-256.
 It downloads no Distribution release and refuses an invalid prerequisite.
-Evidence keeps the release URL, archive digest and executable digest separate.
+Its evidence file `distribution.json` holds the release URL, the archive SHA-256 and the executable SHA-256 as separate fields (`release_url`, `archive_sha256`, `executable_sha256`).
 Distribution owns storage and registry protocol behavior; the loopback front supplies only a dummy token and deliberate faults, not production authentication.
 The matrix and its canary scans are distinct from the credentialed CI writer and token-free observer described in [ci.md](ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer).
 No configuration of `.github/ci/configurations.json` runs it on either architecture; `x86-64-build` only builds `//tools/citoolsproof:citoolsproof_registry_test`.
@@ -243,11 +241,11 @@ The canonical bootstrap cases serve the host row's own release archive, held to 
 
 - a cold primary outage with no OCI client on a private PATH of owned symlinks;
 
-- a corrupted primary body (C29), with no copy request after the integrity refusal;
+- a corrupted primary body, with no copy request after the integrity refusal;
 
-- a corrupted copy body with the primary down (C30);
+- a corrupted copy body with the primary down;
 
-- both sources down with no OCI client (N-oras).
+- both sources down with no OCI client.
 
 Each canonical case checks its source receipt, request window, final state and the 600-second refusal limit.
 The two cases with no OCI client put recording `oras`, `crane`, `regctl` and `skopeo` canaries first on the PATH the run inherits.

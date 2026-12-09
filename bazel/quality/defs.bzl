@@ -137,7 +137,10 @@ def quality_binding(label, info, configuration, attrs):
 # The tool manifest gate (.github/scripts/check-ci-tools.sh) as one native action: the declared
 # Bash of the execution platform runs the gate's own entry with the configured jv and Conftest
 # executables as its --jv and --conftest arguments, and every other program it starts (jq, base64,
-# GNU find, cp, env, mktemp) comes from the runtime's declared bin/, the one directory of PATH.
+# find, cp, env, mktemp) comes from the runtime's declared bin/, the one directory of PATH, whose
+# links name the host's programs in /usr/bin or /bin. The gate needs GNU find (-xtype) and GNU
+# base64 (-w0), so it refuses on a host whose find and base64 are not GNU's, as macOS's BSD
+# ones are not.
 # The action inherits no environment and keeps HOME and TMPDIR private; its inputs are the tree
 # the gate scans and reads, the tools, their resolution records and the runtime. Its exit status
 # is the verdict, and the test prints the gate's log.
@@ -491,7 +494,7 @@ _tool_pins_test = rule(
 
 def tool_pins_check(name, bindings = "//bazel/quality:consumer_bindings", additional_tools = [], **kwargs):
     """Run all required bindings; integrations add their real tool_attributes roles, never a subset."""
-    roles = ["actionlint", "conftest", "golangci_lint", "shellcheck", "go", "gofmt", "bun"] + additional_tools
+    roles = ["actionlint", "conftest", "golangci_lint", "jv", "shellcheck", "go", "gofmt", "bun"] + additional_tools
     held = tool_attributes(roles)
     unbound = [role for role in roles if role not in held.native_tools]
     if unbound:
