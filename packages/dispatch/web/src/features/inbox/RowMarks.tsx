@@ -108,10 +108,10 @@ export function RowAvatar({ actor, type }: { actor: Actor | null; type: InboxRow
 }
 
 /** The issue's status as its one compact mark with no word beside it (spec R2's icon; the
- *  panels design, 18.2), read from the list's own read: the status's icon in the set the reader
- *  chose in Settings, as the ask card's head draws it, an image named and titled by the status's
- *  words (`StatusGlyph`'s `chosen` set). Its fixed box gives it the design's 16 px (Part 5, 21.2
- *  rule 3). A row with no issue, or read from a server that sends no status, draws none. */
+ *  panels design, 18.2), read from the list's own read: the status's rings icon, as the ask card's
+ *  head draws it, named and titled by the status's words. Its fixed box gives it the design's
+ *  16 px (Part 5, 21.2 rule 3). A row with no issue, or read from a server that sends no status,
+ *  draws none. */
 export function RowStatusMark({ status }: { status: string | undefined }): ReactNode {
   if (status === undefined || status === "") return null;
   return (
@@ -119,7 +119,7 @@ export function RowStatusMark({ status }: { status: string | undefined }): React
       className="flex size-4 shrink-0 items-center text-[16px] leading-none"
       data-inbox-status={status}
     >
-      <StatusGlyph set="chosen" status={status} />
+      <StatusGlyph set="rings" status={status} />
     </span>
   );
 }

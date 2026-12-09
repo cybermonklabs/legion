@@ -1014,7 +1014,7 @@ export const pageDecisionText = "text-page-decision";
  * rule, its head the mark grey; a ghost control fills with the mark grey under the pointer, or
  * in the head with the hairline grey. A status is yellow while the work moves, green once it is
  * done, and the quiet grey before it starts; red is what is wrong now, orange what waits on the
- * reader (and, where the reader chose the coloured proposal, P1 and High).
+ * reader.
  */
 export const dsCardFrame = "border-page-line bg-page-pane";
 export const dsCardHead = `${pageMarkBg}`;

@@ -1,7 +1,7 @@
 /**
  * The header and the ask card in the reviewed design (dispatch://INFRA-6758, c-fixes and
- * c-quality): one row for each clause of R2 (rows 1 to 6; rows 7 and 8, the owner's choices of
- * R3, come once he has chosen), row 9 and row 10 on the Inbox's reading column, the row that the
+ * c-quality): one row for each clause of R2 (rows 1 to 8, including the chosen priority/urgency
+ * colour and status icon set), row 9 and row 10 on the Inbox's reading column, the row that the
  * audits open every surface of R1, the eight audits of the design's Part 5 (22.3), the two rows
  * that the header's refusals are the page's word list's, the four inventory rows of Parts 1 and
  * 2, one test for each member, the five rows of the builds and the case of the header's count,
@@ -30,6 +30,7 @@ import {
   ASK_SHARED_WORDS,
   ASK_SNOOZE_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
+import { URGENCY_LABELS } from "../web/src/features/inbox/ask-urgency";
 import { TYPE_LABELS } from "../web/src/features/inbox/grouping";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { CRUMB_TITLE_LIMIT } from "../web/src/features/issue-page/IssueIdentityRow";
@@ -40,7 +41,7 @@ import {
   CONTROL_LABELS,
   STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
-import { statusLabel } from "../web/src/features/project/board-model";
+import { issueStatuses, statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
@@ -538,77 +539,67 @@ test("row 3: priority and urgency stand side by side in the card @phone", async 
 });
 
 test("row 4: each issue status draws one compact icon with no word @phone", async ({ page }) => {
-  // Three icon sets at each of three widths, each of the eight questions opened on its own: the
-  // sets are the card's issue unit's and the compact row's (`StatusGlyph`'s `chosen` set, spec
-  // R9 and R15), so the row's mark is read for the chosen set, its name and no word beside it.
-  // Twenty-four openings and six page loads beside them, where the budget covers one row's few
-  // loads.
+  // The rings icons at each of three widths, each of the eight questions opened on its own:
+  // the card's issue unit and the compact row draw the same set, its name and no word beside it.
+  // Twenty-four openings and three page loads beside them exceed one row's usual few loads.
   test.setTimeout(240_000);
   const seeded = await seedEachStatus();
-  for (const set of ["rings", "glyphs", "track"]) {
-    await page.addInitScript((chosen) => {
-      window.localStorage.setItem("dispatch.prototype.statusIcons", chosen);
-    }, set);
-    // The widths of this run: the project's own name decides them, never the page.
-    for (const width of widths()) {
-      await at(page, width);
-      const shapes = new Map<string, string>();
-      // The done issue comes last (`STATUSES`): its header is read after the Inbox's rows.
-      for (const { askId, issueKey, status } of seeded) {
-        let icon: Locator;
-        if (askId === undefined) {
-          // A done issue closes its asks, so its status is read on its own page's header.
-          await page.goto(`/issues/${issueKey}`);
-          icon = page.locator("[data-header-status] [data-status-icon]").first();
-        } else {
-          await openInboxItem(page, askId);
-          // The row's own mark: the chosen set's icon, the status's words as its name, and no
-          // word beside it.
-          const mark = page
-            .locator(`[data-inbox-row="${askId}"] [data-inbox-status]`)
-            .filter({ visible: true });
-          if ((await settledValue(`the row's mark at ${width}`, () => mark.count())) > 0) {
-            const rowIcon = mark.locator(`[data-status-icon="${status}"]`);
-            await expect(rowIcon, `the row at ${width}: ${status}`).toHaveAttribute(
-              "data-status-icon-set",
-              set
-            );
-            await expect(rowIcon).toHaveAttribute("aria-label", statusLabel(status as never));
-            expect(
-              await rowIcon.evaluate(
-                (svg) =>
-                  svg.parentElement?.textContent?.replace(svg.textContent ?? "", "").trim() ?? ""
-              ),
-              `the row at ${width}: ${status} draws no word`
-            ).toBe("");
-          }
-          // Below 768 px the issue stands once, in the strip of the reading view over the card
-          // (`PhoneReadingView`; INFRA-6758's architect,
-          // dispatch://INFRA-6758/comment/ad6f727d-3ed2-4d89-a7fe-67bef29dd26a), and from that
-          // width up in the card's own head, so the unit is read where the reader finds it.
-          icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
-            .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
-            .first();
+  const set = "rings";
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths()) {
+    await at(page, width);
+    const shapes = new Map<string, string>();
+    // The done issue comes last (`STATUSES`): its header is read after the Inbox's rows.
+    for (const { askId, issueKey, status } of seeded) {
+      let icon: Locator;
+      if (askId === undefined) {
+        // A done issue closes its asks, so its status is read on its own page's header.
+        await page.goto(`/issues/${issueKey}`);
+        icon = page.locator("[data-header-status] [data-status-icon]").first();
+      } else {
+        await openInboxItem(page, askId);
+        // The row's own mark: the rings icon, the status's words as its name, and no word beside it.
+        const mark = page
+          .locator(`[data-inbox-row="${askId}"] [data-inbox-status]`)
+          .filter({ visible: true });
+        if ((await settledValue(`the row's mark at ${width}`, () => mark.count())) > 0) {
+          const rowIcon = mark.locator(`[data-status-icon="${status}"]`);
+          await expect(rowIcon, `the row at ${width}: ${status}`).toHaveAttribute(
+            "data-status-icon-set",
+            set
+          );
+          await expect(rowIcon).toHaveAttribute("aria-label", statusLabel(status as never));
+          expect(
+            await rowIcon.evaluate(
+              (svg) =>
+                svg.parentElement?.textContent?.replace(svg.textContent ?? "", "").trim() ?? ""
+            ),
+            `the row at ${width}: ${status} draws no word`
+          ).toBe("");
         }
-        await expect(icon, `${set} at ${width}: ${status}`).toBeVisible();
-        await expect(icon).toHaveAttribute("data-status-icon-set", set);
-        await expect(icon).toHaveAttribute("aria-label", statusLabel(status as never));
-        const { beside, shape } = await icon.evaluate((svg) => ({
-          // No word beside it: the icon's own box holds the only copy of the word, as its name,
-          // so what its parent draws apart from the icon names no status.
-          beside: svg.parentElement?.textContent?.replace(svg.textContent ?? "", "") ?? "",
-          shape: svg.innerHTML.replace(/<title>.*?<\/title>/, ""),
-        }));
-        shapes.set(status, shape);
-        expect(beside, `${set} at ${width}: ${status} draws no word`).not.toContain(
-          statusLabel(status as never)
-        );
+        // Below 768 px the issue stands once, in the strip of the reading view over the card,
+        // and from that width up in the card's own head, so the unit is read where it is drawn.
+        icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
+          .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
+          .first();
       }
-      expect(
-        new Set(shapes.values()).size,
-        `${set} at ${width}: no two statuses share an icon`
-      ).toBe(9);
+      await expect(icon, `${set} at ${width}: ${status}`).toBeVisible();
+      await expect(icon).toHaveAttribute("data-status-icon-set", set);
+      await expect(icon).toHaveAttribute("aria-label", statusLabel(status as never));
+      const { beside, shape } = await icon.evaluate((svg) => ({
+        // No word beside it: the icon's own box holds the only copy of the word, as its name,
+        // so what its parent draws apart from the icon names no status.
+        beside: svg.parentElement?.textContent?.replace(svg.textContent ?? "", "") ?? "",
+        shape: svg.innerHTML.replace(/<title>.*?<\/title>/, ""),
+      }));
+      shapes.set(status, shape);
+      expect(beside, `${set} at ${width}: ${status} draws no word`).not.toContain(
+        statusLabel(status as never)
+      );
     }
+    expect(new Set(shapes.values()).size, `${set} at ${width}: no two statuses share an icon`).toBe(
+      9
+    );
   }
 });
 
@@ -1154,6 +1145,277 @@ test("row 6: at 1024 px the header and the card fit", async ({ browser }) => {
     } finally {
       await context.close();
     }
+  }
+});
+
+/** The priority and urgency colour held by row 7, independent of product defaults: Blocking
+ *  uses the palette's failed red, while P0, P1 and High stay neutral in the page's ink. */
+const EXPECTED_PRIORITY_COLOUR = "grey";
+
+type PriorityColourLevel = "blocking" | "high" | "p0" | "p1";
+type PaletteColourToken = "--color-page-failed" | "--color-page-ink";
+
+const PRIORITY_COLOUR_TOKENS: Readonly<
+  Record<typeof EXPECTED_PRIORITY_COLOUR, Readonly<Record<PriorityColourLevel, PaletteColourToken>>>
+> = {
+  grey: {
+    blocking: "--color-page-failed",
+    high: "--color-page-ink",
+    p0: "--color-page-ink",
+    p1: "--color-page-ink",
+  },
+};
+
+/** The status icon set held by row 8, independent of product defaults (`StatusGlyph` draws
+ *  `data-testid="status-icon-<set>-<status>"`). */
+const EXPECTED_STATUS_ICON_SET = "rings";
+
+interface MeasuredColour {
+  readonly blue: number;
+  readonly green: number;
+  readonly raw: string;
+  readonly red: number;
+  readonly rgb: string;
+  readonly spread: number;
+}
+
+/** Maximum sRGB channel spread for a neutral grey colour (matches row 51's neutrality bound). */
+const NEUTRAL_CHANNEL_SPREAD = 12;
+
+/** Reads the computed text colour of `part` and the design palette token `token` declared on
+ *  `:root`, painting each onto a 1x1 canvas so both compare in sRGB regardless of CSS syntax. */
+async function readDrawnAndTokenColour(
+  part: Locator,
+  token: PaletteColourToken,
+  named: string
+): Promise<{ readonly drawn: MeasuredColour; readonly expected: MeasuredColour }> {
+  await expect(part, named).toBeVisible();
+  return part.evaluate((node, cssToken) => {
+    const toRgb = (cssColour: string) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const paint = canvas.getContext("2d");
+      if (paint === null) return null;
+      paint.fillStyle = "#010203";
+      paint.fillStyle = cssColour;
+      if (paint.fillStyle === "#010203") {
+        paint.fillStyle = "#fefdfc";
+        paint.fillStyle = cssColour;
+        if (paint.fillStyle === "#fefdfc") return null;
+      }
+      paint.fillRect(0, 0, 1, 1);
+      const [red = 0, green = 0, blue = 0] = paint.getImageData(0, 0, 1, 1).data;
+      return {
+        blue,
+        green,
+        raw: cssColour,
+        red,
+        rgb: `rgb(${red}, ${green}, ${blue})`,
+        spread: Math.max(red, green, blue) - Math.min(red, green, blue),
+      };
+    };
+    const declared = getComputedStyle(document.documentElement).getPropertyValue(cssToken).trim();
+    if (declared === "") {
+      throw new Error(`the page defines no ${cssToken}`);
+    }
+    const probe = document.createElement("span");
+    probe.style.color = `var(${cssToken})`;
+    document.body.append(probe);
+    const tokenCss = getComputedStyle(probe).color;
+    probe.remove();
+    const nodeCss = getComputedStyle(node).color;
+    const drawn = toRgb(nodeCss);
+    const expected = toRgb(tokenCss);
+    if (drawn === null) {
+      throw new Error(`could not measure drawn colour ${nodeCss}`);
+    }
+    if (expected === null) {
+      throw new Error(`could not measure token ${cssToken} (${tokenCss})`);
+    }
+    return { drawn, expected };
+  }, token);
+}
+
+/** Asserts that `part`'s computed text colour matches the palette token for `level` under
+ *  `EXPECTED_PRIORITY_COLOUR`, and enforces the neutral-vs-chromatic distinction (Blocking is
+ *  always red; P0, P1 and High carry no hue of their own). */
+async function expectPriorityOrUrgencyColour(
+  part: Locator,
+  level: PriorityColourLevel,
+  named: string
+): Promise<void> {
+  const token = PRIORITY_COLOUR_TOKENS[EXPECTED_PRIORITY_COLOUR][level];
+  const { drawn, expected } = await readDrawnAndTokenColour(part, token, named);
+  expect(
+    drawn.rgb,
+    `${named}: expected ${EXPECTED_PRIORITY_COLOUR} ${level} colour ${token} (${expected.rgb}), got ${drawn.rgb} (${drawn.raw})`
+  ).toBe(expected.rgb);
+  if (token === "--color-page-ink") {
+    expect(
+      drawn.spread,
+      `${named}: neutral ${level} colour ${drawn.rgb} carries a hue of its own`
+    ).toBeLessThanOrEqual(NEUTRAL_CHANNEL_SPREAD);
+  } else {
+    expect(
+      drawn.spread,
+      `${named}: chromatic ${level} colour ${drawn.rgb} lost its hue`
+    ).toBeGreaterThan(NEUTRAL_CHANNEL_SPREAD);
+    expect(
+      drawn.red > drawn.green && drawn.red > drawn.blue,
+      `${named}: ${token} (${drawn.rgb}) is red or orange dominant`
+    ).toBe(true);
+  }
+}
+
+// SLOW(>=2s): two asks seeded, then Inbox cards and issue headers read at three widths.
+test("row 7: priority and urgency carry the colour he chose @phone", async ({ page }) => {
+  test.slow();
+  const blockingP0 = await seedOpenAsk({
+    priority: 0,
+    replies: 0,
+    title: "Blocking question at P0 for priority and urgency colour",
+    urgency: "blocking",
+  });
+  const highP1 = await seedOpenAsk({
+    priority: 1,
+    replies: 0,
+    title: "High urgency question at P1 for priority and urgency colour",
+    urgency: "high",
+  });
+  for (const width of widths()) {
+    await at(page, width);
+    // Blocking and P0 in the ask card head (UrgencyWord card place and PriorityControl design).
+    await openInboxItem(page, blockingP0.askId);
+    expect(
+      await page.evaluate(() => window.localStorage.getItem("dispatch.prototype.colour")),
+      `at ${width} px: no localStorage override masks the shipped colour`
+    ).toBeNull();
+    const blockingHead = cardHead(inboxCard(page, blockingP0.askId), "inbox", width);
+    const blockingUrgency = blockingHead.locator('[data-ask-urgency="blocking"]').first();
+    await expect(blockingUrgency, `card Blocking urgency at ${width} px`).toHaveText(
+      URGENCY_LABELS.blocking
+    );
+    await expectPriorityOrUrgencyColour(
+      blockingUrgency,
+      "blocking",
+      `card Blocking urgency at ${width} px`
+    );
+    const p0Control = blockingHead
+      .locator('[data-ask-priority] [data-priority-control="0"]')
+      .first();
+    await expectPriorityOrUrgencyColour(
+      drawnWords(p0Control, "P0"),
+      "p0",
+      `card P0 priority at ${width} px`
+    );
+    await expectPriorityOrUrgencyColour(
+      p0Control.locator("svg").first(),
+      "p0",
+      `card P0 urgent mark at ${width} px`
+    );
+
+    // High and P1 in the ask card head.
+    await openInboxItem(page, highP1.askId);
+    const highHead = cardHead(inboxCard(page, highP1.askId), "inbox", width);
+    const highUrgency = highHead.locator('[data-ask-urgency="high"]').first();
+    await expect(highUrgency, `card High urgency at ${width} px`).toHaveText(URGENCY_LABELS.high);
+    await expectPriorityOrUrgencyColour(highUrgency, "high", `card High urgency at ${width} px`);
+    const p1Control = highHead.locator('[data-ask-priority] [data-priority-control="1"]').first();
+    await expectPriorityOrUrgencyColour(
+      drawnWords(p1Control, "P1"),
+      "p1",
+      `card P1 priority at ${width} px`
+    );
+
+    // P0 and P1 in today's issue header (PriorityEditor design variant).
+    for (const [level, label, issueKey] of [
+      ["p0", "P0", blockingP0.issueKey],
+      ["p1", "P1", highP1.issueKey],
+    ] as const) {
+      await gotoIssuePage(page, `/issues/${issueKey}`);
+      const headerPriority = page
+        .locator(`[data-issue-header] [data-priority-control="${level.slice(1)}"]`)
+        .first();
+      await expectPriorityOrUrgencyColour(
+        drawnWords(headerPriority, label),
+        level,
+        `header ${label} priority at ${width} px`
+      );
+      if (level === "p0") {
+        await expectPriorityOrUrgencyColour(
+          headerPriority.locator("svg").first(),
+          "p0",
+          `header P0 urgent mark at ${width} px`
+        );
+      }
+    }
+  }
+});
+
+// SLOW(>=2s): nine statuses seeded, then eight Inbox cards and a header read at three widths.
+test("row 8: the status icons are the set he chose @phone", async ({ page }) => {
+  test.slow();
+  const seeded = await seedEachStatus();
+  expect(
+    seeded.map(({ status }) => status),
+    "seedEachStatus covers every real issue status"
+  ).toEqual([...issueStatuses]);
+  for (const width of widths()) {
+    await at(page, width);
+    const shapes = new Map<string, string>();
+    let checkedStorage = false;
+    for (const { askId, issueKey, status } of seeded) {
+      const expectedTestId = `status-icon-${EXPECTED_STATUS_ICON_SET}-${status}`;
+      let icon: Locator;
+      if (askId === undefined) {
+        await gotoIssuePage(page, `/issues/${issueKey}`);
+        icon = page.locator(`[data-header-status] [data-status-icon="${status}"]`).first();
+      } else {
+        await openInboxItem(page, askId);
+        if (!checkedStorage) {
+          expect(
+            await page.evaluate(() =>
+              window.localStorage.getItem("dispatch.prototype.statusIcons")
+            ),
+            `at ${width} px: no localStorage override masks the shipped icon set`
+          ).toBeNull();
+          checkedStorage = true;
+        }
+        const mark = page
+          .locator(`[data-inbox-row="${askId}"] [data-inbox-status]`)
+          .filter({ visible: true });
+        if ((await settledValue(`the row's mark at ${width}`, () => mark.count())) > 0) {
+          const rowIcon = mark.locator(`[data-status-icon="${status}"]`).first();
+          await expect(
+            rowIcon,
+            `row icon at ${width} px: ${status} uses ${EXPECTED_STATUS_ICON_SET}`
+          ).toHaveAttribute("data-testid", expectedTestId);
+          await expect(rowIcon, `row icon at ${width} px: ${status} label`).toHaveAttribute(
+            "aria-label",
+            statusLabel(status as never)
+          );
+        }
+        icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
+          .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
+          .first();
+      }
+      await expect(icon, `at ${width} px: ${status} icon is drawn`).toBeVisible();
+      await expect(
+        icon,
+        `at ${width} px: ${status} renders ${EXPECTED_STATUS_ICON_SET}`
+      ).toHaveAttribute("data-testid", expectedTestId);
+      await expect(icon, `at ${width} px: ${status} label`).toHaveAttribute(
+        "aria-label",
+        statusLabel(status as never)
+      );
+      const shape = await icon.evaluate((svg) => svg.innerHTML.replace(/<title>.*?<\/title>/, ""));
+      shapes.set(status, shape);
+    }
+    expect(
+      new Set(shapes.values()).size,
+      `at ${width} px: every status in ${EXPECTED_STATUS_ICON_SET} has a distinct icon`
+    ).toBe(issueStatuses.length);
   }
 });
 

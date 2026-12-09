@@ -263,10 +263,10 @@ export function IssueUnit({
         // with it, is what shrinks (`shrink-[999]`), so the key keeps its own floor and the
         // status is drawn wherever the line has room for it.
         <span className="flex min-w-0 shrink-[999] overflow-hidden">
-          <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="chosen" status={status} />
+          <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="rings" status={status} />
         </span>
       ) : (
-        <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="chosen" status={status} />
+        <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="rings" status={status} />
       )}
       {/* The key is drawn whole wherever the unit stands, the strip's 44 px line included: the
           strip holds the room for it (`StripTitle`'s floor is the key), and what gives way

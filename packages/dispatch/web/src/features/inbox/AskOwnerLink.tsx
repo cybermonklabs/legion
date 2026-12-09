@@ -214,7 +214,7 @@ function withStatus(link: ReactNode, status: string | undefined, threadRow = fal
       className="flex min-w-0 grow items-center gap-2"
       data-thread-owner-status={threadRow ? "" : undefined}
     >
-      <StatusGlyph set="chosen" status={status} />
+      <StatusGlyph set="rings" status={status} />
       {link}
     </span>
   );

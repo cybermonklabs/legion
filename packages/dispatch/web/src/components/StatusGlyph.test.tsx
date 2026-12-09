@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
 import { issueStatuses, statusText } from "../features/project/board-model";
-import { PROTOTYPE_CHOICES, prototypeChoiceKey } from "../features/prototype/prototype-choices";
 import { pageStatusDoneText, pageStatusIdleText, pageStatusProgressText } from "../theme/classes";
 import { StatusGlyph } from "./StatusGlyph";
 import { statusGlyph, statusGlyphElement, statusTone } from "./status-glyph";
@@ -117,8 +116,8 @@ test("a status Dispatch does not know draws the empty ring, named by the status 
 
 // A place whose words beside it say the status already draws the shape by its glyph alone: hidden
 // from assistive technology rather than read twice, and in the colour of its slot. No place draws
-// one now: the issue header's status control and the issue page's properties row draw the chosen
-// set's icon, which names the status itself.
+// one now: the issue header's status control and the issue page's properties row draw the rings
+// icon, which names the status itself.
 test("a shape drawn by its glyph alone is hidden, names nothing and takes its slot's colour", () => {
   const view = render(<StatusGlyph glyph="◐" />);
   try {
@@ -138,37 +137,25 @@ test("a shape drawn by its glyph alone is hidden, names nothing and takes its sl
   }
 });
 
-// The prototype's three sets of status icons, which the places
-// that drew `StatusIcon` draw through `set`: each set draws one icon for each status, no two
-// alike, an image named by the status's words, and `chosen` draws the set the reader chose in
-// Settings.
-test("each prototype set draws its own icon for every status, and `chosen` draws the reader's set", () => {
-  for (const set of PROTOTYPE_CHOICES.statusIcons) {
-    const shapes = new Set<string>();
-    for (const status of issueStatuses) {
-      const view = render(<StatusGlyph set={set} status={status} />);
-      try {
-        const icon = view.getByRole("img", { name: statusText(status) });
-        shapes.add(icon.innerHTML.replace(/<title>.*?<\/title>/u, ""));
-      } finally {
-        view.unmount();
-      }
+// The rings set draws one icon for each status, no two alike, named by the status's words.
+test("rings draws a distinct icon for every status", () => {
+  const shapes = new Set<string>();
+  for (const status of issueStatuses) {
+    const view = render(<StatusGlyph set="rings" status={status} />);
+    try {
+      const icon = view.getByRole("img", { name: statusText(status) });
+      expect(icon.getAttribute("data-status-icon")).toBe(status);
+      expect(icon.getAttribute("data-status-icon-set")).toBe("rings");
+      expect(icon.getAttribute("data-testid")).toBe(`status-icon-rings-${status}`);
+      shapes.add(icon.innerHTML.replace(/<title>.*?<\/title>/u, ""));
+    } finally {
+      view.unmount();
     }
-    expect(shapes.size, `${set}: no two statuses share an icon`).toBe(issueStatuses.length);
   }
-  window.localStorage.setItem(prototypeChoiceKey("statusIcons"), "track");
-  const chosen = render(<StatusGlyph set="chosen" status="testing" />);
-  const track = render(<StatusGlyph set="track" status="testing" />);
-  try {
-    expect(chosen.container.innerHTML).toBe(track.container.innerHTML);
-  } finally {
-    chosen.unmount();
-    track.unmount();
-    window.localStorage.removeItem(prototypeChoiceKey("statusIcons"));
-  }
+  expect(shapes.size, "rings: no two statuses share an icon").toBe(issueStatuses.length);
 });
 
-test("a prototype set draws a status Dispatch does not know as its word", () => {
+test("rings draws a status Dispatch does not know as its word", () => {
   const view = render(<StatusGlyph set="rings" status="blocked" />);
   try {
     expect(view.container.querySelector("svg")).toBeNull();

@@ -83,6 +83,10 @@ Today's issue page and the Inbox use the square.
 The new issue page uses the bars.
 A settled card shows no priority chevron.
 
+Priority and urgency use shades of grey for every reader: P0, P1 and card High use the page's ink; Blocking stays red.
+Issue status controls and Inbox status icons use the rings set.
+Settings keeps the separate New issue page checkbox and its browser preference; it no longer offers prototype colour or icon switches.
+
 One rule separates the question from its thread.
 "Referenced by (N)" follows the controls.
 The thread order control appears when there are at least two replies.
