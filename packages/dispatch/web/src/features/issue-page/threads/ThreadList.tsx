@@ -912,11 +912,13 @@ const PINNED_HEAD = `${PAGE_PINNED_TOP} z-[5]`;
 /**
  * The band the `Pager` stands in, at the foot of the list's view: pinned at the window's foot in
  * one column, and at the list's own foot in the split, its hairline on top and a shade lifting it
- * off the rows that pass under it (content PG-2). The `Pager` takes no class of its own, so the
- * band gives it its rule, its ground and its room.
+ * off the rows that pass under it (content PG-2). The shade is the issue header's own
+ * (`--color-header-shadow`), cast upward, since the band is the same pinned band at the list's
+ * foot that the header is at the page's top. The `Pager` takes no class of its own, so the band
+ * gives it its rule, its ground and its room.
  */
 const PAGER_BAND =
-  "sticky bottom-0 z-[2] flex-none [&>*]:border-t [&>*]:border-page-line [&>*]:bg-page-paper [&>*]:px-4 [&>*]:py-2 [&>*]:shadow-[0_-8px_16px_-8px_rgba(28,25,23,0.16)]";
+  "sticky bottom-0 z-[2] flex-none [&>*]:border-t [&>*]:border-page-line [&>*]:bg-page-paper [&>*]:px-4 [&>*]:py-2 [&>*]:shadow-[0_-8px_16px_-8px_var(--color-header-shadow)]";
 
 /**
  * The list column (dispatch://INFRA-6935, content SF-1, sections 6, 7 and 13): the bar, then the

@@ -112,7 +112,7 @@ export function threadRow(record: ThreadRecord, names: RowNames): RowText {
     }
     case "comment":
       kind = record.onText ? words.kinds.text : words.kinds.comment;
-      glyph = record.onText ? "❞" : "↩";
+      glyph = record.onText ? "”" : "↩";
       if (record.root.anchor?.block_deleted === true) state = words.row_states.deleted;
       else if (record.root.resolved) state = ASK_RESOLUTION_WORDS.resolved;
       break;
@@ -127,7 +127,7 @@ export function threadRow(record: ThreadRecord, names: RowNames): RowText {
             ? words.kind_filters.note
             : words.kinds.message
           : `${words.kinds.message_to} ${agent}`;
-      glyph = note ? "✦" : "↗";
+      glyph = note ? "⁕" : "↗";
       break;
     }
   }
@@ -188,40 +188,61 @@ export function cutRowWords(text: string, fits: (candidate: string) => boolean):
   return `${prefix}…`;
 }
 
-/** Fit the first line to two physical lines, without a CSS line clamp or a character limit. */
-export function cutRowLine(text: string, room: number, widthOf: (words: string) => number): string {
+/** Fit the first line to two physical lines, without a CSS line clamp or a character limit.
+ *  `widthOf` is also told where in `text` the words it measures start, so a caller can count
+ *  what it draws at an offset that is no character of the text, as a reference's mark. */
+export function cutRowLine(
+  text: string,
+  room: number,
+  widthOf: (words: string, at: number) => number
+): string {
   if (room <= 0) return text;
   return cutRowWords(text, (candidate) => {
+    // A candidate is `text` or a prefix of it with an ellipsis, and its words joined by single
+    // spaces stand where they stand in `text`, so each word's offset is the one before it plus
+    // its length and the space.
     let line = "";
+    let lineAt = 0;
     let lines = 1;
+    let next = 0;
     for (const word of candidate.split(" ")) {
+      const wordAt = next;
+      next += word.length + 1;
       const joined = line === "" ? word : `${line} ${word}`;
-      if (widthOf(joined) <= room) {
+      const joinedAt = line === "" ? wordAt : lineAt;
+      if (widthOf(joined, joinedAt) <= room) {
         line = joined;
+        lineAt = joinedAt;
         continue;
       }
       if (word.replace(/…$/u, "").length < 16 || word.includes("\u00a0")) {
         lines += 1;
         line = word;
-        if (widthOf(word) > room) return false;
+        lineAt = wordAt;
+        if (widthOf(word, wordAt) > room) return false;
       } else {
         // Long tokens have the same inner break opportunities as their rendered spans.
         let remaining = word;
+        let remainingAt = wordAt;
         let prefix = line === "" ? "" : `${line} `;
-        while (widthOf(`${prefix}${remaining}`) > room) {
+        let prefixAt = line === "" ? wordAt : lineAt;
+        while (widthOf(`${prefix}${remaining}`, prefixAt) > room) {
           let low = 0;
           let high = remaining.length;
           while (low < high) {
             const middle = Math.ceil((low + high) / 2);
-            if (widthOf(`${prefix}${remaining.slice(0, middle)}`) <= room) low = middle;
+            if (widthOf(`${prefix}${remaining.slice(0, middle)}`, prefixAt) <= room) low = middle;
             else high = middle - 1;
           }
           remaining = remaining.slice(low);
+          remainingAt += low;
           prefix = "";
+          prefixAt = remainingAt;
           lines += 1;
           if (lines > 2) return false;
         }
         line = `${prefix}${remaining}`;
+        lineAt = prefixAt;
       }
       if (lines > 2) return false;
     }

@@ -15,7 +15,7 @@ import { BackIcon, ChevronDownIcon, ChevronUpIcon } from "../../../components/de
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { useAddressNavigate } from "../../../lib/page-address";
 import { pagePaperBg } from "../../../theme/classes";
-import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { borderTransparent, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import {
   moveTheBox,
   nearestScroll,
@@ -92,8 +92,7 @@ const SPLIT_PINNED_HEADS =
 
 /** The strip's line: its controls on the card's content edges, inside a 1 px side border and the
  *  card's 16 px (12 px on a phone), so "Back to the list" lines up with the record's words. */
-const STRIP_LINE =
-  "flex min-w-0 items-center gap-1 border-x border-transparent px-4 max-md:gap-2 max-md:px-3";
+const STRIP_LINE = `flex min-w-0 items-center gap-1 border-x ${borderTransparent} px-4 max-md:gap-2 max-md:px-3`;
 
 /** A control of the strip: a ghost control, never an outlined button standing alone over the
  *  record (the design's Part 5, 21.2 rules 1 and 3), held at the list's ends, at Threads' control

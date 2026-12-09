@@ -34,7 +34,7 @@ const changed = capturedRecord(orphanedRow(changedBody));
 test("ROW-1: the fixture's approval, block decision and untargeted agent note have their own kinds and marks", () => {
   expect(threadRow(approval, names)).toMatchObject({ glyph: "✓", kind: "Approval request" });
   expect(threadRow(decision, names)).toMatchObject({ glyph: "◆", kind: "Decision" });
-  expect(threadRow(note, names)).toMatchObject({ glyph: "✦", kind: "Note" });
+  expect(threadRow(note, names)).toMatchObject({ glyph: "⁕", kind: "Note" });
   const person = approval.writes.find((write) => write.author.kind === "user");
   if (person === undefined) throw new Error("No captured person's write.");
   expect(threadRow({ ...note, writes: [...note.writes, person] }, names).kind).toBe("Note");

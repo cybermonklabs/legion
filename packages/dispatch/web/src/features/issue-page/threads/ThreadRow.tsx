@@ -53,8 +53,10 @@ import {
 const CURRENT_BAR = "shadow-[inset_2px_0_0_var(--color-page-question)]";
 const NO_ARTIFACTS: readonly Artifact[] = [];
 const NO_ADDRESSES: readonly string[] = [];
-/** The mark occupies one rem (the design's 16 px icon), painted by the shared StatusGlyph. */
-const MARK = "\ufffc";
+/** Joins a reference's key to its mark and separator, so the cut keeps them one token. The mark,
+ *  the shared StatusGlyph, takes no character of the line, which holds only what the page's
+ *  typeface keeps: the cut counts one rem (the design's 16 px icon) for each mark whose offset
+ *  falls inside the words it measures. */
 const JOIN = "\u00a0";
 
 /** Only U5's long tokens can break inside themselves. Short words keep normal word wrapping. */
@@ -124,8 +126,14 @@ function FirstLine({
   }, [projected?.addresses, references]);
   const { names, reads } = useReferenceNames(addresses, issueKey);
   const github = usePullRequestReferences(raw);
-  const marks: { readonly status: string; readonly pull?: PullRequestReading }[] = [];
+  const marks: {
+    readonly status: string;
+    readonly pull?: PullRequestReading;
+    /** Where the mark's token, the `JOIN` before its key, starts in `whole`. */
+    readonly start: number;
+  }[] = [];
   let whole = "";
+  let title = "";
   let at = 0;
   const replacements: {
     readonly start: number;
@@ -158,54 +166,62 @@ function FirstLine({
   ].sort((one, two) => one.start - two.start);
   for (const replacement of replacements) {
     if (replacement.start < at) continue;
-    whole += raw.slice(at, replacement.start);
+    const plain = raw.slice(at, replacement.start);
+    whole += plain;
+    title += plain;
     if (replacement.status !== undefined) {
-      marks.push({ pull: replacement.pull, status: replacement.status });
-      whole += `${MARK}${JOIN}`;
+      marks.push({ pull: replacement.pull, start: whole.length, status: replacement.status });
+      whole += JOIN;
     }
     whole += replacement.value;
+    title += replacement.value;
     at = replacement.end;
   }
-  whole += raw.slice(at);
+  const rest = raw.slice(at);
+  whole += rest;
+  title += rest;
   // The two-line cut, a canvas measure at each step of its search, measured again only when the
-  // box, the words or their weight change.
+  // box, the words, their weight or their marks' offsets change. The offsets come in as one
+  // string, since the marks are a new array on every render.
+  const starts = marks.map((mark) => mark.start).join(" ");
   const drawn = useMemo(() => {
     if (box === undefined) return whole;
-    const widthOf = (words: string) => {
-      const withoutMarks = words.replaceAll(MARK, "");
-      return (
-        box.widthOf(withoutMarks, 0.875, unread ? 500 : undefined) +
-        (words.length - withoutMarks.length) * box.rem
-      );
+    const offsets = starts === "" ? [] : starts.split(" ").map(Number);
+    const widthOf = (words: string, first: number) => {
+      let width = box.widthOf(words, 0.875, unread ? 500 : undefined);
+      for (const offset of offsets) {
+        if (first <= offset && offset < first + words.length) width += box.rem;
+      }
+      return width;
     };
     return cutRowLine(whole, box.width - 60, widthOf);
-  }, [box, unread, whole]);
-  let mark = 0;
+  }, [box, starts, unread, whole]);
   const painted: ReactNode[] = [];
   let from = 0;
-  for (const match of drawn.matchAll(/\ufffc\u00a0[^\s]+(?:\u00a0·\u00a0)?/gu)) {
-    const start = match.index ?? 0;
-    painted.push(<WrappingWords key={`words-${from}`} text={drawn.slice(from, start)} />);
-    const reading = marks[mark];
+  for (const mark of marks) {
+    // The cut never ends inside a mark's token, so a mark the drawn line reaches has its whole
+    // token there; the first one it does not reach, as under a lone ellipsis, ends the marks.
+    const token = /^\u00a0[^\s]+(?:\u00a0·\u00a0)?/u.exec(drawn.slice(mark.start))?.[0];
+    if (token === undefined) break;
+    painted.push(<WrappingWords key={`words-${from}`} text={drawn.slice(from, mark.start)} />);
     painted.push(
-      reading?.pull === undefined ? (
-        <span className="whitespace-nowrap" key={start}>
-          <StatusGlyph status={reading?.status ?? ""} />
-          {match[0].slice(1)}
+      mark.pull === undefined ? (
+        <span className="whitespace-nowrap" key={mark.start}>
+          <StatusGlyph status={mark.status} />
+          {token}
         </span>
       ) : (
-        <PullRequestUnit form="row" key={start} reference={reading.pull} />
+        <PullRequestUnit form="row" key={mark.start} reference={mark.pull} />
       )
     );
-    mark += 1;
-    from = start + match[0].length;
+    from = mark.start + token.length;
   }
   painted.push(<WrappingWords key={`words-${from}`} text={drawn.slice(from)} />);
   return (
     <span
       className={`mt-1 ml-7 block text-sm leading-5 ${pageInkText} [&_svg[data-status-glyph]]:size-4 [overflow-wrap:anywhere]${unread ? " font-medium" : ""}`}
       data-thread-first-line=""
-      title={whole.replaceAll(`${MARK}${JOIN}`, "").replaceAll(JOIN, " ")}
+      title={title.replaceAll(JOIN, " ")}
       {...authorText}
     >
       {reads}
