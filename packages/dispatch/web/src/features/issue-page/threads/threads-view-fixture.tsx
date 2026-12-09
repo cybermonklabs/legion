@@ -24,6 +24,7 @@ import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matri
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import { compareTimestamps } from "../../../lib/timestamps";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -34,6 +35,7 @@ import { ProvidersSlot } from "../slots/providers";
 import { StageSlot } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import asksThreadBody from "./fixtures/asks-thread.json";
+import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import eventsBody from "./fixtures/events.json";
@@ -43,6 +45,7 @@ import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
+import { type ThreadSource, threadRecords } from "./thread-records";
 
 /** The seeded issue the fixtures were read from, and its project. */
 export const KEY = "PDFD720CB-1";
@@ -67,6 +70,55 @@ export interface SentReads {
   messages: number;
   unread: number;
   limited: number;
+}
+
+/** The existing whole-thread fixture served through a requested bounded window. */
+export function threadWindow(source: ThreadSource, request: Request) {
+  const limit = new URL(request.url).searchParams.get("replies_limit");
+  if (limit === null) return source;
+  const replies =
+    "ask" in source || "comment" in source || "message" in source
+      ? (source.replies ?? [])
+      : (source.thread?.replies ?? []);
+  const records = threadRecords(source);
+  const writes = records
+    .flatMap((record) => record.writes)
+    .sort((one, two) => compareTimestamps(one.at, two.at));
+  const authors = [
+    ...new Map(
+      writes.map((write) => [`${write.author.kind}:${write.author.id}`, write.author])
+    ).values(),
+  ];
+  const root =
+    "ask" in source
+      ? source.ask
+      : "comment" in source
+        ? source.comment
+        : "message" in source
+          ? source.message
+          : source;
+  const personal = [
+    { at: root.created_at, author: root.author },
+    ...replies.map((reply) => ({ at: reply.created_at, author: reply.author })),
+    ...("answer" in root && root.answer !== null
+      ? [{ at: root.answer.at, author: { id: root.answer.user, kind: "user" as const } }]
+      : []),
+  ]
+    .filter((write) => write.author.kind === "user")
+    .sort((one, two) => compareTimestamps(one.at, two.at));
+  const threadWriters = [
+    ...new Map(
+      personal.map((write) => [`${write.author.kind}:${write.author.id}`, write.author])
+    ).values(),
+  ];
+  const start = Math.max(0, replies.length - Number(limit));
+  return {
+    ...source,
+    authors,
+    replies: replies.slice(start),
+    replies_remaining: start,
+    thread_writers: threadWriters,
+  };
 }
 
 /** Answers every read Threads sends with the server's captured answers, a route of All its own
@@ -109,14 +161,21 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
+    http.get("/api/v1/comments/:id", ({ params, request }) => {
+      const id = String(params.id);
+      if (id === commentReplyToBody.comment.id) {
+        return Response.json(threadWindow(commentReplyToBody as ThreadSource, request));
+      }
+      return undefined;
+    }),
     // The card's own thread read, which it sends again after a write in its thread
     // (`ask-body/ask-writes.ts`'s `getAskThread`): the captured row's thread, the same shape
     // the card is seeded from.
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v1/asks/:id", ({ params, request }) => {
       const row = asksThreadBody.threads.find((one) => one.id === String(params.id));
       return row === undefined
         ? new Response(null, { status: 404 })
-        : Response.json({ ask: row, ...row.thread });
+        : Response.json(threadWindow({ ask: row, ...row.thread } as ThreadSource, request));
     }),
     // What the card's "Reaches N" reads beside the ask's own followers
     // (`inbox/AskRecipients.tsx`). No capture holds it, and the fixtures' issue has no

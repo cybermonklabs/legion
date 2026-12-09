@@ -207,7 +207,7 @@ describe("the read mark (R9)", () => {
     const mark = answerThreadReads().mockResolvedValue(undefined);
     const stateReads = spyOn(api, "listMyReplies");
     answerThreads();
-    const drawn = drawThreads(threadsAt());
+    const drawn = drawThreads(`${threadsAt()}?choice=all`);
     try {
       await waitFor(() => expect(document.querySelectorAll("[data-thread-row]").length).toBe(20));
       jest.useFakeTimers();

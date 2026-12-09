@@ -57,7 +57,7 @@ const ONE_COLUMN = 968;
 const SPLIT = 2088;
 const WIDEST = 3368;
 
-const listPath = threadsAt();
+const listPath = `${threadsAt()}?choice=all`;
 const recordPath = threadsAt(FIRST);
 
 const list = () => document.querySelector("[data-thread-list]");
@@ -144,7 +144,7 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       expect(back, "an opened record draws no control back to the list").not.toBeNull();
       if (back !== null) await user.click(back);
       await waitFor(() => expect(rows().length, "the list did not return").toBe(20));
-      expect(drawn.address()).toBe(listPath);
+      expect(drawn.address()).toBe(threadsAt());
       expect(record(), "the record stays open once the list returns").toBeNull();
       expect(marked(), "the record's row is not marked").toEqual([FIRST]);
     } finally {

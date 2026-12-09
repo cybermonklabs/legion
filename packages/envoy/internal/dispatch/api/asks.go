@@ -1214,7 +1214,15 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if window == nil {
 		replies, err = s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
 	} else {
-		replies, page, err = s.readReplyWindow(r.Context(), s.deps.Store.Pool, who, fmt.Sprintf(replyChainEntriesQuery, "ask_id"), ask.ID, *window)
+		first := []threadEntry{{author: ask.Author, at: ask.CreatedAt}}
+		if ask.Answer != nil {
+			first = append(first, threadEntry{author: model.Actor{Kind: "user", ID: ask.Answer.User}, at: ask.Answer.At})
+		}
+		var resolution *threadEntry
+		if ask.Resolution != nil {
+			resolution = &threadEntry{author: ask.Resolution.Actor, at: ask.Resolution.At}
+		}
+		replies, page, err = s.readReplyWindow(r.Context(), s.deps.Store.Pool, who, fmt.Sprintf(replyChainEntriesQuery, "ask_id"), ask.ID, *window, resolution, first...)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

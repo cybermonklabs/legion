@@ -44,12 +44,16 @@ type replyWindow struct {
 // before the ones it holds; RepliesBefore, the position of the oldest reply it holds, in the form
 // ?replies_before= takes, where any stand before it, and absent where none does; and
 // ReplyParents, the author of each reply's parent that the answer does not hold, by the parent's
-// id, where any reply it holds answers one (absent where none does). Each member is a pointer or
-// a map with omitempty, so a read without the parameter answers none of them.
+// id, where any reply it holds answers one (absent where none does). Authors names every actor
+// of the thread in first-entry order, including entries outside this window. ThreadWriters
+// names the people whose writes establish a personal read mark, excluding a resolution alone.
+// Each member is optional, so an unwindowed read answers none of them.
 type replyWindowAnswer struct {
+	Authors          []model.Actor          `json:"authors,omitempty"`
 	RepliesBefore    *string                `json:"replies_before,omitempty"`
 	RepliesRemaining *int                   `json:"replies_remaining,omitempty"`
 	ReplyParents     map[string]model.Actor `json:"reply_parents,omitempty"`
+	ThreadWriters    *[]model.Actor         `json:"thread_writers,omitempty"`
 }
 
 // replyEntry is one reply of a thread as a read under ?replies_limit= cuts its page from it,
@@ -208,16 +212,63 @@ const focusedReplyChainEntriesQuery = `
 		from replies
 		order by created_at, id`
 
+// replyWindowAuthors applies S9's author rule to the already-read light entries. A resolution
+// is a participant entry, but never by itself establishes a personal read mark.
+func replyWindowAuthors(replies []replyEntry, resolution *threadEntry, first ...threadEntry) ([]model.Actor, []model.Actor) {
+	entries := make([]threadEntry, 0, len(first)+len(replies)+1)
+	type firstWrite struct {
+		at    time.Time
+		order int
+	}
+	written := make(map[string]firstWrite)
+	add := func(entry threadEntry, writer bool) {
+		if writer && entry.author.Kind == "user" {
+			prior, held := written[entry.author.ID]
+			if !held || entry.at.Before(prior.at) {
+				written[entry.author.ID] = firstWrite{at: entry.at, order: len(entries)}
+			}
+		}
+		entries = append(entries, entry)
+	}
+	for _, entry := range first {
+		add(entry, true)
+	}
+	if resolution != nil {
+		add(*resolution, false)
+	}
+	for _, reply := range replies {
+		add(threadEntry{author: reply.author, at: reply.at}, true)
+	}
+	summaries, _ := summarizeThreadRows(entries)
+	authors := summaries[""].Authors
+	writers := make([]model.Actor, 0, len(written))
+	for _, author := range authors {
+		if _, held := written[author.ID]; author.Kind == "user" && held {
+			writers = append(writers, author)
+		}
+	}
+	slices.SortStableFunc(writers, func(one, two model.Actor) int {
+		a, b := written[one.ID], written[two.ID]
+		if order := a.at.Compare(b.at); order != 0 {
+			return order
+		}
+		return a.order - b.order
+	})
+	return authors, writers
+}
+
 // readReplyWindow is the window's page of the replies a light walk (entriesQuery, seeded by
 // seed) reaches, read whole and with their side tables for who (readCommentsByID), as
 // readReplyChain reads a whole chain, and what the read answers of the page; no reply outside the
 // page is read whole, and a page of no reply reads none.
-func (s *server) readReplyWindow(ctx context.Context, q queryer, who model.Actor, entriesQuery, seed string, window replyWindow) ([]model.Comment, replyWindowAnswer, error) {
+func (s *server) readReplyWindow(ctx context.Context, q queryer, who model.Actor, entriesQuery, seed string, window replyWindow, resolution *threadEntry, first ...threadEntry) ([]model.Comment, replyWindowAnswer, error) {
 	entries, err := readReplyEntries(ctx, q, entriesQuery, seed)
 	if err != nil {
 		return nil, replyWindowAnswer{}, err
 	}
 	ids, answer := window.cut(entries)
+	authors, writers := replyWindowAuthors(entries, resolution, first...)
+	answer.Authors, answer.ThreadWriters = authors, &writers
 	replies := []model.Comment{}
 	if len(ids) > 0 {
 		if replies, err = s.readCommentsByID(ctx, q, who, ids); err != nil {
@@ -269,6 +320,8 @@ func (s *server) readMessageWindow(ctx context.Context, who model.Actor, rootID 
 	}
 	read := s.shapeMessageThreads(ctx, []model.Message{root}, deliveries, chains, trees)[0]
 	read.replyWindowAnswer = answer
+	authors, writers := replyWindowAuthors(entries, nil, threadEntry{author: root.Author, at: root.CreatedAt})
+	read.Authors, read.ThreadWriters = authors, &writers
 	return read, entries, nil
 }
 

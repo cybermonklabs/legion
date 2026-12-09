@@ -212,7 +212,8 @@ function RecordStateFrame({
  * The list's view - the choice, the search, the filters and the sort - is the address's
  * (`ThreadsRoute`, content CH-5): each control writes it by one navigate that rebuilds the whole
  * query from the route, and a row, Previous and Next thread, "Back to the list" and Escape keep
- * it. While the address names no choice the view picks All (content CH-2; `FIRST_CHOICE`).
+ * it. Without an addressed record or choice, Waiting on me is chosen once its count is known
+ * and nonzero; an empty unread answer chooses All (content CH-2).
  *
  * `/threads/<id>` opens the record `<id>` (dispatch://INFRA-5704/spec#b-r-addresses, R12). A row
  * opens it at that address, which goes on the browser's history, so Back returns to the list; with
@@ -243,6 +244,16 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const [picked, setPicked] = useState<ThreadChoice>(FIRST_CHOICE);
   const choice = threads.choice ?? picked;
   const lists = useThreadLists(issue, choice, view);
+  const [initialChosen, setInitialChosen] = useState(
+    threads.choice !== undefined || record !== undefined
+  );
+  if (!initialChosen) {
+    if (threads.choice !== undefined || record !== undefined) setInitialChosen(true);
+    else if (lists.waitingCount !== undefined) {
+      setInitialChosen(true);
+      setPicked(lists.waitingCount > 0 ? "waiting" : "all");
+    }
+  }
   const [newThread, setNewThread] = useState(false);
   // A record the reader opens takes the record column from New thread. Its choice is decided once
   // the view holds it (`placing`, below).

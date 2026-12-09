@@ -362,7 +362,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if window == nil {
 		replies, err = s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
 	} else {
-		replies, page, err = s.readReplyWindow(ctx, s.deps.Store.Pool, who, entriesQuery, comment.ID, *window)
+		replies, page, err = s.readReplyWindow(ctx, s.deps.Store.Pool, who, entriesQuery, comment.ID, *window, nil, threadEntry{author: comment.Author, at: comment.CreatedAt})
 	}
 	if err != nil {
 		return commentRead{}, err

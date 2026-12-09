@@ -22,7 +22,7 @@ var rowFormMembers = []string{"reply_count", "authors"}
 
 // replyWindowMembers are the members a read of one thread answers under replies_limit alone
 // (replyWindowAnswer).
-var replyWindowMembers = []string{"replies_before", "replies_remaining", "reply_parents"}
+var replyWindowMembers = []string{"replies_before", "replies_remaining", "reply_parents", "authors", "thread_writers"}
 
 // replyIDsOf is the id of each reply of a decoded replies member, in order.
 func replyIDsOf(replies any) []string {
@@ -232,7 +232,7 @@ type replyPage struct {
 // reply_parents (absent where it names none), and every other member - the thread's first entry
 // and each reply - is what the whole read answers. The pages together are the whole read's
 // replies.
-func requireReplyPages(t *testing.T, h http.Handler, target string, limit int, want []string, at func(id string) string, pages []replyPage) {
+func requireReplyPages(t *testing.T, h http.Handler, target string, limit int, want []string, at func(id string) string, pages []replyPage, authors []string, writers ...[]string) {
 	t.Helper()
 	read := func(query string) map[string]any {
 		t.Helper()
@@ -241,6 +241,15 @@ func requireReplyPages(t *testing.T, h http.Handler, target string, limit int, w
 			t.Fatalf("GET %s%s: status=%d body=%s", target, query, response.Code, response.Body.String())
 		}
 		return decodeBody[map[string]any](t, response)
+	}
+	wantWriters := []string{}
+	for _, author := range authors {
+		if strings.HasPrefix(author, "user:") {
+			wantWriters = append(wantWriters, author)
+		}
+	}
+	if len(writers) > 0 {
+		wantWriters = writers[0]
 	}
 	whole := read("")
 	for _, member := range replyWindowMembers {
@@ -263,6 +272,12 @@ func requireReplyPages(t *testing.T, h http.Handler, target string, limit int, w
 		}
 		if remaining, held := got["replies_remaining"].(float64); !held || int(remaining) != page.remaining {
 			t.Errorf("GET %s%s answers replies_remaining %v, want %d", target, query, got["replies_remaining"], page.remaining)
+		}
+		if gotAuthors := decodedActorNames(got["authors"]); !slices.Equal(gotAuthors, authors) {
+			t.Errorf("GET %s%s answers authors %v, want every author in first-entry order %v", target, query, gotAuthors, authors)
+		}
+		if gotWriters := decodedActorNames(got["thread_writers"]); !slices.Equal(gotWriters, wantWriters) {
+			t.Errorf("GET %s%s answers thread_writers %v, want personal read-mark writers %v", target, query, gotWriters, wantWriters)
 		}
 		cursor := at(page.ids[0]) + "," + page.ids[0]
 		if position, held := got["replies_before"]; page.remaining > 0 && position != cursor {
@@ -368,7 +383,7 @@ func TestThreadReadRepliesLimitAnswersAPageOfTheNewestReplies(t *testing.T) {
 		for n, step := range []struct {
 			login  string
 			parent int
-		}{{"bob", -1}, {"alice", 0}, {"bob", -1}, {"alice", 1}, {"bob", -1}, {"alice", 0}, {"bob", -1}} {
+		}{{"bob", -1}, {"old-only", 0}, {"bob", -1}, {"alice", 1}, {"bob", -1}, {"alice", 0}, {"bob", -1}} {
 			parent := root
 			if step.parent >= 0 {
 				parent = r[step.parent]
@@ -376,7 +391,7 @@ func TestThreadReadRepliesLimitAnswersAPageOfTheNewestReplies(t *testing.T) {
 			r = append(r, write(step.login, parent, n+2))
 		}
 		target := "/api/v1/comments/" + root
-		requireReplyPages(t, h, target, 3, r, func(id string) string { return times[id] }, pagesOf(r, r[0], "user:bob", "user:bob"))
+		requireReplyPages(t, h, target, 3, r, func(id string) string { return times[id] }, pagesOf(r, r[0], "user:bob", "user:bob"), []string{"user:alice", "user:bob", "user:old-only"})
 		requireReplyWindowRefusals(t, h, target, withAsOf(t, target+"?replies_limit=3", databaseCut(t, db)))
 	})
 
@@ -390,7 +405,7 @@ func TestThreadReadRepliesLimitAnswersAPageOfTheNewestReplies(t *testing.T) {
 		for n, step := range []struct {
 			author model.Actor
 			parent int
-		}{{agent, -1}, {alice, 0}, {bob, -1}, {agent, 1}, {alice, -1}, {bob, 3}, {agent, -1}} {
+		}{{agent, -1}, {model.Actor{Kind: "user", ID: "old-only"}, 0}, {bob, -1}, {agent, 1}, {alice, -1}, {bob, 3}, {agent, -1}} {
 			parent := root
 			if step.parent >= 0 {
 				parent = r[step.parent]
@@ -401,9 +416,9 @@ func TestThreadReadRepliesLimitAnswersAPageOfTheNewestReplies(t *testing.T) {
 		}
 		session := "session:" + authorSession()
 		pages := pagesOf(r, r[3], session, session)
-		requireReplyPages(t, h, "/api/v1/messages/"+root, 3, r, func(id string) string { return times[id] }, pages)
+		requireReplyPages(t, h, "/api/v1/messages/"+root, 3, r, func(id string) string { return times[id] }, pages, []string{"user:alice", session, "user:old-only", "user:bob"})
 		// The conversation is read by any message id in it, and pages the same way.
-		requireReplyPages(t, h, "/api/v1/messages/"+r[2], 3, r, func(id string) string { return times[id] }, pages)
+		requireReplyPages(t, h, "/api/v1/messages/"+r[2], 3, r, func(id string) string { return times[id] }, pages, []string{"user:alice", session, "user:old-only", "user:bob"})
 		target := "/api/v1/messages/" + root
 		requireReplyWindowRefusals(t, h, target, withAsOf(t, target+"?replies_limit=3", databaseCut(t, db)))
 	})
@@ -416,7 +431,7 @@ func TestThreadReadRepliesLimitAnswersAPageOfTheNewestReplies(t *testing.T) {
 		for n, step := range []struct {
 			login  string
 			parent int
-		}{{"bob", -1}, {"alice", 0}, {"bob", -1}, {"alice", 1}, {"bob", -1}, {"alice", 0}, {"bob", -1}} {
+		}{{"bob", -1}, {"old-only", 0}, {"bob", -1}, {"alice", 1}, {"bob", -1}, {"alice", 0}, {"bob", -1}} {
 			input := map[string]any{"body": "Reply " + at(n+2)}
 			if step.parent >= 0 {
 				input["reply_to"] = r[step.parent]
@@ -429,7 +444,31 @@ func TestThreadReadRepliesLimitAnswersAPageOfTheNewestReplies(t *testing.T) {
 			r = append(r, id)
 		}
 		target := "/api/v1/asks/" + ask
-		requireReplyPages(t, h, target, 3, r, func(id string) string { return times[id] }, pagesOf(r, r[0], "user:bob", "user:bob"))
+		requireReplyPages(t, h, target, 3, r, func(id string) string { return times[id] }, pagesOf(r, r[0], "user:bob", "user:bob"), []string{"session:" + authorSession(), "user:bob", "user:old-only", "user:alice"})
 		requireReplyWindowRefusals(t, h, target, withAsOf(t, target+"?replies_limit=3", databaseCut(t, db)))
+	})
+
+	t.Run("ask answer and resolution authors", func(t *testing.T) {
+		for _, kind := range []string{"answer", "resolve"} {
+			ask := createPartAsk(t, h, issue.Key, "Who settled this "+kind+"?").ID
+			timeFixtureEntry(t, db, "asks", ask, 1)
+			reply := createThreadComment(t, h, issue.Key, map[string]any{"ask_id": ask, "body": "An earlier writer."}, "old-only").ID
+			timeFixtureEntry(t, db, "comments", reply, 2)
+			body := map[string]any{"text": "Settled."}
+			if kind == "resolve" {
+				body = map[string]any{"kind": "resolved", "reason": "Settled."}
+			}
+			response := dispatchRequest(t, h, http.MethodPost, "/api/v1/asks/"+ask+"/"+kind, body, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s the ask: status=%d body=%s", kind, response.Code, response.Body.String())
+			}
+			writers := []string{"user:old-only"}
+			if kind == "answer" {
+				writers = append(writers, "user:alice")
+			}
+			requireReplyPages(t, h, "/api/v1/asks/"+ask, 3, []string{reply}, func(string) string { return at(2) },
+				[]replyPage{{ids: []string{reply}, remaining: 0, parents: map[string]string{}}},
+				[]string{"session:" + authorSession(), "user:old-only", "user:alice"}, writers)
+		}
 	})
 }

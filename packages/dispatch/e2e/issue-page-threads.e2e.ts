@@ -439,20 +439,13 @@ async function sendFromBox(
   return { id: await createdId(response), sent };
 }
 
-/** The GETs of `requests` that read one thread of `ids` through its own route, as Dashboard's
- *  thread item reads it (`threadQuery`): an ask, a comment thread or an issue message. */
-function threadReads(
-  requests: readonly ApiRequest[],
-  key: string,
-  ids: ReadonlySet<string>
-): string[] {
+/** The GETs of selected identities through their existing bounded record routes. */
+function threadReads(requests: readonly ApiRequest[], ids: ReadonlySet<string>): string[] {
   return requests
     .filter((sent) => sent.method === "GET")
     .map((sent) => new URL(sent.path, "http://dispatch").pathname)
     .filter((path) => {
-      const id =
-        /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1] ??
-        new RegExp(`^/api/v1/issues/${literal(key)}/messages/([^/]+)$`).exec(path)?.[1];
+      const id = /^\/api\/v1\/(?:asks|comments|messages)\/([^/]+)$/.exec(path)?.[1];
       return id !== undefined && ids.has(id);
     });
 }
@@ -571,20 +564,24 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       // holds the daemon's thread.
       await expectThreadsCount(page, width, counted);
 
-      // A press opens Threads at its own address, with content CH-2's choice on, read as the
-      // switch's marked part (CH-9): All, since opening on Waiting on me would read a thread for
-      // each of its rows (plan check 14). It draws nothing R1 leaves out.
+      // CH-2: the implicit initial choice follows the settled unread answer, without per-row
+      // whole-thread reads.
       await pressThreads(page);
       await expect(page, `the Threads control ${at} did not open /threads`).toHaveURL(
         endsWith(threadsPath(key))
       );
       await expectThreadsDrawn(page, `the Threads control ${at}`);
       await expectActivePreset(page, THREADS);
-      await expectChoiceOn(page, "all", `Threads opened by its control ${at}`);
+      await expectChoiceOn(
+        page,
+        counted > 0 ? "waiting" : "all",
+        `Threads opened by its control ${at}`
+      );
       await expectRowsDrawn(page, `Threads ${at}`);
       await expectOnlyThreads(page, `Threads at rest ${at}`);
 
       // LS-4: below a 1,304 px column, as at 1440 and 390 px, one column at a time.
+      await pickChoice(page, "all");
       await expectLayout(page, key, width, firstRecord);
 
       // A press while Threads is on returns to Conversation. The one control's menu keeps the
@@ -749,11 +746,10 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
   await phase(browser, seedWithResolvedQuestion, async (page, seed) => {
     const key = seed.key;
     const reads = watchApiRequests(page);
-    await loadThreads(page, key);
-    await expectRowsDrawn(page, "All");
-    // The choice Threads opens on (content CH-2: All, plan check 14), and the bar's switch, its
-    // four parts in the order Waiting on me, Mine, All, Agents (CH-1, CH-9).
-    await expectChoiceOn(page, "all", "Threads opened at /threads");
+    await page.goto(threadsPath(key));
+    await expectRowsDrawn(page, "Waiting on me");
+    // CH-2's semantic default, and CH-1/CH-9's four switch parts.
+    await expectChoiceOn(page, "waiting", "Threads opened at /threads");
     const parts = choiceSwitch(page).getByRole("button");
     await expect(parts, "the switch holds other than the four choices").toHaveCount(
       CHOICE_ORDER.length
@@ -795,7 +791,6 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
         .map((entry) => entry.id),
       "an entry of the question or of the remark is no older than the question's resolution"
     ).toEqual([]);
-    reads.reset();
     await pickChoice(page, "waiting");
     const waitingDrawn = await drawEveryPage(page, "Waiting on me");
     const waitingIds = waitingDrawn.pages.flat();
@@ -826,11 +821,11 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
       waiting.rows.map((row) => row.thread_id).filter((thread) => !held.has(thread))
     );
     expect(
-      threadReads(reads.requests, key, new Set(waiting.rows.map((row) => row.thread_id))).sort(),
+      threadReads(reads.requests, new Set(waiting.rows.map((row) => row.thread_id))).sort(),
       "Waiting on me reads a thread a page of All holds, or reads a thread twice"
-    ).toEqual(threadReads(reads.requests, key, unheld).sort());
+    ).toEqual(threadReads(reads.requests, unheld).sort());
     expect(
-      threadReads(reads.requests, key, unheld).length,
+      threadReads(reads.requests, unheld).length,
       "Waiting on me does not read each thread no page holds once"
     ).toBe(Math.min(unheld.size, 20));
 
@@ -1973,11 +1968,11 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       all: new Set(pageIds(allFirst.slice(0, 1)).flat()),
     };
 
-    // `/threads`: Threads with content CH-2's choice on, All (plan check 14), read as the switch's
-    // marked part (CH-9), and no record open.
+    // `/threads`: Waiting on me is on because this fixture has personal unread threads (CH-2),
+    // read as the switch's marked part (CH-9), with no record open.
     await gotoIssue(page, threadsPath(key));
     await expectThreadsDrawn(page, "/threads");
-    await expectChoiceOn(page, "all", "/threads");
+    await expectChoiceOn(page, "waiting", "/threads");
     await expect(openedRecord(page), "/threads opens a record").toHaveCount(0);
 
     // The address names the choice (CH-5): `/threads?choice=<choice>` opens with it on, a press
@@ -2140,13 +2135,17 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
     await expectRowsDrawn(page, "All");
     await openRow(page, key, target);
     await page.goBack();
-    await expect(page, "Back does not return to the list").toHaveURL(endsWith(threadsPath(key)));
+    await expect(page, "Back does not return to the list").toHaveURL(
+      endsWith(threadsPath(key, undefined, "all"))
+    );
     await expect(openedRecord(page)).toHaveCount(0);
     await expectChoiceOn(page, "all", "Back to the list");
     await openRow(page, key, target);
     await focusThePage(page);
     await page.keyboard.press("Escape");
-    await expect(page, "Escape does not return to the list").toHaveURL(endsWith(threadsPath(key)));
+    await expect(page, "Escape does not return to the list").toHaveURL(
+      endsWith(threadsPath(key, undefined, "all"))
+    );
     await expect(openedRecord(page)).toHaveCount(0);
     await openRow(page, key, target);
     const box = recordBox(page, "foot").getByRole("textbox", { exact: true, name: REPLY_BOX });
@@ -2476,6 +2475,26 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
 
+    // This budget covers Waiting rows held by All's initial route pages. The shared seed's old
+    // post stands past them; a fresh reply brings it into those pages without marking it read.
+    await createComment(
+      key,
+      { body: "The oldest post has a new reply.", reply_to: seed.comments.post },
+      { actor: PLANNER, as: "agent" }
+    );
+    const [held, waiting] = await Promise.all([
+      allFirstPages(key),
+      waitingPages(key, seed.project),
+    ]);
+    const waitingThreads = waiting.rows.map((row) => row.thread_id);
+    expect(waitingThreads, "the six-read fixture lost a required Waiting thread").toEqual(
+      expect.arrayContaining([seed.messages.first, seed.comments.remark, seed.comments.post])
+    );
+    expect(
+      waitingThreads.filter((thread) => !held.has(thread)),
+      "the six-read fixture leaves a personal Waiting thread outside All's initial route pages"
+    ).toEqual([]);
+
     // The same issue's Plan view, cold, in a tab of its own: what the page sends beside Threads.
     const plan = await page.context().newPage();
     const planReads = watchApiRequests(plan);
@@ -2489,9 +2508,10 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     // `/threads`, cold, in a tab of its own.
     const cold = await page.context().newPage();
     const reads = watchApiRequests(cold);
-    await loadThreads(cold, key);
+    await cold.goto(threadsPath(key));
     await expectRowsDrawn(cold, "a cold load of /threads");
     await expectLoadSettled(reads);
+    await expectChoiceOn(cold, "waiting", "the settled cold default on this nonempty fixture");
     const gets = reads.requests.filter((sent) => sent.method === "GET");
     for (const [name, matches] of Object.entries(SIX_READS)) {
       expect(
@@ -2524,7 +2544,6 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     expect(
       threadReads(
         reads.requests,
-        key,
         new Set((await allPages(key))[0]?.rows.map((record) => record.threadId))
       ),
       "a cold load of /threads reads a row's thread"
@@ -2545,11 +2564,14 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       `GET /api/v1/me/replies?issue=${key}&state=inbox`,
       `GET /api/v1/me/replies?issue=${key}&state=dismissed`,
     ];
+    // Open only the row: a pointer over the replacement composer can reach its agent chooser.
     for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
+      await cold.mouse.move(0, 0);
       await expectLoadSettled(reads);
       reads.reset();
       const marked = answerTo(cold, "PUT", `/api/v1/me/threads/${thread}/read`);
-      await threadRow(cold, thread).getByRole("link").click();
+      await threadRow(cold, thread).getByRole("link").focus();
+      await cold.keyboard.press("Enter");
       await marked;
       const window = [...reads.requests];
       expect(

@@ -32,9 +32,8 @@ import { FailedReadLine } from "../slots/failed-read-line";
 import { filterCount, type ListView, personActor } from "./thread-address";
 import { THREADS_CONTROL } from "./thread-controls";
 
-/** The choice that is on when Threads opens on an address that names none (content CH-2): All,
- *  since Waiting on me would read a thread for each of its rows no page of All holds, which
- *  opening Threads sends none of (plan check 14). */
+/** The provisional choice while an unaddressed list waits for its unread answer (content CH-2).
+ *  ThreadsView selects Waiting once that answer is nonempty, otherwise keeps All. */
 export const FIRST_CHOICE: ThreadChoice = "all";
 
 /** What a control of the bar changes of the list's view; the rest of the address stays. */

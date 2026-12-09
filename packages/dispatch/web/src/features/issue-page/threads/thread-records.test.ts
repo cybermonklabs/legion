@@ -457,3 +457,60 @@ test("cached message membership projects only requested ids and the addressed en
   expect(paged?.replies.map((reply) => reply.id)).toEqual([second.id, third.id, fourth.id]);
   expect(paged?.earlier).toBe(0);
 });
+
+test("bounded ask, comment and message reads retain omitted authors and personal mark membership", () => {
+  const oldWriter = { id: "old-only", kind: "user" } as const;
+  const sources = [
+    {
+      ...askBody,
+      replies: [],
+      authors: [askBody.ask.author, oldWriter],
+      thread_writers: [oldWriter],
+      replies_remaining: 17,
+    },
+    {
+      ...commentReplyToBody,
+      replies: [],
+      authors: [commentReplyToBody.comment.author, oldWriter],
+      thread_writers: [oldWriter],
+      replies_remaining: 17,
+    },
+    {
+      message: messageRow("2dc5b959").message,
+      replies: [],
+      authors: [messageRow("2dc5b959").message.author, oldWriter],
+      thread_writers: [oldWriter],
+      replies_remaining: 17,
+    },
+  ];
+  for (const source of sources) {
+    const [record] = threadRecords(source as AskRead | CommentRead | MessageRead);
+    expect(record?.earlier).toBe(17);
+    expect(record?.authors).toContainEqual(oldWriter);
+    expect(record?.threadWriters).toContainEqual(oldWriter);
+  }
+});
+
+test("bounded ask participants include a resolver without treating a resolution alone as personal membership", () => {
+  const writer = { kind: "user", id: "old-only" } as const;
+  const resolver = { kind: "user", id: "resolver-only" } as const;
+  const [record] = threadRecords({
+    ...askBody,
+    ask: {
+      ...askBody.ask,
+      state: "resolved",
+      resolution: {
+        actor: resolver,
+        at: "2026-11-26T12:00:00.000000Z",
+        kind: "resolved",
+        reason: "Settled.",
+      },
+    },
+    authors: [askBody.ask.author, writer, resolver],
+    replies: [],
+    replies_remaining: 17,
+    thread_writers: [writer],
+  } as AskRead);
+  expect(record?.authors).toContainEqual(resolver);
+  expect(record?.threadWriters).toEqual([writer]);
+});

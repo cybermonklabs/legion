@@ -21,7 +21,6 @@ import type { Actor, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../.
 import { Pager } from "../../../components/Pager";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
-import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import {
   moveTheBox,
@@ -37,6 +36,7 @@ import { useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { askPageQuery, commentPageQuery, messagePageQuery, type RecordPage } from "./record-reads";
 import { type ListChange, ThreadsBar } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
 import { filterCount, type ListView, narrows } from "./thread-address";
@@ -53,7 +53,7 @@ import {
   THREADS_PAGE,
   threadEventsQuery,
 } from "./thread-reads";
-import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import { type ThreadRecord, threadRecords } from "./thread-records";
 
 /**
  * The rows of Waiting on me (dispatch://INFRA-5704/spec#b-r-waiting, R6): every row of the
@@ -324,7 +324,7 @@ function useMergedChoice({
     busy &&
     merged.refill.some((at) => {
       const route = routes[at];
-      return route !== undefined && route.nextFailed && !route.fetching;
+      return route?.nextFailed === true && !route.fetching;
     });
   return {
     busy: live && busy,
@@ -379,13 +379,29 @@ interface DrawnPage {
   readonly rows: readonly ThreadRecord[];
 }
 
+/** A Waiting row requires complete participation even when its bodies are windowed. `null`
+ *  identifies an older build without projecting partial authors. This capability check must not
+ *  throw from select: QueryObserver renews a select error's timestamp on every result, causing
+ *  useQueries' observer updates to notify again even when the cached answer has not changed. */
+function waitingRecords(source: RecordPage): readonly ThreadRecord[] | null {
+  if (
+    !Array.isArray(source.authors) ||
+    source.authors.length === 0 ||
+    source.replies_remaining === undefined ||
+    !Array.isArray(source.thread_writers)
+  ) {
+    return null;
+  }
+  return threadRecords(source);
+}
+
 /**
  * Waiting on me under the list's own view (R6): `rows`, 20 of them a page, which the `Pager`
  * pages in the browser (content section 7), each drawn from its thread, with the records of one
  * thread together at its row's place. A row whose thread a page of All or Mine holds (`held`) is
- * drawn from it. Every other row of the page asked for is read through its thread's own route, as
- * Dashboard's thread item reads it (`threadQuery`): at most 20 such reads for each page, none for a
- * row not on it, and none before All's first pages have settled, which may hold it.
+ * drawn from it. Every other row of the page asked for reads its five newest reply bodies through
+ * the existing record query builders: at most 20 such reads per page, none for any other page,
+ * and none before All's first pages have settled, which may hold it.
  *
  * A page waiting on such a read draws none of its rows: the page drawn last stays, busy, until the
  * page asked for is whole. So a step to the next page replaces one whole page with another, and a
@@ -411,25 +427,35 @@ function useWaitingChoice({
   const start = (page - 1) * THREADS_PAGE;
   const asked = (rows ?? []).slice(start, start + THREADS_PAGE);
   const unheld = on ? asked.filter((row) => !held.has(row.thread_id)) : [];
-  // Each read is Dashboard's thread read, under its key, so the page sends one read for both
-  // (R6). Dashboard's `select` answers only the thread's texts, and Threads draws the whole read,
-  // so the read is taken without it: a `select` is the observer's own, and the key stays shared.
   const reads = useQueries({
     queries: unheld.map((row) => {
-      const { select: _texts, ...read } = threadQuery(issueKey, row);
-      return { ...read, enabled: heldSettled };
+      const read =
+        row.kind === "ask"
+          ? askPageQuery(row.thread_id, 5)
+          : row.kind === "message"
+            ? messagePageQuery(issueKey, row.thread_id, 5)
+            : commentPageQuery(row.thread_id, 5);
+      return {
+        ...read,
+        ...EVENT_FRESH,
+        enabled: heldSettled,
+        select: waitingRecords,
+      };
     }),
   });
-  // Each unheld row's records: from its own read once that answered, an empty list where that
-  // read failed, and absent while it is out.
+  // Cached answers can keep a complete page drawn, but a failed refresh still draws Retry.
+  // A failed read without an answer never supplies an empty row.
   const fetched = new Map<string, readonly ThreadRecord[]>();
   const failed: FailedRead[] = [];
+  const older = reads.filter(
+    (read) => isOlderBuild(read.error) || (!read.isError && read.data === null)
+  );
   for (const [at, row] of unheld.entries()) {
     const read = reads[at];
-    if (read?.data !== undefined) {
-      fetched.set(row.thread_id, threadRecords(read.data as ThreadSource));
-    } else if (read?.isError === true) {
-      fetched.set(row.thread_id, []);
+    if (read?.data !== undefined && read.data !== null) {
+      fetched.set(row.thread_id, read.data);
+    }
+    if (read?.isError === true && !isOlderBuild(read.error)) {
       failed.push({
         failure: read.errorUpdateCount,
         id: `thread-${row.thread_id}`,
@@ -458,12 +484,28 @@ function useWaitingChoice({
     busy: on && rows !== undefined && !whole,
     count: rows?.length ?? 0,
     failed: on ? failed : [],
-    olderBuild: undefined,
-    read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
+    olderBuild:
+      on && older.length > 0
+        ? {
+            retry: () => {
+              for (const read of older) void read.refetch();
+            },
+            retrying: older.some((read) => read.isFetching),
+          }
+        : undefined,
+    // Keep complete participants and read-mark writers for retained threads whose replacements
+    // are unavailable. A current held or fetched thread replaces all its older records.
+    read: [
+      ...unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
+      ...(on && !whole
+        ? (drawn?.rows ?? []).filter(
+            (record) => !held.has(record.thread) && !fetched.has(record.thread)
+          )
+        : []),
+    ],
     rows: on && rows !== undefined ? drawn?.rows : undefined,
     shown: drawn?.page ?? page,
-    // A thread read that fails leaves its row out of the page, which is then whole.
-    stopped: false,
+    stopped: on && reads.some((read) => (read.isError || read.data === null) && !read.isFetching),
   };
 }
 

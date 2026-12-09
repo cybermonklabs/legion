@@ -51,7 +51,8 @@ const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-row]
 const rowIds = () => rows().map((row) => row.getAttribute("data-thread-row"));
 const record = () => document.querySelector("[data-thread-record]");
 const main = () => document.querySelector<HTMLElement>("[data-thread-main]");
-const choice = (name: string) => screen.getByRole("button", { name });
+const choice = (name: string) =>
+  screen.getByRole("button", { name: new RegExp(`^${name}( \\d+)?$`) });
 const footField = () =>
   within(
     document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body
@@ -128,7 +129,7 @@ beforeAll(async () => {
 describe("open, Back and Escape (R12)", () => {
   // Content PG-2 and PG-5: the list shows one page at a time, and its next page replaces it.
   test("a row pressed pushes its address, and Back returns to the list with the same choice and the page it had shown", async () => {
-    const drawn = drawAt(threadsAt());
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
@@ -154,21 +155,23 @@ describe("open, Back and Escape (R12)", () => {
     }
   });
 
-  // Content CH-5: the address names the choice. An address that names none opens on All, and a
-  // press of All there names it, as a press of any other choice names that one.
+  // CH-2 and CH-5: a nonempty unread answer chooses Waiting, and pressing that chosen part
+  // names it in the address without changing the list.
   test("a press of the choice that is on names it in an address that named none", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     try {
-      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      expect(rows().length, "Waiting drew no row").toBeGreaterThan(0);
+      const before = rowIds();
       expect(drawn.query(), "the address names a choice before any press").toBe("");
-      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
-      await user.click(choice(THREADS_WORDS.choices.all));
+      expect(choice(THREADS_WORDS.choices.waiting)).toHaveAttribute("aria-pressed", "true");
+      await user.click(choice(THREADS_WORDS.choices.waiting));
       await waitFor(() =>
-        expect(drawn.query(), "a press of All named no choice").toBe("?choice=all")
+        expect(drawn.query(), "a press of Waiting named no choice").toBe("?choice=waiting")
       );
       expect(drawn.address()).toBe(threadsAt());
-      expect(rows().length, "the press of All drew another list").toBe(20);
+      expect(rowIds(), "pressing Waiting changed its list").toEqual(before);
       await user.click(choice(THREADS_WORDS.choices.mine));
       await waitFor(() => expect(drawn.query()).toBe("?choice=mine"));
       await user.click(choice(THREADS_WORDS.choices.mine));
@@ -179,7 +182,7 @@ describe("open, Back and Escape (R12)", () => {
   });
 
   test("Escape with no caret in a box closes the record and returns to the list", async () => {
-    const drawn = drawAt(threadsAt());
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rows().length).toBe(20));
@@ -194,7 +197,7 @@ describe("open, Back and Escape (R12)", () => {
   });
 
   test("Escape with the caret in a comment's box or a message's box takes the caret out, and the record and the words stay", async () => {
-    const drawn = drawAt(threadsAt());
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rows().length).toBe(20));
@@ -532,7 +535,7 @@ describe("old message addresses keep their bounded R8 record", () => {
       answerThreads({ messages: () => ({ remaining: 0, threads: [oldMessageRow(conversation)] }) });
       const first = Promise.withResolvers<void>();
       const reads = answerOldMessagePages(conversation, first.promise);
-      const drawn = drawThreads(threadsAt());
+      const drawn = drawThreads(`${threadsAt()}?choice=all`);
       try {
         await waitFor(() => expect(rowIds()).toContain(AGENTS));
         drawn.go(threadsAt(AGENTS), { state: { threadEntry: target } });

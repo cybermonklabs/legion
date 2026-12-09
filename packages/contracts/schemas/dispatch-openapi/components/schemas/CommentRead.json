@@ -1,5 +1,11 @@
 {
   "properties": {
+    "authors": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
+    },
     "comment": {
       "$ref": "#/components/schemas/CommentWithTrees"
     },
@@ -23,6 +29,12 @@
         "$ref": "#/components/schemas/Actor"
       },
       "type": "object"
+    },
+    "thread_writers": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
     }
   },
   "required": [

@@ -611,6 +611,8 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
       await openNewThread(user);
       await choose(user, STOPPED_TARGET);
       await user.type(messageField(), WORDS);
+      await waitFor(() => expect(at.drawn.client.isFetching()).toBe(0));
+      for (const lookup of lookups) lookup.mockClear();
       await user.click(sendButton());
       await waitFor(() =>
         expect(document.querySelector("[data-thread-record]")).toHaveAttribute(

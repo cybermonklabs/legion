@@ -489,6 +489,35 @@ test("an 880-thread issue and an 858-entry thread load within 40 requests and 2 
   console.log(
     `cold thread: Threads' own ${record.own.requests} requests, ${record.own.jsonBytes} bytes of JSON, by route ${JSON.stringify(record.own.byRoute)}; uncounted ${JSON.stringify(record.others)}`
   );
+  const waiting = await coldLoad(browser, threadsPath(seed.key), async (page) => {
+    const form = await barForm(page);
+    await expectChoiceOn(page, form, "waiting", "the implicit cold Waiting list");
+    await expectCount(page, seed.waiting.size, "the cold Waiting list");
+    await expectRowsAmong(page, seed.waiting, "the cold Waiting list");
+    await expect(threadRows(page), "Waiting draws only its current page").toHaveCount(
+      Math.min(PAGE_ROWS, seed.waiting.size)
+    );
+  });
+  console.log(
+    `cold waiting: Threads' own ${waiting.own.requests} requests, ${waiting.own.jsonBytes} bytes of JSON, by route ${JSON.stringify(waiting.own.byRoute)}; uncounted ${JSON.stringify(waiting.others)}`
+  );
+  expect
+    .soft(waiting.own.requests, "Waiting's cold request bound")
+    .toBeLessThanOrEqual(COLD_LOAD_REQUESTS);
+  expect
+    .soft(waiting.own.jsonBytes, "Waiting's cold JSON bound")
+    .toBeLessThanOrEqual(COLD_LOAD_JSON_BYTES);
+  expect
+    .soft(waiting.perThread.length, "Waiting hydrates at most its current page")
+    .toBeLessThanOrEqual(PAGE_ROWS);
+  expect
+    .soft(new Set(waiting.perThread).size, "Waiting reads each selected identity once")
+    .toBe(waiting.perThread.length);
+  for (const path of waiting.perThread) {
+    const query = new URL(path, "http://threads.test").searchParams;
+    expect.soft(query.get("replies_limit"), "Waiting bounds each reply-body read").toBe("5");
+    expect.soft(query.has("replies_before"), "Waiting never walks earlier pages").toBe(false);
+  }
   // R40's bound counts Threads' own reads as INFRA-5704's R15 lists them; every other read of the
   // page is printed above with its bytes and not counted (part N's, decision 465 (3);
   // dispatch://INFRA-6935/comment/bd3980fa-e207-442a-8c3a-843b42881dbf).
@@ -2433,10 +2462,10 @@ async function expectChoices(on: Page, seed: LargestIssue, width: number): Promi
   const at = `${width} px`;
   const listPath = `/issues/${seed.key}/threads`;
   const waitingName = new RegExp(`^${literal(CHOICES.waiting)} ${seed.waiting.size}$`);
-  await gotoThreads(on, allList(seed.key));
+  await gotoThreads(on, threadsPath(seed.key));
   const form = await barForm(on);
   if (form === "phone") {
-    await expectChoiceOn(on, form, "all", at);
+    await expectChoiceOn(on, form, "waiting", at);
     await openPhoneOptions(on);
   }
 
@@ -2456,7 +2485,7 @@ async function expectChoices(on: Page, seed: LargestIssue, width: number): Promi
   for (const choice of choices) {
     await expect
       .soft(anyChoicePart(on, choice), `${at}: ${CHOICES[choice]}'s mark`)
-      .toHaveAttribute("aria-pressed", choice === "all" ? "true" : "false");
+      .toHaveAttribute("aria-pressed", choice === "waiting" ? "true" : "false");
   }
   if (form === "phone") {
     await on.keyboard.press("Escape");

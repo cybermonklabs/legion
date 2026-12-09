@@ -20,25 +20,25 @@ export type RecordPage = AskRead | CommentRead | MessageRead;
 
 /** The newest page of an ask's thread: the ask card's own read under Threads
  *  (`AskCardProps.repliesPage`), which this key shares. */
-export const askPageQuery = (id: string | undefined) =>
+export const askPageQuery = (id: string | undefined, limit = REPLIES_PAGE) =>
   queryOptions<RecordPage>({
-    queryFn: () => api.getAsk(id ?? "", { replies_limit: REPLIES_PAGE }),
-    queryKey: ["ask-thread", id, "replies", REPLIES_PAGE],
+    queryFn: () => api.getAsk(id ?? "", { replies_limit: limit }),
+    queryKey: ["ask-thread", id, "replies", limit],
   });
 
 /** The newest page of the replies of the comment `id`. */
-export const commentPageQuery = (id: string | undefined) =>
+export const commentPageQuery = (id: string | undefined, limit = REPLIES_PAGE) =>
   queryOptions<RecordPage>({
-    queryFn: () => api.getComment(id ?? "", { replies_limit: REPLIES_PAGE }),
-    queryKey: ["comment", id, "replies", REPLIES_PAGE],
+    queryFn: () => api.getComment(id ?? "", { replies_limit: limit }),
+    queryKey: ["comment", id, "replies", limit],
   });
 
 /** The newest page of the conversation of the message `id`, read by any message id in it, under
  *  the issue's message key. */
-export const messagePageQuery = (key: string, id: string | undefined) =>
+export const messagePageQuery = (key: string, id: string | undefined, limit = REPLIES_PAGE) =>
   queryOptions<RecordPage>({
-    queryFn: () => api.getMessageThread(id ?? "", { replies_limit: REPLIES_PAGE }),
-    queryKey: ["issue-message", key, "thread", id, "replies", REPLIES_PAGE],
+    queryFn: () => api.getMessageThread(id ?? "", { replies_limit: limit }),
+    queryKey: ["issue-message", key, "thread", id, "replies", limit],
   });
 
 /** Whether `record` is a record of an ask's thread: the ask's, or one a reply with a quote begins

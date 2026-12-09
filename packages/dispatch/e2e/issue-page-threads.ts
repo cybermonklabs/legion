@@ -107,8 +107,8 @@ export const NEW_REPLIES = "with new replies to you";
  *  while it counts a row, in the order of `CHOICE_ORDER`. One is pressed at a time. On a phone
  *  the switch stands in the panel `THREAD_OPTIONS` opens, and the phone's bar names the choice that
  *  is on (`SELECTORS.phoneChoice`). A press writes the choice into the address (`?choice=`, content
- *  CH-5). While the address names no choice, Threads opens on All: content CH-2 opens on All where
- *  opening on Waiting on me would read a thread for each of its rows (plan check 14). */
+ *  CH-5). Without an addressed record or choice, Threads selects Waiting on me once its unread
+ *  answer is nonempty, and All when it is empty (content CH-2). */
 export const CHOICES = {
   agents: "Agents",
   all: "All",
@@ -1872,9 +1872,9 @@ export async function expectThreadsDrawn(page: Page, where: string): Promise<voi
   await expect(threadsView(page), `${where} draws no Threads view`).toBeVisible();
 }
 
-/** Opens `/threads`, or `/threads/<id>`, and fails unless the page draws Threads. */
+/** Opens an explicit All list for cases about All, or an unqualified record address for R12. */
 export async function loadThreads(page: Page, key: string, id?: string): Promise<void> {
-  await page.goto(threadsPath(key, id));
+  await page.goto(threadsPath(key, id, id === undefined ? "all" : undefined));
   await expect(issuePage(page), `${threadsPath(key, id)} drew no [data-issue-page]`).toHaveCount(1);
   await expectThreadsDrawn(page, threadsPath(key, id));
 }

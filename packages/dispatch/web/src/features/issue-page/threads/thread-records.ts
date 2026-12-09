@@ -89,8 +89,8 @@ interface RecordFields {
   /** Every write of the record, oldest first. */
   readonly writes: readonly RecordWrite[];
   /** Each actor who wrote in the record, once by kind and id, in the order of their first write:
-   *  the authors of its writes, and, when a page row omits earlier replies (`replies=row`), every
-   *  author the row names for its first record. A source that holds every reply keeps each
+   *  the authors of its writes, and, when a bounded page omits earlier replies, every author
+   *  its metadata names for the first record. A source that holds every reply keeps each
    *  quoted-reply record's own authors. The row's names, avatars and "+N" draw them, and Mine and
    *  With keep a record by them. */
   readonly authors: readonly Actor[];
@@ -102,8 +102,8 @@ interface RecordFields {
   /** Each person the server keeps a read mark of the record's thread for, once, in the order of
    *  their first write there: the person who wrote a comment, a message or an ask in it, or who
    *  answered it, and never for a resolution alone (migrations `0095_user_threads` and
-   *  `0096_user_threads_asks_trigger`). Every record of one thread holds the same
-   *  list. From a row in its rows' form, the people among the row's authors. */
+   *  `0096_user_threads_asks_trigger`). Every record of one thread holds the same list.
+   *  Windowed reads name these people separately from resolution participants. */
   readonly threadWriters: readonly Actor[];
   /** The person an open ask waits on (`waiting_on_person`), on each record of that ask's thread,
    *  and undefined for every other thread (R7). */
@@ -222,11 +222,12 @@ function people(authors: readonly Actor[]): Actor[] {
 }
 
 /** How much of its thread a source holds beyond the entries it carries (dispatch://INFRA-6935,
- *  S9 and S10): the replies it does not hold, every one older than each reply it holds, and every
- *  author of the thread where a page row in its rows' form names them. */
+ *  S9 and S10): omitted replies and complete authors. Windowed reads also distinguish personal
+ *  read-mark writers from actors who only resolved an ask. */
 interface ThreadExtent {
   readonly earlier: number;
   readonly authors: readonly Actor[] | undefined;
+  readonly writers?: readonly Actor[];
 }
 
 /** A source that holds every reply of its thread. */
@@ -363,12 +364,14 @@ function askRecords(
     extent,
     lastActivity,
     thread: ask.id,
-    threadWriters: people([
-      ...(extent.authors ?? []),
-      ask.author,
-      ...comments.map((comment) => comment.author),
-      ...(answerer === undefined ? [] : [answerer]),
-    ]),
+    threadWriters: people(
+      extent.writers ?? [
+        ...(extent.authors ?? []),
+        ask.author,
+        ...comments.map((comment) => comment.author),
+        ...(answerer === undefined ? [] : [answerer]),
+      ]
+    ),
     waitsOn: ask.state === "open" ? ask.waiting_on_person : undefined,
     whole: parts.length === 1,
   };
@@ -416,10 +419,12 @@ function commentRecords(
     extent,
     lastActivity,
     thread: head.id,
-    threadWriters: people([
-      ...(extent.authors ?? []),
-      ...[head, ...replies].map((comment) => comment.author),
-    ]),
+    threadWriters: people(
+      extent.writers ?? [
+        ...(extent.authors ?? []),
+        ...[head, ...replies].map((comment) => comment.author),
+      ]
+    ),
     waitsOn: undefined,
     whole: parts.length === 1,
   };
@@ -455,10 +460,12 @@ function messageRecords(
     extent,
     lastActivity,
     thread: first.id,
-    threadWriters: people([
-      ...(extent.authors ?? []),
-      ...[first, ...replies].map((message) => message.author),
-    ]),
+    threadWriters: people(
+      extent.writers ?? [
+        ...(extent.authors ?? []),
+        ...[first, ...replies].map((message) => message.author),
+      ]
+    ),
     waitsOn: undefined,
     whole: parts.length === 1,
   };
@@ -483,6 +490,7 @@ function extentOf(
     readonly authors?: readonly Actor[];
     readonly reply_count?: number;
     readonly replies_remaining?: number;
+    readonly thread_writers?: readonly Actor[];
   },
   held: number
 ): ThreadExtent {
@@ -491,7 +499,11 @@ function extentOf(
   }
   return source.replies_remaining === undefined
     ? WHOLE
-    : { authors: undefined, earlier: source.replies_remaining };
+    : {
+        authors: source.authors,
+        earlier: source.replies_remaining,
+        writers: source.thread_writers,
+      };
 }
 
 /**
@@ -506,7 +518,7 @@ function extentOf(
  *
  * A source that holds part of its thread's replies - a page row in its rows' form (S9), which
  * holds the newest five, or one page of a read (S10) - gives records of the replies it holds: its
- * first record counts the rest as `earlier` and, from a row, names every author of the thread
+ * first record counts the rest as `earlier` and names every author of the thread
  * (`authors`). A reply with a quote older than every reply the source holds begins no record of
  * its own there: the limit of a row that no longer holds every entry of its record, which the
  * owner's list of differences names (INFRA-5704 R9, plan v28 section 10).
