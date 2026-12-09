@@ -62,6 +62,8 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 		ConflictRead: &record.ConflictRead{Head: "red-tests", Base: "main", At: time.Date(2026, 9, 25, 21, 1, 0, 0, time.UTC)},
 		MergeForward: &record.MergeForward{Head: "fix", Base: "main", Phase: phase.Reviewing, Why: record.ConflictRequiresCurrent,
 			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
+		ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-old-run", Generation: issue.Generation,
+			Repo: "acme/widgets", Number: 1359, BaseBranch: "main", Head: "red-tests"}},
 	}
 	seedPR(t, pool, pr)
 	clearIssueGeneration(t, pool, issue)
@@ -80,6 +82,9 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	}
 	if got.MergeForward != nil {
 		t.Fatalf("after ClearGeneration: the ask to merge forward = %+v, want none: it was the old run's", *got.MergeForward)
+	}
+	if got.ForwardRead != nil {
+		t.Fatalf("after ClearGeneration: the forward read = %+v, want none: it was the old run's", got.ForwardRead)
 	}
 	if !reflect.DeepEqual(got.ConflictRead, pr.ConflictRead) {
 		t.Fatalf("after ClearGeneration: the first conflicting read = %+v, want %+v kept", got.ConflictRead, pr.ConflictRead)

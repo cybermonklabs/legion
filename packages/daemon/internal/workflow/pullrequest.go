@@ -24,8 +24,9 @@ import (
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
-// (clearMergeForward), and a forward-merge read's record and answer (readForwardMerge,
-// forwardMergeComputed) - and a write site added later would otherwise have to remember the mark.
+// (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
+// readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
+// remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
 // The three exceptions write the row through the store themselves, and each says why where it
@@ -134,15 +135,15 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 // that decides nothing). The same test holds that a merge-state read that only confirms what is
 // recorded moves no issue either.
 //
-// Two fields are left out because they are the daemon's bookkeeping of its own reads and asks, not
-// news of the pull request: the first conflicting read still waiting for its second
-// (record.PullRequest.ConflictRead) and the merge forward the daemon asked for and its
-// forward-merge read (MergeForward). A read that writes or releases the first read writes
-// GitHub's verdict with it, which is named above whenever it changed, and the confirmation
-// writes the head the daemon holds conflicting, which is named too; the ask is the daemon's own
-// act on a conflict it already recorded, its landing and a pending forward-merge read
-// (readForwardMerge) ride on the synchronize or reopen that moved the head, which is named above,
-// its clearing rides on a move of the issue or its leave, each a movement of its own, and a
+// Three fields are left out because they are the daemon's bookkeeping of its own reads and asks,
+// not news of the pull request: the first conflicting read still waiting for its second
+// (record.PullRequest.ConflictRead), the merge forward the daemon asked for (MergeForward), and
+// its newest forward-merge observation and answer (ForwardRead). A read that writes or releases
+// the first read writes GitHub's verdict with it, which is named above whenever it changed, and
+// the confirmation writes the head the daemon holds conflicting, which is named too; the ask is
+// the daemon's own act on a conflict it already recorded, its landing and a pending forward-merge
+// read (readForwardMerge) ride on the synchronize or reopen that moved the head, which is named
+// above, its clearing rides on a move of the issue or its leave, each a movement of its own, and a
 // recorded forward-merge answer (forwardMergeComputed) and the end of a second read that decided
 // nothing (workflow's conflictConfirmDone) are notes the daemon leaves itself, as clearing
 // BaseMoved is.
@@ -315,6 +316,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// row reads. A close does not stop a merge already running in the workspace. Dropping the
 		// ask here would leave the next conflicting read to ask a second time.
 		pr.MergeForward = recorded.MergeForward
+		// A close does not end the forward-read observation. A same-head reopen keeps it;
+		// readForwardMerge replaces it if the reopen observes a changed head in merging.
+		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
 	}
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {

@@ -33,12 +33,7 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	}
 	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: s.issue.Generation, Task: pr.Task,
 		Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, From: from, Head: pr.HeadSHA}
-	next := record.MergeForward{}
-	if pr.MergeForward != nil {
-		next = *pr.MergeForward
-	}
-	next.Read = &record.ForwardRead{ForwardMergeRead: read}
-	pr.MergeForward = &next
+	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
 	}
@@ -57,12 +52,10 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 			"issue", fact.Issue, "pullRequest", fact.Read.Number, "read", fact.Read.ID, "head", fact.Read.Head)
 		return intake.Result{}, nil
 	}
-	next := *pr.MergeForward
-	read := *next.Read
+	read := *pr.ForwardRead
 	read.Answer = &fact.Answer
 	read.Clean = fact.Answer.Clean()
-	next.Read = &read
-	pr.MergeForward = &next
+	pr.ForwardRead = &read
 	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
 }
 
@@ -88,10 +81,10 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, err
 	}
 	if pr.State != record.PullRequestOpen || pr.Task != row.Task || pr.Repo != row.Repo || pr.Base != row.BaseBranch ||
-		pr.HeadSHA != row.Head || pr.MergeForward == nil || pr.MergeForward.Read == nil {
+		pr.HeadSHA != row.Head || pr.ForwardRead == nil {
 		return nil, nil
 	}
-	if read := pr.MergeForward.Read; read.ForwardMergeRead != row || read.Answer != nil {
+	if read := pr.ForwardRead; read.ForwardMergeRead != row || read.Answer != nil {
 		return nil, nil
 	}
 	s, err := pullRequestScope(ctx, store, tx, *issue, *pr)

@@ -2272,20 +2272,16 @@ type PullRequest struct {
 	// start: it names the head and the base branch of the conflict, the role asked, the phase the
 	// issue stood in and stays in, why the act was needed, when it was asked, and, once a new head
 	// arrives, that head (MergeForward.Landed). It also keeps every merge forward that landed
-	// before it in the same stretch of work (MergeForward.Earlier). Read records the newest
-	// head observed in merging, independently of an ask; a read-only container asks nothing (Asks).
+	// before it in the same stretch of work (MergeForward.Earlier).
 	//
-	// Who writes it: Engine.mergeForward, in the transaction that queues the merge_forward rows;
-	// mergeForwardLanded (on pullRequestSynchronized and reopen), which sets Landed on the first
-	// head that moves off MergeForward.Head; Engine.readForwardMerge, which records a pending
-	// Read for a new head observed in merging; and Engine.forwardMergeComputed, which writes
-	// that observation's Answer and frozen Clean verdict once. An ask that replaces the one the
-	// record holds - of a new head whose conflict was confirmed, or of the same head asked again
-	// on a phase entry - carries that ask's Earlier and Read, and the ask itself, its head and
-	// the head that landed, once it landed.
+	// Who writes it: Engine.mergeForward, in the transaction that queues the merge_forward rows,
+	// and pullRequestSynchronized, which sets Landed on the first head that moves off
+	// MergeForward.Head. An ask that replaces the one the record holds - of a new head whose
+	// conflict was confirmed, or of the same head asked again on a phase entry - carries that
+	// ask's Earlier, and the ask itself, its head and the head that landed, once it landed.
 	// What clears it: any transition into implementing, a move into awaiting_children, the issue
 	// leaving the workflow, and a new generation (Store.ClearGeneration), since it is an ask of the
-	// run before. That ends the stretch of work, Earlier and Read with it.
+	// run before. That ends the stretch of work, Earlier with it.
 	//
 	// Who reads it: Engine.mergeForward, which asks once for each head, so a later confirmed
 	// conflict or a transition at the head it names sends nothing (an ask made in implementing
@@ -2300,6 +2296,24 @@ type PullRequest struct {
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
+	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
+	// answer, nil while none was observed in this stretch of work. It is independent of the
+	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
+	// and recording a read or its answer never changes the ask.
+	//
+	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
+	// merging, which replaces the observation with a new identity even at a previously observed
+	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
+	// once, only while its generation, task, repository, number, base, head and identity still
+	// match and the issue still stands in merging in a tree that does not linger.
+	// What clears it: any transition into implementing (dropMergeForward), a move into
+	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
+	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
+	//
+	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
+	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
+	// Neither pending nor answered observations move a phase, start a role or send a message.
+	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
 	// names the head and the issue generation it is of, and stands for that head and generation
@@ -2382,9 +2396,9 @@ type ConflictRead struct {
 // while the issue stood outside merging reached no launch. It is
 // stored as the jsonb of pull_requests.merge_forward (migration
 // 20261119003157), null for nil;
-// the jsonb takes Earlier, Role, Withdrawn, SentLaunch, Checks and Read with no column migration,
-// leaving optional fields out while empty. Older releases ignore unknown keys. A rollback of
-// 20261208190641_forward_merge_read removes Read and empties a container holding no ask.
+// the jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
+// and leaves each out while it is empty. scanPullRequest reads the jsonb with json.Unmarshal,
+// which refuses no key it does not know, so a release before them reads the jsonb without them.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`
@@ -2397,11 +2411,7 @@ type MergeForward struct {
 	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
 	Withdrawn  bool                 `json:"withdrawn,omitempty"`
 	SentLaunch uint64               `json:"sentLaunch,omitempty"`
-	Read       *ForwardRead         `json:"read,omitempty"`
 }
-
-// Asks distinguishes an ask from a container holding only a forward read.
-func (m MergeForward) Asks() bool { return m.Head != "" }
 
 // Asked is the role the ask names: Role, or the implementer for an ask that names none, which a
 // daemon before cybermonklabs/legion#4979 wrote, since it asked the implementer in every phase. So an

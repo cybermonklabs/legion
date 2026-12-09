@@ -1256,7 +1256,9 @@ func (p *rigReport) write(name string) string {
 // that belongs to no issue — a session's own conversation, a direct message, the caller itself.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	parts := strings.Split(strings.TrimPrefix(route, "/api/v1/"), "/")
+	route = strings.TrimPrefix(route, "/api/v1/")
+	route = strings.TrimPrefix(route, "/api/v2/")
+	parts := strings.Split(route, "/")
 	switch {
 	case len(parts) >= 2 && parts[0] == "issues":
 		project, _, _ := strings.Cut(parts[1], "-")
@@ -1828,7 +1830,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its sixteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
@@ -1845,7 +1847,8 @@ func daemonPlan() dispatch.PlanWrite {
 // one did. DeliveryRank asks the rank of the issue as the one key starting and waiting for a
 // slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
 // has none of; IssueResults and IssueResultsAt read the checks of its Verification document,
-// which it has none of either, the second compared with rigCommit alone.
+// which it has none of either, the second compared with rigCommit alone; ForwardMerges reads a
+// repository with no conflict worker configured, which answers not read with a reason.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -1875,8 +1878,18 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
 	})
+	call("ForwardMerges", true, func() error {
+		_, err := client.ForwardMerges(ctx, "example-org/example-repo", "main",
+			"1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222")
+		return err
+	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
 	call("IssueRow", true, readIssue)
+	call("SetStatusMarked", false, func() error {
+		var err error
+		issue, err = client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)
+		return err
+	})
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
 	name, slug := "rig-"+run+"-daemon.md", ""

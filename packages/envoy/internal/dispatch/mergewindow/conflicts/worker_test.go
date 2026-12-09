@@ -287,6 +287,27 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	}
 }
 
+func TestAConflictWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_boundary_fixture_credential_must_not_be_returned"
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, strings.Repeat("x", 512-len(token)/2)+token)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	_, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+		Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatal("worker HTTP error did not preserve its failure status")
+	}
+	if strings.Contains(err.Error(), token[:len(token)/2]) {
+		t.Fatal("conflict client exposed a credential fragment clipped from the worker HTTP error")
+	}
+}
+
 // TestWorkerKeepsTheFetchTokenOutOfItsFiles fetches with a token and finds it in no file the
 // worker wrote, a failed fetch's answer included.
 func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {

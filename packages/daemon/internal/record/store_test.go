@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -595,6 +596,88 @@ func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 	})
 }
 
+func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+	})
+	pending := ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-store", Generation: issue.Generation,
+		Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "approved", Head: "pushed"}}
+	answered := pending
+	answered.Answer = &dispatch.ForwardMergeAnswer{Read: true, Base: "base", From: "approved", To: "pushed",
+		ForwardMergeOnly: true, ConflictMerges: []string{}}
+	answered.Clean = true
+	ask := &MergeForward{Head: "pushed", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
+		Why: ConflictMergeNext, AskedAt: time.Date(2026, 12, 8, 19, 6, 41, 0, time.UTC)}
+	pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue.Key),
+		Base: "main", HeadSHA: "pushed", State: PullRequestOpen, Failing: []string{}}
+	for _, tc := range []struct {
+		name string
+		read *ForwardRead
+		ask  *MergeForward
+	}{
+		{name: "neither"},
+		{name: "pending without an ask", read: &pending},
+		{name: "answered without an ask", read: &answered},
+		{name: "pending beside an ask", read: &pending, ask: ask},
+		{name: "cleared beside an ask", ask: ask},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr.ForwardRead, pr.MergeForward = tc.read, tc.ask
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutPullRequest(ctx, tx, pr))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := records.PullRequest(ctx, tx, issue.Key)
+				must(t, err)
+				if got == nil || !reflect.DeepEqual(got.ForwardRead, tc.read) || !reflect.DeepEqual(got.MergeForward, tc.ask) {
+					t.Fatalf("stored pull request = %+v, want read %+v and ask %+v independently", got, tc.read, tc.ask)
+				}
+				var readNull, askNull bool
+				must(t, tx.QueryRow(ctx, `select forward_read is null, merge_forward is null from pull_requests where issue = $1`,
+					issue.Key).Scan(&readNull, &askNull))
+				if readNull != (tc.read == nil) || askNull != (tc.ask == nil) {
+					t.Fatalf("SQL null: read=%t ask=%t, want %t and %t", readNull, askNull, tc.read == nil, tc.ask == nil)
+				}
+			})
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		clear func(pgx.Tx) error
+	}{
+		{name: "ClearGeneration", clear: func(tx pgx.Tx) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx) error {
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr.ForwardRead, pr.MergeForward = &pending, nil
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutPullRequest(ctx, tx, pr))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, tc.clear(tx))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := records.PullRequest(ctx, tx, issue.Key)
+				must(t, err)
+				if got == nil || got.ForwardRead != nil || got.MergeForward != nil {
+					t.Fatalf("after %s the pull request = %+v, want the open row with neither read nor ask", tc.name, got)
+				}
+			})
+		})
+	}
+}
+
 func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -662,6 +745,12 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		ConflictRead: &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
 		MergeForward: &MergeForward{Head: "a0b1c2", Base: "main", Phase: phase.Accepting, Why: ConflictCheckNotGreen,
 			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
+		// The observation is independent of the ask, and the column keeps its identity, answer
+		// and frozen clean verdict rather than recomputing any of them on the read.
+		ForwardRead: &ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-round-trip", Generation: 4, Task: "default",
+			Repo: "sjawhar/legion", Number: 1243, BaseBranch: "main", From: "a0b1c2", Head: "b1c2d3"},
+			Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: "f0e1d2", From: "a0b1c2", To: "b1c2d3",
+				ForwardMergeOnly: true, ConflictMerges: []string{}}, Clean: true},
 		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		// The moment of the last read that answered is read back as it was written, so the column
@@ -1245,6 +1334,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.ConflictingHead == want.ConflictingHead &&
 		got.StateReadAt.Equal(want.StateReadAt) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
+		reflect.DeepEqual(got.ForwardRead, want.ForwardRead) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
@@ -3076,7 +3166,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"slot_binding_tree", "slot_binding_generation", "slot_binding_task", "slot_binding_pr", "slot_binding_entry",
 			"slot_binding_head", "slot_binding_at", "slot_binding_owed"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
-		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
+		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "forward_read", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back", "children_wait_readmission", "start_readmission"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},

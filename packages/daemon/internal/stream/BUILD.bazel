@@ -1,0 +1,64 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "stream",
+    srcs = [
+        "conn.go",
+        "events.go",
+        "listener.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/stream",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+    ],
+)
+
+go_test(
+    name = "stream_test",
+    srcs = [
+        "conn_test.go",
+        "helpers_test.go",
+        "integration_test.go",
+        "listener_test.go",
+        "outcome_test.go",
+    ],
+    data = [
+        "//packages/daemon:legion_go_srcs",  # keep
+    ],
+    embed = [":stream"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)

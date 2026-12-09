@@ -2,9 +2,10 @@ package record
 
 import "github.com/sjawhar/legion/daemon/internal/dispatch"
 
-// ForwardRead is the newest head observed in merging and its one Dispatch answer. Answer is nil
-// while pending. It lives beside an existing merge-forward ask, or alone in a container that
-// asks nothing (MergeForward.Asks). Neither pending nor answered reads change that ask.
+// ForwardRead is the newest head observed in merging and its one Dispatch answer
+// (PullRequest.ForwardRead), stored as pull_requests.forward_read, null for nil
+// (migration 20261208190641). Answer is nil while pending. Neither pending nor answered
+// reads change the independent merge-forward ask.
 type ForwardRead struct {
 	ForwardMergeRead
 	Answer *dispatch.ForwardMergeAnswer `json:"answer,omitempty"`

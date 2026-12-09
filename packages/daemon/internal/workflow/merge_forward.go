@@ -96,10 +96,8 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: asker, Phase: at, Why: why, Checks: checks, AskedAt: e.now()}
 	if before := pr.MergeForward; before != nil {
-		// A forward read is of the head, not of the ask, so a new ask of that head keeps it and
-		// its answer still records (ForwardMergeReadAt fences a read of another head out).
-		next.Earlier, next.Read = before.Earlier, before.Read
-		if before.Asks() && before.Landed != "" {
+		next.Earlier = before.Earlier
+		if before.Landed != "" {
 			// Clipped, so the append writes a new array: a copy of the pull request shares the old one.
 			next.Earlier = append(slices.Clip(before.Earlier), record.LandedMergeForward{Head: before.Head, Landed: before.Landed})
 		}
@@ -810,14 +808,14 @@ func oneAgent(workers stepWorkers, a, b claim.Role) (bool, error) {
 	return err == nil && first == second, err
 }
 
-// clearMergeForward drops the merge forward the record holds for the pull request of each task of
-// issue (record.PullRequest.MergeForward, record.Store.TaskPullRequests), on a move into
-// awaiting_children (awaitChildren), where the issue waits on its open children, and when the
-// issue leaves the workflow (leave), which ends the work of every task: the ask and its landing
-// are of a stretch of work that is over, and a later conflict is asked about afresh. A record that
-// holds none is not written. It answers each pull request it cleared as the record held it before
-// the clear, in task order, none where it held no merge forward, so a reader of the dropped asks
-// reads them by the one rule every reader of the record's ask reads (record.OpenMergeForward).
+// clearMergeForward drops the merge forward and forward read the record holds for the pull
+// request of each task of issue (record.PullRequest.MergeForward and ForwardRead,
+// record.Store.TaskPullRequests), on a move into awaiting_children (awaitChildren), where the
+// issue waits on its open children, and when the issue leaves the workflow (leave), which ends
+// the work of every task. A record that holds neither is not written. It answers only the pull
+// requests whose asks it cleared, as the record held them before the clear, in task order, so a
+// reader of the dropped asks reads them by the one rule every reader of the record's ask reads
+// (record.OpenMergeForward). A pull request holding only a read is cleared but not returned.
 func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
 	prs, err := e.store.TaskPullRequests(ctx, tx, issue)
 	if err != nil {
@@ -825,23 +823,25 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 	}
 	var cleared []record.PullRequest
 	for _, pr := range prs {
-		if pr.MergeForward == nil {
+		if pr.MergeForward == nil && pr.ForwardRead == nil {
 			continue
 		}
 		before := pr
 		if err := e.dropMergeForward(ctx, tx, &pr); err != nil {
 			return nil, err
 		}
-		cleared = append(cleared, before)
+		if before.MergeForward != nil {
+			cleared = append(cleared, before)
+		}
 	}
 	return cleared, nil
 }
 
 func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) error {
-	if pr.MergeForward == nil {
+	if pr.MergeForward == nil && pr.ForwardRead == nil {
 		return nil
 	}
-	pr.MergeForward = nil
+	pr.MergeForward, pr.ForwardRead = nil, nil
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
@@ -868,7 +868,7 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
-	if asked == nil || !asked.Asks() || asked.Landed != "" || asked.Head == pr.HeadSHA {
+	if asked == nil || asked.Landed != "" || asked.Head == pr.HeadSHA {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -1095,7 +1095,7 @@ func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest
 		return fmt.Sprintf("the pull request is %s", pr.State)
 	case role == claim.RoleMerger && !record.StandsIn(issue, phase.Merging):
 		return fmt.Sprintf("the issue no longer stands in merging, at phase %s", record.StandsAt(issue))
-	case pr.MergeForward == nil || !pr.MergeForward.Asks():
+	case pr.MergeForward == nil:
 		return "the record holds no merge forward"
 	case pr.MergeForward.Head != head:
 		return fmt.Sprintf("the merge forward the record holds is of head %s", pr.MergeForward.Head)

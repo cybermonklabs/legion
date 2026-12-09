@@ -3228,7 +3228,7 @@ func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (cla
 // open, even for a message that says the merge forward landed.
 func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 	asked := pr.MergeForward
-	if pr.State != PullRequestOpen || asked == nil || !asked.Asks() || asked.Head != pr.HeadSHA || asked.Landed != "" {
+	if pr.State != PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" {
 		return MergeForward{}, false
 	}
 	return *asked, true
@@ -3246,7 +3246,7 @@ func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 // it again (workflow's askAgainAtLaunch).
 func MergeForwardOwedAt(asked MergeForward, at phase.Phase) bool {
 	switch {
-	case !asked.Asks() || asked.Withdrawn:
+	case asked.Withdrawn:
 		return false
 	case asked.Asked() == claim.RoleMerger:
 		return at == phase.Merging

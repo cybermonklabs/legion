@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The shared conflict-worker client removes the request's fetch credential before clipping an HTTP error reason.
+  This fixes credential fragments in errors from the merge window's existing conflict reads and from forward-merge reads.
+  A failed read of the HTTP error body returns the worker's status without partial body data.
+time: 2026-12-08T22:22:26Z
+custom:
+    Issue: conflict-worker-error-redaction

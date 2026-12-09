@@ -115,12 +115,6 @@ func forwardMergePath(owner, repo, base, from, to string) string {
 	return "/api/v2/repositories/" + owner + "/" + repo + "/forward-merge?" + query.Encode()
 }
 
-// TestTheForwardMergeReadAnswersFromTheConflictWorker verifies that GET
-// /api/v2/repositories/{owner}/{repo}/forward-merge resolves the base branch once through
-// Dispatch's own contents-read App token, delegates one pair call to the merge window's conflict
-// worker, returns distinct worker verdicts even when they contradict GitHub mergeable, and marks
-// access, branch, timeout, worker-error and older-worker failures explicitly as read=false with
-// no retry and no leaked token.
 func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 	t.Parallel()
 	const (
