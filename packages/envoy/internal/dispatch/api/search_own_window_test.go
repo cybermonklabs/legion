@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -227,13 +228,22 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 // ownWindowRowsRead is the live rows the plan's reads of windowKind's windows hand up, summed over
 // their loops: vectors, the reads that test the model (searchOwnWindowLeg's vector read), and
 // counted, the reads that do not (its walk's counts), with the index each such read goes through,
-// "" for a read through none. A plain or index-only scan's live rows are the rows it returns and
-// those its filter removed. A bitmap read's are its heap scan's, which drops the dead versions the
-// bitmap index scan under it hands up, so the bitmap index scan is named in through and not
-// counted.
+// "" for a read through none. A read of windows is a read of embeddings that tests windowKind; a
+// read of another table that names the same string, as the visibility predicate's read of
+// graph_nodes names a comment's block kind, is none. A plain or index-only scan's live rows are the
+// rows it returns and those its filter removed. A bitmap read's are its heap scan's, which drops
+// the dead versions the bitmap index scan under it hands up, so the bitmap index scan is named in
+// through and not counted.
 func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, counted float64, through []string) {
 	for _, node := range nodes {
 		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, windowKind) {
+			continue
+		}
+		relation := node.Relation
+		for at := node.Parent; relation == "" && at >= 0; at = nodes[at].Parent {
+			relation = nodes[at].Relation
+		}
+		if relation != "embeddings" {
 			continue
 		}
 		switch node.Type {
@@ -362,6 +372,55 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 		if walked := pages(limit); !slices.Equal(walked, whole) {
 			t.Errorf("pages of %d answer %v, want the one page's order %v", limit, walked, whole)
 		}
+	}
+}
+
+// TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning holds the own-window term to the
+// blocks the reader may see (searchOwnWindowLegs): in the private-node fixture (seedPrivateNode),
+// a public document's nearest window is made to cover only the block its author keeps to herself.
+// For the second person, who may not see that block, the document ranks as it does with that
+// window's vector removed, and names no block of it; for the author it ranks higher with the
+// window than without it, so the window does give the term to a reader who may read it. The
+// control is the predicate removed, under which the second person's rank falls when the vector
+// goes.
+func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T) {
+	t.Parallel()
+	fixture := seedPrivateNode(t, true)
+	seedExec(t, fixture.database, "make the private block's window cover it alone", `update embeddings set covers = array[$2::text]
+		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.specID, privateBlockID)
+	hit := func(who string) model.SearchResult {
+		t.Helper()
+		target := "/api/v1/search/results?kind=document&q=" + url.QueryEscape(privateNodePhrase)
+		response := dispatchRequest(t, fixture.handler, http.MethodGet, target, nil, who)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s's search answered %d %s", who, response.Code, response.Body.String())
+		}
+		answer := decodeBody[model.SearchResponse](t, response)
+		if answer.Degraded != "" {
+			t.Fatalf("%s's search answered degraded %q", who, answer.Degraded)
+		}
+		for _, result := range answer.Results {
+			if result.ID == fixture.specID {
+				return result
+			}
+		}
+		t.Fatalf("%s's search misses the document %s: %+v", who, fixture.specID, answer.Results)
+		return model.SearchResult{}
+	}
+	reader, author := hit("bob"), hit("alice")
+	seedExec(t, fixture.database, "remove the private block's window's vector", `update embeddings set embedding = null
+		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.specID, privateBlockID)
+	readerWithout, authorWithout := hit("bob"), hit("alice")
+	if author.Rank <= authorWithout.Rank {
+		t.Fatalf("the author's document ranks %v with the private block's window and %v without it, want higher with it: the window gives no term at all",
+			author.Rank, authorWithout.Rank)
+	}
+	if reader.Rank != readerWithout.Rank {
+		t.Errorf("the second person's document ranks %v with the private block's window and %v without it, want the same: a block they may not see gave them meaning",
+			reader.Rank, readerWithout.Rank)
+	}
+	if reader.BlockID != nil && *reader.BlockID == privateBlockID {
+		t.Errorf("the second person's hit names the private block")
 	}
 }
 

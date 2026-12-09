@@ -1476,7 +1476,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
 	return joinMeaningSearchArms(arms, [...]string{issue, document, comment, ask, message}) +
-		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds))
+		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
 }
 
 // searchMeaningCandidates keeps a per-kind HNSW walk's fast path without losing candidate
@@ -1637,21 +1637,36 @@ const searchRankedLegs = `legs as (
 // (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner). A candidate whose windows do
 // not fit in the budget, and every candidate after it, keeps its keyword score alone, which is
 // where it can rank below what main's arm gave it.
-func searchOwnWindowLegs(kinds searchKinds) string {
+//
+// A window gives its item the term only where the acting person, bound at seen, may see every
+// block it covers, by the registry's own predicate over the block's node that the page names a
+// covered block by (searchPageAndTailReading, refs.VisibleEnd over searchBlockKinds), tested
+// before the nearest window is chosen: a visible document's window can cover a block its author
+// keeps to themselves, and its cosine would rank the document by text that reader may not read
+// (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning). That is a second place an item
+// can score below what main's arm gave it, which counted every window.
+func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 	var legs, names strings.Builder
 	for _, own := range [...]struct {
 		kind                 int
 		windowKind, ownerKey string
-		budget               int
+		// blockKind and blockOwner name a covered block's node as the store keys it: blockKind,
+		// and blockOwner joined to the block's id by '#', from the row and join's own columns.
+		blockKind, blockOwner, join string
+		budget                      int
 	}{
-		{searchDocumentKind, refs.DocumentWindowKind, "l.id", searchOwnWindowDocumentWindows},
-		{searchCommentKind, refs.ItemComment.WindowKind(), "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id", searchOwnWindowCommentWindows},
+		{searchDocumentKind, refs.DocumentWindowKind, "l.id",
+			refs.BlockNodeKind, "ar.ref_key", "\n    join artifacts ar on ar.id = l.artifact_id", searchOwnWindowDocumentWindows},
+		{searchCommentKind, refs.ItemComment.WindowKind(), "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
+			refs.ItemComment.BlockKind(), "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id", "", searchOwnWindowCommentWindows},
 	} {
 		if kinds&(1<<own.kind) != 0 {
 			continue
 		}
+		visible := refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'",
+			own.blockOwner+" || '#' || covered.block_id", true, searchParam(seen))
 		name := "own_window_" + searchIndexedKinds[own.kind]
-		legs.WriteString(searchOwnWindowLeg(name, searchIndexedKinds[own.kind], own.windowKind, own.ownerKey, own.budget))
+		legs.WriteString(searchOwnWindowLeg(name, searchIndexedKinds[own.kind], own.windowKind, own.ownerKey, visible, own.join, own.budget))
 		names.WriteString("\n  union all select * from " + name)
 	}
 	if names.Len() == 0 {
@@ -1697,7 +1712,9 @@ const (
 // counted before it (reach); a candidate whose reach passes the budget ends the walk, and it and
 // every later candidate are left out. The walk is a recursive query inside name_fit, so the
 // statement's own opener stays as it is. name then reads, for each candidate that fits, its
-// nearest window at or above the floor. The window kind is a literal, so the planner proves
+// nearest window at or above the floor of whose every covered block visible, the predicate over a
+// covered block's node (covered.block_id), is true; join joins what that predicate reads beside
+// the candidate. The window kind is a literal, so the planner proves
 // embeddings_window_owner's partial predicate (refs.WindowKinds), and both reads are that index's
 // own key, the kind and split_part(id, '#', 1). The window is the nearest by the arm's own
 // projection, the highest similarity first, then the lowest window id
@@ -1711,7 +1728,7 @@ const (
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner's fixture read a comment's
 // windows by `model = $11` - every embedded row of the model, once for each candidate - rather
 // than by its owner key.
-func searchOwnWindowLeg(name, kind, windowKind, ownerKey string, budget int) string {
+func searchOwnWindowLeg(name, kind, windowKind, ownerKey, visible, join string, budget int) string {
 	count := func(limit string) string {
 		return `cross join lateral (
         select count(*) as windows
@@ -1746,12 +1763,16 @@ func searchOwnWindowLeg(name, kind, windowKind, ownerKey string, budget int) str
          l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
          false as own, w.r,
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
-    from ` + name + `_fit l
+    from ` + name + `_fit l` + join + `
     cross join lateral (
       select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
         from embeddings e
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
          and e.model = $11
+         and not exists (
+           select from unnest(e.covers) covered(block_id)
+            where (` + visible + `) is not true
+         )
        order by r desc nulls last, window_id
        limit 1
     ) w
