@@ -147,9 +147,25 @@ var taskBucketReadPublish = []string{
 	"$JS.FC.KV_legion_tasks.>",
 }
 
+// censusPublish are the census bucket's calls the listener's census store makes (natsgrant.Census),
+// which ListenerPermissions alone adds after the task bucket's reads: the bucket's KV calls with its
+// create and the keeper's raise, and the purge of its stream that the store's marker pass sends.
+var censusPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_census",
+	"$JS.API.STREAM.CREATE.KV_envoy_census",
+	"$JS.API.STREAM.UPDATE.KV_envoy_census",
+	"$JS.API.DIRECT.GET.KV_envoy_census.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_census",
+	"$KV.envoy_census.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_census.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_census.>",
+	"$JS.FC.KV_envoy_census.>",
+	"$JS.API.STREAM.PURGE.KV_envoy_census",
+}
+
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
-// calls, then the task bucket's reads.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, taskBucketReadPublish)
+// calls, then the task bucket's reads, then the census bucket's calls.
+var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, taskBucketReadPublish, censusPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.

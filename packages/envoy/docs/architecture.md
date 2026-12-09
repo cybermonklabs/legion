@@ -1055,8 +1055,13 @@ A pass collects only once `kvchunk.CollectionReady` has found the current watche
 It deletes a chunk that no record names only once the copy took it more than `kvchunk.Grace` ago (10 minutes), ten times `kvchunk.WriteBound` (1 minute), the longest a write takes from its first chunk to its head.
 A stale, lagging or incomplete read collects nothing.
 
-Only listener grants hold the bucket's calls: `natsgrant.Listener` and the grants built on it, with the subjects of `natsgrant.KVWrite` and its read grants.
-The bucket is not in `bus.ListenerBuckets`, and `natsgrant.Edge` and the Host, Dispatch and session grants hold none of its calls.
+Each delete of a chunk, a replaced checkpoint's or a collected one's, leaves a delete marker on a chunk key that nothing writes again, and with no maximum age the bucket would keep each marker for good.
+So the store's marker pass purges each such marker once its watcher was delivered it more than `kvchunk.MarkerGrace` ago (5 minutes), with a purge of the bucket's stream filtered to that one chunk's subject (`kvchunk.PurgeMarkers`).
+Only a chunk key in the shape a write of this build makes is ever purged, never `census/frontier` or `floor-v1`.
+A purge the server refuses keeps every marker it did not purge for the next pass, whatever its age, and logs one WARN until a pass purges again.
+
+Only listener grants hold the bucket's calls: `natsgrant.Listener` and the grants built on it, with `natsgrant.Census`, the subjects of `natsgrant.KVWrite` for the bucket and the one purge of its stream, `$JS.API.STREAM.PURGE.KV_envoy_census`, which the marker pass sends.
+The bucket is not in `bus.ListenerBuckets`, and `natsgrant.Edge`, the Host, Dispatch and session grants and the measurement job's grant (`natsgrant.Measure`) hold none of its writes or its purge.
 The auth service answers a connection's grant from the same `natsgrant` table, so no second grant table names the bucket.
 `deploy/README.md`, "Listener configuration", gives the deployment's steps.
 

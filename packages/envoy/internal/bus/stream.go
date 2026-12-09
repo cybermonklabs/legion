@@ -95,6 +95,13 @@ const (
 	// grants its calls, so a hub that runs none refuses both its write and its read, which both
 	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// CensusBucket holds the stream census's committed records (internal/censusstate): the
+	// census frontier and the floor checkpoint, on file storage, one entry of history and no
+	// maximum age. It is in no ListenerBuckets list: only the grants of a listener that gives its
+	// sessions consumer delivery hold its calls (natsgrant.Census), so the host, Dispatch and edge
+	// users neither reach it nor have their listener's keeper read it. A listener adds it to its
+	// keeper once its grant has let the store open it (Client.KeepBucket).
+	CensusBucket = "envoy_census"
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists

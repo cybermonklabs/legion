@@ -2053,6 +2053,12 @@ func main() {
 	// delivery, and nothing it meets ends the start or reaches the self-health monitor (taskRelay).
 	// An edge listener, whose grant holds none of the bucket's reads, runs none (tasks nil).
 	tasks := startTaskRelay(relays, taskRelayInterval, taskRelayReadInterval, bus.RequestTimeout)
+	// The census store holds the stream census's committed records in the private bucket
+	// envoy_census. Like the task relay it opens the bucket only once this listener gives consumer
+	// delivery, the evidence of a listener grant that carries the bucket, and then registers the
+	// bucket with this client's keeper; nothing it meets ends the start or reaches the self-health
+	// monitor (startCensusStore). An edge listener runs none (census nil).
+	census := startCensusStore(relays, cfg.NATSReplicas)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{
@@ -2065,6 +2071,7 @@ func main() {
 		sockets:   sockets,
 		caches:    caches,
 		known:     known,
+		census:    census,
 		stopWakes: stopWakeReports,
 	}
 
@@ -2472,6 +2479,9 @@ type listenerParts struct {
 	// known is the known-session store, whose watcher is retired with the caches' but which is
 	// none of them (listenerDeps.known); nil on a listener with no store, which retires nothing.
 	known *session.KnownSessions
+	// census is the census store, whose watcher is retired with the known-session store's and
+	// which is no cache either (startCensusStore); nil on an edge listener, which retires nothing.
+	census *censusStore
 	// stopWakes ends the wake reports still retrying (wakeReporter), nil on a shutdown reached
 	// before the reporter was built.
 	stopWakes func()
@@ -2585,6 +2595,7 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
+	parts.census.stopWatch()
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}

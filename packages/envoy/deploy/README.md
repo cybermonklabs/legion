@@ -348,8 +348,9 @@ Once the grant and that open succeed, the listener registers the bucket with the
 The census is telemetry: a grant that lacks the bucket, or a bucket the store cannot open, changes no delivery and does not make the listener unhealthy.
 The listener logs the failure, retries the bounded open at its connection and recovery events, and serves no committed census total until it reads a valid record.
 
-Only listener grants hold the bucket: `natsgrant.Listener` and the listener-host and webhook-listener grants built on it, with the subjects of `natsgrant.KVWrite` and its read grants.
-The bucket is not in `bus.ListenerBuckets`, and the Host, Dispatch, session and edge (`natsgrant.Edge`) grants hold none of its calls.
+Only listener grants hold the bucket: `natsgrant.Listener` and the listener-host and webhook-listener grants built on it, with `natsgrant.Census`: the subjects of `natsgrant.KVWrite` for the bucket and the purge of its stream, `$JS.API.STREAM.PURGE.KV_envoy_census`.
+The store sends that purge only to remove a deleted chunk's marker, filtered to that one chunk's subject, since the bucket has no maximum age to remove it; a grant that lacks the purge keeps the markers, and the store purges them at a later pass once the grant carries it.
+The bucket is not in `bus.ListenerBuckets`, and the Host, Dispatch, session, edge (`natsgrant.Edge`) and measurement (`natsgrant.Measure`) grants hold none of its writes or its purge.
 A deployment carries the grant in both places a listener's NATS user takes one: the static listener authorization that the hub renders, and the build of the NATS auth service that answers an auth-callout connection from the same `natsgrant` table.
 An existing listener connection takes the new grant by a reload of the static authorization or, under the auth service, by a reconnect (`infra/README.md`, "Permission sets").
 The deployment repository deploys the matching grant together with the listener image that runs the census, and the measurement Job reads no census total from production before both are deployed.

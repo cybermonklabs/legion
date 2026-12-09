@@ -101,7 +101,17 @@
       "$JS.API.STREAM.MSG.GET.KV_legion_tasks",
       "$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
       "$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
-      "$JS.FC.KV_legion_tasks.>"
+      "$JS.FC.KV_legion_tasks.>",
+      "$JS.API.STREAM.INFO.KV_envoy_census",
+      "$JS.API.STREAM.CREATE.KV_envoy_census",
+      "$JS.API.STREAM.UPDATE.KV_envoy_census",
+      "$JS.API.DIRECT.GET.KV_envoy_census.>",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_census",
+      "$KV.envoy_census.>",
+      "$JS.API.CONSUMER.CREATE.KV_envoy_census.>",
+      "$JS.API.CONSUMER.DELETE.KV_envoy_census.>",
+      "$JS.FC.KV_envoy_census.>",
+      "$JS.API.STREAM.PURGE.KV_envoy_census"
     ],
     "deny": [
       "notifications.dispatch.>",

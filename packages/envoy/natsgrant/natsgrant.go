@@ -167,14 +167,15 @@ func sessionConsumerCalls() []string {
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
-// (listenerGrant), then the session consumers' calls (sessionConsumerCalls) and the reads of the
-// Legion daemons' task bucket (KVRead of legiontasks.Bucket), which only this set and the sets
-// built on it hold: ListenerHost, WebhookListener and WebhookListenerHost hold both, and Edge the
-// calls alone. A hub that renders this set for its own listener gives that listener consumer
-// delivery and the task relay; a listener connecting as a host or Dispatch user has neither, and
-// has no session of its own registered at all: every registration it cannot give a consumer is
-// refused by name and writes nothing. It keeps the listener grant's deny of Dispatch's lane and
-// GitHub's lane: the listener that receives GitHub's webhook takes WebhookListener instead.
+// (listenerGrant), then the session consumers' calls (sessionConsumerCalls), the reads of the
+// Legion daemons' task bucket (KVRead of legiontasks.Bucket) and the census bucket's calls
+// (Census), which only this set and the sets built on it hold: ListenerHost, WebhookListener and
+// WebhookListenerHost hold all three, and Edge the session consumers' calls alone. A hub that
+// renders this set for its own listener gives that listener consumer delivery, the task relay and
+// the census store; a listener connecting as a host or Dispatch user has none of them, and has no
+// session of its own registered at all: every registration it cannot give a consumer is refused by
+// name and writes nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane:
+// the listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // The task relay (cmd/listener's taskRelay) opens and watches the task bucket but never creates or
 // writes it: the reads are the bucket's stream info (the open, and the epoch it reads, the stream's
@@ -192,7 +193,22 @@ func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, KVRead(legiontasks.Bucket)...)
+	grant.Publish = append(grant.Publish, Census()...)
 	return grant
+}
+
+// Census are the calls of the census bucket (bus.CensusBucket) that the census store of a listener
+// that gives its sessions consumer delivery makes (internal/censusstate), which only Listener and
+// the sets built on it hold, after the task bucket's reads: the calls nats.go's KV makes on the
+// bucket with the create and the keeper's raise of its stream (KVWrite), and the purge of the
+// bucket's stream that the store's pass over the markers of its deleted chunks sends
+// (kvchunk.PurgeMarkers, each purge filtered to one chunk's subject). NATS grants a purge by
+// stream alone, so it reaches the whole bucket; a user that holds the bucket's writes can already
+// delete or roll up every key of it, so the purge removes no record that user could not. The
+// bucket is not one of bus.ListenerBuckets, so listenerGrant, and Host, Dispatch and the session's
+// sets with it, hold none of these, and Edge, which is built on Listener, takes every one out.
+func Census() []string {
+	return append(KVWrite(bus.CensusBucket), jsAPI+"STREAM.PURGE."+kvStream+bus.CensusBucket)
 }
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
@@ -333,6 +349,11 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // reads carry the bucket's direct get, which the edge holds of no bucket. So a session at the edge
 // that holds a claim's role is relayed no task value.
 //
+// It holds none of the census bucket's calls (Census) that Listener adds after them, the purge of
+// the bucket included, and the edge listener runs no census store (cmd/listener's
+// startCensusStore): only a listener that gives its sessions consumer delivery under a listener
+// grant counts the stream.
+//
 // Its publish deny is Listener's: Dispatch's lane and GitHub's lane (dispatchLane, githubLane).
 // An edge listener publishes neither lane, and only Dispatch's user and the webhook listener's
 // take a lane off. Its publish list names neither lane, so the deny refuses nothing that list
@@ -425,6 +446,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, KVRead(legiontasks.Bucket)...)
+	removed = append(removed, Census()...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")

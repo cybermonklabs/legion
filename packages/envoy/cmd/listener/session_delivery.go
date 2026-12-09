@@ -1149,7 +1149,8 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 }
 
 // holdsConsumerGrant reports whether this listener's NATS user may make the session consumers'
-// calls, which a takeover pass needs and Dispatch's user and every host's hold none of
+// calls, which a takeover pass and the census store's open need (census_store.go) and Dispatch's
+// user and every host's hold none of
 // (listenerDeliveryHandlerConfig.consumerGrant). It answers from grantKnown while an answer stands,
 // with no call: a registration of a listener that relays sessions keeps the yes fresh. Otherwise it
 // asks the server with one bounded consumer list (bus.SessionConsumers.ProbeConsumerCalls).
@@ -1172,10 +1173,10 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 	case err == nil:
 		m.granted()
 		return true
-	case m.grantRefusal("list session consumers before a takeover pass", "", err):
+	case m.grantRefusal("list session consumers to read their grant", "", err):
 		return false
 	}
-	m.logger.LogEvent(slog.LevelDebug, "the session consumers' grant could not be read; no takeover pass runs until it can",
+	m.logger.LogEvent(slog.LevelDebug, "the session consumers' grant could not be read; each caller of the probe asks again at its next pass",
 		slog.String("error", err.Error()))
 	return false
 }

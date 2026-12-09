@@ -5205,6 +5205,22 @@ listener every write of a value. The bucket is not one of the listener's buckets
 `HostPermissions`, `DispatchPermissions` and `SessionPermissions` hold nothing of it: a session
 reads its value from the relay frame its listener publishes, never from the bucket.
 
+After the task bucket's reads, and in the same three sets alone, come the calls of the census
+bucket `envoy_census` (`natsgrant.Census`), which holds the stream census's committed record and
+the floor counting's checkpoint: the calls nats.go's KV makes on the bucket with its create and
+the keeper's raise (`natsgrant.KVWrite` of the bucket, from `$JS.API.STREAM.INFO.KV_envoy_census`
+to `$JS.FC.KV_envoy_census.>`), and `$JS.API.STREAM.PURGE.KV_envoy_census`, which the census
+store's marker pass sends, each purge filtered to one deleted chunk's subject: the bucket has no
+maximum age, so nothing else removes a deleted chunk's marker. A NATS purge is granted by stream
+alone, so it reaches the whole bucket, which the bucket's writes already do. A grant that lacks the
+purge leaves those markers in the bucket, and the store purges them at a later pass once the grant
+carries it. The listener opens the bucket only once a session consumer call has succeeded, and
+registers it with its keeper only then. The bucket is not one of the listener's buckets above, so
+`HostPermissions`, `DispatchPermissions`, `SessionPermissions`, `EdgePermissions` and the
+measurement user hold none of its writes and not its purge. Adding these subjects rewrites every
+hub's rendered authorization, as any change to a set does: a VM hub is replaced, a clustered hub
+reloads it, and a listener under the NATS auth service takes the grant at its next connection.
+
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
 relay frames, and `agentstream.*.frames`, and subscribes to its own relay subject
@@ -5333,6 +5349,7 @@ bucket, so it can change no stream's subjects, limits or republish:
 
 It holds none of the task bucket's reads that `ListenerPermissions` adds, and an edge listener runs no task relay: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
 So a session at the edge that holds a claim's role is relayed no task value.
+It holds none of the census bucket's calls that `ListenerPermissions` adds after them, its purge included, and an edge listener runs no census store.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its

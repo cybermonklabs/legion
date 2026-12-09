@@ -75,26 +75,52 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 }
 
 // startKeeper starts the keeper of a client whose start reconciled the stream with cfg
-// (ensureStreamWithConfig), which keeps buckets (WithKeptBuckets) at cfg's copies too: the
-// constructor's start once install has returned, and the first connection's on a client that
-// connects in the background (ensureStreamOnce), which a Close or Drain can stop first. A client
-// already stopped starts none. The client's stop ends it (Close and Drain wait for it:
-// awaitKeeper). The check and keeperDone's write are one step under mu, and Close and Drain stop
-// the client before awaitKeeper reads keeperDone under mu, so a keeper either sees the stop or is
-// waited for.
-func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+// (ensureStreamWithConfig), which keeps the client's kept buckets (WithKeptBuckets, KeepBucket) at
+// cfg's copies too: the constructor's start once install has returned, and the first connection's
+// on a client that connects in the background (ensureStreamOnce), which a Close or Drain can stop
+// first. A client already stopped starts none. The client's stop ends it (Close and Drain wait for
+// it: awaitKeeper). The check and keeperDone's write are one step under mu, and Close and Drain
+// stop the client before awaitKeeper reads keeperDone under mu, so a keeper either sees the stop or
+// is waited for.
+func (c *Client) startKeeper(cfg nats.StreamConfig, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.stopped() {
 		return
 	}
 	c.keeperDone = make(chan struct{})
-	go c.keep(c.keeperDone, cfg, buckets, interval)
+	go c.keep(c.keeperDone, cfg, interval)
+}
+
+// KeepBucket adds bucket to the buckets the client's keeper raises back to the deployment's copies
+// each period (keep), as WithKeptBuckets names them at the connect: for a bucket the program may
+// open only once its NATS user's grant has let it, which the connect cannot know (the listener's
+// census store, cmd/listener's census_store.go). A bucket the client keeps already is not added a
+// second time, so a caller that registers the bucket at each open of it registers it once. The
+// keeper reads the list at each pass under the same lock (keptBuckets), so the pass after this
+// call returns raises the bucket. It changes nothing on a client that runs no keeper, one that
+// does not own the stream or has stopped, and starts none: no second keeper ever runs. Each name
+// must be a bucket the program's NATS grant covers, as WithKeptBuckets says.
+func (c *Client) KeepBucket(bucket string) {
+	c.keptMu.Lock()
+	defer c.keptMu.Unlock()
+	if !slices.Contains(c.kept, bucket) {
+		c.kept = append(c.kept, bucket)
+	}
+}
+
+// keptBuckets is a copy of the buckets the keeper raises, as one pass reads them (keep): those
+// WithKeptBuckets named, then each KeepBucket added, in that order.
+func (c *Client) keptBuckets() []string {
+	c.keptMu.Lock()
+	defer c.keptMu.Unlock()
+	return slices.Clone(c.kept)
 }
 
 // keep is the keeper: every interval on the keeper's clock (WithKeepClock) it puts back what the
-// deployment's settings and this binary ask of the stream (keepStream) and raises each of buckets,
-// the program's own (WithKeptBuckets), back to the deployment's copies (raiseReplicas), until the
+// deployment's settings and this binary ask of the stream (keepStream) and raises each of the
+// client's kept buckets, the program's own (WithKeptBuckets, KeepBucket), read afresh at each pass
+// (keptBuckets), back to the deployment's copies (raiseReplicas), until the
 // client stops. A start's reconcile can lose to a concurrent start with other settings or
 // subjects, since JetStream's stream update has no compare-and-swap (ensureStreamWithConfig), and
 // an operator can lower either by hand; the keeper ends both within one period. A pass waits for a
@@ -106,7 +132,7 @@ func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval t
 // are a clock.Ticker's, which on clock.Real come as a time.Ticker's do, and the tick after each is
 // armed only once that tick's pass has been counted or skipped, so a test that sees the next period
 // armed on a clocktest.Fake knows the pass before it has ended.
-func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, interval time.Duration) {
 	defer close(done)
 	ticks := clock.NewTicker(c.keepClock, interval, false)
 	defer ticks.Stop()
@@ -121,7 +147,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 			return
 		}
 		if c.Connected() {
-			c.keepPass(&cfg, buckets)
+			c.keepPass(&cfg, c.keptBuckets())
 			c.keepPasses.Add(1)
 		}
 		ticks.Next()

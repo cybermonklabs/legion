@@ -116,6 +116,7 @@ go_test(
         "inbox_prefix_test.go",
         "keeper_clock_test.go",
         "keeper_hold_test.go",
+        "keeper_registration_test.go",
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",
