@@ -304,11 +304,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
-      # dispatch-browser.yaml's shard job's step of this name, for the reason
+      # Playwright's Node runner reads `@legion/contracts` out of a build this checkout has to make
+      # before the config loads, as
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
-      # gives: Playwright's
-      # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
-      # config loads, and the entries Dispatch imports are all it needs. `build:dispatch` bundles
+      # explains. The entries Dispatch imports are all it needs. `build:dispatch` bundles
       # those and so compiles no module outside what the browser suite needs. It is the
       # job's one contracts build: the browser steps below run `e2e:multiprocess:run`, not
       # `e2e:multiprocess`, whose build:contracts would make it again

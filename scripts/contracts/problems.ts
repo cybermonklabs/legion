@@ -29,10 +29,12 @@ export interface Problem {
 export function formatProblems(problems: Problem[], prefix = "contracts:check: "): string {
   return problems
     .map((problem) => {
-      const where =
-        problem.kind === "drift" || problem.kind === "inventory"
-          ? `${problem.file ?? ""}${problem.entry ? ` (entry ${problem.entry})` : ""}: `
-          : "";
+      let where = "";
+      if (problem.kind === "drift" || problem.kind === "inventory") {
+        where = problem.file ?? "";
+        if (problem.entry) where += `${where ? " " : ""}(entry ${problem.entry})`;
+        if (where) where += ": ";
+      }
       return `${prefix}${problem.kind}: ${where}${problem.message}`;
     })
     .join("\n");

@@ -8,8 +8,8 @@
 //
 // The route table answers only what Dispatch declares: each route's canned answer is held to the
 // status and the schema its operation declares in the /api/v1 document, through the shared
-// `answer` of `@legion/test-fixtures/contracts` (F-contracts-233 and F-contracts-234), so a stub
-// cannot serve an answer Dispatch cannot give. It is served as the media type `answer` held it to:
+// `answer` of `@legion/test-fixtures/contracts`, so a stub cannot serve an answer Dispatch cannot
+// give. It is served as the media type `answer` held it to:
 // a JSON type's as JSON, and any other type's, such as a stream's `text/event-stream`, as the text
 // itself. A `handler` is not held to the document, so a test can serve a legacy or malformed
 // answer on purpose.
@@ -133,8 +133,8 @@ interface DispatchDocument {
 let v1Document: DispatchDocument | undefined;
 
 /** The /api/v1 document the server emits, `packages/contracts/generated/dispatch-api-v1/openapi.json`,
- *  which `bun run contracts:check` at the repository root keeps equal to the Go route table. It is
- *  read at the first canned answer, so a test that serves none reads no document. */
+ *  which `bun run contracts` writes from the Go route table and the test preload's stamp check
+ *  holds fresh. It is read at the first canned answer, so a test that serves none reads no document. */
 function dispatchDocument(): DispatchDocument {
   v1Document ??= JSON.parse(
     readFileSync(

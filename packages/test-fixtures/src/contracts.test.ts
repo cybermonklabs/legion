@@ -354,7 +354,7 @@ describe("cases", () => {
     60_000
   );
 
-  // T30: packages/envoy holds a go.work of its own and no .git, and a test run from it finds the
+  // packages/envoy holds a go.work of its own and no .git, and a test run from it finds the
   // repository's root past it, as Go's TestCasesFindsRepositoryPastNestedGoWorkspace does.
   test("finds a table by its repository path from a package's working directory", () => {
     const work = makeDirectory("package-cwd");

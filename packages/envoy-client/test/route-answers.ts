@@ -1,8 +1,8 @@
 // The answers Dispatch's routes declare, read from the OpenAPI document the server generates
-// (`packages/contracts/generated/dispatch-api-v1/openapi.json`, which `bun run contracts:check` at the
-// repository root keeps equal to the Go route table). `instance` writes the least or the most
-// answer a schema admits, which `src/__tests__/dispatch-write-rows.test.ts` drives every keyed
-// write with.
+// (`packages/contracts/generated/dispatch-api-v1/openapi.json`, which `bun run contracts` writes
+// from the Go route table and the test preload's stamp check holds fresh). `instance` writes the
+// least or the most answer a schema admits, which `src/__tests__/dispatch-write-rows.test.ts`
+// drives every keyed write with.
 // `routeAnswer` is the answer a test's fake Dispatch serves for a keyed write: its route's least
 // answer with the members the test names, held to the route's schema, so a stub answers what
 // Dispatch can answer and fails the test that serves it on the commit that changes the route's

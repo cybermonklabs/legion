@@ -242,8 +242,8 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 	})
 }
 
-// The committed document is what every generated client is written from, so this reads it rather
-// than the emitted bytes (committedOpenAPI, openapi_test.go). The five members are offered on
+// The generated document is what every generated client is written from, so this reads the
+// production writer's output (writtenOpenAPI, openapi_test.go). The five members are offered on
 // GET /api/v1/search/results and on no other search operation: this fails if anyone puts one
 // back on the old route's declared contract, where an older build would drop it and answer
 // unnarrowed rows 200.
@@ -256,8 +256,8 @@ func TestTheCommittedDocumentOffersTheFiveMembersOnTheResultsRouteAlone(t *testi
 			} `json:"parameters"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("read the committed document: %v", err)
+	if err := json.Unmarshal(writtenOpenAPI(t), &document); err != nil {
+		t.Fatalf("read the written document: %v", err)
 	}
 
 	operations := 0

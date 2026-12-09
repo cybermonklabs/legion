@@ -143,28 +143,36 @@ readonly src=$out/src
 # codegen and the web app are in the order the commit's image build makes them. A commit whose root
 # package.json has the `contracts` script generates with it, and its build scripts run it first;
 # an older commit runs the Go codegen of its own packages/contracts.
-(cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
-if (cd -- "$src" && bun -e 'process.exit(require("./package.json").scripts?.contracts ? 0 : 1)'); then
-  (cd -- "$src" && bun run contracts && cd packages/contracts && bun run build) ||
-    fail "the contracts build (bun run contracts, build) of $sha failed."
-else
-  (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-    fail "the contracts build (gen:go, build) of $sha failed."
-fi
+(cd -- "$src" && env -u GOWORK bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
+contracts_probe=0
+(cd -- "$src" && bun -e 'process.exit(require("./package.json").scripts?.contracts ? 0 : 10)') || contracts_probe=$?
+case $contracts_probe in
+  0)
+    (cd -- "$src/packages/contracts" && env -u GOWORK bun run build) ||
+      fail "the contracts build (bun run build) of $sha failed."
+    ;;
+  10)
+    (cd -- "$src/packages/contracts" && env -u GOWORK bun run gen:go && env -u GOWORK bun run build) ||
+      fail "the contracts build (gen:go, build) of $sha failed."
+    ;;
+  *)
+    fail "could not read the scripts of $sha's package.json (bun exited $contracts_probe)."
+    ;;
+esac
 # The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in
 # packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
 # clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
 # commit carries the stamp of the run that builds it, which this tree's own dashboard carries too.
-(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+(cd -- "$src/packages/dispatch" && env -u GOWORK DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
 cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
 [[ -f "$cli_script" ]] ||
   fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
-bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
+env -u GOWORK bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
 (cd -- "$src/packages/envoy" &&
-  GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+  env -u GOWORK GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
   fail "go build ./cmd/dispatch of $sha failed."
 
 readonly dispatch_dir=$src/packages/envoy/internal/dispatch

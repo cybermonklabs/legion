@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -354,7 +353,7 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // /api/v1 route out of its generated document, which `dispatch-api.ts` publishes, and an
 // /api/v2 route out of its generated document, whose rendered types a client imports.
 //
-// The emitter and production whole-document writer supply each version's current document.
+// The emitter supplies each version's current document.
 // This test holds every route below to a path and method of that document.
 // The version's types (packages/contracts/generated/<id>/) are
 // rendered from that document by `bun run contracts` and committed nowhere, so they cannot be
@@ -367,7 +366,7 @@ func declaredShapesUnchanged(t *testing.T) {
 	routes := routesBeforeThisChild(t, true)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		documentPath := openAPIDocumentPathOf(version)
-		document := committedDocument(t, version)
+		document := renderedDocument(t, version)
 		if files, wrapped := contractsOf[version]; wrapped {
 			module := readRepositoryFile(t, root, files.module)
 			if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
@@ -389,18 +388,16 @@ func declaredShapesUnchanged(t *testing.T) {
 	})
 }
 
-// committedOpenAPIShapes is the committed document as this test reads it: what each path serves,
-// and each schema as far as an answer is held to it. The name is the shapes and not the document
-// because committedOpenAPI is already this package's reader of the document's own bytes
-// (openapi_test.go).
-type committedOpenAPIShapes struct {
+// renderedOpenAPIShapes is the rendered document as this test reads it: what each path serves,
+// and each schema as far as an answer is held to it.
+type renderedOpenAPIShapes struct {
 	Paths      map[string]map[string]json.RawMessage `json:"paths"`
 	Components struct {
 		Schemas map[string]openAPISchema `json:"schemas"`
 	} `json:"components"`
 }
 
-// openAPISchema is one schema of the committed document, as far as an answer is held to it: the
+// openAPISchema is one schema of the rendered document, as far as an answer is held to it: the
 // fields an object declares and the ones it always carries, the schema of an array's rows, the
 // branches of a union, and the component a reference names.
 type openAPISchema struct {
@@ -412,26 +409,19 @@ type openAPISchema struct {
 	OneOf      []openAPISchema          `json:"oneOf"`
 }
 
-// committedDocument reads one version's complete build output through the production writer,
-// held to a fresh render before the shape comparisons below.
-func committedDocument(t *testing.T, version apiVersion) committedOpenAPIShapes {
+// renderedDocument decodes one version's render for the shape comparisons below.
+func renderedDocument(t *testing.T, version apiVersion) renderedOpenAPIShapes {
 	t.Helper()
-	documentPath := openAPIDocumentPathOf(version)
-	rendered := renderOpenAPI(t, version)
-	committed := committedOpenAPIOf(t, version)
-	if !bytes.Equal(committed, rendered) {
-		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --version %d`", documentPath, version)
-	}
-	var document committedOpenAPIShapes
-	if err := json.Unmarshal(committed, &document); err != nil {
-		t.Fatalf("decode the committed /api/v%d OpenAPI document: %v", version, err)
+	var document renderedOpenAPIShapes
+	if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+		t.Fatalf("decode the rendered /api/v%d OpenAPI document: %v", version, err)
 	}
 	return document
 }
 
 // schemaFields is every schema of the document with the sorted names of its own fields: what the
 // module rendered from the document declares for each (gen-api.test.ts holds the two equal).
-func schemaFields(document committedOpenAPIShapes) map[string][]string {
+func schemaFields(document renderedOpenAPIShapes) map[string][]string {
 	schemas := make(map[string][]string, len(document.Components.Schemas))
 	for name, schema := range document.Components.Schemas {
 		schemas[name] = slices.Sorted(maps.Keys(schema.Properties))
@@ -1574,7 +1564,7 @@ func readsUnchanged(t *testing.T) {
 	}
 	settledCommentDeliveries(t, database, comment.ID)
 
-	document := committedDocument(t, apiV1)
+	document := renderedDocument(t, apiV1)
 	declared := schemaFields(document)
 	for _, read := range []struct{ name, target string }{
 		{"GET /api/v1/comments/{id}", "/api/v1/comments/" + comment.ID},
@@ -1614,12 +1604,12 @@ func readsUnchanged(t *testing.T) {
 // componentSchemaRef is how the document refers to one of its own component schemas.
 const componentSchemaRef = "#/components/schemas/"
 
-// answerFieldPaths holds one answer of a GET route to the schema the committed document declares
+// answerFieldPaths holds one answer of a GET route to the schema the rendered document declares
 // for its 200, at every depth, and answers the path of every field the answer carries
 // (readAnswerPaths). Each object is held to the schema its field declares, through a reference
 // or a union, as the top-level one is: a field that schema does not declare fails, and so does a
 // field it requires and the answer leaves out.
-func answerFieldPaths(t *testing.T, document committedOpenAPIShapes, declared map[string][]string, route string, body []byte) []string {
+func answerFieldPaths(t *testing.T, document renderedOpenAPIShapes, declared map[string][]string, route string, body []byte) []string {
 	t.Helper()
 	method, pattern, _ := strings.Cut(route, " ")
 	operation, served := document.Paths[pattern][strings.ToLower(method)]
@@ -1653,7 +1643,7 @@ func answerFieldPaths(t *testing.T, document committedOpenAPIShapes, declared ma
 // to, and the path of every field it has met.
 type answerWalk struct {
 	t        *testing.T
-	document committedOpenAPIShapes
+	document renderedOpenAPIShapes
 	declared map[string][]string
 	paths    map[string]bool
 }

@@ -31,7 +31,7 @@ go_test(
         "image_test.go",
         "overlays_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],

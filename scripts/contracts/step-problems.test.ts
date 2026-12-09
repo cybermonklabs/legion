@@ -29,7 +29,7 @@ function genGoStep(run: string): PlannedStep {
         path: "packages/envoy/internal/dispatch/pmdoc/schema_generated.go",
         exception: { child: "closed-sets" },
       },
-      { path: "packages/contracts/src/block-schema.generated.ts" },
+      { path: "packages/contracts/generated/block-schema/types.ts" },
     ],
     entries: ["contracts/register/block-schema.yaml"],
   };
@@ -57,7 +57,7 @@ describe("stepProblems", () => {
   test("an output path ending in .ts inside an argument is not a TypeScript file the step runs", () => {
     const root = rootWithGenGo();
     const step = genGoStep(
-      "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/dispatch/pmdoc/schema_generated.go,packages/contracts/src/block-schema.generated.ts --out-root {out}"
+      "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/dispatch/pmdoc/schema_generated.go,packages/contracts/generated/block-schema/types.ts --out-root {out}"
     );
     expect(stepProblems(root, [step])).toEqual([]);
   });
@@ -110,7 +110,7 @@ describe("stepProblems", () => {
     const root = rootWithGenGo();
     const step = {
       ...genGoStep(
-        "bun packages/contracts/scripts/gen-go.ts --source=packages/contracts/scripts/other.ts --out {out}/packages/contracts/src/block-schema.generated.ts"
+        "bun packages/contracts/scripts/gen-go.ts --source=packages/contracts/scripts/other.ts --out {out}/packages/contracts/generated/block-schema/types.ts"
       ),
       inputs: {
         ts_closure: "packages/contracts/scripts/gen-go.ts",

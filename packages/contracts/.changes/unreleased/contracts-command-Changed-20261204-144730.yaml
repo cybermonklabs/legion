@@ -6,8 +6,9 @@ body: |-
   generation are gone: each package's `typecheck`, `build` and `test` script runs `bun run contracts`
   first, and a `bun test` with missing or stale outputs fails at once, naming that command.
   `@legion/contracts` no longer exports the block schema's types (`BlockAttributeKind`,
-  `BlockAttributeSchema`, `BlockAttributeScope`, `BlockContentRule`, `BlockSchema` and
-  `BlockTypeSchema`): import them from `@legion/contracts/generated/block-schema`.
+  `BlockAttributeSchema`, `BlockAttributeScope`, `BlockContentRule`, `BlockElementVersions`,
+  `BlockSchema`, `BlockSchemaElement` and `BlockTypeSchema`): import them from
+  `@legion/contracts/generated/block-schema`.
 time: 2026-12-04T14:47:30Z
 custom:
   Issue: contracts-command

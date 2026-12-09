@@ -50,7 +50,7 @@ function uncompiled(id: string, compiled: object, which: "document" | "answers")
   });
 }
 
-// T18: the setup takes a whole OpenAPI document as one resource and compiles each of its
+// The setup takes a whole OpenAPI document as one resource and compiles each of its
 // component schemas by pointer, as the document states it and opened.
 describe("the command's Ajv setup", () => {
   test("compiles every component of the committed /api/v2 document", () => {
@@ -118,7 +118,7 @@ describe("the fixture contract", () => {
     guards = await import(join(out, MODULE, "check.js"));
   }, 120_000);
 
-  // T19: the fixture's answer checks, from its check.js. Receipt is closed in the document and
+  // The fixture's answer checks, from its check.js. Receipt is closed in the document and
   // Thing is open; Thing's state is an open set, `type: string` with `x-extensible-enum`.
   describe("the fixture's answer checks", () => {
     const rows: [string, string, unknown, boolean][] = [
@@ -188,7 +188,7 @@ describe("the fixture contract", () => {
     });
   });
 
-  // T20: Label is a component the request NewThing and the answer Receipt share, closed in the
+  // Label is a component the request NewThing and the answer Receipt share, closed in the
   // document. A request stays as the writer emits it.
   describe("a request check", () => {
     test("a shared component is open as an answer and strict as a request", () => {
@@ -218,7 +218,7 @@ describe("the fixture contract", () => {
     return changed;
   }
 
-  // T21: the report's three parts, each on unless the entry turns it off with its own reason.
+  // The report's three parts, each on unless the entry turns it off with its own reason.
   describe("the report of the fixture contract", () => {
     test("finds the closed answer and its closed component, and no request", () => {
       expect(reportOf(document)).toEqual([
@@ -286,7 +286,7 @@ describe("the fixture contract", () => {
     });
   });
 
-  // T22's values: the data of the fixture's values output, which the index exports typed.
+  // The data of the fixture's values output, which the index exports typed.
   describe("the fixture's reader module", () => {
     test("exports the types, a guard of each check, and the values of its values output", async () => {
       const index = await import(join(out, MODULE, "index.ts"));

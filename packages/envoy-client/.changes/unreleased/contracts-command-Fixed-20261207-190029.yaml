@@ -6,7 +6,9 @@ body: |-
   with that type as its `content-type`. It sent the text JSON-encoded as `application/json`. Where
   the operation declares several types, the fake serves the first, in sorted order, that the
   canned answer holds to: `answer` of `@legion/test-fixtures/contracts` returns that type, and
-  `isJson` says whether a type is JSON. A JSON answer and a `handler`'s answer are served as before.
+  `isJson` says whether a type is JSON. Every canned answer, JSON included, is checked against
+  the declared status, media type and body schema. A `handler`'s answer remains unchecked and is
+  served unchanged, so tests can supply legacy or malformed responses on purpose.
 time: 2026-12-07T19:00:29Z
 custom:
   Issue: contracts-command

@@ -410,7 +410,7 @@ func TestADocumentVersionAnswersItsJSONUnlessDownloadIsExactlyTrue(t *testing.T)
 	}
 }
 
-// Each of the four version operations of the committed OpenAPI document, which every generated
+// Each of the four version operations of the generated OpenAPI document, which every generated
 // client is written from, declares the download query parameter. The query-key guard holds only
 // that some route of artifacts.go names the key, which one operation would satisfy.
 func TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument(t *testing.T) {
@@ -426,8 +426,8 @@ func TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument(t
 			} `json:"get"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode the committed document: %v", err)
+	if err := json.Unmarshal(writtenOpenAPI(t), &document); err != nil {
+		t.Fatalf("decode the written document: %v", err)
 	}
 	for _, pattern := range []string{
 		"/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",

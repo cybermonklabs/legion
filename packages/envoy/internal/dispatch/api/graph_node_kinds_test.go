@@ -15,9 +15,9 @@ import (
 // a child that resolves a kind later adds its member or fails here. A kind the registry holds a
 // predicate for and no loader - a supertag or an attribute of the block schema - is the kind of
 // no node an answer carries, so a member naming one fails here too. `state` and `visibility` are
-// closed over the values the store takes. Both the document the emitter writes now and the one
-// committed beside the clients are read: the first is what the model's tags say, the second what
-// every generated client was written from. The shapes that embed a node (GraphNodeRead, the node
+// closed over the values the store takes. Both the emitter's document and the production writer's
+// build output are read: the first is what the model's tags say, the second what every generated
+// client is written from. The shapes that embed a node (GraphNodeRead, the node
 // of a references read) carry the same. The negative control is `supertag` written back into the
 // tag, which fails naming the kind.
 //
@@ -40,7 +40,7 @@ func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
 	}
 	added := []string{"state", "visibility"}
 	rendered, _ := readOpenAPI(t, apiV1)
-	for name, document := range map[string][]byte{"the emitted document": rendered, "the committed document": committedOpenAPI(t)} {
+	for name, document := range map[string][]byte{"the emitted document": rendered, "the written document": writtenOpenAPI(t)} {
 		var read struct {
 			Components struct {
 				Schemas map[string]struct {

@@ -301,8 +301,8 @@ var p0PriorityFilters = map[string]string{
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.
 var openAPIMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
-// committedOpenAPIDocuments assembles both versions' committed entries.
-func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
+// writtenOpenAPIDocuments assembles both versions' generated documents.
+func writtenOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	t.Helper()
 	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath}
 	documents := map[string]map[string]any{}
@@ -311,7 +311,7 @@ func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 		if path == OpenAPIV2DocumentPath {
 			version = apiV2
 		}
-		raw := committedOpenAPIOf(t, version)
+		raw := writtenOpenAPIOf(t, version)
 		var document map[string]any
 		if err := json.Unmarshal(raw, &document); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
@@ -420,14 +420,14 @@ func takesAnyProperty(t *testing.T, name string, node any, schemas map[string]an
 func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 	t.Parallel()
 	found := map[string][]string{}
-	for name, document := range committedOpenAPIDocuments(t) {
+	for name, document := range writtenOpenAPIDocuments(t) {
 		for _, operation := range operationsTaking(t, name, document, "priority") {
 			found[operation] = append(found[operation], name)
 		}
 	}
 	for _, write := range []string{"POST /api/v1/issues", "PATCH /api/v1/issues/{key}"} {
 		if _, ok := found[write]; !ok {
-			t.Fatalf("the committed documents take a priority in the request bodies of %v alone, which leaves out %s: the inventory found fewer than the two v1 writes", slices.Sorted(maps.Keys(found)), write)
+			t.Fatalf("the generated documents take a priority in the request bodies of %v alone, which leaves out %s: the inventory found fewer than the two v1 writes", slices.Sorted(maps.Keys(found)), write)
 		}
 	}
 	var writes []string

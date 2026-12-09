@@ -575,7 +575,7 @@ func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database 
 	}
 }
 
-// requireTheRepositoryNamesTheKind reads the committed OpenAPI document, whose GraphNode.kind enum
+// requireTheRepositoryNamesTheKind reads the generated OpenAPI document, whose GraphNode.kind enum
 // holds interaction, and the dashboard's ReferencedBy.tsx, whose NODE_LABELS holds the key. The
 // type check that refuses a missing key runs in CI.
 func requireTheRepositoryNamesTheKind(t *testing.T) {
@@ -588,7 +588,7 @@ func requireTheRepositoryNamesTheKind(t *testing.T) {
 			} `json:"schemas"`
 		} `json:"components"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
+	if err := json.Unmarshal(writtenOpenAPI(t), &document); err != nil {
 		t.Fatalf("decode %s: %v", OpenAPIDocumentPath, err)
 	}
 	kinds := document.Components.Schemas["GraphNode"].Properties["kind"].Enum

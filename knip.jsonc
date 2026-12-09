@@ -210,9 +210,13 @@
         // The register's steps run them (contracts/register/*.yaml, through scripts/contracts.ts).
         "scripts/gen-go.ts",
         "scripts/gen-api.ts",
+        // The fixture register's contracts-fixture.yaml runs it to build its reader module.
+        "scripts/gen-reader.ts",
         // Each bunfig.toml that names it loads it before a `bun test`.
         "scripts/stamp-preload.ts"
-      ]
+      ],
+      // @redocly/openapi-core's published types import it, but declare it only as a devDependency.
+      "ignoreDependencies": ["json-schema-to-ts"]
     },
     "packages/proof-editor": {
       "entry": [

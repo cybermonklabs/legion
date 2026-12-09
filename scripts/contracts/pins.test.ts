@@ -44,7 +44,7 @@ describe("the go mod edit -json captures", () => {
   }
 });
 
-// T15: a Go tool is pinned by its `tool` directive and a `require` of its module, a Go library by
+// A Go tool is pinned by its `tool` directive and a `require` of its module, a Go library by
 // a `require` alone, each by its exact path, in the single-line and the block form alike; a
 // `replace` or an `exclude` pins nothing.
 describe("the Go pins each capture holds", () => {
@@ -143,8 +143,23 @@ describe("bun run contracts:check", () => {
     expect(done.stderr).toContain("^7.13.0");
   }, 120_000);
 
-  // T15: each package an npm generator's `with` names is pinned in its package.json as its
-  // package is.
+  test("fails naming a malformed npm pin and still reports another step's pin problem", () => {
+    const root = suite.copy();
+    write(root, "pins/package.json", "{");
+    edit(
+      root,
+      "contracts/register/fixture-doc.yaml",
+      "pin: packages/contracts/package.json",
+      "pin: pins/package.json"
+    );
+    edit(root, "contracts/register/fixture-doc.yaml", "module: fixturelib,", "module: missinglib,");
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("cannot read npm pin pins/package.json");
+    expect(done.stderr).toContain("missinglib is not required in gomod/go.mod");
+  }, 120_000);
+
+  // Each package an npm generator's `with` names is pinned in its package.json as its package is.
   const manifest = (versions: Record<string, string>) =>
     `${JSON.stringify({ name: "fixture-contracts", devDependencies: { "openapi-typescript": "7.13.0", ...versions } }, null, 2)}\n`;
   const withPins: [string, Record<string, string>, string | undefined][] = [
@@ -251,7 +266,7 @@ describe("bun run contracts:check", () => {
     expect(done.stderr).toContain("github.com/x/gen has no tool directive in tools/go.mod");
   }, 120_000);
 
-  // T15 through the command: each capture's go.mod is the pin a step names, as tools/go.mod for
+  // Through the command, each capture's go.mod is the pin a step names, as tools/go.mod for
   // a tool and as gomod/pin.mod for a library.
   const pinned: [string, string, string, string | undefined][] = [
     ["a tool of a block tool directive", "pins-block", goTool(OAPI_TOOL), undefined],
@@ -353,7 +368,7 @@ describe("the repository's npm generators", () => {
   }, 60_000);
 });
 
-// T15: each Go tool has its tool directive and a require of its module in tools/go.mod, and the
+// Each Go tool has its tool directive and a require of its module in tools/go.mod, and the
 // table names it with the version of that require, so a version changed in one and not in the
 // other fails.
 describe("the repository's Go tools", () => {

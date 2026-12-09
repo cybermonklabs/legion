@@ -223,7 +223,7 @@ live_rig_cleanup() {
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
-  local line waited release revision image grants_release grants_revision ldflags generation live_rig_status=0 live_rig_proof_failed=''
+  local line waited release revision image grants_release grants_revision ldflags generation contracts_probe live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
@@ -314,7 +314,7 @@ live_rig_proof() {
   # tree's workspace, so each go command of a pinned tree finds that tree's own.
   (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
     >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
-  # The probe build-dispatch-build.sh makes: exit 0 where the pinned package.json has the script,
+  # As in red-at-base.sh, this probe exits 0 where the pinned package.json has the script,
   # 10 where it has none, and anything else where it could not be read.
   contracts_probe=0
   (cd "$work/listener-src" && bun -e 'process.exit(require("./package.json").scripts?.contracts ? 0 : 10)') \

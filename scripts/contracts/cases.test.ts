@@ -91,7 +91,7 @@ describe("bun run contracts:check's case tables", () => {
     passes(suite.copy());
   }, 120_000);
 
-  // T42: a named table that is missing, not JSON or not of the table's shape fails, naming it.
+  // A named table that is missing, not JSON or not of the table's shape fails, naming it.
   describe("a named table", () => {
     test("fails on a named case table that is missing", () => {
       const root = suite.copy();
@@ -153,7 +153,7 @@ describe("bun run contracts:check's case tables", () => {
     }, 120_000);
   });
 
-  // T45: each declared reader calls the harness with the table's literal path.
+  // Each declared reader calls the harness with the table's literal path.
   describe("a declared reader", () => {
     test("fails on a table that a declared reader does not read", () => {
       const unread: [string, (root: string) => void, string][] = [
@@ -187,7 +187,7 @@ describe("bun run contracts:check's case tables", () => {
     }, 300_000);
   });
 
-  // T46: an entry whose compatibility is `cases` names its tables, and each has a reader in each
+  // An entry whose compatibility is `cases` names its tables, and each has a reader in each
   // language; an entry of another compatibility keeps every other rule of its tables.
   describe("the compatibility of an entry", () => {
     test("fails on a cases entry whose table lacks a reader in one language", () => {
@@ -246,7 +246,7 @@ describe("bun run contracts:check's case tables", () => {
     }, 240_000);
   });
 
-  // T29: cases are only added. The base is origin/main, and a table's history is its rule's,
+  // Cases are only added. The base is origin/main, and a table's history is its rule's,
   // across every registered table of the base.
   describe("cases are only added", () => {
     test("fails on a deleted case, naming the rule and the case", () => {

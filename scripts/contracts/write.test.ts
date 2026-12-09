@@ -87,7 +87,7 @@ function stampOf(root: string): {
 }
 
 /** Gives the tree's generators the write this repository's make (gen-go.ts, gen-api.ts and
- * cmd/dispatch's writeDocument, docs/contracts.md): an output that holds its render is left alone,
+ * api.WriteDocument, docs/contracts.md): an output that holds its render is left alone,
  * and a changed one is written whole to a temporary file outside every directory the stamp lists,
  * then renamed into place. */
 function writeAsTheGeneratorsDo(root: string) {

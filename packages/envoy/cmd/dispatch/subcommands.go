@@ -195,7 +195,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		if *version != 0 && file.Version != *version {
 			continue
 		}
-		path, fix := *out, "envoy-dispatch openapi"
+		path, fix := *out, "bun run contracts"
 		if path == "" {
 			found, err := openAPIOutputPath(file.Path)
 			if err != nil {
@@ -208,23 +208,23 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		}
 		switch {
 		case *check:
-			committed, err := os.ReadFile(path)
+			generated, err := os.ReadFile(path)
 			if err != nil {
 				fmt.Fprintf(stderr, "openapi: %v\n", err)
 				return 1
 			}
-			if bytes.Equal(committed, file.Bytes) {
+			if bytes.Equal(generated, file.Bytes) {
 				continue
 			}
 			diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-				A:        difflib.SplitLines(string(committed)),
+				A:        difflib.SplitLines(string(generated)),
 				B:        difflib.SplitLines(string(file.Bytes)),
 				FromFile: path,
 				ToFile:   "envoy-dispatch openapi",
 				Context:  3,
 			})
 			if err != nil {
-				fmt.Fprintf(stderr, "openapi: diff the committed document: %v\n", err)
+				fmt.Fprintf(stderr, "openapi: diff the generated document: %v\n", err)
 				return 1
 			}
 			fmt.Fprint(stdout, diff)

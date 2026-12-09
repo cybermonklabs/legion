@@ -376,7 +376,7 @@ while IFS='|' read -r shape errors_on_failure; do
     fi
     input="$work/shape-stderr"
     printf '%s' "$block" > "$input"
-    handoff= trailer= late= capture_timeout=
+    handoff='' trailer='' late='' capture_timeout=''
     case $shape in
       snapshots) printf '%ssnapshots: +1 added\nRan %s' "${block%Ran *}" "${block##*Ran }" > "$input" ;;
       flood-after-reap) late=yes ;;
@@ -1018,104 +1018,6 @@ wrap "$work/t-script" .. rooted bun run rooted
 check "and runs the root's script that is its contracts prefix and one bun test, the bun test alone" \
   "$(is "$wrapped:$(exit_of "$work/t-script/bun-test-reports/rooted.xml")" '0:{"status": 0, "errors": 0}')"
 rm -f "$ws/package.json" "$ws/rooted.test.ts"
-
-echo "case: packages/dispatch's test:harness builds contracts' dist/ first, and no other script, place or text may"
-# The other prefix the wrapper takes off a script (bun_test_run.py's BUILD_PREFIX): rows of
-# packages/dispatch's harness lane start Playwright under Node, which reads contracts' dist/, so
-# its test:harness runs build:contracts before its one bun test. The job that wraps it made that
-# build in an earlier step, so the wrapper runs the bun test alone; here the build would exit 3.
-# It takes that prefix off that one script of the package at packages/dispatch from
-# GITHUB_WORKSPACE, and off no other script, package, root or depth, and no other text.
-built_script() {
-  mkdir -p "$ws/packages/$1"
-  "$python" -c 'import json, sys; print(json.dumps({"scripts": {sys.argv[1]: sys.argv[2], "build:contracts": "exit 3"}}))' \
-    "$2" "$3" > "$ws/packages/$1/package.json"
-}
-built_case=0
-# A refusal before bun starts: exit 2, and nothing written under the run's RUNNER_TEMP.
-refused_built() {
-  local temp
-  built_case=$((built_case + 1))
-  temp="$work/t-built-refused-$built_case"
-  wrap "$temp" "$1" harness bun run "$2"
-  refusal=false
-  if [ "$wrapped" = 2 ] && [ ! -e "$temp" ]; then refusal=true; fi
-}
-both_prefixes="not one \`bun test\` command, alone or after 'bun run --cwd ../.. contracts &&' or 'bun run build:contracts &&': "
-contracts_prefix_alone="not one \`bun test\` command, alone or after 'bun run --cwd ../.. contracts &&': "
-no_prefix="not one \`bun test\` command: "
-package dispatch harness.test.ts "$imports
-test(\"passes\", () => {});
-test(\"left out\", () => {});"
-built_script dispatch test:harness 'bun run build:contracts && bun test -t passes'
-wrap "$work/t-built" dispatch harness bun run test:harness src
-check "the wrapper runs packages/dispatch's test:harness, its build prefix and one bun test, the bun test alone" \
-  "$(is "$wrapped:$(exit_of "$work/t-built/bun-test-reports/packages/dispatch/harness.xml")" '0:{"status": 0, "errors": 0}')"
-check "and keeps the -t pattern that script gives" \
-  "$(is "$(cat "$work/t-built/bun-test-reports/packages/dispatch/harness.xml.t" 2>/dev/null || echo none)" passes)"
-# shellcheck disable=SC2016 # each text is a script's own, which the wrapper reads unexpanded
-built_faults=(
-  'bun run build:contracts &&bun test'
-  'bun run build:contracts  && bun test'
-  'bun run  build:contracts && bun test'
-  'bun  run build:contracts && bun test'
-  'bun run build:contracts; bun test'
-  'bun run build:contracts || bun test'
-  'bun run build:contracts & bun test'
-  $'bun run build:contracts &&\nbun test'
-  'bun run build:contracts && '
-  'bun run build:contracts'
-  'bun run build:dispatch && bun test'
-  'bun run build:contracts:all && bun test'
-  'bun run --filter @legion/contracts build:dispatch && bun test'
-  'bun run --cwd ../.. build:contracts && bun test'
-  'true && bun run build:contracts && bun test'
-  'bun run build:contracts && bun run build:contracts && bun test'
-  'bun run --cwd ../.. contracts && bun run build:contracts && bun test'
-  'bun run build:contracts && bun run --cwd ../.. contracts && bun test'
-  'bun run build:contracts && bun test src && bun test src'
-  'bun run build:contracts && bun test src; true'
-  'bun run build:contracts && bun test src | cat'
-  'bun run build:contracts && bun test $(echo src)'
-  'bun run build:contracts && echo bun test'
-)
-for text in "${built_faults[@]}"; do
-  built_script dispatch test:harness "$text"
-  refused_built dispatch test:harness
-  check "packages/dispatch's test:harness of $(printf %q "$text"), not one bun test after its build prefix, is refused before bun starts, naming both prefixes" \
-    "$(is "$refusal:$(contains "$wrap_log" "$both_prefixes")" true:true)"
-done
-built_script dispatch test:web 'bun run build:contracts && bun test'
-refused_built dispatch test:web
-check "the build prefix in another script of packages/dispatch, test:web, is refused, naming the contracts prefix alone" \
-  "$(is "$refusal:$(contains "$wrap_log" "$contracts_prefix_alone")" true:true)"
-built_script dispatch test:repeat 'bun run build:contracts && bun e2e/tools/unit-repeat.ts'
-refused_built dispatch test:repeat
-check "and in packages/dispatch's test:repeat, which runs no bun test after it" \
-  "$(is "$refusal:$(contains "$wrap_log" "$contracts_prefix_alone")" true:true)"
-for other in web dispatcher; do
-  built_script "$other" test:harness 'bun run build:contracts && bun test'
-  refused_built "$other" test:harness
-  check "and in test:harness of packages/$other, another package at the same depth" \
-    "$(is "$refusal:$(contains "$wrap_log" "$contracts_prefix_alone")" true:true)"
-done
-built_script ../tools/dispatch test:harness 'bun run build:contracts && bun test'
-refused_built ../tools/dispatch test:harness
-check "and in test:harness of tools/dispatch, a package of that name under another directory at the same depth" \
-  "$(is "$refusal:$(contains "$wrap_log" "$contracts_prefix_alone")" true:true)"
-built_script dispatch test:harness 'bun run build:contracts && bun test'
-GITHUB_WORKSPACE="$ws/packages" refused_built dispatch test:harness
-check "and in packages/dispatch's test:harness under another GITHUB_WORKSPACE, packages/, where it is dispatch" \
-  "$(is "$refusal:$(contains "$wrap_log" "$no_prefix")" true:true)"
-built_script dispatch/e2e test:harness 'bun run build:contracts && bun test'
-refused_built dispatch/e2e test:harness
-check "and in test:harness of packages/dispatch/e2e, a directory below the package" \
-  "$(is "$refusal:$(contains "$wrap_log" "$no_prefix")" true:true)"
-built_script .. test:harness 'bun run build:contracts && bun test'
-refused_built .. test:harness
-check "and in the root's test:harness, which takes the root's contracts prefix alone" \
-  "$(is "$refusal:$(contains "$wrap_log" "not one \`bun test\` command, alone or after 'bun run contracts &&': ")" true:true)"
-rm -f "$ws/package.json"
 
 echo "case: a job's record: nothing uploaded, no run, a cancel, a store of another reader, an artifact of no job"
 store "$work/s2"

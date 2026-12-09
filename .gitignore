@@ -175,11 +175,13 @@ packages/claude-envoy/legion/
 # What `bun run contracts` writes and no commit holds: every generated file that is not Go, and
 # its stamp of the inputs it read (docs/contracts.md).
 packages/contracts/generated/
-# Where the install wrote two generated modules before `bun run contracts` wrote them under
-# packages/contracts/generated/: a checkout made before that still holds them, and nothing deletes
+# Where installation wrote generated modules and documents before `bun run contracts` moved them
+# under packages/contracts/generated/: an older checkout still holds them, and nothing deletes
 # a file in a checkout.
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
 
 # Gatsby files
 .cache/

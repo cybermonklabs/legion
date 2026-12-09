@@ -2514,14 +2514,11 @@ gate.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
 the merge queue, the nightly and a pull request labelled `lane:dispatch_browser`
 run - is a slow suite, while these checks must come back on every push.
-No Postgres service and no Go, but contracts is built
-before the suites: one case of the dashboard's harness lane spawns Playwright, whose own
-resolution reads contracts' built dist/ (the comment on the step "Build contracts for the
-suites that spawn Playwright" of .github/workflows/ci-job-dispatch-ui.yaml says what failed
-without it). tsc and
-bun read @legion/contracts through the workspace's "bun" export condition and the dashboard's
-Vite build reads its sources through the "browser" one, so that spawn is the whole of what the
-build is for.
+No Postgres service; Go is installed because the contracts command compiles the Dispatch emitters.
+The public package scripts generate contracts before checks that read them.
+The dashboard's harness lane also builds contracts' dist/ through its `build:contracts` package script before a case spawns Playwright.
+Playwright's Node resolution reads those built exports.
+tsc and Bun read @legion/contracts through the workspace's "bun" export condition, and Vite reads its sources through the "browser" condition.
 The checks run in two jobs of that file, at once, each on a runner of its own
 (.github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs says why and what each
 holds).
@@ -4152,8 +4149,8 @@ earlier go commands write elsewhere: envoy-go-build runs the architecture-note a
 actions before its restore of the module cache, and their builds keep module and build caches of
 their own under `$RUNNER_TEMP` (.github/scripts/build-envoy-command.sh).
 No job restores `~/.bun/install/cache` or `node_modules`.
-The root `postinstall` runs `packages/contracts/scripts/gen-api.ts`, which assembles the two OpenAPI JSON documents under `packages/contracts/schemas/` and writes the two Dispatch API type modules under `packages/contracts/src/`, starting no Go command.
-Those outputs are not restored cache paths, so this `bun install` writes no restored path.
+Installation generates no contract files.
+The public build, typecheck and test scripts run `bun run contracts` before reading its outputs, after the job restores its Go caches.
 
 No check of the workflow text holds this rule. The go command lint's restore met was inside a test
 file a `bun test` step loads, which no reading of the step's `run:` sees. A rule that refuses a

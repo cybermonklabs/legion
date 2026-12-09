@@ -460,8 +460,8 @@ func TestTruncateCutsWhereACharacterStartsAndNoFurtherBack(t *testing.T) {
 
 // What the session's plugin sends —
 // packages/contracts/fixtures/capability-redaction-plugin-report.json, which the plugin's test
-// holds to what it sends, each row's detail as its check found it — Normalize keeps one row per
-// live row, drops none, and keeps each detail as the daemon's own cleanDetail cleans it.
+// holds to what it sends, each row's already-redacted detail as its check found it — Normalize
+// keeps one row per live row, drops none, and leaves each detail unchanged.
 func TestNormalizeKeepsThePluginsReportAsItIs(t *testing.T) {
 	var sent struct {
 		Rows []claim.CapabilityRow `json:"rows"`
@@ -477,7 +477,7 @@ func TestNormalizeKeepsThePluginsReportAsItIs(t *testing.T) {
 		t.Fatalf("dropped %q, want every row of the plugin's report kept", dropped)
 	}
 	for _, row := range sent.Rows {
-		want := Row{Name: Name(row.Name), OK: row.OK, Detail: cleanDetail(row.Detail)}
+		want := Row{Name: Name(row.Name), OK: row.OK, Detail: row.Detail}
 		if got := kept[slices.IndexFunc(kept, func(k Row) bool { return k.Name == want.Name })]; got != want {
 			t.Errorf("kept %+v\nwant %+v", got, want)
 		}

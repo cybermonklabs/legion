@@ -59,8 +59,8 @@ exports_files(
     ],
 )
 
-# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its renders, named in their data.
+# The files the Bun tests of //packages/contracts read by relative path, named in their data.
+# The root `bun run contracts:check` compares generated outputs with their renders.
 # keep
 filegroup(
     name = "reads_contracts",

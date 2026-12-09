@@ -67,7 +67,7 @@ bun_script_test(
 
 # Jobs contracts, envoy-client, pi-envoy, pi-legion, pi-legion-build and envoy-session-stall,
 # each beside its own targets: `bun run build` into the copy's dist/. A test that reads dist/
-# builds it in its own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+# builds it in its own copy first through its public package script.
 bun_script_test(
     name = "build",
     data = glob(

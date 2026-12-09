@@ -398,16 +398,12 @@ fold-notes prints says whether there were any.
 
 ## Claude contracts
 
-packages/claude-envoy/scripts/verify-build.sh, the plugin's build, runs no `bun run contracts` of
-its own; the package's verify-build script, which the build and pack step runs, runs the command
-before it.
+The public `verify-build` package script runs `bun run contracts` before
+`packages/claude-envoy/scripts/verify-build.sh`, which builds, checks and packs the plugin.
 That command writes every output the register names, the committed Go files among them, and
 rewrites one that differs from its render; the script's two builds, its check and its pack write
 no file of the checkout.
-The job also runs the command in a step of its own after its install, as every job that reads an
-output does, and as ci.yaml's claude-envoy and tooling-checks jobs do before the same script
-(docs/contracts.md): the release builds from the outputs this tree's command writes, as a pull
-request's check of the build does.
+The release's build and pack step runs that package script, so it builds from the outputs this tree's command writes, as a pull request's check of the build does (docs/contracts.md).
 The bundles carry none of those outputs today, since every module that reads one reads its types alone.
 The command's emitter steps compile the Dispatch server, so the job installs the Go
 packages/envoy/go.mod pins first, with no cache, as pi_legion_build does.

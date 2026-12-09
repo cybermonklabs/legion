@@ -32,11 +32,6 @@ _INSTALL = [
     "//:bun_install_inputs",
 ]
 
-# A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
-# the package's built modules): the contracts build in the target's own copy, which then holds
-# //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
-BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
-
 # The registered command still runs before every consumer. Copied targets receive the shared
 # generated tree first, so this command checks its stamp without running a generator.
 # A fixture test additionally holds //:contracts_fixture_inputs.

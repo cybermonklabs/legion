@@ -11,9 +11,6 @@ body: |-
   and an id with no recordings fails. `ReplayDirectory` returns an id's recordings directory, or
   one pin's directory under it, with each `/`, `:` and `@` of the pin replaced by `_`.
   `@legion/test-fixtures/contracts` holds the TypeScript twins, `answer`, `cases` and `replay`.
-  Dispatch OpenAPI documents are whole build outputs written by `bun run contracts`, not
-  committed split entries assembled during installation. Current Go route tests use the
-  production writer, and historical comparisons retain the unchanged split assembler.
 time: 2026-12-07T14:05:39Z
 custom:
   Issue: pr7716

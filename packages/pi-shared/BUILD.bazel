@@ -61,8 +61,8 @@ bun_test(
     ],
 )
 
-# Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'
-# root contract command, then tsc).
+# Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: the root contracts
+# command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [

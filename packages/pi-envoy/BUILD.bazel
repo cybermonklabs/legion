@@ -50,8 +50,8 @@ bun_test(
     ],
 )
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the typecheck (`bun run typecheck`: contracts'
-# the root contract command, then tsc).
+# Job pi-envoy (unit pi-envoy/pi-envoy): the typecheck (`bun run typecheck`: the root contracts
+# command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [

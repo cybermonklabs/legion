@@ -18,8 +18,7 @@ import (
 )
 
 // prepareJSFakeBunExit makes this test binary act as bun and exit with its value, with no Bun
-// installed and no command script written. A row may also ask it to record its arguments or
-// publish the build's stamp.
+// installed and no command script written.
 const prepareJSFakeBunExit = "QUALITY_TEST_FAKE_BUN_EXIT"
 
 func init() {
@@ -27,26 +26,6 @@ func init() {
 		n, err := strconv.Atoi(code)
 		if err != nil {
 			os.Exit(125)
-		}
-		if trace := os.Getenv("QUALITY_TEST_FAKE_BUN_TRACE"); trace != "" {
-			f, err := os.OpenFile(trace, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-			if err != nil {
-				os.Exit(125)
-			}
-			if _, err := f.WriteString(strings.Join(os.Args[1:], " ") + "\n"); err != nil {
-				os.Exit(125)
-			}
-			if err := f.Close(); err != nil {
-				os.Exit(125)
-			}
-		}
-		if strings.Join(os.Args[1:], " ") == "run --cwd packages/contracts build" && os.Getenv("QUALITY_TEST_FAKE_BUN_WRITE_STAMP") == "1" {
-			if err := os.MkdirAll(filepath.Dir(prepareJSStamp), 0o755); err != nil {
-				os.Exit(125)
-			}
-			if err := os.WriteFile(prepareJSStamp, []byte("{}\n"), 0o644); err != nil {
-				os.Exit(125)
-			}
 		}
 		os.Exit(n)
 	}
@@ -118,28 +97,6 @@ func TestPrepareJSWithTheContractsScriptAndItsStampIsReady(t *testing.T) {
 	})
 	if err := PrepareJS(context.Background(), root); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestPrepareJSBuildGeneratesContractsOnceAndThenChecksItsStamp(t *testing.T) {
-	prepareJSFakeBun(t, 0)
-	root := t.TempDir()
-	trace := filepath.Join(t.TempDir(), "commands")
-	t.Setenv("QUALITY_TEST_FAKE_BUN_TRACE", trace)
-	t.Setenv("QUALITY_TEST_FAKE_BUN_WRITE_STAMP", "1")
-	testgit.Write(t, root, map[string]string{
-		"package.json":                    `{"scripts": {"contracts": "bun scripts/contracts.ts"}}` + "\n",
-		"packages/contracts/package.json": "{}\n",
-	})
-	if err := PrepareJS(context.Background(), root); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "install --frozen-lockfile\nrun --cwd packages/contracts build\n"; string(got) != want {
-		t.Fatalf("commands = %q, want %q", got, want)
 	}
 }
 

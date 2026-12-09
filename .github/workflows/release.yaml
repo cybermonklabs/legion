@@ -659,10 +659,6 @@ jobs:
           token: ''
           cache: false
 
-      - name: Write the generated contract files
-        if: steps.version.outputs.skip != 'true'
-        run: bun run contracts
-
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:

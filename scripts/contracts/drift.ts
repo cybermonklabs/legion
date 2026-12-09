@@ -159,7 +159,7 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
       kind: "tracking",
       entry: entry.id,
       file: path,
-      message: `${path}: git tracks it at ${entry.id}'s baseline_path, and no entry names it as an output or covers it by a source path: the document of a release made before releases attached documents is no file of the tree`,
+      message: `${path}: git tracks it at ${entry.id ?? entry.file}'s baseline_path, and no entry names it as an output or covers it by a source path: the document of a release made before releases attached documents is no file of the tree`,
     });
   }
   for (const entry of entries) {
@@ -169,12 +169,16 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
       for (const { path, tracked: mark } of step.outputs) {
         if (mark !== undefined) {
           if (!tracked.has(path))
-            fail("tracking", path, `${entry.id} marks it tracked, and git does not track it`);
+            fail(
+              "tracking",
+              path,
+              `${entry.id ?? entry.file} marks it tracked, and git does not track it`
+            );
           if (mark.reason.trim() === "" || mark.child.trim() === "") {
             fail(
               "tracking",
               path,
-              `${entry.id} marks it tracked with no reason or no child that ends it`
+              `${entry.id ?? entry.file} marks it tracked with no reason or no child that ends it`
             );
           }
         } else if (path.endsWith(".go")) {
@@ -189,7 +193,7 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
           fail(
             "tracking",
             path,
-            `git tracks it, and ${entry.id} marks it no tracked file: a generated file other than a Go file is a build output under ${GENERATED}, which git ignores`
+            `git tracks it, and ${entry.id ?? entry.file} marks it no tracked file: a generated file other than a Go file is a build output under ${GENERATED}, which git ignores`
           );
         } else if (!path.startsWith(GENERATED)) {
           fail("tracking", path, `a build output outside ${GENERATED}, which git ignores`);

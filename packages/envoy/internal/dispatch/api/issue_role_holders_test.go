@@ -794,14 +794,14 @@ func TestTheRoleHolderShapesSpellTheRoleGrammar(t *testing.T) {
 
 // Each pair of a publication names its role and its session: the route refuses a pair that leaves
 // either out (putIssueRoleHolders), so the contract a caller compiles against requires both. They
-// are read from the committed document (committedOpenAPI), from which the TypeScript contract is
+// are read from the generated document (writtenOpenAPI), from which the TypeScript contract is
 // generated, walking from the PUT's own request body to the schema of one pair, so the schema
 // read is the one the route takes and not a name that only looks like it.
 func TestTheContractRequiresTheRoleAndTheSessionOfEachHolder(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("read the committed document: %v", err)
+	if err := json.Unmarshal(writtenOpenAPI(t), &document); err != nil {
+		t.Fatalf("read the written document: %v", err)
 	}
 	paths, _ := document["paths"].(map[string]any)
 	item, _ := paths["/api/v1/issues/{key}/role-holders"].(map[string]any)
@@ -831,7 +831,7 @@ func TestTheContractRequiresTheRoleAndTheSessionOfEachHolder(t *testing.T) {
 	}
 	slices.Sort(required)
 	if want := []string{"role", "session"}; !slices.Equal(required, want) {
-		t.Fatalf("one pair of the PUT's holders requires %q in the committed contract, want %q: the route refuses a pair that leaves either out",
+		t.Fatalf("one pair of the PUT's holders requires %q in the generated contract, want %q: the route refuses a pair that leaves either out",
 			required, want)
 	}
 }

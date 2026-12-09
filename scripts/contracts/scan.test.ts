@@ -97,7 +97,7 @@ function refusesEachMatch(done: Ran, label: string) {
 
 const lines = (...text: string[]) => `${text.join("\n")}\n`;
 
-// T24: one declaration of each category the scan knows, in each language, all named Widget, a
+// One declaration of each category the scan knows, in each language, all named Widget, a
 // schema of the fixture entry. The name rule reads the shape and value/function categories, and
 // no parameter, binding, class member, field, key, import or re-export.
 const NAMES_TS = lines(
@@ -213,7 +213,7 @@ describe("bun run contracts:check", () => {
     );
   }, 120_000);
 
-  // T25: the structural rule over a schema with three or more members: a zod object or a Go
+  // The structural rule over a schema with three or more members: a zod object or a Go
   // struct that declares every required member matches, and where the schema requires none, one
   // that declares every declared member. Members a copy adds stop no match.
   const structural: [string, Record<string, string>, string[]][] = [
@@ -359,7 +359,7 @@ describe("bun run contracts:check", () => {
     }, 120_000);
   }
 
-  // T25: a construct whose members the scan cannot read fails, naming the declaration; it is
+  // A construct whose members the scan cannot read fails, naming the declaration; it is
   // never left out.
   const unresolved: [string, Record<string, string>, string][] = [
     [

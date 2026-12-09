@@ -101,9 +101,14 @@ export function pinProblem(root: string, step: Step): string | undefined {
   switch (generator.kind) {
     case "npm": {
       const { pin } = generator;
-      if (!generator.package || !pin || !existsSync(join(root, pin)))
+      if (!generator.package || !pin)
         return `npm generator ${generator.package ?? "(no package)"} names no package.json pin`;
-      const manifest: unknown = JSON.parse(readFileSync(join(root, pin), "utf8"));
+      let manifest: unknown;
+      try {
+        manifest = JSON.parse(readFileSync(join(root, pin), "utf8"));
+      } catch (error) {
+        return `cannot read npm pin ${pin}: ${error instanceof Error ? error.message : String(error)}`;
+      }
       const problems = [generator.package, ...(generator.with ?? [])].flatMap((name) => {
         const pinned = exactPin(manifest, pin, name);
         return "problem" in pinned ? [pinned.problem] : [];

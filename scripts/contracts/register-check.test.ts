@@ -435,7 +435,7 @@ describe("bun run contracts:check", () => {
     }, 120_000);
   });
 
-  // T43: zod is a source only where every reader and writer is TypeScript. A new entry whose
+  // Zod is a source only where every reader and writer is TypeScript. A new entry whose
   // source is a zod schema and that names a Go reader or a Go writer fails, naming the entry; the
   // gen-go.ts steps whose outputs name the child that ends them are the one transition (R4).
   describe("a zod source", () => {

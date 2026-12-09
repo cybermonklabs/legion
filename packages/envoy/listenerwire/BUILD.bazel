@@ -41,8 +41,8 @@ go_test(
     ],
 )
 
-# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
-# read, named in their data.
+# The file the Bun tests of //packages/contracts read, named in their data.
+# The root `bun run contracts:check` compares it with its render.
 # keep
 filegroup(
     name = "reads_contracts",
