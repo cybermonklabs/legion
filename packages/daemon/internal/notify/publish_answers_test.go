@@ -5,11 +5,6 @@ package notify
 // from a live listener).
 const capturedAnswersDir = "testdata/publish"
 
-// capturedAnswerRule is how Publish reads one captured answer of the route.
-type capturedAnswerRule struct {
-	reading capturedReading
-}
-
 // capturedAnswerRules are the answers of the publish route to a role publish request, by id,
 // and how Publish reads each one. The fixtures' listener commits are in testdata/publish/README.md.
 // The route's answers come from packages/envoy/cmd/listener: apiauth.go's apiAuth and
@@ -34,26 +29,26 @@ type capturedAnswerRule struct {
 // agent subject is invalid, so the route never gives that answer to this request: nats.go refuses
 // such an id as a key ("nats: invalid key"), and the NATS server stores no record published to
 // its subject ("no responders available"), as testdata/publish/README.md says.
-var capturedAnswerRules = map[string]capturedAnswerRule{
-	"503-starting":                            {reading: readRetried},
-	"401-unauthorized":                        {reading: readRetried},
-	"503-identity-unchecked":                  {reading: readRetried},
-	"421-host":                                {reading: readRetried},
-	"413-body":                                {reading: readMessageRefused},
-	"200-holder":                              {reading: readHolder},
-	"200-duplicate":                           {reading: readHolder},
-	"404-unclaimed":                           {reading: readNoHolder},
-	"404-lapsed-unresponsive":                 {reading: readUnresponsive},
-	"404-lapsed-gone":                         {reading: readNoHolder},
-	"403-capability":                          {reading: readRefusedByHolder},
-	"403-publish-denied":                      {reading: readPublishDenied},
-	"413-too-large-before-role":               {reading: readMessageRefused},
-	"413-forward-too-large":                   {reading: readMessageRefused},
-	"500-claim-unreadable":                    {reading: readRetried},
-	"503-bus-unanswered":                      {reading: readRetried},
-	"503-maybe-stored-in-process":             {reading: readRetried},
-	"503-stored-copy-unreadable":              {reading: readRetried},
-	"503-stored-copy-unreadable-maybe-stored": {reading: readRetried},
-	"504-delivery-failed":                     {reading: readNotDelivered},
-	"504-receipt-timeout":                     {reading: readNotDelivered},
+var capturedAnswerRules = map[string]capturedReading{
+	"503-starting":                            readRetried,
+	"401-unauthorized":                        readRetried,
+	"503-identity-unchecked":                  readRetried,
+	"421-host":                                readRetried,
+	"413-body":                                readMessageRefused,
+	"200-holder":                              readHolder,
+	"200-duplicate":                           readHolder,
+	"404-unclaimed":                           readNoHolder,
+	"404-lapsed-unresponsive":                 readUnresponsive,
+	"404-lapsed-gone":                         readNoHolder,
+	"403-capability":                          readRefusedByHolder,
+	"403-publish-denied":                      readPublishDenied,
+	"413-too-large-before-role":               readMessageRefused,
+	"413-forward-too-large":                   readMessageRefused,
+	"500-claim-unreadable":                    readRetried,
+	"503-bus-unanswered":                      readRetried,
+	"503-maybe-stored-in-process":             readRetried,
+	"503-stored-copy-unreadable":              readRetried,
+	"503-stored-copy-unreadable-maybe-stored": readRetried,
+	"504-delivery-failed":                     readNotDelivered,
+	"504-receipt-timeout":                     readNotDelivered,
 }

@@ -29,7 +29,7 @@
 #
 # Environment:
 #   CAPTURE_RUN   required: public identifier of the actual Job or run, saved in each fixture's run
-#                 with no host or private name
+#                 with no host, private name or angle-bracket placeholder
 #   CAPTURE_OUT   where the fixtures are written (default: fixtures/ in CAPTURE_WORK); copy them
 #                 into this directory after the run
 #   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d)
@@ -46,8 +46,9 @@
 # when that answer cannot be produced. Exit 0 does not mean every response contract was checked.
 # The run exits 1 when a required capture fails, a required fixture is missing, or die stops setup.
 # It also exits 1 if the race gives no matching response in three tries.
-# It exits 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change under
-# packages/daemon or packages/envoy). Other failing commands retain their exit status (set -e).
+# It exits 2 when it refuses to start (no listener commit, no CAPTURE_RUN, an angle-bracket
+# placeholder in CAPTURE_RUN, or a change under packages/daemon or packages/envoy).
+# Other failing commands retain their exit status (set -e).
 set -euo pipefail
 
 usage() {
@@ -69,6 +70,12 @@ die() {
 	usage
 	exit 2
 }
+case $CAPTURE_RUN in
+*'<'*|*'>'*)
+	echo "capture.sh: CAPTURE_RUN must identify the actual public Job or run, not an angle-bracket placeholder." >&2
+	exit 2
+	;;
+esac
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)

@@ -11,9 +11,10 @@ the server's max payload; those two, `413-too-large-before-role` and `413-forwar
 the listener at `43f31250427b7084ac960d97b0d37d2947e3cfbb`, which refuses an envelope past that
 bound before it resolves the role, and gives the forward's own 413 only to an envelope within it
 (below); and the `receipt_timeout` 504 of the older listener at
-`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt: 21 answers,
-each answer the route's code can give that request (the files and functions
-`capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
+`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt: 21 answers.
+`capturedAnswerRules` (`../../publish_answers_test.go`) maps each answer id to how `Publish` reads it.
+The fixtures cover the route's answers to this request.
+They include no `400-forward-refused`, which the route never gives this request (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
 `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
@@ -50,7 +51,7 @@ A fixture holds:
 | `listener` | the commit of the listener that answered |
 | `base` | the commit the capture program was built at, whose `Publish` sent the request: the commit of the checkout `capture.sh` runs from (`git rev-parse HEAD`) |
 | `command` | the `capture.sh` command that made the fixture: the listener's commit in full, and the answer ids it was given |
-| `run` | the value of `CAPTURE_RUN`, which must identify the actual Job or run for new captures, with no host or private name |
+| `run` | the value of `CAPTURE_RUN`, which must identify the actual Job or run for new captures, with no host, private name or angle-bracket placeholder |
 | `request.method`, `request.path` | `POST`, `/v1/messages/publish` |
 | `request.headers` | the request's headers as `Publish` set them, with the `Host` it was sent with; `Authorization` keeps its scheme alone (`Bearer <redacted>`) |
 | `request.body` | the JSON body, indented as the fixture is: compacted (`json.Compact`), it is the bytes `request.body_sha256` names |
@@ -129,6 +130,8 @@ bound. The size each answer names is the only response difference between these 
 
 Each fixture records the capture program's commit in `base`, the listener's commit in
 `listener`, and the capture command in `command`.
+These commits identify historical source and need not be on `main`.
+A cold clone must fetch a preserved ref containing the fixture's `listener` and `base` commits before replaying its capture.
 The retained `run` value is the placeholder `job/<capture-job>`, not an identifiable execution
 record; it does not establish which build Job made these captures.
 Do not use this literal value for a new capture.
@@ -140,19 +143,31 @@ Every name in them is the script's own: the neutral key `ACME` (`ACME-9001`,
 
 ## Running capture.sh
 
-Run it in a build Job, never in an issue pod: it compiles the listener, and runs listeners and up
-to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to
-be made at, in which `git status` shows no change under `packages/daemon` or `packages/envoy`,
-with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
-directory after every capture run completes:
+Run it in a build Job, never in an issue pod: it compiles the listener and runs listeners and up to five NATS servers.
+Run it from a checkout at the commit the fixtures are to be made at.
+`git status` must show no change under `packages/daemon` or `packages/envoy`.
+Keep `CAPTURE_OUT` at a scratch directory outside the checkout.
+Copy the fixtures into this directory only after all capture commands succeed.
 
-Replace `<actual-public-job-name>` below with the public name of the Job that runs these commands.
+For the retained 413 captures, this preserved ref contains listener `43f31250427b7084ac960d97b0d37d2947e3cfbb` and capture-program base `e8b15df21a4ed7b1621f1e9c43db8008614813a8`.
+Fetch it before running those historical sources:
 
 ```sh
-export CAPTURE_RUN='job/<actual-public-job-name>' CAPTURE_OUT="$(mktemp -d)"
-packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
-packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
-packages/daemon/internal/notify/testdata/publish/capture.sh 43f31250427b7084ac960d97b0d37d2947e3cfbb 413-too-large-before-role 413-forward-too-large
+git fetch origin refs/tags/preserve/INFRA-8446/head-0491a380:refs/tags/preserve/INFRA-8446/head-0491a380
+```
+
+Fetch a containing preserved ref for any other historical commit the clone lacks.
+The fetch does not change the source identities recorded in the retained fixtures.
+
+Replace `<actual-public-job-name>` below with the public name of the Job that runs these commands.
+The `&&` chain stops if a capture fails, before any later capture or copy:
+
+```sh
+CAPTURE_OUT="$(mktemp -d)" &&
+export CAPTURE_RUN='job/<actual-public-job-name>' CAPTURE_OUT &&
+packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810 &&
+packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout &&
+packages/daemon/internal/notify/testdata/publish/capture.sh 43f31250427b7084ac960d97b0d37d2947e3cfbb 413-too-large-before-role 413-forward-too-large &&
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
 
@@ -171,7 +186,7 @@ bearer from a file in `CAPTURE_WORK` (`-token-file`).
 Its environment:
 
 - `CAPTURE_RUN` (required): the public identifier of the actual Job or run, saved in each new fixture's `run`.
-  It must name no host or private name.
+  It must contain no host, private name or angle-bracket placeholder.
 - `CAPTURE_OUT`: where the fixtures go, `fixtures/` in `CAPTURE_WORK` when unset. Keep it outside
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.
@@ -201,6 +216,6 @@ If the listener gives that 400, the script retains its fixture without rejecting
 The script exits 0 when the requested capture scenarios complete and their required fixtures exist.
 It exits 1 when a required capture fails or writes no fixture, or when the script stops a setup step.
 It also exits 1 if the race gives no matching response in three tries.
-It exits 2 when it refuses to start: no listener commit, no `CAPTURE_RUN`, or a change under
-`packages/daemon` or `packages/envoy`.
+It exits 2 when it refuses to start: no listener commit, no `CAPTURE_RUN`, an angle-bracket placeholder in `CAPTURE_RUN`,
+or a change under `packages/daemon` or `packages/envoy`.
 Other failing commands retain their exit status.

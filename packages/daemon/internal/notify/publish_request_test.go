@@ -167,7 +167,7 @@ func endsParksOrHolds(err error) string {
 func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 	t.Parallel()
 	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
-		reading := capturedAnswerRules[id].reading
+		reading := capturedAnswerRules[id]
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			fixture, saved, err := publishfixture.Read(capturedAnswersDir, id)
