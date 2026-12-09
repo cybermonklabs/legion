@@ -11,7 +11,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-drawn",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "The drawn result is the newest one nobody withdrew.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -38,16 +37,9 @@
         "results": [
           {
             "id": "00000000-0000-4000-8000-000000000002",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-drawn",
-            "check_version": 1,
-            "check_sha256": "f0155399b10fc89c8de6b31cb227832b69f9a2342d99106a24787d24b1999677",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "pass",
             "created_at": "2000-01-01T00:00:01Z",
-            "event_seq": 212,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -74,16 +66,9 @@
           },
           {
             "id": "00000000-0000-4000-8000-000000000003",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-drawn",
-            "check_version": 1,
-            "check_sha256": "f0155399b10fc89c8de6b31cb227832b69f9a2342d99106a24787d24b1999677",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "fail",
             "created_at": "2000-01-01T00:00:04Z",
-            "event_seq": 211,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -101,16 +86,9 @@
           },
           {
             "id": "00000000-0000-4000-8000-000000000004",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-drawn",
-            "check_version": 1,
-            "check_sha256": "f0155399b10fc89c8de6b31cb227832b69f9a2342d99106a24787d24b1999677",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "pass",
             "created_at": "2000-01-01T00:00:05Z",
-            "event_seq": 209,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -167,7 +145,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-retracted",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "Every result of this check was withdrawn.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -194,16 +171,9 @@
         "results": [
           {
             "id": "00000000-0000-4000-8000-000000000005",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-retracted",
-            "check_version": 1,
-            "check_sha256": "17ea660194493eff839ba7a91272acf6aebfb42ba4577ec86672d97448fe5e6b",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "pass",
             "created_at": "2000-01-01T00:00:06Z",
-            "event_seq": 214,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -230,16 +200,9 @@
           },
           {
             "id": "00000000-0000-4000-8000-000000000006",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-retracted",
-            "check_version": 1,
-            "check_sha256": "17ea660194493eff839ba7a91272acf6aebfb42ba4577ec86672d97448fe5e6b",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "fail",
             "created_at": "2000-01-01T00:00:08Z",
-            "event_seq": 213,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -300,7 +263,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-older",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "The result that decides this check is older than its newest.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -327,16 +289,9 @@
         "results": [
           {
             "id": "00000000-0000-4000-8000-000000000007",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-older",
-            "check_version": 1,
-            "check_sha256": "cc3755ef37a9edc6e8bedc88dc95ed0ed39931af1d77aa7e0ebf70f0667c4fec",
             "commit_sha": "5555555555555555555555555555555555555555",
             "verdict": "fail",
             "created_at": "2000-01-01T00:00:10Z",
-            "event_seq": 216,
             "commit_stands": {
               "answer": "other_commit"
             },
@@ -345,16 +300,9 @@
           },
           {
             "id": "00000000-0000-4000-8000-000000000008",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-older",
-            "check_version": 1,
-            "check_sha256": "cc3755ef37a9edc6e8bedc88dc95ed0ed39931af1d77aa7e0ebf70f0667c4fec",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "pass",
             "created_at": "2000-01-01T00:00:11Z",
-            "event_seq": 215,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -414,7 +362,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-moved",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "This check's words moved after its results were recorded, so neither result stands for them.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -441,16 +388,9 @@
         "results": [
           {
             "id": "00000000-0000-4000-8000-000000000009",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-moved",
-            "check_version": 1,
-            "check_sha256": "faa8a59c67ec96dd593347de7aba28f8546f4aad7d44cce4e5270bfbe4aa4338",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "pass",
             "created_at": "2000-01-01T00:00:12Z",
-            "event_seq": 218,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -468,16 +408,9 @@
           },
           {
             "id": "00000000-0000-4000-8000-000000000010",
-            "issue_key": "FLD-1",
-            "check_issue_key": "FLD-1",
-            "check_artifact_id": "00000000-0000-4000-8000-000000000001",
-            "check_block_id": "k-moved",
-            "check_version": 1,
-            "check_sha256": "faa8a59c67ec96dd593347de7aba28f8546f4aad7d44cce4e5270bfbe4aa4338",
             "commit_sha": "1111111111111111111111111111111111111111",
             "verdict": "fail",
             "created_at": "2000-01-01T00:00:13Z",
-            "event_seq": 217,
             "commit_stands": {
               "answer": "at_basis",
               "basis": {
@@ -529,7 +462,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-none",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "A check nobody has run yet.",
         "text_tree": {
           "type": "doc",
           "content": [

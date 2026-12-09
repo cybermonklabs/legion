@@ -7,6 +7,7 @@
  * still makes, for a view that shows the head of a text it already holds whole.
  */
 
+import { referenceSpans } from "@legion/contracts/reference-spans";
 import { cutText } from "@legion/contracts/text-cut";
 
 import type { DisplayTree } from "../../api/types";
@@ -76,6 +77,64 @@ export function wordsOf(node: DisplayTree): string {
  *  as an `html` node, which this would read as words. */
 export function bodyWordsOf(node: DisplayTree): string {
   return joinedRuns(node, (current) => textOf(current) ?? htmlOf(current));
+}
+
+/** What Go's `strings.Fields` splits at (`unicode.IsSpace`), spelled out: JavaScript's `\s` also
+ *  matches U+FEFF, which Go's does not, and leaves out U+0085, which Go's splits at. */
+const GO_SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/u;
+
+/** What Go's `holdsURL` trims off both ends of a word before it reads the word as the bare
+ *  Dispatch scheme, which is prose and no URL. */
+const SCHEME_EDGES = /^["'()[\]{}<>`,.;!?]+|["'()[\]{}<>`,.;!?]+$/gu;
+
+const DISPATCH_SCHEME = "dispatch://";
+
+/** Whether `word` writes a URL with a scheme outside each `dispatch://` address in it, the rule
+ *  Go's `holdsURL` (`api/results.go`) drops a word of a block's words by: a `://` before an
+ *  address, inside one past its own scheme, or after the last. A word that is the bare scheme is
+ *  prose. The addresses stand where `referenceSpans` reads them, as Go's `text.DispatchSpans`
+ *  reads them. */
+function holdsURL(word: string): boolean {
+  if (!word.includes("://")) return false;
+  if (word.replace(SCHEME_EDGES, "") === DISPATCH_SCHEME) return false;
+  let at = 0;
+  for (const span of referenceSpans(word, DISPATCH_SCHEME)) {
+    const end = span.start + span.value.length;
+    if (
+      word.slice(at, span.start).includes("://") ||
+      word.slice(span.start + DISPATCH_SCHEME.length, end).includes("://")
+    ) {
+      return true;
+    }
+    at = end;
+  }
+  return word.slice(at).includes("://");
+}
+
+/**
+ * A block's words as the server writes them into a check's or a requirement's `text`
+ * (`api/results.go`'s `blockWords`), read from the tree the server sends of the same block: the
+ * words of each text run, split where Go splits them, joined by single blanks, less each word
+ * that writes a URL with a scheme (`holdsURL`). A link's text is a text run and its target an
+ * attribute of its mark, so a link keeps its text and loses its target; a bare `dispatch://`
+ * address is words of a text run and stays as written. Two runs side by side are two words apart,
+ * as the server reads them, where `wordsOf` joins them. A narrowed results read that sends a
+ * check's tree sends no `text`, so the page reads the check's text from here.
+ */
+export function blockWordsOf(tree: DisplayTree): string {
+  const words: string[] = [];
+  const read = (node: DisplayTree): void => {
+    const text = node.type === "text" ? textOf(node) : undefined;
+    if (text !== undefined) {
+      for (const word of text.split(GO_SPACE)) {
+        if (word !== "" && !holdsURL(word)) words.push(word);
+      }
+      return;
+    }
+    for (const child of childrenOf(node) ?? []) read(child);
+  };
+  read(tree);
+  return words.join(" ");
 }
 
 /** Whether a node holds any words, its children's included: whether `wordsOf(node)` holds

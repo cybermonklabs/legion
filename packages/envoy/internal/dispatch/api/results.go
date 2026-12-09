@@ -778,7 +778,13 @@ func (options resultsOptions) narrowCheck(check model.CheckBlock) narrowedCheckB
 	if options.checkWords == "none" {
 		narrowed.WordsOmitted = true
 	} else {
-		narrowed.Text, narrowed.TextTree = &check.Text, check.TextTree
+		// A check's words go once: text_tree where the read holds the check's tree (a caller that
+		// sent Dispatch-Trees: 1), since its text, the block's words (blockWords), is read back
+		// from that tree, and text where it holds none.
+		if len(check.TextTree) == 0 {
+			narrowed.Text = &check.Text
+		}
+		narrowed.TextTree = check.TextTree
 		narrowed.Run, narrowed.NegativeControl = &check.Run, &check.NegativeControl
 	}
 	if options.results == resultsNone {
@@ -815,9 +821,7 @@ func drawnResult(results []model.CheckResult) int {
 // standingOf is result with its standing fields alone (standingResult).
 func standingOf(result model.CheckResult) standingResult {
 	return standingResult{
-		ID: result.ID, IssueKey: result.IssueKey, CheckIssueKey: result.CheckIssueKey, CheckArtifactID: result.CheckArtifactID,
-		CheckBlockID: result.CheckBlockID, CheckVersion: result.CheckVersion, CheckSHA256: result.CheckSHA256,
-		CommitSHA: result.CommitSHA, Verdict: result.Verdict, CreatedAt: result.CreatedAt, EventSeq: result.EventSeq,
+		ID: result.ID, CommitSHA: result.CommitSHA, Verdict: result.Verdict, CreatedAt: result.CreatedAt,
 		CommitStands: result.CommitStands, CheckWordsMoved: result.CheckWordsMoved, Retracted: result.Retracted,
 		NotCounted: result.NotCounted, StandingOnly: true,
 	}
@@ -833,8 +837,9 @@ type narrowedCheckResults struct {
 
 // narrowedCheckBlock is one check of a narrowed results read: model.CheckBlock as the default read
 // answers it, but that under check_words=none it holds no text, text_tree, run and
-// negative_control and carries words_omitted: true, that each result is whole or standing-only
-// (checkResultRow), and that under results=none it holds no results at all.
+// negative_control and carries words_omitted: true, that otherwise it holds text only where it
+// holds no text_tree, that each result is whole or standing-only (checkResultRow), and that under
+// results=none it holds no results at all.
 type narrowedCheckBlock struct {
 	BlockID         string                `json:"block_id"`
 	Ref             string                `json:"ref"`
@@ -866,21 +871,17 @@ type narrowedCheckBlock struct {
 type checkResultRow = partRow[model.CheckResult, standingResult]
 
 // standingResult is a result with what a check's standing reads of it alone (the dashboard's
-// checkStanding, standsAtBasis and namedCommit): which check and wording it was recorded against,
-// its commit and where that commit stands, its verdict, when it was recorded, whether a retraction
-// stands against it, why it counts for nothing, and standing_only: true. It carries no run words or counts.
+// checkStanding, standsAtBasis and namedCommit): its id, its commit and where that commit stands,
+// its verdict, when it was recorded, whether the check's words moved since, whether a retraction
+// stands against it, why it counts for nothing, and standing_only: true. It carries no run words
+// or counts, and no field that names the check, the wording, the issue or the event it was
+// recorded under: the check that holds it names the check, and check_words_moved answers for the
+// wording.
 type standingResult struct {
 	ID              string                      `json:"id"`
-	IssueKey        string                      `json:"issue_key"`
-	CheckIssueKey   string                      `json:"check_issue_key"`
-	CheckArtifactID string                      `json:"check_artifact_id"`
-	CheckBlockID    string                      `json:"check_block_id"`
-	CheckVersion    int                         `json:"check_version"`
-	CheckSHA256     string                      `json:"check_sha256"`
 	CommitSHA       string                      `json:"commit_sha"`
 	Verdict         string                      `json:"verdict"`
 	CreatedAt       time.Time                   `json:"created_at"`
-	EventSeq        *int64                      `json:"event_seq,omitempty"`
 	CommitStands    *model.ResultCommitStands   `json:"commit_stands,omitempty"`
 	CheckWordsMoved *bool                       `json:"check_words_moved,omitempty"`
 	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
@@ -1341,7 +1342,9 @@ func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
 // (TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt). It is a check's or a requirement's
 // `text`, and the line of a check CI proves keeps a check's words by lineWords (ciVerdictLine),
 // which drops a dispatch:// address too. blockContent is the same block with every link target
-// and reference kept.
+// and reference kept. A narrowed results read that sends a check's display tree sends no text,
+// and the dashboard reads the text back from the tree by this rule (blockWordsOf in
+// packages/dispatch/web/src/features/refs/tree-fragment.ts), so a change here changes it there.
 func blockWords(node *pmdoc.Node) string {
 	var words []string
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {

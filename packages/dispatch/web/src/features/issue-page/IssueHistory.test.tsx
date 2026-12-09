@@ -60,6 +60,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { wordsOf } from "../refs/tree-fragment";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
@@ -5908,10 +5909,11 @@ const REFUSED_CHECK = "5f8d0b3c-2e4a-4c9d-8b1f-3a5c7e9f1b42";
 
 /** The refused check's words alone, with no result, as `results?check=<block id>&results=none`
  *  answers them: the first-load record's answer (`testdata/first_load`, the real handler's own),
- *  its check as this issue's. */
+ *  its check as this issue's. Under `Dispatch-Trees: 1` the answer carries the check's words as
+ *  their reading alone (`text_tree`). */
 const REFUSED_CHECK_WORDS = (() => {
   const answer = firstLoadRecord<{
-    readonly checks: readonly { readonly text: string }[];
+    readonly checks: readonly { readonly text_tree: DisplayTree }[];
   }>("results.check.none").body;
   return {
     ...answer,
@@ -5930,8 +5932,14 @@ const REFUSED_CHECK_WORDS = (() => {
   };
 })();
 
-/** The check's words, which the history names its refused block by. */
-const CHECK_WORDS = REFUSED_CHECK_WORDS.checks[0]?.text ?? "";
+/** The check's words, which the history names its refused block by: the words of the reading
+ *  the record sends, whose one paragraph the block's line is projected from. */
+const CHECK_WORDS = (() => {
+  const reading = REFUSED_CHECK_WORDS.checks[0]?.text_tree;
+  const words = reading === undefined ? "" : wordsOf(reading);
+  if (words === "") throw new Error("the record's refused check holds no words to draw");
+  return words;
+})();
 
 /** The message the reader pinned, a person's, which no line of the history draws. */
 const PINNED_MESSAGE: MessageRead = {

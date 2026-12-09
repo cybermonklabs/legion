@@ -11,7 +11,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-drawn",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "The drawn result is the newest one nobody withdrew.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -75,7 +74,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-retracted",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "Every result of this check was withdrawn.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -134,7 +132,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-older",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "The result that decides this check is older than its newest.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -201,7 +198,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-moved",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "This check's words moved after its results were recorded, so neither result stands for them.",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -260,7 +256,6 @@
         "ref": "dispatch://FLD-1/artifact/verification-md#b-k-none",
         "issue_key": "FLD-1",
         "artifact_id": "00000000-0000-4000-8000-000000000001",
-        "text": "A check nobody has run yet.",
         "text_tree": {
           "type": "doc",
           "content": [
