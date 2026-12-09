@@ -564,8 +564,8 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 // event (bus.KeptCopyOutbox, envelope in publisher.go), or the copy of Dispatch's delivery of a
 // post the publish route kept (bus.KeptCopyDispatchDelivery, bus.DispatchPostEventID) - under
 // sourceEventID and dedupeKey, which is what a notice of either names. For those two kinds,
-// bus.ClassifyKeptCopy answers as bus.ClassifyKeptCopyFor, by which the listener judged item,
-// does whatever item's keep time, so a copy is never an outbox copy to the listener and a
+// bus.ClassifyKeptCopy and bus.ClassifyKeptCopyFor, by which the listener judged item, give the
+// same kind whatever item's keep time is, so a copy is never an outbox copy to the listener and a
 // delivery's to this read.
 func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, dedupeKey string) bool {
 	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
