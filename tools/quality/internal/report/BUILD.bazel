@@ -18,9 +18,12 @@ go_test(
     srcs = ["report_test.go"],
     embed = [":report"],
     deps = [
+        "//packages/envoy/testexec",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
         "//tools/quality/internal/gitx",
         "//tools/quality/internal/run",
+        "//tools/quality/internal/testgit",
+        "//tools/quality/internal/tools",
     ],
 )
