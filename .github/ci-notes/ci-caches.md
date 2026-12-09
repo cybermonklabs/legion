@@ -908,9 +908,12 @@ For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates
 ### What bazel-disk-superseded deletes
 
 Each push of a pull request of this repository saves one disk entry for each job and architecture its run ran, under that push's merge commit, and a restore reads only the newest entry of the prefix, so the entries of the pushes before are read by nothing.
-The `.github/workflows/ci.yaml#bazel-disk-superseded` job deletes them: it needs `ci-ok`, which needs every job, so each job's post-job save has ended, and it pipes the per-job disk bases of `bazel/cache-fill.sh matrix` to `.github/scripts/cache-superseded.sh commit-batch bazel-disk-` with the pull request's merge ref as `REF` and its merge commit as `SHA`.
+The `.github/workflows/ci.yaml#bazel-disk-superseded` job deletes them: it pipes the per-job disk bases of `bazel/cache-fill.sh matrix` to `.github/scripts/cache-superseded.sh commit-batch bazel-disk-` with the pull request's merge ref as `REF` and its merge commit as `SHA`.
+It needs `ci-ok`, which needs every job, and its `if:` starts with `!cancelled()`, so in a run that is not cancelled it runs after `ci-ok` whatever `ci-ok`'s result, and it deletes after every post-job save of that run has ended.
 It runs where `changes` says the run selects as a pull request, as `changelog-fragments` does; a dispatch that selects as one saves no disk entry, so no `<base>-$SHA` of its ref is there and it deletes nothing.
 For each base whose `<base>-$SHA` entry is among the ref's entries it deletes the ref's entries of that base created before it; a job whose save did not land keeps its old entry, which its next run restores.
+A cancelled run skips the job, so the job takes no runner and holds no newer run of the pull request waiting in their concurrency group: under `always()` GitHub would start it in a cancelled run too, and while arm runners are slow the cancelled run would stay open until the job ended.
+The entries that a cancelled run's saves left are deleted by the next run of the same pull request, whose own saves supersede them, so between a cancelled run and the next run that is not cancelled the pull request can hold more than two pushes' entries.
 It is a job of its own, as `bazel-superseded` is, so the token that may delete caches (`actions: write`) is in no job that builds code.
 A fork's pull request saves nothing and gets a read-only token, so the job finds nothing of its ref to delete.
 
@@ -973,7 +976,9 @@ That leaves no steady 18.7 GB of free room:
   When the two refills overlap, the total peaks at about 51.8 GB, and at about 57.4 GB with the 15 GB estimate for Bazel.
 
 - A push of a pull request of this repository saves one Bazel disk entry for each job and architecture its run ran, in that pull request's scope: one push that ran 29 of them saved 29 entries, 3,417,497,079 bytes (`gh cache list --ref refs/pull/<number>/merge`).
-  `bazel-disk-superseded` deletes the entries of the push before once the new ones are saved, so an open pull request holds one push's entries, and two pushes' between a run's saves and its deletes; a closed pull request's entries go when GitHub evicts them after 7 days unread.
+  `bazel-disk-superseded` deletes the entries of the pushes before once a run's new ones are saved, so an open pull request holds one push's entries, and two pushes' between a run's saves and its deletes.
+  A cancelled run deletes nothing, so between it and the next run that is not cancelled the pull request can hold more than two pushes' entries.
+  A closed pull request's entries go when GitHub evicts them after 7 days unread.
 
 - The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap` and `index-worker-image`.
   `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 3.4 days, and stay there.

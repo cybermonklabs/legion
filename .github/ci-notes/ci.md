@@ -979,6 +979,7 @@ The checker finds deployment project prefixes in the repository's `legion/<KEY>-
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
 `bazel-disk-superseded` needs `ci-ok`, so no verdict can wait for it: it deletes the pull request's Bazel disk entries that this run's saves superseded, holds `actions: write` for it, and runs no dependency code (.github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes).
+Its `if:` starts with `!cancelled()`, so in a run that is not cancelled it runs after `ci-ok` whatever `ci-ok`'s result, and a cancelled run skips it, so it takes no runner and holds no newer run of the pull request waiting; the next run of that pull request deletes the entries the cancelled run's saves left.
 `private-names` runs on a merge group's first attempt, for the check of that name: its result is
 the group's `private-names` check run, so it carries no report step, and the verdict waits for
 nothing of it (the next section says why the job exists). On the daily run it runs as
