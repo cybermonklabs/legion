@@ -4,38 +4,67 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// asksThenLands asks LEGION-209's merge forward (mergeForward) and then lands it, with a
-// synchronize that moves its pull request off head-43.
-func asksThenLands(t *testing.T, pool *pgxpool.Pool) {
+// childAtConflictHead is LEGION-209 as childStandsAt leaves it at at step place of words, with the
+// run of step 1 ended under implementer, its implementation step's agent, and its pull request #43
+// open at conflictHead with no merge forward asked: the place where path A or path R begins.
+func childAtConflictHead(t *testing.T, at phase.Phase, place int, words []string, rows []claim.Token, implementer claim.Token) *pgxpool.Pool {
 	t.Helper()
-	engine := returnEngine()
-	askMergeForward(t, pool, engine, "LEGION-209")
-	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209",
-		Base: "main", HeadSHA: "head-forward", Before: "head-43", Sender: "legion-implementer[bot]"})
+	pool := childStandsAt(t, at, place, nil, words, rows)
+	seedRun(t, pool, "LEGION-209", 4, "a", 1, implementer, false)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209",
+		Base: "main", HeadSHA: conflictHead, Failing: []string{}})
+	return pool
+}
+
+// rowsName writes each of roles' phases rows of LEGION-209's task a to name token, keeping the rest
+// of the row as the record holds it: the rows a step's start writes can name another architect,
+// which does not do the step.
+func rowsName(t *testing.T, pool *pgxpool.Pool, token claim.Token, roles ...claim.Role) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		rows, err := records.Phases(t.Context(), tx, "LEGION-209")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			for _, role := range roles {
+				if row.Role == role && row.StepTask == "a" {
+					row.Claim = token
+					if err := records.PutPhase(t.Context(), tx, row); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // The owner does a step of its own plan whatever the step's phases row names: its owner-step and
 // its report are the owner's (record.OwnerClaim). A message to the worker of that step reaches the
 // owner too, the claim the step's run works under (RoleWorker over the open runs, which the run's
 // start names by the step's key), never the claim the row names, which need not be the owner's.
-// LEGION-209, a child at the reviewer's step of `implementer reviewer:owner`, whose reviewer row
-// names LEGION-208's architect (childStandsAt): the merge forward holds LEGION-209's own architect,
-// and the landing tells it.
+// LEGION-209, a child at the acceptance of `implementer acceptance:owner tester`, whose acceptance
+// row names LEGION-208's architect (childStandsAt): GitHub's read of the conflicting head asks the
+// fresh implementer (path A, conflictsAtTheStep), the merge forward holds LEGION-209's own
+// architect, and the landing tells it.
 //
-// The control: the same child whose reviewer row names its own architect, as a start writes it.
+// The control: the same child whose acceptance row names its own architect, as a start writes it.
 func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T) {
 	t.Parallel()
 	childOwner := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
 	above := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
 	implementer := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer))
+	tester := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
 	for _, tc := range []struct {
 		name string
 		row  claim.Token
@@ -44,8 +73,11 @@ func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T)
 		{name: "control: the row names the owner", row: childOwner},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := childStandsAt(t, phase.Reviewing, 2, nil, []string{"implementer", "reviewer:owner"}, []claim.Token{implementer, tc.row})
-			asksThenLands(t, pool)
+			pool := childAtConflictHead(t, phase.Accepting, 2, []string{"implementer", "acceptance:owner", "tester"},
+				[]claim.Token{implementer, tc.row, tester}, implementer)
+			engine := returnEngine()
+			conflictsAtTheStep(t, pool, engine, "LEGION-209")
+			landsForward(t, pool, engine, "LEGION-209")
 			var held, landed []claim.Token
 			for _, message := range mergeForwardMessages(t, pool) {
 				switch message.Step {
@@ -66,14 +98,16 @@ func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T)
 // (cybermonklabs/legion#6192: a forward merge after the reviewer's approval needs none), and its
 // messages reach the owner, the claim the acceptance step's run works under, whatever the reviewer's
 // and acceptance's phases rows name: the rows can name another architect, which does not do the
-// step. LEGION-209, a child at the owner's acceptance of `implementer reviewer:owner
-// acceptance:owner`, whose reviewer and acceptance rows name LEGION-208's architect, with the merge
-// forward asked of a separate implementer: the landing sends one plain landing, whose Covers is
-// empty, to LEGION-209's own architect, the agent of the acceptance, which did not push the merge;
-// and the owner's acceptance, told and waiting when the merge lands, is told again in exactly one
-// owner-step naming the landed head (ownerMergeWritten). A
-// landing in accepting that queues a review fails this test, and so does one that tells the waiting
-// acceptance nothing.
+// step. LEGION-209, a child of `implementer reviewer acceptance:owner`, walks path R: at the
+// reviewer's step the reviewer reports at the conflicting head with no decision and GitHub's read
+// then asks the separate implementer in reviewing (reviewedAtTheConflict), and the reviewer's
+// approval moves the child into the owner's acceptance with the ask still owed
+// (approvesTheConflictingHead). Its reviewer and acceptance rows then name LEGION-208's architect
+// (rowsName), and the merge lands: the landing sends one plain landing, whose Covers is empty, to
+// LEGION-209's own architect, the agent of the acceptance, which did not push the merge; and the
+// owner's acceptance, told and waiting when the merge lands, is told again in exactly one
+// owner-step naming the landed head (ownerMergeWritten). A landing in accepting that queues a review
+// fails this test, and so does one that tells the waiting acceptance nothing.
 //
 // The control: the same child whose rows name its own architect, which gets the same messages. It
 // shows the messages reach the owner where the rows name it, so the case above fails only where a
@@ -83,6 +117,7 @@ func TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverI
 	childOwner := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
 	above := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
 	implementer := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer))
+	reviewer := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleReviewer))
 	for _, tc := range []struct {
 		name string
 		row  claim.Token
@@ -91,11 +126,16 @@ func TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverI
 		{name: "control: the rows name the owner", row: childOwner},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := childStandsAt(t, phase.Accepting, 3, nil, []string{"implementer", "reviewer:owner", "acceptance:owner"},
-				[]claim.Token{implementer, tc.row, tc.row})
-			asksThenLands(t, pool)
+			pool := childAtConflictHead(t, phase.Reviewing, 2, []string{"implementer", "reviewer", "acceptance:owner"},
+				[]claim.Token{implementer, reviewer, tc.row}, implementer)
+			engine := returnEngine()
+			reviewedAtTheConflict(t, pool, engine, "LEGION-209", 2)
+			approvesTheConflictingHead(t, pool, engine, "LEGION-209", 2, phase.Accepting)
+			rowsName(t, pool, tc.row, claim.RoleReviewer, claim.RoleAcceptance)
+			before := len(mergeForwardMessages(t, pool))
+			landsForward(t, pool, engine, "LEGION-209")
 			var landing []sent
-			for _, message := range mergeForwardMessages(t, pool) {
+			for _, message := range mergeForwardMessages(t, pool)[before:] {
 				if message.Step == record.MergeForwardReview || message.Step == record.MergeForwardLanded {
 					landing = append(landing, sent{step: message.Step, role: message.Role, claim: message.Claim, covers: message.Covers})
 				}
@@ -104,10 +144,7 @@ func TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverI
 			if !reflect.DeepEqual(landing, want) {
 				t.Fatalf("the landing sent %+v, want %+v", landing, want)
 			}
-			if landed := recordedPR(t, pool, "LEGION-209").MergeForward; landed == nil || landed.Landed != "head-forward" {
-				t.Fatalf("the record holds the merge forward %+v, want it landed at head-forward", landed)
-			}
-			assertOwnerStepsAtLanding(t, pool, "LEGION-209", true)
+			assertOwnerStepsAtLanding(t, pool, "LEGION-209", forwardHead, true)
 		})
 	}
 }

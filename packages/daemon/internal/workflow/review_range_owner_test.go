@@ -170,8 +170,8 @@ func signOffWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, b
 //   - reviewer:owner: the commit its complete_step fail named.
 //   - acceptance:owner, its fail by complete_step: the commit the report named, though a push moved
 //     the pull request's head before the report.
-//   - The default acceptance: the commit the fail named. B7 stores a converted default task for a
-//     started default run; the test uses that real default task and step 5, not substitute plan a.
+//   - The default acceptance: the commit the fail named. The store holds a converted default task
+//     for a started default run; the test uses that default task and step 5, not a plan a of its own.
 //   - acceptance:owner, a direct move after a push: the nearest earlier reported commit, not the
 //     pull request's head at the move.
 //   - critic:owner: the commit its fail named, and no review round counted.
@@ -456,14 +456,20 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			removeFeaturePR(t, pool, root.Key)
 			if role == "critic" {
-				seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"critic": plan.TypeReview}, "implementer", "critic:owner")
+				seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"critic": plan.TypeReview}, "tester", "critic:owner")
 			} else {
-				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(role)+":owner")
+				seedStepsPlan(t, pool, root.Key, root.Generation, "tester", string(role)+":owner")
 			}
 			firstStep(t, pool, engine, root.Key)
-			mustTake(t, "implementation", featureReport(t, pool, engine, "implemented", root.Key, "a", claim.RoleImplementer, 1, "", stepHead))
-			mustTake(t, "owner fail", featureReport(t, pool, engine, "owner-fail", root.Key, "a", role, 2, "fail", stepHead))
-			mustTake(t, "new implementation", featureReport(t, pool, engine, "new-implementation", root.Key, "a", claim.RoleImplementer, 1, "", "c0de0000000000000000000000000000000000aa"))
+			mustTake(t, "test", featureReport(t, pool, engine, "tested", root.Key, "a", claim.RoleTester, 1, "pass", stepHead))
+			run := featureRun(t, pool, engine, root.Key, "a", 2)
+			fail := intake.HandoffComplete{Issue: root.Key, Task: "a", Generation: root.Generation, Role: role, Claim: run.Claim,
+				OwnerRun: run.Ref, Entry: run.Entry.Entry, Summary: "The rollback path is missing.", Verdict: "fail", ReturnTo: 1, Commit: stepHead}
+			if role == claim.RoleReviewer {
+				fail.HandoffRecord, fail.HandoffVersion = "review-1", 1
+			}
+			mustTake(t, "owner fail", applyFacts(t, pool, engine)("owner-fail", fail))
+			mustTake(t, "new test", featureReport(t, pool, engine, "tested-again", root.Key, "a", claim.RoleTester, 1, "pass", "c0de0000000000000000000000000000000000aa"))
 			notices := ownerSteps(t, pool, root.Key)
 			if len(notices) != 2 {
 				t.Fatalf("the owner was told %+v, want two owner-steps", notices)

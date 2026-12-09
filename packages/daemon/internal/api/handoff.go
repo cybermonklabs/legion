@@ -816,9 +816,6 @@ func (s *server) implementationPullRequestRead(w http.ResponseWriter, r *http.Re
 		return goesOnUnread(err)
 	}
 	if !found {
-		if recorded == nil {
-			return nil, true, false
-		}
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
 		// implementation move on (record.LetsImplementationMove) only merged still does here: a
 		// record holding the pull request open is one GitHub closed or merged since the daemon last

@@ -1888,7 +1888,11 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 //
 // It also covers a phase worker's move back naming its own task (taken) vs another task, or a task
 // while its agent runs no step (refused 400 TASK_NOT_GRANTS). An issue at a working phase always
-// has plan rows (the workflow's derivedStanding), so no case stands one on a run with none.
+// has plan rows (the workflow's derivedStanding), so no case stands one on a run with none. The
+// owner's sign_off and request_backward_move at its acceptance name the commit they read
+// (`commit`), as a claim on the contract that added it does where no step before the acceptance
+// reported one: one that names none is refused 409 OWNER_COMMIT_REQUIRED (workflow's
+// ownersReviewedCommit), which is no case of this table.
 func TestOwnerActsNameTheirTask(t *testing.T) {
 	acceptingSteps := func(impl, test claim.Agent) []struct {
 		role, key string
@@ -1950,7 +1954,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			route:   "/legion/v1/signoff",
 			atPhase: phase.Accepting,
 			body: func(grant, issue, task string) map[string]any {
-				b := map[string]any{"grantId": grant, "issue": issue}
+				b := map[string]any{"grantId": grant, "issue": issue, "commit": headSHA}
 				if task != "" {
 					b["task"] = task
 				}
@@ -1986,7 +1990,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			route:   "/legion/v1/phase/backward",
 			atPhase: phase.Accepting,
 			body: func(grant, issue, task string) map[string]any {
-				b := map[string]any{"grantId": grant, "issue": issue, "to": "implementing", "reason": "needs another pass"}
+				b := map[string]any{"grantId": grant, "issue": issue, "to": "implementing", "reason": "needs another pass", "commit": headSHA}
 				if task != "" {
 					b["task"] = task
 				}

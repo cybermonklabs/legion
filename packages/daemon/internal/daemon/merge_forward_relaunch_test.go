@@ -574,10 +574,9 @@ func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
 }
 
 // endHeld is a record.Store that runs before once, inside the transaction that ends an outbox row,
-// after every read that end makes and before it commits: at the first read of an issue in the
-// transaction that finished the row under its lease, which is the last read of a merge-forward
-// ask's end (endMergeForwardAsk, after the claim's, and workflow.MergeForwardAskEnded), or at a
-// plain finish, a row's settle, which reads nothing after it.
+// after the reads that decide sending and before it commits: at the first read of an issue in
+// the transaction that finished the row under its lease (workflow.MergeForwardAskEnded), or at
+// a plain finish. The last claim read still decides whether the architect is told of a lost ask.
 type endHeld struct {
 	record.Store
 	before func()
@@ -621,12 +620,11 @@ func factLockWaitedOn(pool *store.Pool) bool {
 	return err == nil && waiting > 0
 }
 
-// The implementer's claim has failed when the ask's row runs, and is still failed at every read
-// of the executor's, the last of them under the fact lock that holds the row's end. After those
-// reads and before the end commits, the operator's retry relaunches the implementer, and the new
-// launch's ready waits for the lock; applied once the end has committed, the ready finds no row of
-// the ask queued and sends the ask itself, so the new launch is told it once. A ready that read the
-// row before its end landed would leave the ask to a row that never reached the launch.
+// The implementer's claim has failed when the ask's sending is decided. Before the end commits,
+// the operator's retry relaunches it and the new launch's ready waits for the fact lock.
+// Once the end commits, ready finds no queued ask and sends it, so the launch is told once.
+// The end's final claim read sees the relaunch and tells no architect the ask was lost.
+// A ready that read the row before its end would leave the ask to a row that reached no launch.
 func TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk(t *testing.T) {
 	t.Parallel()
 	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)

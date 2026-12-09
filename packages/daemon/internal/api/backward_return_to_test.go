@@ -38,8 +38,11 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the checker's move = %d %s, want 200", answer.Code, answer.Body)
 		}
+		// Each move the route takes is a direct request_backward_move (intake.BackwardMove.Direct),
+		// and carries whether its claim's contract obliges it to name the commit it read
+		// (intake.BackwardMove.CommitRequired): this claim's is the current one.
 		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: "checker", To: phase.Implementing, Reason: "the build is broken", ReturnTo: 1,
-			By: checker.token, Task: "a", PhaseEntry: 0}}
+			By: checker.token, Task: "a", PhaseEntry: 0, Direct: true, CommitRequired: true}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("facts = %#v, want %#v", got, want)
 		}
@@ -59,7 +62,7 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 			t.Fatalf("the checker's move = %d %s, want 200", answer.Code, answer.Body)
 		}
 		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: "checker", To: phase.Implementing, Reason: "the build is broken",
-			By: checker.token, Task: "a", PhaseEntry: 2}}
+			By: checker.token, Task: "a", PhaseEntry: 2, Direct: true, CommitRequired: true}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("facts = %#v, want %#v", got, want)
 		}
@@ -88,7 +91,7 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 		// The architect's move names its claim, generation 1 and the seeded run of default's
 		// acceptance at step 5. The workflow judges that same run again under the lock.
 		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleArchitect, To: phase.Step, Reason: "the check missed a case", ReturnTo: 2,
-			By: architect.token, Generation: 1, Entry: record.StepEntry{Place: accepting, Starts: run.Ref.Starts()}}}
+			By: architect.token, Generation: 1, Entry: record.StepEntry{Place: accepting, Starts: run.Ref.Starts()}, Direct: true, CommitRequired: true}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("facts = %#v, want %#v", got, want)
 		}

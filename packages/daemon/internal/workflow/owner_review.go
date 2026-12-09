@@ -15,21 +15,24 @@ import (
 )
 
 // ownerStepWaitRefusal refuses an end of the owner's step while the merge forward pr holds is
-// asked of the owner and open, and that step waits for it: 409 OWNER_STEP_WAITS_FOR_MERGE_FORWARD,
+// asked of the owner and stands, and that step waits for it: 409 OWNER_STEP_WAITS_FOR_MERGE_FORWARD,
 // which records nothing, so the same end is taken once the ask ended and the step was told again.
-// The step is the owner's place on s, in the phase the ask was made in, and neither its retro nor
-// the implementation step where the merge is its agent's own work (MergeForward.Own). While the
-// ask is open the owner's slot holds the implement App; ending the waiting step would record its
-// review and move the task on as the App that authored the pull request. The owner's complete_step,
-// sign_off and request_backward_move all read this rule. An ask of another agent holds no end of
-// the owner's step by this rule.
+// The ask stands while it is open (record.PullRequest.MergeForwardOpen) and owed where the task
+// stands (record.MergeForwardOwedAt), whatever phase it was made in: an ask made in reviewing that
+// the reviewer's approval carried into the owner's acceptance holds that acceptance as an ask made
+// there does. The step is the owner's place on s, and neither its retro nor the implementation step
+// where the merge is its agent's own work (MergeForward.Own). While the ask is open the owner's
+// slot holds the implement App; ending the waiting step would record its review and move the task
+// on as the App that authored the pull request. The owner's complete_step, sign_off and
+// request_backward_move all read this rule. An ask of another agent holds no end of the owner's
+// step by this rule.
 func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest) *intake.Refusal {
 	if !ownerOfStep(s) || pr == nil || !pr.MergeForwardOpen() {
 		return nil
 	}
 	owner, err := record.OwnerClaim(s.issue)
 	m := pr.MergeForward
-	if err == nil && m.Agent == owner && !m.Own && m.Phase == s.standsAt() && s.walk.Place.Kind != record.PlaceRetro {
+	if err == nil && m.Agent == owner && !m.Own && record.MergeForwardOwedAt(*m, s.issue, s.standsAt()) && s.walk.Place.Kind != record.PlaceRetro {
 		return &intake.Refusal{Status: 409, Code: "OWNER_STEP_WAITS_FOR_MERGE_FORWARD", Message: "your step waits while your slot acts for the open forward merge; finish the merge and report after Legion tells the step again; nothing was recorded"}
 	}
 	return nil
@@ -46,7 +49,8 @@ func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest) *intake.Refusal {
 // recorded contract requires a commit (required), a landing or no such earlier commit refuses the
 // call OWNER_COMMIT_REQUIRED: only the caller knows which head it read. An older caller is taken
 // as before; after a landing its omitted commit records the pull request's current head. The
-// workflow's sign-off judge and both direct moves read this before recording the review.
+// sign-off (signOff, after every hold of the acceptance) and both direct moves read this before
+// recording the review.
 func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, commit string, direct, required bool) (string, *intake.Refusal, error) {
 	if refusal := ownerStepWaitRefusal(s, pr); refusal != nil {
 		return "", refusal, nil

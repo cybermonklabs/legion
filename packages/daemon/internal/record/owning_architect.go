@@ -16,6 +16,13 @@ func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromPar
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
 }
 
+// IsArchitectClaim says whether token names an issue's architect, rather than a phase worker.
+// A review run held by such a claim ends by its owner's report, not a review on GitHub.
+func IsArchitectClaim(token claim.Token) bool {
+	_, agent, named := token.Cut()
+	return named && agent == claim.Agent(claim.RoleArchitect)
+}
+
 // OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
 // itself, whatever architect runs now. The start record of the acceptance names it, and the
 // notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a

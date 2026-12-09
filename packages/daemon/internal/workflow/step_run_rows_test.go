@@ -96,9 +96,11 @@ func runOfKey(runs []runRow, key string) (runRow, bool) {
 // names too, the entry its start raised, one above the role's last, the text sent, the task
 // composed, the phase it moved from and whether that move was a move back, which the run alone
 // keeps (record.RunEntry), and its branch and the pull request of that branch. An owner's plan of
-// today's steps walks each kind of step: each step, the owner's acceptance among them, which raises
-// no entry and runs as the issue's own architect, on its claim, the retro, the implementer's, and
-// the merge, the merger's. The tester's fail starts the implementer's step a second time, and the
+// today's steps walks each kind of step: each step, the owner's acceptance among them, which runs
+// as the issue's own architect, on its claim, and raises the entry of its run with the task the
+// owner-step tells it, which every later telling of the step reads (the owner's catch-up), the
+// retro, the implementer's, and the merge, the merger's. The tester's fail starts the implementer's
+// step a second time, and the
 // next pass the tester's: each second start adds a row of its own at the count 2, beside the first,
 // which its end left ended, each of the two the role of its place.
 //
@@ -115,8 +117,8 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 	for i, start := range []struct {
 		why     string
 		trigger TriggerKind
-		// entered is the role whose entry the start raised on its run; "" for the owner's
-		// acceptance, which raises no entry.
+		// entered is the role whose entry the start raised on its run: the architect's for the
+		// owner's acceptance, on the run of its step.
 		entered claim.Role
 		// runs is the role its step runs as, whose own claim token runs it.
 		runs   claim.Role
@@ -135,7 +137,7 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 		{"the tester's fail", TriggerTesterFailed, claim.RoleImplementer, claim.RoleImplementer, record.PlaceStep, 2, 2, 2, phase.Testing, true},
 		{"the implementer's second completion", TriggerImplementationReady, claim.RoleTester, claim.RoleTester, record.PlaceStep, 3, 2, 2, phase.Implementing, false},
 		{"the tester's pass", TriggerTesterPassed, claim.RoleReviewer, claim.RoleReviewer, record.PlaceStep, 4, 1, 1, phase.Testing, false},
-		{"the review's approval", TriggerReviewApproved, "", claim.RoleArchitect, record.PlaceStep, 5, 1, 0, "", false},
+		{"the review's approval", TriggerReviewApproved, claim.RoleArchitect, claim.RoleArchitect, record.PlaceStep, 5, 1, 1, phase.Reviewing, false},
 		{"the owner's sign-off", TriggerSignOff, claim.RoleImplementer, claim.RoleImplementer, record.PlaceRetro, 0, 1, 3, phase.Accepting, false},
 		{"the retro's completion", TriggerRetroCompleted, claim.RoleMerger, claim.RoleMerger, record.PlaceMerge, 0, 1, 1, phase.Retro, false},
 	} {
@@ -222,6 +224,32 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	return st, pool
 }
 
+// migrateOverTheReleaseBefore runs the deploy's migrate over the database storeBeforeTheStepRuns
+// leaves, and fails unless it applies exactly these migrations, named here rather than read from
+// the embedded set: the step runs (stepRunsMigration) and, after them, the owner's steps, which
+// freeze whether a task had a pull request at the pass of its last step and give the owner's retro
+// its role. A migration added after them changes this list on purpose.
+func migrateOverTheReleaseBefore(t *testing.T, st *store.Store) {
+	t.Helper()
+	want := []string{"20261207052831_step_runs.up.sql", "20261208192307_owner_steps.up.sql"}
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var after []string
+	for _, migration := range all {
+		if migration.Version >= stepRunsMigration {
+			after = append(after, migration.Name)
+		}
+	}
+	if !slices.Equal(after, want) {
+		t.Fatalf("the migrations from the step runs on are %q, want %q", after, want)
+	}
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(want) {
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want %q", applied, err, want)
+	}
+}
+
 // runningAtRelease is one issue the release before left running, as these tests seed it: where its
 // task stands, the step it runs there and the role that runs it, whether that run was opened with
 // no agent, the completion that moves it on and the step that completion starts.
@@ -263,7 +291,6 @@ type runningAtRelease struct {
 // (the owner's acceptance's run names the implementer's claim).
 func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	st, pool := storeBeforeTheStepRuns(t)
 	step := func(position int) record.TaskPlace {
 		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
@@ -360,9 +387,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 				jsonb_build_object('task', task, 'kind', kind, 'step', place, 'agent', agent, 'generation', 1)
 			from (values `+strings.Join(values, ", ")+`) s (issue, task, kind, place, starts, agent, run)`)
 	}
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs alone", applied, err)
-	}
+	migrateOverTheReleaseBefore(t, st)
 
 	engine := stepEngine(nil)
 	engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}

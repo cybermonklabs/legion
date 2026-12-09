@@ -62,6 +62,7 @@ func standAtOwnersStep(t *testing.T, pool *pgxpool.Pool, key string) {
 }
 
 func TestATreeAdmittedAgainTellsTheOwnerItsStep(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	const key = planning
 	closeFinishingTree(t, pool, admission, engine)

@@ -93,6 +93,7 @@ func featureNoPRTask(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, rec
 // arrival in the retro alone (the held parent), and a close that opens a check from the record at
 // the close (the merged record, where testEngine's deployment checks in production).
 func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		before, after record.PullRequestState
@@ -262,8 +263,8 @@ func assertMerging(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 
 // The retro of a task with no implementation step is the owner's: on the plan tester, the tester's
 // pass tells the root's own architect one owner-step of the retro, step 0, on its actual stored
-// run, and starts no claim for that retro. With a pull request, B7 starts the merger beside that
-// retro; without one, the task runs its retro and becomes done when it ends. The owner's rated
+// run, and starts no claim for that retro. With a pull request, the daemon starts the merger beside
+// that retro; without one, the task runs its retro and becomes done when it ends. The owner's rated
 // report ends that retro and writes its exact rating under the owner's claim exactly once.
 // Selecting the implementer instead starts its claim and queues no owner-step.
 func TestTheOwnersRetroIsToldAndReportedWithItsRating(t *testing.T) {
@@ -334,7 +335,7 @@ func TestTheOwnersRetroIsToldAndReportedWithItsRating(t *testing.T) {
 
 // A review step the owner does ends by the owner's own report, with or without a review on
 // GitHub: its fail returns the work to the implementation step, whose agent is told the owner's
-// summary, and its pass starts the merge beside the retro on B7's line. Neither a request for
+// summary, and its pass starts the merge beside the retro. Neither a request for
 // changes nor an approval from an account with write access decides the owner's step: each
 // records its decision but moves nothing and queues nothing.
 //
@@ -342,6 +343,7 @@ func TestTheOwnersRetroIsToldAndReportedWithItsRating(t *testing.T) {
 // reviewing; omitting the owner's case from round selection lets the person's GitHub review
 // decide it; omitting the returned report's summary fails the fail row.
 func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
+	t.Parallel()
 	for _, verdict := range []string{"pass", "fail"} {
 		t.Run(verdict, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -381,6 +383,7 @@ func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 // daemon's independent mergeStateOwed reader agrees, so no read is queued that a round could
 // never settle.
 func TestAnApprovalOnGitHubAtTheOwnersReviewStepAsksForNoMergeStateRead(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := ownerAtReviewStep(t, pool, engine)
@@ -416,6 +419,7 @@ func TestAnApprovalOnGitHubAtTheOwnersReviewStepAsksForNoMergeStateRead(t *testi
 // and a plan-defined review role critic:owner. A registered reviewer's request for changes on
 // GitHub counts one round; counting every failed review step makes the owner's rows fail.
 func TestAFailedReviewStepOfTheOwnerCountsNoRound(t *testing.T) {
+	t.Parallel()
 	for _, custom := range []bool{false, true} {
 		t.Run(fmt.Sprint("custom role: ", custom), func(t *testing.T) {
 			pool := migratedPool(t)

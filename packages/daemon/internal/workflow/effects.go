@@ -2070,8 +2070,9 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
 // of a send's decorations. Default steps keep the generic phase resume: their stored rows
-// identify the worker, but no owner supplied a task block. rows is the issue's phases rows where
-// the caller read them, nil for none (standingPart).
+// identify the worker, but no owner supplied a task block. Any other step's is resumeTaskOfStep,
+// with the end of a merge forward the owner's step waited for told first (ownerMergeResume). rows
+// is the issue's phases rows where the caller read them, nil for none (standingPart).
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault && !ownerOfStep(s) {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
@@ -2080,15 +2081,24 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		}
 		return resumeText(s.issue, at), nil
 	}
-	at, err := e.standingPart(ctx, tx, s, rows)
-	if err != nil {
-		return "", err
-	}
-	work, err := e.ownerReviewTask(ctx, tx, s, resumeText(s.issue, at))
+	work, err := e.resumeTaskOfStep(ctx, tx, s, rows)
 	if err != nil {
 		return "", err
 	}
 	return e.ownerMergeResume(ctx, tx, s, work)
+}
+
+// resumeTaskOfStep is the resume task of the step of s's task on a plan that gave it a task, or of
+// the owner's step on the default steps, before anything is told of a merge forward: the standing's
+// part (standingPart) and, at the owner's review step, the history of its review round
+// (ownerReviewTask). The end of a merge forward the owner's step waited for tells it after the end
+// (ownerMergeWritten). rows is as resumeTaskOn's.
+func (e *Engine) resumeTaskOfStep(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
+	at, err := e.standingPart(ctx, tx, s, rows)
+	if err != nil {
+		return "", err
+	}
+	return e.ownerReviewTask(ctx, tx, s, resumeText(s.issue, at))
 }
 
 // baseMergeRun is the tester's rule for every round of a parent (dispatch://INFRA-3320 R12 and

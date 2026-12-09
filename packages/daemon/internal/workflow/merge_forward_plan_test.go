@@ -139,9 +139,12 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 // merging tells the merger alone, and tells it to merge the new head once the checks the repository
 // requires pass, with no wait for an approval; and a merger that enters merging at the head a
 // merge forward left is told the same in its task. The owner's row: on a plan whose reviewer step
-// is the owner's, `implementer reviewer:owner`, the same holds, and no step of the owner's waits in
-// merging or retro, so the landing tells the owner no owner-step again (ownerMergeWritten tells
-// only a waiting owner's step, TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverItsRowNames).
+// is the owner's, `implementer reviewer:owner`, the landing in merging tells the merger alone, and
+// no step of the owner's waits in merging, so the landing tells the owner no owner-step again
+// (ownerMergeWritten tells only a waiting owner's step). That plan asks no merge forward before
+// merging, so it has no row of a landing in retro: no ask is made while the owner's review step
+// stands (classify.ConflictDefersForRound, ReviewedConflictingHead), and the entry into reviewing
+// withdraws an ask of the implementation step (withdrawUnowed).
 func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -149,9 +152,12 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 		name  string
 		steps []string
 		last  phase.Phase // the phase of the plan's last step
+		// askedBefore is whether a step of the plan can leave an ask of the implementer that the
+		// landing in retro finds.
+		askedBefore bool
 	}{
-		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing},
-		{name: "a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing},
+		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing, askedBefore: true},
+		{name: "a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing, askedBefore: true},
 		{name: "a plan whose owner reviews", steps: []string{"implementer", "reviewer:owner"}, last: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,6 +186,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				}
 			})
 
+			if !tc.askedBefore {
+				return
+			}
 			// Where every step of the task has run a conflict waits for the merger
 			// (cybermonklabs/legion#4979), so a merge forward lands in retro only where the implementer
 			// was asked at an earlier step, here the plan's last step, while a required check had no
@@ -220,7 +229,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 // acceptance:owner` and `implementer acceptance:owner reviewer` a landing in accepting or retro
 // asks nobody. Where every step of the task has run - accepting as the last step, or the retro - a
 // conflict waits for the merger, so a merge that lands there is one the implementer was asked for
-// at an earlier step (askedInReviewing).
+// at an earlier step (askedInReviewing). The owner at its own acceptance (`acceptance:owner`) is
+// the worker of the step the issue stands at, so a landing in accepting tells it on its own claim,
+// as a fresh agent of acceptance is told.
 func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 	t.Parallel()
 	rules := requiresCurrent
@@ -234,9 +245,9 @@ func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 		want  []string
 	}{
 		{name: "accepting before the reviewer step", at: phase.Accepting,
-			steps: []string{"implementer", "acceptance:owner", "reviewer"}, pr: settledGreen("lint"), want: []string{}},
+			steps: []string{"implementer", "acceptance:owner", "reviewer"}, pr: settledGreen("lint"), want: []string{"acceptance landed"}},
 		{name: "accepting after the reviewer step", at: phase.Accepting,
-			steps: []string{"implementer", "reviewer", "acceptance:owner"}, pr: askedInReviewing(), want: []string{}},
+			steps: []string{"implementer", "reviewer", "acceptance:owner"}, pr: askedInReviewing(), want: []string{"acceptance landed"}},
 		{name: "testing after the reviewer step", at: phase.Testing,
 			steps: []string{"implementer", "reviewer", "tester"}, pr: legacyTestingAsk, want: []string{"tester landed"}},
 		{name: "testing before the reviewer step", at: phase.Testing,
@@ -271,21 +282,25 @@ func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 // nobody, whatever the base's rules, and waits for merging, where the merger merges the base
 // forward (cybermonklabs/legion#4979). In accepting that a step follows, the step still to run
 // needs a head the base's checks run on, so a required check that is not green asks the
-// implementer at once, naming that check. Merging asks the merger whatever the task's steps.
+// implementer at once, naming that check, and holds the worker of the step the issue stands at:
+// the owner at its own acceptance (`acceptance:owner`), on its own claim, as a fresh agent of
+// acceptance is held. Merging asks the merger whatever the task's steps.
 func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
+	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase
 		steps  []string
 		why    record.ConflictWhy
 		checks []string
+		hold   claim.Role // the role the owner is held as, "" for no hold
 	}{
 		{name: "accepting before a reviewer step", at: phase.Accepting,
-			steps: []string{"implementer", "acceptance:owner", "reviewer"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}},
+			steps: []string{"implementer", "acceptance:owner", "reviewer"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}, hold: claim.RoleAcceptance},
 		{name: "accepting before a tester step", at: phase.Accepting,
-			steps: []string{"implementer", "reviewer", "acceptance:owner", "tester"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}},
+			steps: []string{"implementer", "reviewer", "acceptance:owner", "tester"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}, hold: claim.RoleAcceptance},
 		{name: "control: accepting as the last step", at: phase.Accepting,
 			steps: []string{"implementer", "reviewer", "acceptance:owner"}},
 		{name: "control: the retro of a task whose acceptance a step follows", at: phase.Retro,
@@ -303,7 +318,7 @@ func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.
 				assertNothingActed(t, pool, tc.at)
 				return
 			}
-			askedOnce(t, pool, tc.at, PhaseStatus(tc.at), tc.why, "", tc.checks...)
+			askedOnceHolding(t, pool, tc.at, PhaseStatus(tc.at), tc.why, tc.hold, owner, tc.checks...)
 		})
 	}
 }

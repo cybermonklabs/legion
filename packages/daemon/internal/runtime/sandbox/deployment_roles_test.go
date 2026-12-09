@@ -605,10 +605,11 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 // A launch of a claim whose role names no App into a pod the launch keeps is refused before any
 // child starts: a pod built after the checker was dropped lacks that role (runtime.PodLacks, now
 // told apart from a slot the pod was not yet built with), and a kept pod built while the checker
-// was defined, then restarted without it, reads the App of the role as it writes the slot's
-// credential, which the credential refuses (writeLaunchCredential), whether or not the launcher
-// waits for that credential. Each row has its control: the same launch of a role that names an App,
-// which starts in the same pod, so no refusal is the rig's own.
+// was defined, then restarted without it, reads the App of the role before anything is done in the
+// pod: where the launcher waits for no start's credential, as it reads the App its slot holds
+// (slotAppChanges), and where it waits for one, as it writes the slot's credential
+// (writeLaunchCredential). Each refuses it. Each row has its control: the same launch of a role
+// that names an App, which starts in the same pod, so no refusal is the rig's own.
 func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -645,7 +646,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 		refusal  string
 	}{
 		{name: "the launcher waiting for no credential, the checker dropped", deployed: dropped,
-			refusal: "write its slot's github credential: the role checker is none of Legion's"},
+			refusal: "read the App its slot holds: the role checker is none of Legion's"},
 		{name: "its control, the checker still defined",
 			deployed: appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}},
 		{name: "the launcher waiting for its credential, the checker dropped", deployed: dropped, waits: true,

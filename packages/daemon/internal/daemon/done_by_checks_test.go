@@ -794,7 +794,16 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 func thirdToItsMerge(r *doneByChecksRig, third string) {
 	r.t.Helper()
 	r.on(third)
-	r.walkSignOff()
+	r.walk("the architect's sign-off", func() {
+		owner := r.worker(claim.RoleArchitect)
+		owner.ownTurn()
+		status, body := r.d.request(http.MethodPost, "/legion/v1/signoff",
+			api.SignOffRequest{GrantID: owner.grant(), Issue: third, Commit: new(doneByChecksSprocketHead)}, false)
+		if status != http.StatusOK {
+			r.t.Fatalf("the architect's sign-off of %s = %d %s, want 200", third, status, body)
+		}
+		r.waitPhaseOf(third, phase.Retro)
+	})
 	r.walkRetro(doneByChecksSprocketHead)
 	merged := r.mergeOf(third, doneByChecksSprocketPull, doneByChecksSprocketMerge)
 	r.awaitCloseRead(third, "the third issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksSprocketMerge))

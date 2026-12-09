@@ -67,6 +67,11 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).mergedEntry": "it reads only whether the merger's run holds an entry's task, the " +
 		"mark that the merger was started on its step, to decide whether the merger's completion of the generation that merged " +
 		"is still owed (record.Issue.MergerCompletionOwed), and sends no text",
+	"(*" + senderModule + "workflow.Engine).owedOwnersStep": "the entry of an owner's step, which startOwnersStep wrote on the " +
+		"open run of that step (record.Run.Entry) with the task a worker of that place is sent, composed from the phase as " +
+		"every phase worker's is (workflow's task and Engine.ResumeTask), which names no person's review; that run is the run " +
+		"of a step the owner does, never the root architect's phases row, into whose entry the resume renders a person's " +
+		"review (workflow.Engine.ResumeAwaitedRoot), so that entry is never read here",
 	senderModule + "workflow.roundEntry": "it reads only whether the reviewer's run holds an entry's task, to name that " +
 		"entry's number in a reviewer's round sentences (workflow.namingTheReviewRound); it sends no stored text, and a " +
 		"reviewer's task names no person's review of a design document",

@@ -107,12 +107,7 @@ const (
 	taskNeeds
 	taskOwner
 	taskPartOf
-	acceptanceNoKey
-	stepKey
 	roleTwice
-	noImplementer
-	readsBeforeImplementer
-	implementationAfter
 	noTaskBlock
 	roleName
 	roleTaken
@@ -136,36 +131,31 @@ const (
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manyTasks:              "plans of more than one task",
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
-	taskNeeds:              "tasks that need other tasks",
-	taskOwner:              "tasks that name owner",
-	taskPartOf:             "tasks that are a part of another task",
-	acceptanceNoKey:        "steps that name acceptance with no key",
-	stepKey:                "steps that name a key this release does not take",
-	roleTwice:              "roles a task names at two steps",
-	noImplementer:          "tasks with no step implementer",
-	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
-	implementationAfter:    "steps of the type implementation after the step implementer",
-	noTaskBlock:            "plans with no task block",
-	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
-	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
-	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
-	numberedRole:           "roles the plan defines that share a name with an agent of another role",
-	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
-	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
-	ghDirectory:            "names that would take the path of another agent's GitHub directory",
-	unlistedModel:          "roles whose model the deployment does not list",
-	agentModel:             "steps whose role runs on another model or harness than their agent's",
-	missingParent:          "task blocks whose parent no typed block of the version holds",
-	elementNames:           "elements that name steps, owner or merges",
-	elementNeed:            "needs that name an element",
-	unresolvedNeed:         "needs that name no task of this plan",
-	outsideIssueNeed:       "needs that name another issue",
-	undefinedRole:          "roles that neither the deployment nor the plan defines",
-	longKey:                "keys longer than an agent's name",
-	needsItself:            "sets of tasks that need each other",
+	manyTasks:        "plans of more than one task",
+	manySinks:        "plans of more than one task that no task needs",
+	manyMerges:       "plans in which more than one task merges",
+	taskNeeds:        "tasks that need other tasks",
+	taskOwner:        "tasks that name owner",
+	taskPartOf:       "tasks that are a part of another task",
+	roleTwice:        "roles a task names at two steps",
+	noTaskBlock:      "plans with no task block",
+	roleName:         "roles the plan defines whose name Dispatch's step record cannot hold",
+	roleTaken:        "roles the plan defines whose name the deployment or Legion defines already",
+	roleType:         "roles the plan defines whose type Dispatch's step record cannot hold",
+	numberedRole:     "roles the plan defines that share a name with an agent of another role",
+	slotName:         "agents of the plan whose names Kubernetes cannot use for a physical slot",
+	slotVolume:       "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
+	ghDirectory:      "names that would take the path of another agent's GitHub directory",
+	unlistedModel:    "roles whose model the deployment does not list",
+	agentModel:       "steps whose role runs on another model or harness than their agent's",
+	missingParent:    "task blocks whose parent no typed block of the version holds",
+	elementNames:     "elements that name steps, owner or merges",
+	elementNeed:      "needs that name an element",
+	unresolvedNeed:   "needs that name no task of this plan",
+	outsideIssueNeed: "needs that name another issue",
+	undefinedRole:    "roles that neither the deployment nor the plan defines",
+	longKey:          "keys longer than an agent's name",
+	needsItself:      "sets of tasks that need each other",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -173,11 +163,10 @@ var causeWords = [causes]string{
 // counts the rest of that kind, right after the kind's last reason named. The reasons named keep
 // the order the checks find them in. Every cause of either check is added here with its kind, so
 // each kind a plan has is named at least once, and a plan whose blocks give a cause for each of
-// their items (each `needs` word that names no task, each role nobody defines, each step's key this
-// release does not take, each step that reads a pull request with no implementer before it) gets
-// a refusal of at most MostReasons + 1 reasons of each kind, however many items it holds: one
-// reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or
-// tens of MB (keyed steps).
+// their items (each `needs` word that names no task, each role nobody defines, each key whose agent
+// runs on two models) gets a refusal of at most MostReasons + 1 reasons of each kind, however many
+// items it holds: one reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words),
+// 44 MB (roles) or megabytes (keyed steps).
 type reasons struct {
 	named []namedReason
 	found [causes]int // the causes of each kind found, named or not

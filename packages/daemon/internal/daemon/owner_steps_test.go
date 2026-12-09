@@ -788,7 +788,7 @@ func (r *ownerStepsRig) claimRecorded(token claim.Token) bool {
 // hookPrompts is every prompt of a hook (record.HookPrompt.Message) the outbox has published to the
 // topic of a worker's claim of the walk's issue, by the claim's role. The walk that reads it makes
 // no move that sends a worker any other message (no conflict, no update round, no check run, no
-// note) but one: B7's prompt of a task at its review_round_cap (workflow's capPrompt), which goes
+// note) but one: the prompt of a task at its review_round_cap (workflow's capPrompt), which goes
 // on the same topics and is no hook's, so it is left out. Each prompt read is a prompt of the hook,
 // and the test compares each whole.
 func (r *ownerStepsRig) hookPrompts() map[claim.Role][]string {

@@ -900,11 +900,13 @@ func TestHandoffCompleteHoldsTheCompletionToTheRecordItNames(t *testing.T) {
 }
 
 // A completion that arrives after the issue has left its role's phase - the reviewer's, once its
-// own request for changes moved the issue to implementing - is of the phase the role left, and the
-// engine records it there for the next phase to read (workflow's leftItsPhase). So the route reads
-// its record back against that phase's word and the claim's session, as it reads a current
-// completion's: a record of another issue or of another phase is refused before the fact and
-// nothing is recorded, and the reviewer's own new review record is recorded on its row.
+// own request for changes on the issue's pull request moved the issue to implementing - is of the
+// phase the role left, and the engine records it there for the next phase to read (workflow's
+// leftItsPhase). So the route reads its record back against that phase's word and the claim's
+// session, as it reads a current completion's: a record of another issue or of another phase is
+// refused before the fact and nothing is recorded, and the reviewer's own new review record is
+// recorded on its row. A review on GitHub decides the round of a pull request, so the reviewer's
+// completion names no verdict and no commit.
 func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -931,6 +933,7 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+			seedPullRequest(t, h, "LEGION-208", headSHA)
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 			// The reviewer's run of reviewing, step 4 of the default plan, which its request for
 			// changes ended when it moved the task back to its implementer's step: the run the
@@ -966,6 +969,7 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
+	seedPullRequest(t, h, "LEGION-208", "ccddee")
 	seedApproval(t, h, "LEGION-208", "ccddee")
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)

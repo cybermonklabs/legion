@@ -363,7 +363,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, ReturnTo: returnTo, Entry: at.run.Entry.Entry,
 		PlanRating: rating, MustRate: true}
 	result, err := s.apply(r.Context(), "api", id, fact)
-	if !s.ownerReportTaken(w, r, result, err) {
+	if !s.ownerReportTaken(w, r, &req, result, err) {
 		return
 	}
 	if s.handoffCompleted != nil {
@@ -403,13 +403,15 @@ func ownerReportFactID(issue record.Issue, tree uint64, req CompleteStepRequest,
 // false, true where it took it: a failed apply is FACT_APPLY_FAILED, a report whose key the
 // workflow already took 409 HANDOFF_ALREADY_RECORDED, which changes nothing, and a refusal is
 // written as the workflow gave it.
-func (s *server) ownerReportTaken(w http.ResponseWriter, r *http.Request, result intake.Result, err error) bool {
+func (s *server) ownerReportTaken(w http.ResponseWriter, r *http.Request, req *CompleteStepRequest, result intake.Result, err error) bool {
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the owner's report")
 		return false
 	}
 	if result.Duplicate {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", "this owner's report was already received; this call changed nothing")
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
+			"your report of step %d of task %s of %s at run %d was already received; this call changed nothing",
+			*req.Step, req.Task, req.Issue, *req.Run))
 		return false
 	}
 	if result.Refusal != nil {

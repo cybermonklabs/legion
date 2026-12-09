@@ -81,8 +81,9 @@ func hookCount(hook Hook, counts map[string]int) int {
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
 // issue. Each prompt reaches the latest run of that role's place at the task's generation, or
-// the agent the step will start on. A plan-defined role overrides the deployment's name and takes
-// none of its hook settings (plan.Overrides). A firing that reaches no role writes nothing.
+// the agent the step will start on, and names that agent's claim only where it is not the role's
+// own token (record.SuperviseClaimNamed). A plan-defined role overrides the deployment's name and
+// takes none of its hook settings (plan.Overrides). A firing that reaches no role writes nothing.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -138,6 +139,15 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			var err error
 			worker, err = entryWorker(s, role, run)
 			if err != nil {
+				return err
+			}
+		}
+		if worker != "" {
+			project, err := claim.ProjectToken(s.issue.Project)
+			if err != nil {
+				return err
+			}
+			if worker, err = record.SuperviseClaimNamed(project, s.issue.Key, role, worker); err != nil {
 				return err
 			}
 		}

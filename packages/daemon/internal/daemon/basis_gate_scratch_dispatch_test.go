@@ -47,6 +47,13 @@ import (
 // ancestor's approval opened (workflow's basisOpenedLine, R2), by which a reader counts them.
 const basisOpenedLine = "Design gate opened on an ancestor's approval."
 
+// basisSignOffHead is the commit an owner's sign-off that this file expects taken names as the one
+// it read: the issue it signs off was moved into accepting with no step before the acceptance
+// reporting a commit, so a claim on the plugin contract that sends `commit` names one, or is
+// refused OWNER_COMMIT_REQUIRED (workflow's ownersReviewedCommit). A sign-off this file expects
+// refused names none, so its refusal is the route's own.
+const basisSignOffHead = "ba515000000000000000000000000000000000a1"
+
 // basisReasonOf is an architect's reason of exactly n characters, each past the first ASCII ones
 // taking two bytes, so a bound is read in characters and not in bytes.
 func basisReasonOf(n int) string {
@@ -1489,7 +1496,7 @@ func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *tes
 				issue, ok := fact.(intake.DispatchIssue)
 				return ok && issue.Key == parent.Key && issue.Status == "retro"
 			})
-			status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key})
+			status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key, "commit": basisSignOffHead})
 			if seam == "afterSignOffStatusWrite" {
 				if ran, _ := act.result(); !ran {
 					t.Fatalf("the sign-off of %s answered %d %+v and the seam %s never ran", parent.Key, status, refusal, seam)
@@ -1583,7 +1590,7 @@ func TestARepairTickDuringASignOffWritesNothingOverItsAcceptance(t *testing.T) {
 	written.arm(parent.Key, func() seamAnswer {
 		return seamAnswer{err: repairTickInsideSignOff(other, ticks, parent.Key, giveUp)}
 	})
-	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key}); status != http.StatusOK {
+	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key, "commit": basisSignOffHead}); status != http.StatusOK {
 		t.Fatalf("the sign-off of %s = %d %+v, want 200", parent.Key, status, refusal)
 	}
 	ran, inside := written.result()
@@ -1761,7 +1768,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 
 	// OTHR-1 in icebox: the sign-off takes the issue.
 	r.setStatus(filed.Key, "icebox")
-	if status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key}); status != http.StatusOK {
+	if status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key, "commit": basisSignOffHead}); status != http.StatusOK {
 		t.Fatalf("the sign-off of %s with %s in icebox = %d %+v, want 200", accepting.Key, filed.Key, status, refusal)
 	}
 	testwait.Eventually(t, "the daemon to record "+accepting.Key+" in retro", func() bool {

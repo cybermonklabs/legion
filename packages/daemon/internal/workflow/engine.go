@@ -3954,7 +3954,13 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 // moves it. accepts says whether the sign-off accepts the issue (signOffAccepts): only such a
 // sign-off writes retro in Dispatch ahead of its fact, and one its plan moves to a later step writes
 // nothing ahead, since its transition's status row writes that step's status. An issue the daemon
-// does not record is refused nothing and answers accepts, for the fact's handler to decide.
+// does not record is refused nothing and answers accepts, for the fact's handler to decide. The
+// owner's rules of the commit its review step read (ownersReviewedCommit: the wait for a merge
+// forward asked of it, a replaced head, a commit the caller must name) are not judged here: signOff
+// judges them after every hold, and the route asks the fact only once Dispatch took the status
+// write, so each refusal of the write that Dispatch makes (api's acceptStatus: ISSUE_CHANGED,
+// SIGNOFF_CHILD_OPEN) answers before them, and the route writes the status back over a sign-off
+// they refuse.
 func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -3970,9 +3976,6 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return nil, false, err
-	}
-	if _, refusal, err := e.ownersReviewedCommit(ctx, tx, s, pr, fact.Commit, fact.Direct, fact.CommitRequired); err != nil || refusal != nil {
-		return refusal, false, err
 	}
 	return nil, signOffAccepts(s, pr), nil
 }
@@ -3996,7 +3999,7 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // transition takes. transition adds to it whether the close waits (Snapshot.CloseWaits) for a
 // merge alone, which no sign-off's row reads.
 func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
-	return Snapshot{Phase: at, HasOpenOrMergedPR: pr == nil || record.LetsImplementationMove(pr), HasPullRequest: pr != nil}
+	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr), HasPullRequest: pr != nil}
 }
 
 // signOffRefusal is SignOffRefusal of issue as the caller read it, and, where it refuses nothing,

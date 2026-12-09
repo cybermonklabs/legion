@@ -46,8 +46,8 @@ func acceptanceVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, ve
 
 // The fresh agent of acceptance ends its step by its verdict: its fail returns the work to the
 // task's step of the type implementation before it, whose agent is told the report, its summary in
-// its task, and its pass is the step's sign-off, which starts the retro beside the merge on B7's
-// line. The control is an accepting case where no completion moves an issue at accepting: the
+// its task, and its pass is the step's sign-off, which starts the retro beside the merge. The
+// control is an accepting case where no completion moves an issue at accepting: the
 // issue stays at accepting whatever the verdict; and a task of the returned step that names no
 // summary of the report handed to it fails the first row. The pass is the sign-off in its checks
 // too: while an issue beneath is in the workflow it is refused SIGNOFF_CHILD_IN_WORKFLOW naming
@@ -118,8 +118,8 @@ func TestAFreshAgentOfAcceptanceEndsByItsVerdict(t *testing.T) {
 	})
 	t.Run("no pull request: owner cannot sign off, fresh fail and pass", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, root := featureNoPRTask(t, "implementer", "acceptance")
-		mustTake(t, "implementation", featureReport(t, pool, engine, "implemented", root.Key, "a", claim.RoleImplementer, 1, "", stepHead))
+		pool, engine, root := featureNoPRTask(t, "tester", "acceptance")
+		mustTake(t, "test", featureReport(t, pool, engine, "tested", root.Key, "a", claim.RoleTester, 1, "pass", stepHead))
 		owner, err := record.OwnerClaim(root)
 		if err != nil {
 			t.Fatal(err)
@@ -130,9 +130,11 @@ func TestAFreshAgentOfAcceptanceEndsByItsVerdict(t *testing.T) {
 		if result.Refusal == nil || result.Refusal.Code != "SIGNOFF_NOT_THE_OWNERS" {
 			t.Fatalf("owner sign-off of fresh acceptance = %+v", result)
 		}
-		mustTake(t, "fresh fail", featureReport(t, pool, engine, "fresh-fail", root.Key, "a", claim.RoleAcceptance, 2, "fail", stepHead))
-		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-		mustTake(t, "new implementation", featureReport(t, pool, engine, "implemented-again", root.Key, "a", claim.RoleImplementer, 1, "", stepHead))
+		fail := acceptanceVerdict(t, pool, engine, root.Key, "fail")
+		fail.ReturnTo = 1
+		mustTake(t, "fresh fail", applyFacts(t, pool, engine)("fresh-fail", fail))
+		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(1))
+		mustTake(t, "new test", featureReport(t, pool, engine, "tested-again", root.Key, "a", claim.RoleTester, 1, "pass", stepHead))
 		// The outbox keeps one queued start of a phase worker per wait (record.Store.EnqueueStart
 		// takes the undelivered one out), so the fresh agent's next run is the newest start: its
 		// entry 2, naming the commit the failed run reviewed.

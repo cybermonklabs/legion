@@ -14,6 +14,7 @@ import (
 )
 
 func TestAnAcceptanceStartNamesTheAgentThatDoesIt(t *testing.T) {
+	t.Parallel()
 	for _, owner := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fresh acceptance", true: "owner acceptance"}[owner], func(t *testing.T) {
 			pool := migratedPool(t)
@@ -45,6 +46,7 @@ func TestAnAcceptanceStartNamesTheAgentThatDoesIt(t *testing.T) {
 }
 
 func TestASignOffEndsOnlyTheOwnersOwnAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, owner := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fresh acceptance", true: "owner acceptance"}[owner], func(t *testing.T) {
 			pool := migratedPool(t)
@@ -73,6 +75,7 @@ func TestASignOffEndsOnlyTheOwnersOwnAcceptance(t *testing.T) {
 }
 
 func TestACatchUpNamesOnlyTheChildrenWhoseAcceptanceIsTheOwners(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)
 	root.Phase = phase.Implementing

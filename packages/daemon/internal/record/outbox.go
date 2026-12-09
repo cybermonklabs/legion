@@ -3211,6 +3211,14 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // run works as the architect but its hold and landing name its kept work role; addressRoles
 // resolves that role to the run's owner claim. With no open run, use the step that will start.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
+	worker, _ := mergeForwardStepWorker(issue, runs, task, at)
+	return worker, MergeForwardReaches(step, worker)
+}
+
+// mergeForwardStepWorker is the worker MergeForwardWorker names, and whether the open run of the
+// task's step at at is the owner's: a run started under the architect's claim that keeps the role
+// of the work it does (Run.Kept), whose role it answers.
+func mergeForwardStepWorker(issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
 	worker := issue.RunWorkerAt(runs, task, at)
 	for _, running := range issue.Running {
 		if running.Phase != at || task != "" && running.Task != task {
@@ -3218,12 +3226,12 @@ func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task str
 		}
 		if run, open := RunOfStep(runs, issue.Key, running); open {
 			if run.Role == claim.RoleArchitect && run.Kept.Role != "" {
-				worker = claim.Role(run.Kept.Role)
+				return claim.Role(run.Kept.Role), true
 			}
 			break
 		}
 	}
-	return worker, MergeForwardReaches(step, worker)
+	return worker, false
 }
 
 // OpenMergeForward is the merge forward pr's record holds while it is the open ask of the head pr
@@ -3291,7 +3299,14 @@ func OwedMergeForward(pr PullRequest, issue Issue, at phase.Phase) (MergeForward
 // role is the worker of the pull request's task at at, selected from its open runs, and not the
 // agent the ask names. An implementation-step own ask and a merger's ask hold nobody else.
 // Other outstanding asks hold the current worker until the landed message; a withdrawn or
-// completed ask holds none. Plan-defined roles follow the same rule as deployment roles.
+// completed ask holds none. Plan-defined roles follow the same rule as deployment roles. At a step
+// the owner does, an ask holds the owner only where it was made in the phase the issue stands in,
+// as a conflicting read at that step makes it (workflow's mergeForward, which holds the worker of
+// the step with its ask). An ask a move carried in from an earlier phase, the implementer's ask
+// made in reviewing that the reviewer's approval carries into the owner's acceptance among them,
+// holds nothing there: no start of the owner is told to stop and wait for it, and no completion
+// fence tells the owner to wait. The owner's own rules of its step read MergeForwardOwedAt, not
+// this rule, so they still act on such an ask (workflow's ownerStepWaitRefusal, ownerMergeWritten).
 //
 // It is the one rule the daemon holds a role to while a merge forward waits to land
 // (dispatch://INFRA-2746 R1): the hold of each worker a move, a retry, a launch's ready, the
@@ -3309,8 +3324,8 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase,
 	if !owed {
 		return false
 	}
-	worker, reaches := MergeForwardWorker(MergeForwardHold, issue, runs, pr.Task, at)
-	return reaches && worker == role && role != asked.Asked()
+	worker, owners := mergeForwardStepWorker(issue, runs, pr.Task, at)
+	return MergeForwardReaches(MergeForwardHold, worker) && worker == role && role != asked.Asked() && (!owners || asked.Phase == at)
 }
 
 // ConflictNotice is the informational message for a confirmed conflict that has no merge request.
@@ -3384,8 +3399,7 @@ func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForwa
 
 // Each cover goes one way, independent of the order recipients are addressed.
 var mergeForwardCovered = map[MergeForwardStep]MergeForwardStep{
-	MergeForwardAsk:    MergeForwardHold,
-	MergeForwardReview: MergeForwardLanded,
+	MergeForwardAsk: MergeForwardHold,
 }
 
 func MergeForwardCovers(step, covered MergeForwardStep) bool {
@@ -3546,23 +3560,18 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		if worker := p.tells(); worker != "" {
 			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
 		}
-		goOn := ""
-		if p.Covers == MergeForwardLanded {
-			goOn = fmt.Sprintf(" You also work the step of %s. Continue that step at the new head %s after this review.", p.Phase, p.Landed)
-		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
 			" Read what the merge changed since the old head: %s"+
 			" Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes."+
-			" Write no handoff and make no completion for this review. Then tell %s.%s",
-			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell, goOn)
+			" Write no handoff and make no completion for this review. Then tell %s.",
+			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell)
 	}
 }
 
 // toTheOwner says whether p goes to the claim of an issue's own architect (claim.RoleArchitect's
 // agent of the issue its token names, OwnerClaim), the owner, rather than a worker's claim.
 func (p MergeForwardMessage) toTheOwner() bool {
-	_, agent, ok := p.Claim.Cut()
-	return ok && agent == claim.Agent(claim.RoleArchitect)
+	return IsArchitectClaim(p.Claim)
 }
 
 // OwnersStepWaits is the sentence of the merge forward asked of the owner that covers the hold of a
@@ -4466,7 +4475,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as one of R0's reasons, and a landed or a review names one of them or none; a %s names %q", value.Step, value.Why)
 		}
 		if value.Covers != "" && !MergeForwardCovers(value.Step, value.Covers) {
-			return fmt.Errorf("a merge-forward ask covers only a hold, and a review only a landed; a %s covers %q", value.Step, value.Covers)
+			return fmt.Errorf("only a merge-forward ask covers a hold; a %s covers %q", value.Step, value.Covers)
 		}
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)

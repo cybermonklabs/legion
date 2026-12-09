@@ -86,10 +86,18 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Helper()
 		return loggedMessages(t, logged.String(), workflow.UnprovedStartLine)
 	}
-	// intoRetro is the rig's next issue, at its owner's acceptance, signed off into the retro.
+	// intoRetro is the rig's next issue, at its owner's acceptance, signed off into the retro. Its
+	// pull request stands open at the sign-off, the pass of its task's last step, so the end of its
+	// retro moves it into merging, as one with none would be done (workflow's retroDecision).
 	intoRetro := func() string {
 		t.Helper()
 		key := r.rootIn(phase.Accepting)
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42,
+				Branch: claim.IssueBranch(key), HeadSHA: "sha-" + key, State: record.PullRequestOpen})
+		}); err != nil {
+			t.Fatalf("record the pull request of %s: %v", key, err)
+		}
 		seedAcceptanceRun(t, r.pool, key, "default", 1, mustClaimToken(t, key, claim.RoleArchitect), record.RunOpen, r.clock.Now())
 		r.signOff(key, engine)
 		r.wantPhase(key, phase.Retro, "the owner's sign-off")

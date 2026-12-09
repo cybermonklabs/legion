@@ -130,6 +130,10 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		const approved = "LEGION-200"
 		kept := []record.Slot{slottedRoot(t, pool, approved, phase.Accepting, "needs_review", "B", 0)}
 		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
+		// The pull request #42 its slot was bound on, open, so its retro ends in merging: the end of
+		// a retro moves by whether the issue had a pull request when its task's last step passed
+		// (workflow's retroDecision), and one with none is done with no merge.
+		seedPullRequest(t, pool, approved, 42, record.PullRequestOpen)
 		competing(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-in-accepting")
@@ -218,6 +222,8 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		kept := []record.Slot{slottedRoot(t, pool, holder, phase.Admitted, "in_progress", "A", 0)}
 		slotlessRoot(t, pool, approved, phase.Accepting, "needs_review", "D")
 		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-210", LatestVersion: 1, ApprovedVersion: new(1)})
+		// Its pull request is open, so its retro ends in merging (workflow's retroDecision).
+		seedPullRequest(t, pool, approved, 210, record.PullRequestOpen)
 		slotlessRoot(t, pool, merging, phase.Merging, "in_progress", "E")
 		competing(t, pool, competitor)
 

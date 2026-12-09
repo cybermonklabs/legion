@@ -71,8 +71,10 @@ func (e *Engine) addressMergeForward(ctx context.Context, tx pgx.Tx, project str
 // worker of the step issue's task stands at, whom the hold of that ask reaches
 // (record.MergeForwardWorker over the issue's open runs, record.RunWorker), so the ask sent again
 // covers the hold as the first ask did (addressMergeForward) and the held step is told once; and
-// none where another claim works that step, where no hold goes, and for an ask made at the
-// implementation step (record.MergeForward.Own), whose agent's own step and completion stand.
+// none where another claim works that step, where no hold goes: where that worker's role is the
+// role asked (record.MergeForward.Asked), as the merger is in merging, to which mergeForward sends
+// no hold, and for an ask made at the implementation step (record.MergeForward.Own), whose agent's
+// own step and completion stand.
 func askAgainCover(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, token claim.Token) (record.MergeForwardStep, error) {
 	if asked.Own {
 		return "", nil
@@ -82,7 +84,7 @@ func askAgainCover(ctx context.Context, records record.Store, tx pgx.Tx, issue r
 		return "", err
 	}
 	worker, held := record.MergeForwardWorker(record.MergeForwardHold, issue, runs, pr.Task, record.StandsAt(issue))
-	if !held {
+	if !held || worker == asked.Asked() {
 		return "", nil
 	}
 	project, err := claim.ProjectToken(issue.Project)

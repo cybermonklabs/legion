@@ -3,6 +3,7 @@ package record
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,22 +27,21 @@ func TestEachMergeForwardCoverGoesOneWay(t *testing.T) {
 
 func TestACoveringMergeForwardMessageSaysWhatItCovers(t *testing.T) {
 	t.Parallel()
-	pr := PullRequest{Repo: "sjawhar/legion", MergeForward: &MergeForward{Head: "c0de", Base: "main", Phase: phase.Accepting, Landed: "d00d"}}
-	for _, message := range []MergeForwardMessage{
-		{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Accepting, PullRequest: 42, Covers: MergeForwardLanded},
-		{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Reviewing, PullRequest: 42, Why: ConflictCheckNotGreen, Covers: MergeForwardHold},
-	} {
-		bare := message
-		bare.Covers = ""
-		if message.Message("LEGION-208", pr) == bare.Message("LEGION-208", pr) {
-			t.Fatalf("%s covering %s says nothing of its additional duty", message.Step, message.Covers)
-		}
+	pr := PullRequest{Repo: "sjawhar/legion"}
+	message := MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main",
+		Phase: phase.Reviewing, PullRequest: 42, Why: ConflictCheckNotGreen, Covers: MergeForwardHold}
+	bare := message
+	bare.Covers = ""
+	words := message.Message("LEGION-208", pr)
+	want := "You also work the step of reviewing. Write nothing else in the workspace until the merge is pushed. Then continue that step at the head the merge leaves."
+	if !strings.Contains(words, want) || strings.Contains(bare.Message("LEGION-208", pr), want) {
+		t.Fatalf("the ask covering the hold says %q, want its additional duty %q only with the cover", words, want)
 	}
 }
 
 func TestAMergeForwardMessageCoversOnlyWhatTheCoverMapJoins(t *testing.T) {
 	t.Parallel()
-	joined := map[[2]MergeForwardStep]bool{{MergeForwardAsk, MergeForwardHold}: true, {MergeForwardReview, MergeForwardLanded}: true}
+	joined := map[[2]MergeForwardStep]bool{{MergeForwardAsk, MergeForwardHold}: true}
 	message := map[MergeForwardStep]MergeForwardMessage{
 		MergeForwardAsk:       {Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen},
 		MergeForwardHold:      {Role: claim.RoleTester, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen},

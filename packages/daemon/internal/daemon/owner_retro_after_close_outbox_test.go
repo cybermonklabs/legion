@@ -275,9 +275,8 @@ func TestAFailedOwnerAtItsRetroAfterACloseIsStartedAgain(t *testing.T) {
 // claim, with no task) resumes the owner's claim with zero start-task deliveries, and its ready
 // queues exactly one owner-step of the retro.
 //
-// The original's further row, y's retro on `implementer:x reviewer implementer:y`, runs a role at
-// two steps of one task, which is INFRA-4377's change (#6120, open) and which this release's plan
-// validation refuses; it is not ported (the source report names it beside D56).
+// A retro of y on `implementer:x reviewer implementer:y` runs a role at two steps of one task, which
+// this release's plan validation refuses, so no row holds it.
 //
 // The control: a start of the owner's retro that carries openRetroAfterClose's worker task (the
 // owner rows fail: the owner gets a start-task delivery naming handoff_complete).

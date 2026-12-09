@@ -114,16 +114,17 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 
 // A hook that names a move no task's line makes back would never fire, so the loader refuses it,
 // naming the move and why: each step phase, step among them, to retro or to merging, and retro to
-// merging, since the retro and the merge end every line; and implementing to testing, reviewing or
-// accepting, since every tester, reviewer and acceptance step comes after the implementer's. These
-// 16 and the reason each refusal names are written out here, not read from the code under test.
-// The twin: each of the other 41 pairs of MovePairs loads, a move back of today's line, one of
-// another order and one of a step of a role the deployment defines alike.
+// merging, since the retro and the merge end every line. A task names its steps in any order, so a
+// tester, a reviewer or an acceptance before the implementer makes implementing to testing,
+// reviewing or accepting a move back. These 13 and the reason each refusal names are written out
+// here, not read from the code under test. The twin: each of the other 44 pairs of MovePairs loads,
+// a move back of today's line, one of another order and one of a step of a role the deployment
+// defines alike.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	noLine := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
+		"retro-merging",
 		"step-retro", "step-merging",
 	}
 	loaded := 0
@@ -136,14 +137,14 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 			loaded++
 			continue
 		}
-		why := "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+		why := "retro and merging end every line"
 		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
 		if err == nil || err.Error() != want {
 			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
 		}
 	}
-	if loaded != 41 {
-		t.Errorf("%d pairs were read as moves back, want 41", loaded)
+	if loaded != 44 {
+		t.Errorf("%d pairs were read as moves back, want 44", loaded)
 	}
 }
 

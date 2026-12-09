@@ -4505,7 +4505,11 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	reasons = reasons.Union(slotReasons...)
-	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.plan.clock.Now())...)
+	now := time.Now()
+	if s.plan.clock != nil {
+		now = s.plan.clock.Now()
+	}
+	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, now)...)
 	plans := readPodPlanRoles(ctx, s.planRole, issue, waiting)
 	if err := plans.err(); err != nil && ctx.Err() == nil {
 		s.log.Warn("supervise: read whether this issue's plan defines the role of a start that waits on its pod; this sweep reads no reason of that start, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",

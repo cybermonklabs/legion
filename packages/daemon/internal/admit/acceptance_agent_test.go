@@ -10,6 +10,7 @@ import (
 
 // This exercises entry repair without composing or launching a real prompt.
 func TestTheEntryRepairResumesAFreshAcceptanceAgentThatLostItsTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		words  []string

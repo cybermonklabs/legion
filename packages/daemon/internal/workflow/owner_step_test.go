@@ -42,7 +42,7 @@ func stepStartsAt(t *testing.T, pool *pgxpool.Pool, key, kind string, place int)
 // started again after its stop, the retro of a parent held for its child, and the move into the
 // owner's planned and source-default acceptance. Each writes the run's one start record under the
 // owner's claim and its entry on the stored run, and starts no claim for that owner's work. A
-// PR-present parent's return starts the merger beside its owner's retro on B7's line; it starts
+// PR-present parent's return starts the merger beside its owner's retro; it starts
 // no worker for that retro. A parent's return from awaiting_children to the owner's implementation
 // tells the whole task the wait held, unchanged.
 //

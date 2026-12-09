@@ -250,17 +250,19 @@ const conflictChecker, conflictLinter claim.Role = "checker", "linter"
 // conflictAtTheCheckersStep seeds LEGION-208 at step on the task `implementer checker linter`,
 // its task at the checker's step with the checker's phase row, and confirms a conflict that needs
 // no merge (the one required check is green), which queues one conflict notice, to the checker
-// (conflictNoticeRole). It answers the pool, the recorded pull request and that notice.
+// (conflictNoticeRole). Today's line holds no step at step, so the plan is written and its task
+// placed before the issue's copy stands over it (seedConflictIssueOn). It answers the pool, the
+// recorded pull request and that notice.
 func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {
 	t.Helper()
 	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
-	seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.TaskRunning)
+	pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("ci"), func(pool *pgxpool.Pool) {
+		seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.TaskRunning)
+		})
 	})
-	standAsRows(t, pool, key)
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: conflictChecker})
 	seedStandingEntry(t, pool, key, conflictChecker, record.RunEntry{Entry: 1, Task: "Check the change."}, stepClock)
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})

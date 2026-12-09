@@ -188,7 +188,7 @@ func (r *lastStepRig) dropPullRequest(key string) {
 
 // Seed through the current prerequisite's real helpers, then remove only this
 // migration's nullable additions and version before its first boot. The seeded
-// tasks/runs are the actual B7 schema representation, including converted defaults.
+// tasks and runs are as the schema before this migration holds them, converted defaults among them.
 func (r *lastStepRig) boot() int {
 	r.t.Helper()
 	if !r.booted {

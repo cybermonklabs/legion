@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -19,10 +18,12 @@ type toldMark struct {
 
 // An ask delivered to the owner records whom it reached by the one rule an owner-step's run records
 // it by: the launch and the session of the owner's claim as it was read before the publish. On
-// `implementer:owner reviewer` at the reviewer's step, the ask reaches the owner at its launch 1.
-// Its claim runs in a session, which the mark names beside the launch; or its claim recorded no
-// session, and the mark names the launch alone, so the catch-up of that same launch judges the ask
-// told by its launch, as it judges an owner-step (workflow's toldNow).
+// `implementer:owner reviewer` the reviewer reports at the conflicting head with no decision and
+// GitHub's read then asks the merge forward of the owner in reviewing (reviewedAtTheConflict), and
+// the ask the workflow queued reaches the owner at its launch 1. Its claim runs in a session, which
+// the mark names beside the launch; or its claim recorded no session, and the mark names the launch
+// alone, so the catch-up of that same launch judges the ask told by its launch, as it judges an
+// owner-step (workflow's toldNow).
 func TestAnAskToTheOwnerRecordsWhomItReachedAsAnOwnerStepDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -35,13 +36,11 @@ func TestAnAskToTheOwnerRecordsWhomItReachedAsAnOwnerStepDoes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newOwnerHoldRig(t, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "reviewer")
-			r.started(t, record.PlaceStep, 1, true)
+			r := newReviewRig(t, "implementer:owner", "reviewer")
 			r.relaunched(t, ownerHoldLaunch, tc.session)
-			r.askedOf(t, r.owner, phase.Reviewing)
-			if err := r.told(t, mergeForwardAsk(r.owner, phase.Reviewing)); err != nil {
-				t.Fatalf("the ask to the owner = %v", err)
-			}
+			r.reviewedAtTheConflict(t)
+			r.rt.ScriptSlotHolds(nil)
+			r.ran(t, r.queuedRow(t, "the ask of the owner", mergeForwardStep(record.MergeForwardAsk, nil)), "the ask to the owner")
 			if got := r.published(); len(got) != 1 {
 				t.Fatalf("the ask published %v, want one: this case proves nothing", got)
 			}

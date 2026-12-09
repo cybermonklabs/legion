@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,19 +33,26 @@ import (
 // whose root lingers has every role suspended (record.TreeLingers), and the daemon's ActsAs answers
 // the owner's own App there, which the owner's next launch writes.
 //
-// A step of the owner's own that the issue stands at when the ask opens, already told, is the
-// worker of that step, which the ask's hold reaches; its ask covers the hold and says the step
-// waits (record.OwnersStepWaits). While the ask is open the slot holds the implement App, so every
-// end of that step by the owner is refused OWNER_STEP_WAITS_FOR_MERGE_FORWARD and records nothing
-// (ownerStepWaitRefusal). The ask's end tells that step again, once, and from a landing on the head
-// it landed at is the commit that step reviews (ownerMergeResume).
+// A step of the owner's own that the issue stands at while the ask stands, whatever phase the ask
+// was made in, waits for it: one told before the ask is the worker of that step, which the ask's
+// hold reaches, so its ask covers the hold and says the step waits (record.OwnersStepWaits); one
+// that starts while the ask stands, as the owner's acceptance a reviewer's approval moves the task
+// into with the ask made in reviewing still owed, is told nothing while the slot holds the implement
+// App. While the ask is open every end of that step by the owner is refused
+// OWNER_STEP_WAITS_FOR_MERGE_FORWARD and records nothing (ownerStepWaitRefusal). The ask's end tells
+// that step again, once, and from a landing on the head it landed at is the commit that step
+// reviews (ownerMergeWritten, ownerMergeResume).
 
 // ownerMergeWritten acts on what a write of the pull request before, as the record held it, to
 // after does to a merge forward before held open: where the write ends an ask of issue's owner
 // (record.OwnerActsForMerge, over the issue as the record holds it now) the owner's slot is written
 // back to its own App (ownerSlotCredential), and where it ends the ask of any agent with the ask
-// still on the record, the owner's step that waited for it is told again. Of two writes of one fact
-// that each end the ask, the second reads the first's record and writes no slot again. It changes
+// still on the record, the owner's step that waited for it is told again: the owner's step the task
+// stands at, but its retro, where the ask was owed (record.MergeForwardOwedAt), whatever phase it
+// was made in. The telling is the end of the ask (ownerMergeEnded) before the step's resume task,
+// which the write records as the task of the step's run (record.Store.GiveRunTask) in place of every
+// owner-step of that run still queued (record.Store.DropOwnerSteps). Of two writes of one fact that
+// each end the ask, the second reads the first's record and writes no slot again. It changes
 // neither merge scheduling nor GitHub review policy.
 func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *record.PullRequest, after record.PullRequest) error {
 	if before == nil || before.MergeForward == nil {
@@ -81,7 +89,7 @@ func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *recor
 		return err
 	}
 	step, own := ownersStep(s)
-	if !own || step.place.Kind == record.PlaceRetro || step.at != asked.Phase {
+	if !own || step.place.Kind == record.PlaceRetro || !record.MergeForwardOwedAt(*asked, s.issue, s.standsAt()) {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -91,8 +99,11 @@ func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *recor
 	if err != nil || s.run.Task().String() == "" {
 		return err
 	}
-	work, err := e.resumeTaskFrom(ctx, tx, s, nil)
+	work, err := e.resumeTaskOfStep(ctx, tx, s, nil)
 	if err != nil {
+		return err
+	}
+	if work, err = e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), ownerMergeEnded(issue.Key, step, after, work)); err != nil {
 		return err
 	}
 	if err := e.store.DropOwnerSteps(ctx, tx, issue.Key, s.run.Notice()); err != nil {
@@ -167,7 +178,15 @@ func (e *Engine) askOwnerAgain(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
-// ownerMergeResume preserves the landed head in later catch-up and silence tasks.
+// ownerMergeResume is work, a later telling of the owner's step on s (its catch-up, a nudge of its
+// silence, its resume task), with the end of the merge forward the record holds told first
+// (ownerMergeEnded) where that ask ended and the step waited for it: where the head the step's task
+// gave it to read (ownersReadCommit) is a head a merge forward replaced (replacedByMerge). So every
+// later telling of a step that waited names the head the end told it, and a step given a head no
+// merge replaced, as one that started at the head a landing left, is told nothing of the merge. The
+// end of the ask tells the step that waits for it itself (ownerMergeWritten). An open ask, an ask
+// made at the implementation step (MergeForward.Own), the owner's retro and a place the owner does
+// not work add nothing.
 func (e *Engine) ownerMergeResume(ctx context.Context, tx pgx.Tx, s TaskScope, work string) (string, error) {
 	step, own := ownersStep(s)
 	if !own || step.place.Kind == record.PlaceRetro {
@@ -177,19 +196,46 @@ func (e *Engine) ownerMergeResume(ctx context.Context, tx pgx.Tx, s TaskScope, w
 	if err != nil || pr == nil || pr.MergeForward == nil {
 		return work, err
 	}
-	asked := pr.MergeForward
-	if asked.Own || asked.Phase != step.at || pr.MergeForwardOpen() {
+	if pr.MergeForward.Own || pr.MergeForwardOpen() {
 		return work, nil
 	}
+	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
+	if err != nil {
+		return work, err
+	}
+	if !replacedByMerge(ownersReadCommit(s.walk, rows, s.walk.Place.Position), *pr.MergeForward) {
+		return work, nil
+	}
+	return ownerMergeEnded(s.issue.Key, step, *pr, work), nil
+}
+
+// replacedByMerge says whether head is a head a merge forward of the record asked replaced: the
+// head asked was made at, or the head of a merge forward that landed before it
+// (record.MergeForward.Earlier). No head ("") is none.
+func replacedByMerge(head string, asked record.MergeForward) bool {
+	if head == "" {
+		return false
+	}
+	return head == asked.Head || slices.ContainsFunc(asked.Earlier, func(old record.LandedMergeForward) bool { return old.Head == head })
+}
+
+// ownerMergeEnded is work, a task of the owner's step at step on the pull request pr of issue key,
+// after the end of the merge forward pr holds, which that step waited for: where it landed, the
+// landed message naming the head it was asked of and the head it left (the head a merge of the pull
+// request left where the merge, not a push, ended it), and that the step reviews the new head and
+// names it; where it ended with no landing, as when the pull request closed unmerged, that the step
+// goes on at the head it waited at.
+func ownerMergeEnded(key string, step standing, pr record.PullRequest, work string) string {
+	asked := pr.MergeForward
 	head := asked.Landed
 	if head == "" && pr.State == record.PullRequestMerged && pr.HeadSHA != asked.Head {
 		head = pr.HeadSHA
 	}
 	if head == "" {
 		return fmt.Sprintf("The forward merge of %s onto %s ended without landing; pull request #%d is %s. Your step goes on at %s. %s",
-			asked.Base, asked.Head, pr.Number, pr.State, asked.Head, work), nil
+			asked.Base, asked.Head, pr.Number, pr.State, asked.Head, work)
 	}
 	message := record.MergeForwardMessage{Step: record.MergeForwardLanded, Head: asked.Head, Landed: head, Base: asked.Base,
 		Phase: step.at, PullRequest: pr.Number}
-	return message.Message(s.issue.Key, *pr) + " Your step waited for this merge. Review the new head and name that commit when you report. " + work, nil
+	return message.Message(key, pr) + " Your step waited for this merge. Review the new head and name that commit when you report. " + work
 }

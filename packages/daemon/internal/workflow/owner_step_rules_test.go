@@ -104,7 +104,8 @@ func TestTheOwnerStepHoldsTheTaskTheStepsAgentWouldGet(t *testing.T) {
 // request_backward_move is refused BACKWARD_REFUSED, unspent, recording no reviewed commit and no
 // handoff commit, and the task stays at the reviewer's step; the child's own architect's move is
 // taken and moves the task back. The root's architect keeps its act on the child in accepting: its
-// sign_off of the child's `acceptance:owner` is taken, and B7 starts the merge beside the retro.
+// sign_off of the child's `acceptance:owner` is taken, and the daemon starts the merge beside the
+// retro.
 //
 // The controls: naming the nearest running architect above in place of the owner by rule makes the
 // record and run name the root's architect; skipping architects in the backward move's claim check

@@ -533,8 +533,9 @@ func Line(steps []Step, merges bool) []phase.Phase {
 }
 
 // CanMoveBack reads the pairs some supported task can make, including step-step between custom
-// roles. It holds 41 of the 57 phase pairs: no line returns to its retro or merge, and the
-// implementer's pull-request readers cannot precede it.
+// roles. It holds 44 of the 57 phase pairs: no line returns to its retro or merge, and a task names
+// its steps in any order, so a tester, a reviewer or an acceptance can stand before the
+// implementer's step.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
@@ -544,7 +545,7 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	if CanMoveBack(from, to) {
 		return ""
 	}
-	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+	return "retro and merging end every line"
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its

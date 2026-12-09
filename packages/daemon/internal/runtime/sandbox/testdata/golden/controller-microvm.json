@@ -61,6 +61,10 @@
                     "fieldPath": "metadata.uid"
                   }
                 }
+              },
+              {
+                "name": "LEGION_GH_OWNERS_DIR",
+                "value": "/var/run/legion/gh"
               }
             ],
             "image": "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef",

@@ -171,17 +171,16 @@ func TestShippedLegionYAMLExamplesExperimentsPassCheckConfig(t *testing.T) {
 	}
 }
 
-// The example's commented experiment that sets how each issue is done, uncommented alone, passes
-// the same check, and names its two arms with the group each sets: `owner`, whose issues take the
-// plan their owner gives, and `default`, whose issues run the project's default steps. It needs no
-// volume and no mount: neither arm names a file.
+// The example's planning experiment passes the check with all three groups: the owner's plan,
+// the project's default steps, and one implementation step done by the owner.
+// None of the groups needs a volume or mount.
 func TestShippedLegionYAMLExamplesPlanningExperimentPassesCheckConfig(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"  # WIDGETS:",
 			"  #   experiments:",
-			"  #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}",
+			"  #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}, {name: alone, plan: owner-alone}]}",
 		)
 		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
 	})
@@ -196,6 +195,7 @@ func TestShippedLegionYAMLExamplesPlanningExperimentPassesCheckConfig(t *testing
 	want := []configpkg.Variant{
 		{Name: "owner", Weight: 1, Plan: configpkg.PlanGroupOwner},
 		{Name: "default", Weight: 1, Plan: configpkg.PlanGroupDefault},
+		{Name: "alone", Weight: 1, Plan: configpkg.PlanGroupOwnerAlone},
 	}
 	if !slices.EqualFunc(declared[0].Variants, want, func(got, want configpkg.Variant) bool {
 		return got.Name == want.Name && got.Weight == want.Weight && got.Plan == want.Plan && len(got.ConfigFiles) == 0

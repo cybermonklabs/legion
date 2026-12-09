@@ -107,7 +107,11 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 		sends = append(sends, mergeForwardSend{step: record.MergeForwardHold, to: roleRecipient{issue: issue.Key, role: worker, row: issue.Key}})
 	}
 	if before, withdrawn := withdrawnBy(*pr, asker); withdrawn {
-		sends = append(sends, mergeForwardSend{step: record.MergeForwardWithdrawn, to: roleRecipient{issue: issue.Key, role: before, row: issue.Key, worker: pr.MergeForward.Agent}})
+		agent, err := withdrawalAgent(issue, *pr.MergeForward)
+		if err != nil {
+			return err
+		}
+		sends = append(sends, mergeForwardSend{step: record.MergeForwardWithdrawn, to: roleRecipient{issue: issue.Key, role: before, row: issue.Key, worker: agent}})
 	}
 	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: asker, Phase: at, Own: own, Why: why, Checks: checks, AskedAt: e.now()}
 	if before := pr.MergeForward; before != nil {
@@ -245,22 +249,43 @@ func agentsOpenAsk(pr record.PullRequest) (record.MergeForward, bool) {
 // withdraw tells the role asked names that the merge is no longer its work
 // (record.MergeForwardWithdrawn) and marks asked, pr's open ask, withdrawn, so it is owed to nobody
 // and holds no worker (record.MergeForwardOwedAt), while the record keeps it for the completion
-// fence. It is the one writer that marks the record's ask withdrawn (withdrawUnowed,
-// withdrawStaleAsk). The merger's ask ends the ask of the agent of the implementation step another
-// way: mergeForward queues that agent's withdrawal beside the merger's ask (withdrawnBy) and writes
-// the merger's ask over the one it ends. A tree that lingers tells nobody and keeps the ask as it
-// stands.
+// fence. The withdrawal of an ask of the owner goes to the owner's claim (withdrawalAgent), and
+// every other withdrawal to the worker on the asked role's step. It is the one writer that marks
+// the record's ask withdrawn (withdrawUnowed, withdrawStaleAsk). The merger's ask ends the ask of
+// the agent of the implementation step another way: mergeForward queues that agent's withdrawal
+// beside the merger's ask (withdrawnBy), addressed the same way, and writes the merger's ask over
+// the one it ends. A tree that lingers tells nobody and keeps the ask as it stands.
 func (e *Engine) withdraw(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, asked record.MergeForward) error {
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	if err := e.tellRole(ctx, tx, issue, pr, asked.Asked(), record.MergeForwardWithdrawn, nil); err != nil {
+	agent, err := withdrawalAgent(issue, asked)
+	if err != nil {
+		return err
+	}
+	if err := e.tellRole(ctx, tx, issue, pr, asked.Asked(), agent, record.MergeForwardWithdrawn, nil); err != nil {
 		return err
 	}
 	withdrawn := asked
 	withdrawn.Withdrawn = true
 	pr.MergeForward = &withdrawn
 	return e.putPullRequest(ctx, tx, *pr)
+}
+
+// withdrawalAgent is the claim a withdrawal of asked is addressed to: the owner's claim where the
+// ask reached the owner (record.MergeForward.Agent, record.OwnerClaim). The owner's step runs under
+// the architect's claim, so the worker addressRoles reads on the asked role's step once that step
+// has ended is the role's own claim, which no agent of the owner's holds. Every other ask gets "",
+// and its withdrawal goes to the worker on the asked role's step, read when it is queued.
+func withdrawalAgent(issue record.Issue, asked record.MergeForward) (claim.Token, error) {
+	if asked.Agent == "" {
+		return "", nil
+	}
+	owner, err := record.OwnerClaim(issue)
+	if err != nil || asked.Agent != owner {
+		return "", err
+	}
+	return owner, nil
 }
 
 // heldWorker reads the hold's worker from the open run of the pull request's task.
@@ -770,10 +795,12 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 }
 
 // tellRole queues the merge-forward message of step to role about the record's ask of pr's head
-// (mergeForwardMessageOf), to the claim of the worker on role's step (addressRoles), naming the
-// claim it reaches, over runs, the issue's open runs where the caller read them in tx, nil for none.
-func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, runs []record.Run) error {
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key}}, nil, runs)
+// (mergeForwardMessageOf), to worker where the caller names the claim it is for, else to the claim
+// of the worker on role's step (addressRoles), naming the claim it reaches, over runs, the issue's
+// open runs where the caller read them in tx, nil for none.
+func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, worker claim.Token,
+	step record.MergeForwardStep, runs []record.Run) error {
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key, worker: worker}}, nil, runs)
 	if err != nil {
 		return err
 	}
@@ -858,7 +885,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 		return err
 	}
 	worker := hold.worker
-	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, runs); err != nil {
+	if err := e.tellRole(ctx, tx, issue, pr, worker, "", record.MergeForwardHold, runs); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a worker waits for a merge forward another role was asked", "issue", issue.Key, "tree", issue.Tree,

@@ -158,7 +158,7 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if entry == (record.StepEntry{}) {
 		t.Fatal("the record of LEGION-208 holds no open run of a step; the sign-off names none and this proves nothing of it")
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Entry: entry}) {
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Entry: entry, Direct: true, CommitRequired: true}) {
 		t.Fatalf("facts = %#v, want the sign-off naming the run %+v", got, entry)
 	}
 

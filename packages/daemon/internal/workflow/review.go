@@ -1928,7 +1928,11 @@ const (
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
 // the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
 // when a settlement owes one (settlementRedecidesConflict), or when a review needs an updated
-// merge state to advance. cause is what the fact did to the pull request (mergeStateCause).
+// merge state to advance. At a step the owner does, which ends by the owner's report and never by
+// a review on GitHub, no round waits on GitHub's merge state, so only a move and a settlement owe
+// a read there: a conflict an acceptance:owner that a step follows put off while the head's checks
+// ran is decided again once they end. cause is what the fact did to the pull request
+// (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
@@ -1944,9 +1948,6 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if cause == causeMove {
 		return true, issue, nil
 	}
-	if ownerOfStep(s) {
-		return false, issue, nil
-	}
 	// The round's own answer matters only where the fact and the phase owe no read: every phase
 	// a round can wait on GitHub in already owes one on a head move or a base push. A round the
 	// fact left ended and unmoved owes one too: a CI settlement moves no issue (checks), so the
@@ -1957,10 +1958,13 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if err != nil {
 		return false, issue, err
 	}
-	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
+	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
 		return true, issue, nil
 	}
-	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
+	if ownerOfStep(s) {
+		return false, issue, nil
+	}
+	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
 		return true, issue, nil
 	}
 	r := e.reviewRound(s.at(), reviewer, pr)

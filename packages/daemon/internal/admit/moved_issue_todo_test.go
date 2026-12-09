@@ -91,7 +91,7 @@ func (r *movedRig) mergingRoot(key string) {
 	r.pullRequest(key, 1)
 }
 
-// closedAtMerge applies the merge of root's pull request #1, which takes root to verifying (B7),
+// closedAtMerge applies the merge of root's pull request #1, which takes root to verifying,
 // and the read of its checks once its production check recorded its pass, whose close lingers
 // root's tree, as nothing beneath root is in the workflow: root done, lingering an hour from the
 // rig's clock (LingerUntil).
@@ -186,7 +186,7 @@ func TestAPersonsTodoBringsAMovedIssueBackInEachPlace(t *testing.T) {
 					t.Fatalf("parent %s, child %s; want merging/admitted", parent.Phase, got.Phase)
 				}
 			}
-			// The merge takes the parent to verifying (B7), which is past its retro and its merge, so
+			// The merge takes the parent to verifying, which is past its retro and its merge, so
 			// it is no longer accepted (record.Accepted): the child is not held at admitted beneath
 			// it, and the parent's close waits for it (record.OpenBeneath).
 			r.merge("LEGION-2", 2)

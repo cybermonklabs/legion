@@ -359,13 +359,13 @@ func TestARatingReasonWithANULIsRefusedAsInput(t *testing.T) {
 	}
 }
 
-// mustRate holds h's LEGION-208, in retro and worked by an implementer, to the rule that its claim
-// must rate: the retro's completion with no rating, sent with the grant unrated, is refused
-// PLAN_RATING_REQUIRED by the workflow and answers the refusal's sentence, with nothing recorded:
-// the issue still in retro, no completion on the implementer's row, no rated step record and the
-// fact left unspent. The same completion with the rating score and reason, sent with the grant
-// rated, is then taken under the same key: the issue moves on to merging and one step record
-// carries the reason.
+// mustRate holds h's LEGION-208, in retro on its pull request and worked by an implementer, to the
+// rule that its claim must rate: the retro's completion with no rating, sent with the grant
+// unrated, is refused PLAN_RATING_REQUIRED by the workflow and answers the refusal's sentence, with
+// nothing recorded: the issue still in retro, no completion on the implementer's row, no rated step
+// record and the fact left unspent. The same completion with the rating score and reason, sent with
+// the grant rated, is then taken under the same key: the issue, which had its pull request when its
+// task's last step passed, moves on to merging and one step record carries the reason.
 func mustRate(t *testing.T, h *harness, unrated, rated string, score int, reason string) string {
 	t.Helper()
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: unrated, Summary: "retro done", Commit: "c0ffee"}),
@@ -394,6 +394,7 @@ func mustRate(t *testing.T, h *harness, unrated, rated string, score int, reason
 func TestANewPluginMustRate(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	if got := pluginContractOf(t, h, implementer.token); got < PlanRatingContract {
 		t.Fatalf("the implementer's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
@@ -416,6 +417,7 @@ func TestANewPluginMustRate(t *testing.T) {
 func TestAPluginAboveTheRatingContractMustRateToo(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	grants := []string{implementer.grant(t), implementer.grant(t)}
 	later := DaemonAPIVersion() + 1
@@ -439,6 +441,7 @@ func TestAPluginAboveTheRatingContractMustRateToo(t *testing.T) {
 func TestAPluginAtTheRatingContractMustRate(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	grants := []string{implementer.grant(t), implementer.grant(t)}
 	h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract)
@@ -479,6 +482,7 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	retro := func(rating int, reason string) *httptest.ResponseRecorder {
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee",
@@ -787,6 +791,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 400+i)
 			seedIssueAt(t, h, key, row.at)
+			seedPullRequest(t, h, key, headSHA)
 			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
 			// row at any other is put there as a stale claim, which is served in its turn
@@ -857,6 +862,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	seedPullRequest(t, h, "LEGION-208", "ccddee")
 	seedApproval(t, h, "LEGION-208", "ccddee")
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)

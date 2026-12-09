@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -124,66 +122,28 @@ func TestTheDaemonsActsAsIsTheOwnersStep(t *testing.T) {
 }
 
 // A merge forward is an act as the implementer, so the daemon's ActsAs answers the implementer for
-// the owner while the record holds a merge forward asked of the owner that has not ended. LEGION-7
-// stands at the reviewer's step of `implementer:owner reviewer`, another agent's: the ask reached
-// the owner's claim (record.MergeForward.Agent), and its pull request holds the ask, not landed, so
-// its owner acts as the implementer. Once the ask landed, the owner acts as nothing again. The
-// control: LEGION-8, the same with `implementer reviewer`, whose ask went to the implementer's own
-// claim, leaves the owner acting as nothing.
+// the owner while the record holds a merge forward asked of the owner that has not ended. On
+// `implementer:owner reviewer` at the reviewer's step, another agent's, the reviewer reports at the
+// conflicting head with no decision, and GitHub's read then asks the merge forward of the owner, the
+// agent of the implementation step, in reviewing (path R's first half, reviewedAtTheConflict): the
+// ask reached the owner's claim (record.MergeForward.Agent) and has not landed, so the owner acts as
+// the implementer. Once the merge lands, the owner acts as nothing again. The control: on
+// `implementer reviewer` the ask went to the implementer's own claim, which leaves the owner acting
+// as nothing.
 func TestTheDaemonsActsAsIsTheImplementerForAMergeForwardAskedOfTheOwner(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	reviewer := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-	seed := func(tx pgx.Tx, key string, words ...string) error {
-		issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: "LEGION",
-			Title: key, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review", Rank: "A", LastDispatchSeq: 1}
-		implementer := mustClaimToken(t, key, claim.RoleImplementer)
-		if strings.HasSuffix(words[0], ":owner") {
-			implementer = mustClaimToken(t, key, claim.RoleArchitect)
-		}
-		if err := putPlannedIssue(t, ctx, tx, records, issue, reviewer, now, words...); err != nil {
-			return err
-		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer, Entry: 1,
-			StepTask: "a", StepPlace: 1}); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(key),
-			State: record.PullRequestOpen, HeadSHA: "c0de", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Reviewing, Agent: implementer, Why: record.ConflictCheckNotGreen, AskedAt: now}})
-	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seed(tx, "LEGION-7", "implementer:owner", "reviewer"); err != nil {
-			return err
-		}
-		return seed(tx, "LEGION-8", "implementer", "reviewer")
-	}); err != nil {
-		t.Fatalf("seed LEGION-7 and LEGION-8 at their reviewer's step with a merge forward asked: %v", err)
-	}
-	actsAs := ownerActsAs(pool, records)
-	acts := func(t *testing.T, key string, want claim.Role, acting bool, when string) {
-		t.Helper()
-		if role, got, err := actsAs(ctx, mustClaimToken(t, key, claim.RoleArchitect)); err != nil || role != want || got != acting {
-			t.Fatalf("ActsAs(%s's architect) %s = (%q, %v, %v), want (%q, %v, nil)", key, when, role, got, err, want, acting)
-		}
-	}
-	acts(t, "LEGION-7", claim.RoleImplementer, true, "while the merge forward asked of it is open")
-	acts(t, "LEGION-8", "", false, "while the merge forward asked of its implementer is open")
-
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := records.PullRequestOnBranch(ctx, tx, "LEGION-7", claim.IssueBranch("LEGION-7"))
-		if err != nil || pr == nil {
-			return fmt.Errorf("read LEGION-7's pull request: %+v, %w", pr, err)
-		}
-		landed := *pr.MergeForward
-		landed.Landed = "d00d"
-		pr.MergeForward, pr.HeadSHA = &landed, "d00d"
-		return records.PutPullRequest(ctx, tx, *pr)
-	}); err != nil {
-		t.Fatalf("land LEGION-7's merge forward: %v", err)
-	}
-	acts(t, "LEGION-7", "", false, "once the merge forward landed")
+	t.Run("implementer:owner reviewer", func(t *testing.T) {
+		t.Parallel()
+		r := newReviewRig(t, "implementer:owner", "reviewer")
+		r.reviewedAtTheConflict(t)
+		r.actsAs(t, claim.RoleImplementer, "while the merge forward asked of it is open")
+		r.mergeLands(t)
+		r.actsAs(t, "", "once the merge forward landed")
+	})
+	t.Run("control: implementer reviewer", func(t *testing.T) {
+		t.Parallel()
+		r := newReviewRig(t, "implementer", "reviewer")
+		r.reviewedAtTheConflict(t)
+		r.actsAs(t, "", "while the merge forward asked of its implementer is open")
+	})
 }

@@ -129,9 +129,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	legacyHeldRoot(t, pool, unknown, nil)
 	legacyHeldRoot(t, pool, admitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, stopped, nil)
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs alone", applied, err)
-	}
+	migrateOverTheReleaseBefore(t, st)
 
 	engine := stepEngine(nil)
 	for _, key := range keys {
@@ -218,9 +216,7 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	legacyHeldRoot(t, pool, todoAdmitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, retryUnknown, nil)
 	legacyHeldRoot(t, pool, retryAdmitted, string(phase.Admitted))
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs alone", applied, err)
-	}
+	migrateOverTheReleaseBefore(t, st)
 	records := record.NewStore()
 	engine := stepEngine(nil)
 	for _, key := range []string{released, moved, todoUnknown, todoAdmitted, retryUnknown, retryAdmitted} {

@@ -277,7 +277,7 @@ Start the earlier image only after the queue cleanup.
 Each deleted slot write-back is lost, but the earlier refresh writes the claim's own App within its ordinary minute.
 Each deleted merge-forward-lost notice is lost; the earlier release only logs such a failure.
 A deleted acceptance hold or landed no longer tells that waiting agent the merged head.
-An ask or legacy review whose `covers` was stripped still reaches its named claim, but no longer tells that claim the duty of the unqueued covered message.
+An ask whose `covers` was stripped still reaches its named claim, but no longer tells that claim the duty of the unqueued hold.
 This cleanup does not restore a policy that asks for a new GitHub review after an already-approved forward merge.
 
 ## Retain last-pass decisions and immutable run identities
@@ -295,5 +295,7 @@ The PR-present branch retains the current retro-beside-merge schedule, including
 Leave these nullable columns and this migration's version in place during rollback.
 The earlier image does not name them and its later starts have no decision.
 A roll-forward does not run a recorded migration twice, so the old values remain available only to their original runs.
+An older rollback that drops the plan tables also discards the last-pass pointers and their matching run decisions, then deletes this migration's version.
+The roll-forward recreates both sets of columns; the deleted plans and their decisions are lost.
 The migration changes future run-role selection, not the immutable role or claim of existing runs.
 Upgrade or roll back every daemon sharing the database in the same change: one migration serves the whole database, and an earlier daemon cannot freeze new decisions while another runs this release.

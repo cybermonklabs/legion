@@ -2,19 +2,19 @@ kind: Changed
 body: |-
     Whether a task has a merge is decided when its last step passes, by whether it then has a pull
     request record in any state. With none, its retro ends the task, no merger starts and its close
-    opens no production check, even if a record appears during the retro. With one, B7's newer
-    retro-beside-merge line stays: the merge starts beside the retro; a run on the older sequential
-    line still enters merging after its retro. Migration 20261208192307_owner_steps stores the
-    decision on the actual last-step run (`step_starts.passed_with_pull_request`) and a pointer to
-    that passed run on its task (`plan_tasks.last_pass_*`), including a carried task's original
-    generation. It backfills already-passed tasks from their pull request records at upgrade.
-    Where no decision is stored, the pull request record at the move decides. A step after the
+    opens no production check, even if a record appears during the retro. With one, the newer line
+    of the retro beside the merge stays: the merge starts beside the retro; a run on the older
+    sequential line still enters merging after its retro. Migration 20261208192307_owner_steps
+    stores the decision on the actual last-step run (`step_starts.passed_with_pull_request`) and a
+    pointer to that passed run on its task (`plan_tasks.last_pass_*`), including a carried task's
+    original generation. It backfills already-passed tasks from their pull request records at
+    upgrade. Where no decision is stored, the pull request record at the move decides. A step after the
     owner's acceptance reads the commit that acceptance reported as `Handoff commit:`, not the
     commit of the step it accepted. A direct owner's call reads the nearest earlier reported
     commit unless it supplies one; after a merge landing, the caller's contract controls whether
     omission is refused or uses the old-client fallback. A reviewer whose pull request record is
-    gone ends by its own pass/fail verdict and commit, since no GitHub review can settle it. This
-    change keeps B7's existing `Steps:` wording. Every daemon sharing the database upgrades or
+    gone ends by its own pass/fail verdict and commit, since no GitHub review can settle it. The
+    `Steps:` line of a task's text keeps its wording. Every daemon sharing the database upgrades or
     rolls back together, following the owner-step rollback section under docs/rollbacks/sections.
 time: 2026-11-30T00:00:15Z
 custom:

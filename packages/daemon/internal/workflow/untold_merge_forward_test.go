@@ -29,17 +29,18 @@ func seedOwnerAtLaunch(t *testing.T, pool *pgxpool.Pool, key, tree string, gener
 // claim as it is ready now was not told it, by the one rule of told an owner-step is judged by
 // (toldNow), and the launch queues no second message of the ask: the catch-up is the one telling.
 // On `implementer:owner reviewer` at the reviewer's step, with the owner's claim in the session
-// ses, the owner's claim is ready at a launch through the workflow, as the daemon applies the fact
-// (claimReady, QueueCatchUp). Its one catch-up names the ask, in the words of their one builder
-// (untoldAskWords), where the ask was told nobody, was told in an older session, or was told with
-// no session at launch 3 and the ready is of launch 4. It does not where the ask was told in ses,
-// or with no session at launch 3 and the ready is of launch 3, or where the ask's own row is still
-// queued, whose delivery tells it (record.Store.QueuedMergeForwardAsk). The queued row is the ask
-// the record holds, built by the one builder of an ask sent again (mergeForwardMessageOf). The
-// merge-forward messages the outbox holds after the ready are the ones it held before: none, or
-// that queued ask alone. The control: the ask of a fresh implementer, whose message no catch-up of
-// the owner names. QueueCatchUp that never asks untoldMergeForward, so its catch-up names no ask,
-// fails the three cases that name it.
+// ses, the merge forward is asked of the owner in reviewing (path R's first half,
+// reviewedAtTheConflict), and the owner's claim is then ready at a launch through the workflow, as
+// the daemon applies the fact (claimReady, QueueCatchUp). Its one catch-up names the ask, in the
+// words of their one builder (untoldAskWords), where the ask's row was delivered to nobody, was
+// told in an older session, or was told with no session at launch 3 and the ready is of launch 4,
+// each mark as a delivery writes it (record.Store.MarkMergeForwardTold). It does not where the ask
+// was told in ses, or with no session at launch 3 and the ready is of launch 3, or where the ask's
+// own row is still queued, whose delivery tells it (record.Store.QueuedMergeForwardAsk). The
+// merge-forward messages the outbox holds after the ready are the ones it held before: none, or the
+// queued ask alone. The control: the ask of a fresh implementer, whose message no catch-up of the
+// owner names. QueueCatchUp that never asks untoldMergeForward, so its catch-up names no ask, fails
+// the three cases that name it.
 func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.T) {
 	t.Parallel()
 	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
@@ -66,24 +67,26 @@ func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.
 			if tc.agent == implementer {
 				words[0] = "implementer"
 			}
-			pool := standsAtStep(t, phase.Reviewing, 2, words, []claim.Token{tc.agent, reviewer}, tc.agent)
+			pool := standsWithNoAsk(t, phase.Reviewing, 2, words, []claim.Token{tc.agent, reviewer})
 			seedOwnerAtLaunch(t, pool, "LEGION-208", "LEGION-208", 3)
-			pr := recordedPR(t, pool, "LEGION-208")
-			pr.MergeForward.Told = tc.told
-			seedPR(t, pool, pr)
 			engine := returnEngine()
+			reviewedAtTheConflict(t, pool, engine, "LEGION-208", 2)
 			if tc.queued {
-				issue := issueOf(t, pool, engine, "LEGION-208")
+				mergeForwardDelivered(t, pool, "LEGION-208", record.MergeForwardAsk)
+			} else {
+				mergeForwardDelivered(t, pool, "LEGION-208", "")
+			}
+			if tc.told != (record.OwnerTold{}) {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					ask, err := mergeForwardMessageOf(issue, pr, pr.MergeForward.Asked(), pr.MergeForward.Agent, record.MergeForwardAsk)
-					if err != nil {
-						return err
-					}
-					return engine.enqueue(t.Context(), tx, "LEGION-208", ask)
+					return record.NewStore().MarkMergeForwardTold(t.Context(), tx, "LEGION-208", conflictHead, tc.agent, tc.told)
 				})
 			}
+			pr := recordedPR(t, pool, "LEGION-208")
+			if pr.MergeForward == nil || pr.MergeForward.Told != tc.told {
+				t.Fatalf("the merge forward reads %+v, want it told %+v: this case proves nothing", pr.MergeForward, tc.told)
+			}
 			before := mergeForwardMessages(t, pool)
-			if tc.queued && len(before) != 1 {
+			if tc.queued && (len(before) != 1 || before[0].Step != record.MergeForwardAsk) {
 				t.Fatalf("the outbox holds the merge-forward messages %+v, want the one ask queued: this case proves nothing", before)
 			}
 			claimReady(t, pool, engine, "LEGION-208", claim.RoleArchitect, tc.launch)
@@ -95,8 +98,8 @@ func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.
 			}
 			asked := untoldAskWords(issueOf(t, pool, engine, "LEGION-208"), pr)
 			if len(reasons) != 1 || strings.Contains(reasons[0], asked) != tc.names {
-				t.Fatalf("the ready of launch %d queued the catch-ups %q, want one that names the open ask of #42 at head-42 (%q): %t",
-					tc.launch, reasons, asked, tc.names)
+				t.Fatalf("the ready of launch %d queued the catch-ups %q, want one that names the open ask of #42 at %s (%q): %t",
+					tc.launch, reasons, conflictHead, asked, tc.names)
 			}
 			if after := mergeForwardMessages(t, pool); !reflect.DeepEqual(after, before) {
 				t.Fatalf("after the ready the outbox holds the merge-forward messages %+v, want %+v as before it: the catch-up is the one telling", after, before)
@@ -108,12 +111,14 @@ func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.
 // A merge forward's record says in one way that its ask reached nobody: the zero OwnerTold
 // (record.MergeForward.Told), which the jsonb leaves out and toldNow reads as told to nobody. On
 // `implementer:owner reviewer` at the reviewer's step, with the owner's claim in the session ses,
-// the record is read back through the store (record.Store.PullRequestOnBranch) as each writer left
-// it:
-//   - the ask as this release writes it before any delivery (record.Store.PutPullRequest): the
-//     stored jsonb holds no told key, and the record reads back with the zero mark;
-//   - the ask as the release before wrote it, with no agent, no role and no told key: it reads back
-//     with the zero mark too.
+// the merge forward is asked of the owner in reviewing (path R's first half, reviewedAtTheConflict),
+// and the record is read back through the store (record.Store.PullRequestOnBranch) as each writer
+// left it:
+//   - the ask as this release writes it before any delivery (record.Store.PutPullRequest, through
+//     mergeForward): the stored jsonb holds no told key, and the record reads back with the zero
+//     mark;
+//   - the ask as the release before wrote it, with no agent, no role and no told key, which the test
+//     writes over it: it reads back with the zero mark too.
 //
 // toldNow reads each zero mark as told to nobody at launch 3. The control is the mark a delivery
 // to the session ses writes (record.Store.MarkMergeForwardTold): the stored jsonb holds it under
@@ -134,19 +139,20 @@ func TestAMergeForwardsRecordHoldsOneEncodingOfAnAskToldNobody(t *testing.T) {
 		{name: "an ask this release wrote before any delivery", write: func(*testing.T, *pgxpool.Pool) {}},
 		{name: "an ask the release before wrote", write: func(t *testing.T, pool *pgxpool.Pool) {
 			if _, err := pool.Exec(t.Context(), "update pull_requests set merge_forward = $2::jsonb where issue = $1", "LEGION-208",
-				`{"head":"head-42","base":"main","phase":"reviewing","why":"required-check-not-green","askedAt":"2026-11-01T00:00:00Z"}`); err != nil {
+				`{"head":"`+conflictHead+`","base":"main","phase":"reviewing","why":"required-check-not-green","askedAt":"2026-11-01T00:00:00Z"}`); err != nil {
 				t.Fatalf("write the ask as the release before wrote it: %v", err)
 			}
 		}},
 		{name: "control: the mark a delivery to the session ses wrote", write: func(t *testing.T, pool *pgxpool.Pool) {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MarkMergeForwardTold(t.Context(), tx, "LEGION-208", "head-42", owner, ses)
+				return record.NewStore().MarkMergeForwardTold(t.Context(), tx, "LEGION-208", conflictHead, owner, ses)
 			})
 		}, want: ses, told: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := standsAtStep(t, phase.Reviewing, 2, []string{"implementer:owner", "reviewer"}, []claim.Token{owner, reviewer}, owner)
+			pool := standsWithNoAsk(t, phase.Reviewing, 2, []string{"implementer:owner", "reviewer"}, []claim.Token{owner, reviewer})
 			seedOwnerAtLaunch(t, pool, "LEGION-208", "LEGION-208", 3)
+			reviewedAtTheConflict(t, pool, returnEngine(), "LEGION-208", 2)
 			tc.write(t, pool)
 			var stored []byte
 			if err := pool.QueryRow(t.Context(), "select merge_forward->'told' from pull_requests where issue = $1", "LEGION-208").Scan(&stored); err != nil {
@@ -156,8 +162,8 @@ func TestAMergeForwardsRecordHoldsOneEncodingOfAnAskToldNobody(t *testing.T) {
 				t.Fatalf("the stored merge forward holds the told key %s, want a told key: %t", stored, keyed)
 			}
 			asked := recordedPR(t, pool, "LEGION-208").MergeForward
-			if asked == nil || asked.Head != "head-42" || asked.Told != tc.want {
-				t.Fatalf("the merge forward reads back as %+v, want the ask of head-42 told %+v", asked, tc.want)
+			if asked == nil || asked.Head != conflictHead || asked.Told != tc.want {
+				t.Fatalf("the merge forward reads back as %+v, want the ask of %s told %+v", asked, conflictHead, tc.want)
 			}
 			issue := issueOf(t, pool, returnEngine(), "LEGION-208")
 			var told bool

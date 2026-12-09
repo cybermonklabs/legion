@@ -601,6 +601,9 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
+			// The issue has its pull request, so the end of its retro moves it to merging
+			// (retroDecision).
+			setup: func(t *testing.T, pool *pgxpool.Pool) { putPullRequest(t, pool, "LEGION-208", record.PullRequestOpen) },
 			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "claim", Commit: "retro"}
 			},

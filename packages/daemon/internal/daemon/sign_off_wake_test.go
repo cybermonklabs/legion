@@ -144,12 +144,13 @@ func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string)
 }
 
 // signedOffIntoMerging is the rig's next issue, one with no plan rows, moved into merging by the
-// owner's sign-off: it stands at the owner's acceptance with that step's run open, the root
-// architect's sign_off moves it to retro, and the implementer's completion of the retro moves it
-// into merging. It answers the issue, whose outbox then holds the merger's start, not yet run.
+// owner's sign-off: it stands at the owner's acceptance on its pull request with that step's run
+// open, the root architect's sign_off moves it to retro, and the implementer's completion of the
+// retro moves it into merging. It answers the issue, whose outbox holds the merger's start.
 func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.t.Helper()
 	key := r.rootIn(phase.Accepting)
+	recordPullRequest(r.t, r.pool, r.records, key, claim.IssueBranch(key), 100+r.issue, fmt.Sprintf("%040d", r.issue), record.PullRequestOpen)
 	owner := mustClaimToken(r.t, key, claim.RoleArchitect)
 	seedAcceptanceRun(r.t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
 	engine := r.engine()

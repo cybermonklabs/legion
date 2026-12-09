@@ -42,7 +42,8 @@ func roleRowClaims(t *testing.T, pool *pgxpool.Pool, issue, kind string) []struc
 // which names the implementer and the tester, prompts the coder on the claim the start of its step
 // names, and never the role implementer's own claim `…-implementer`, which no step of the task
 // runs and so no agent holds. The claims come from the stored runs (roleEntryOf), not the phases
-// rows that an earlier run left.
+// rows that an earlier run left. The tester's step runs on the tester's own token, so its prompt
+// names no claim (record.SuperviseClaimNamed), as TestAHookPromptNamesTheAgentOfItsRolesStep holds.
 func TestAHookPromptOfTheImplementerReachesTheAgentOfTheImplementationStep(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), stepEngine(nil)
@@ -60,7 +61,10 @@ func TestAHookPromptOfTheImplementerReachesTheAgentOfTheImplementationStep(t *te
 	if len(prompts) != 2 {
 		t.Fatalf("hook prompts = %+v, want two", prompts)
 	}
-	want := map[string]claim.Token{string(claim.RoleImplementer): coder, string(claim.RoleTester): roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Claim}
+	if tester := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Claim; tester != claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)) {
+		t.Fatalf("tester premise = %s, want the tester's own token", tester)
+	}
+	want := map[string]claim.Token{string(claim.RoleImplementer): coder, string(claim.RoleTester): ""}
 	for _, prompt := range prompts {
 		if expected, ok := want[prompt.role]; !ok || prompt.claim != string(expected) {
 			t.Errorf("%s prompt names %s, want %s", prompt.role, prompt.claim, expected)

@@ -58,8 +58,8 @@ const (
 	// admissionIssuesCheck is the one required check of the second tree's pull request, which goes
 	// red under it.
 	admissionIssuesCheck = "ci"
-	// admissionIssuesHead is that pull request's head, the commit the red settles on.
-	admissionIssuesHead = "head-accepting"
+	// admissionIssuesHead is the reviewed pull request's full SHA, also named by the direct move.
+	admissionIssuesHead = "4444444444444444444444444444444444444444"
 )
 
 // admissionIssuesLive is one run of the proof: the booted daemon, the keys of the two trees it
@@ -590,7 +590,7 @@ func (r *admissionIssuesLive) sendBackFromAccepting() {
 		r.t.Fatalf("decode the grant of %s's architect: %v", r.accepting, err)
 	}
 	status, body = r.d.request(http.MethodPost, "/legion/v1/phase/backward",
-		api.PhaseBackwardRequest{GrantID: granted.GrantID, Issue: r.accepting, To: phase.Implementing, Reason: "the acceptance round asks for one more change"}, false)
+		api.PhaseBackwardRequest{GrantID: granted.GrantID, Issue: r.accepting, To: phase.Implementing, Commit: new(admissionIssuesHead), Reason: "the acceptance round asks for one more change"}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("request_backward_move of %s = %d %s, want 200", r.accepting, status, body)
 	}

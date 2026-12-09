@@ -14,6 +14,7 @@ import (
 )
 
 func TestAWalkWithNoPlanRowsAndNoPullRequestRecordEndsAtItsRetro(t *testing.T) {
+	t.Parallel()
 	for _, present := range []bool{false, true} {
 		t.Run(map[bool]string{false: "a merged record appears after the final pass", true: "record present at the final pass"}[present], func(t *testing.T) {
 			pool := migratedPool(t)
@@ -55,6 +56,7 @@ func TestAWalkWithNoPlanRowsAndNoPullRequestRecordEndsAtItsRetro(t *testing.T) {
 }
 
 func TestAHandedOverTaskKeepsWhetherItHadAPullRequestAtItsLastStep(t *testing.T) {
+	t.Parallel()
 	pool, engine, root := featureNoPRTask(t, "tester")
 	mustTake(t, "tester pass", featureReport(t, pool, engine, "tested", root.Key, "a", claim.RoleTester, 1, "pass", stepHead))
 	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Branch: claim.IssueBranch(root.Key), Number: 42, State: record.PullRequestOpen, HeadSHA: stepHead})
@@ -73,6 +75,7 @@ func TestAHandedOverTaskKeepsWhetherItHadAPullRequestAtItsLastStep(t *testing.T)
 }
 
 func TestAStepOfTheTypeReviewWithNoPullRequestEndsByItsVerdict(t *testing.T) {
+	t.Parallel()
 	for _, verdict := range []string{"pass", "fail"} {
 		t.Run(verdict, func(t *testing.T) {
 			pool, engine, root := featureNoPRTask(t, "planner", "reviewer")

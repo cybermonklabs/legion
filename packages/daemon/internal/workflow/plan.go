@@ -395,15 +395,16 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in
-// the transaction of the completion that ended the retro: a step record row whose id is the id of
-// the retro's latest run (StepID, from the count of starts that began it, record.Store.LatestRun),
-// at the retro's place of the task's walk (stepAt: its task's retro for a run with plan rows,
-// the task default's for one with none), carrying every identity field the run's start and end
+// the transaction of the completion that ended the retro: a step record row of the retro's stored
+// run (record.Store.RetroStepRun: the task and attempt the retro of the run was started as), as
+// that run's start kept it (record.Run.Kept), carrying every identity field the run's start and end
 // carry, the agent its start named among them, so the write makes the record where neither has
 // landed yet, and the rating and its reason. It carries no moment and no result, which are the
-// end's. Dispatch sets each field once, so the end and the rating merge in either order. The
-// retro's step comes from retroStep, through the stepAt every writer of a step's record takes, so
-// a record key that is no issue key writes nothing.
+// end's. Dispatch sets each field once, so the end and the rating merge in either order. A retro
+// whose run no stored start holds, one a run opened with its retro and no step start written, is
+// rated at the retro's place of the task's walk (retroStep, through the stepAt every writer of a
+// step's record takes) with the latest run there, if any (record.Store.LatestRun). A record key
+// that is no issue key writes nothing.
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {
 	issue := s.issue
 	if !recordsSteps(issue) {
@@ -413,16 +414,25 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if err != nil {
 		return err
 	}
-	if !found {
-		return fmt.Errorf("rate the retro of %s run %d: its stored step run is missing", issue.Key, issue.Generation)
-	}
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	write := latest.Kept
-	write.StartedAt, write.EndedAt, write.Result = nil, nil, nil
-	write.StepExperiment = drawn
+	if found {
+		write.StartedAt, write.EndedAt, write.Result = nil, nil, nil
+		write.StepExperiment = drawn
+	} else {
+		step, recorded := retroStep(s.walk, issue)
+		if !recorded {
+			return nil
+		}
+		run, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+		if err != nil {
+			return err
+		}
+		write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(run.Claim), run.Ref.Starts())
+	}
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }

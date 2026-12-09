@@ -126,8 +126,9 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 }
 
 // The plan `implementer acceptance:owner tester`: in accepting that a step follows, a required
-// check that is not green asks the implementer at once, and nobody is held, since the architect
-// writes no workspace. The owner's sign-off then starts the tester while that merge is open. The
+// check that is not green asks the implementer at once, and holds the worker of the step the issue
+// stands at, the owner at its own acceptance, on its own claim, as a fresh agent of acceptance
+// would be held. The owner's sign-off then starts the tester while that merge is open. The
 // tester's round is no place for the merge: the move withdraws the ask, which the implementer is
 // told once, holds nobody, and the merge landing after it tells the tester nothing.
 func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
@@ -140,7 +141,7 @@ func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
 		t.Fatalf("after the owner's sign-off the issue is in %s, want testing", got)
 	}
 	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Accepting, why), "ci"), withdrawnIn(phase.Testing, why)}
+	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Accepting, why), "ci"), ownerHeldInAccepting(t, why), withdrawnIn(phase.Testing, why)}
 	asked := mergeForwardMessages(t, pool)
 	if !reflect.DeepEqual(asked, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the tester's round withdraws the ask and holds nobody", asked, want)
@@ -156,9 +157,10 @@ func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
 
 // A withdrawal of an ask the record no longer holds goes to its role only where that role is not
 // the agent of the implementation step the task stands at (withdrawalLeft). The plan
-// `implementer acceptance:owner tester`: the owner's sign-off starts the tester while the
-// implementer's ask of the head is open, and the move withdraws that ask, which the implementer is
-// to be told; while the issue stands in testing, where the record keeps the withdrawn ask, the row
+// `implementer acceptance:owner tester`: the ask holds the owner at its acceptance, and the owner's
+// sign-off starts the tester while the implementer's ask of the head is open, and the move
+// withdraws that ask, which the implementer is to be told; while the issue stands in testing,
+// where the record keeps the withdrawn ask, the row
 // is delivered. The tester's fail then sends the task back into implementing before the row is
 // delivered, and that entry drops the record's ask: there the merge is the implementer's own work,
 // so the row ends rather than telling the implementer at its own step that the merge is no longer
@@ -170,7 +172,7 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 	engine := readsAfter(2 * time.Minute)
 	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
 	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Accepting, why), "ci"), withdrawnIn(phase.Testing, why)}
+	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Accepting, why), "ci"), ownerHeldInAccepting(t, why), withdrawnIn(phase.Testing, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the merge-forward messages are %+v, want %+v: the move into testing withdraws the ask", got, want)
 	}
@@ -190,6 +192,17 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 	if left := queuedWithdrawalLeft(t, pool, engine.cfg.Deployment, "LEGION-208", claim.RoleImplementer); left == "" {
 		t.Errorf("the implementer's withdrawal is delivered at its own implementation step, want it ended undelivered: the merge is its own work there")
 	}
+}
+
+// ownerHeldInAccepting is the hold of the merge forward of conflictHead onto main, asked in
+// accepting for why naming the required check ci, to the owner at its own acceptance: the worker of
+// the step the issue stands at, on the owner's claim (record.MergeForwardWorker), as a fresh agent
+// of acceptance would be held.
+func ownerHeldInAccepting(t *testing.T, why record.ConflictWhy) record.MergeForwardMessage {
+	t.Helper()
+	held := withChecks(heldIn(claim.RoleAcceptance, phase.Accepting, why), "ci")
+	held.Claim = claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	return held
 }
 
 // The plan `implementer planner tester`: the implementer completes at a conflicting head without
@@ -593,10 +606,11 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 }
 
 // Who a merge forward tells, in each order a task's steps run in: the ask goes to the role asked,
-// and the hold and the landed go to the current worker while the request still applies. The
-// reviewer's earlier approval does not cause a new review. Testing and reviewing cases seed
-// earlier requests: testing makes no request, and reviewing can request a merge only after
-// its reviewer records the technical handoff.
+// and the hold and the landed go to the current worker while the request still applies, the owner
+// at its own acceptance (`acceptance:owner`) on its own claim among them. The reviewer's earlier
+// approval does not cause a new review. Testing and reviewing cases seed earlier requests: testing
+// makes no request, and reviewing can request a merge only after its reviewer records the technical
+// handoff.
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -615,8 +629,12 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 			ask: []string{"implementer ask", "tester hold"}, land: []string{"tester landed"}, legacy: true},
 		{name: "the default steps, reviewing", at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
+		// The landing of the implementer's ask made in reviewing reaches the owner's acceptance,
+		// whose agent, the owner, did not push the merge: one plain landing whose Covers is empty
+		// goes to the agent of the acceptance where that agent did not push it (Verification v117,
+		// p6-merge-forward, its paragraph on TestOneClaimGetsTheReviewOfAMergeThatLandedPastReview…).
 		{name: "the default steps, accepting", at: phase.Accepting, pr: askedInReviewing(),
-			ask: []string{}, land: []string{}},
+			ask: []string{}, land: []string{"acceptance landed"}},
 		{name: "the default steps, retro", at: phase.Retro, pr: askedInReviewing(),
 			ask: []string{}, land: []string{}},
 		{name: "the default steps, merging", at: phase.Merging, pr: settledGreen("lint"),
@@ -625,8 +643,10 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 			ask: []string{"implementer ask", "tester hold"}, land: []string{"tester landed"}, legacy: true},
 		{name: "implementer reviewer tester, reviewing", steps: []string{"implementer", "reviewer", "tester"}, at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
+		// The conflicting read at the owner's acceptance that a step follows asks the implementer
+		// and holds the owner there, as a fresh agent of acceptance is held, and the landing tells it.
 		{name: "implementer acceptance:owner reviewer, accepting", steps: []string{"implementer", "acceptance:owner", "reviewer"}, at: phase.Accepting, pr: settledGreen("lint"),
-			ask: []string{"implementer ask"}, land: []string{}},
+			ask: []string{"implementer ask", "acceptance hold"}, land: []string{"acceptance landed"}},
 		{name: "implementer acceptance:owner reviewer, reviewing", steps: []string{"implementer", "acceptance:owner", "reviewer"}, at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
 		{name: "implementer planner reviewer, planning", steps: []string{"implementer", "planner", "reviewer"}, at: phase.Planning, pr: settledGreen("lint"),

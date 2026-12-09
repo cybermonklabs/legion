@@ -27,7 +27,7 @@ import (
 // takes (api's TestEachPlanOfOneTaskTheOwnerWritesIsTaken). The rig seeds the run standing at its
 // retro rather than walking it there from register_plan's give, so it writes, through the store's
 // plan writer (record.Store.PutPlan), the plan rows of a run of that plan, which the issue's seed
-// then places at its retro (seedIssueAt), as B7's acceptance rig seeds a plan before its issue
+// then places at its retro (seedIssueAt), as the acceptance rig seeds a plan before its issue
 // (acceptanceRig.seedPlan).
 
 // retroOwnerRetro is the run of the retro of every rig below: the retro of task a, place 0, run 1.

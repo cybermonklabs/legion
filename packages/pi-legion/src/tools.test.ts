@@ -998,6 +998,49 @@ test("a workflow refusal tells the agent both its code and message", async () =>
   });
 });
 
+// sign_off posts the head the owner read exactly as given; an omitted commit stays omitted,
+// and a malformed head is refused before any request.
+test("sign_off posts the commit it names to the sign-off route, and none where it names none", async () => {
+  const head = "c0ffee".padEnd(40, "0");
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": ["grant.json", "grant.json"],
+    "/legion/v1/signoff": ["signoff.json", "signoff.json"],
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const signOff = (parameters: Record<string, unknown>) =>
+    tool.execute(
+      "",
+      { op: "sign_off", issue: "LEGION-208", ...parameters },
+      undefined,
+      undefined,
+      context()
+    );
+  await expect(signOff({ commit: head })).resolves.toMatchObject({ details: {} });
+  await expect(signOff({})).resolves.toMatchObject({ details: {} });
+  await expect(signOff({ commit: head.toUpperCase() })).resolves.toMatchObject({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: "sign_off's commit is the full lower-case SHA you read",
+      },
+    ],
+  });
+  expect(posted.filter(([route]) => route === "/legion/v1/signoff")).toEqual([
+    ["/legion/v1/signoff", { grantId: "grant-for-one-command", issue: "LEGION-208", commit: head }],
+    ["/legion/v1/signoff", { grantId: "grant-for-one-command", issue: "LEGION-208" }],
+  ]);
+});
+
 /** The root LEGION-208's spec (version 4) and Verification document (version 2), and its
  * ancestor LEGION-100's spec (version 3) and Verification document (version 5). */
 const ROOT_SPEC = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";

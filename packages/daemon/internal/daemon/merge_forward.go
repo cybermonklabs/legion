@@ -174,17 +174,13 @@ func (r *outbox) mergeForwardTold(ctx context.Context, issue, head string, agent
 // for which the slot acts as the implementer (record.OwnerActsForMerge), so the runtime writes the
 // slot and the ask waits until its gh files hold the implement App; in a pod whose launcher of the
 // owner's slot cannot answer a credential check, the ask waits until the pod's update round, which
-// that wait opens, replaces the pod (slotHoldsApp, ownerCheckDrift). The review a landing asks of
-// the reviewer is an act as the reviewer, an approval GitHub refuses from the pull request's
-// author, the implement App, so it waits while the owner's slot acts as an App of another role,
-// through the owner's retro of its own implementation step and through a merge forward asked of
-// it, and then until the write-back of the owner's own App has reached its gh files: it reaches
-// the owner once, after that write-back. The landed told to the owner at its own step says to go
-// on with that step at the new head, so it waits the same way for that step's App. The hold asks
-// no act, only that the worker stop writing the workspace, and goes at once; so does the
-// withdrawal, which tells the owner that the merge is no longer its work and asks no act either,
-// and which is queued once the ask is withdrawn, when the slot no longer acts as the implementer
-// for it.
+// that wait opens, replaces the pod (slotHoldsApp, ownerCheckDrift). The landed told to the owner
+// at its own step says to go on with that step at the new head, so it waits the same way for that
+// step's App. The hold asks no act, only that the worker stop writing the workspace, and goes at
+// once; so does the withdrawal, which tells the owner that the merge is no longer its work and asks
+// no act either, and which is queued once the ask is withdrawn, when the slot no longer acts as the
+// implementer for it. No review reaches the owner: nothing writes one (record.MergeForwardReview),
+// and a review a release before queued went to the reviewer of a step no owner did.
 func (r *outbox) ownerSlotActs(ctx context.Context, row record.OutboxRow, token claim.Token, payload record.MergeForwardMessage) error {
 	if payload.Step == record.MergeForwardHold || payload.Step == record.MergeForwardWithdrawn {
 		return nil
@@ -291,6 +287,11 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 		issue, err := r.records.Issue(ctx, tx, row.Issue)
 		if err != nil || issue == nil {
 			return err
+		}
+		// A retry can publish its new launch while the workflow's reads run. Its ready waits
+		// for this transaction and sends the ask, so that launch has not lost the work.
+		if held := r.supervisedClaim(token); held.Generation != 0 && !record.ClaimEnded(held.State) {
+			return nil
 		}
 		return r.mergeForwardLost(ctx, tx, row, issue.Phase, token, payload, ended)
 	}); err != nil {
