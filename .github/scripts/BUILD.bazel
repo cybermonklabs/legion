@@ -1287,6 +1287,7 @@ exports_files(
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
+        "formal-models-deep-outcomes.sh",
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",

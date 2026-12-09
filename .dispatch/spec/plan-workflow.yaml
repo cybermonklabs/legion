@@ -149,6 +149,24 @@ failing_example:
   - A finding test that runs the approved text instead of historical version 37, so its recorded break no longer occurs.
 ---
 type: check
+id: plan-workflow-checks-test-rules
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-test-rules
+  job: model-plan-workflow / model-plan-workflow-tests
+claim: Every test of the workflow rules test module passes, with the tests of the rules of version 40 that the model's variant4 departed from, of the owner's acts after a CI notice, of the controls of dropped rules and of the later versions of a plan by fixed actions.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the model's directory, run the shared Quint script with the kind test on the workflow rules test module.
+  - Pass seed 0x6542 and 1 sample, as the step does.
+  - The check passes only when every test of the module passes.
+failing_example:
+  - A change of the workflow that drops the rule return-shares-rework, so that a second return of a task under rework starts its later implementation step before its tester passed again.
+---
+type: check
 id: plan-workflow-checks-test-faults
 serves: plan-workflow-model-is-whole
 subject: code

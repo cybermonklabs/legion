@@ -3560,13 +3560,18 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 model-plan-workflow runs the approved plan-workflow text, which states root spec version 44.
 Five jobs of .github/workflows/ci-job-models.yaml run for it in parallel, each carrying `if: inputs.job == 'model-plan-workflow'`, and each runs in legs.
 The job of the caller's own id has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
-`model-plan-workflow-tests` and `model-plan-workflow-composition-tests` have two legs each, `workflow` and `faults`, one for each test module, since R4 runs each test module in one `quint test` call.
-`model-plan-workflow-witnesses` has one leg for each of eleven groups of witnesses, `1` to `11`, and `model-plan-workflow-fixtures` one leg for each of fourteen fixtures and two for composition-interruption-scope.
+`model-plan-workflow-tests` has three legs, `workflow`, `rules` and `faults`, and `model-plan-workflow-composition-tests` two, `workflow` and `faults`, one for each test module, since R4 runs each test module in one `quint test` call.
+`model-plan-workflow-witnesses` has one leg for each of eleven groups of witnesses, `1` to `11`, and `model-plan-workflow-fixtures` one leg for each of eleven fixtures, two for composition-interruption-scope, one at each seed, and two for each of composition-needs, composition-cycle and composition-missing, one for each part, `typecheck` and `hold`.
 GitHub names their check runs `model-plan-workflow / <job id> (<leg>)`.
 A check step runs after a failed check too, and only once its job's tools are installed: one that could not run reads skipped.
 The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt and sim_deep.qnt, and the checks-typecheck-facades leg the family module and the three corpus modules of the deep run, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt: the two legs typecheck every main module but the fixtures' own.
 The checks-test leg tests faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
-model-plan-workflow-tests tests workflow_test.qnt in its workflow leg and faults_test.qnt in its faults leg, each at seed 0x6542 and one sample.
+model-plan-workflow-tests tests workflow_test.qnt in its workflow leg, workflow_rules_test.qnt in its rules leg and faults_test.qnt in its faults leg, each at seed 0x6542 and one sample.
+workflow_test.qnt and workflow_rules_test.qnt were one module, workflow_test.qnt, whose one `quint test` call took 261 s in run 48364514902: 59 s before its first test and 201 s for its 114 tests.
+workflow_test.qnt keeps the first 65 of the module's tests, in their order, 52 of them `run` tests: the plan form, the witnesses, the findings of version 37 and the approved text's rules by the acts of those findings.
+workflow_rules_test.qnt holds the other 48, in their order, 45 of them `run` tests, and the shape test of INFRA-57 normal that its corpus import brings, 49 in all: the rules of version 40 where the model's variant4 departed from it, the owner's acts after a CI notice, the controls of dropped rules and the later versions of a plan.
+Each imports the instances its own tests use, and both hold the unreduced instance `w` and the acts report, passedGroup and independentLast, which tests of both use.
+Each module pays its own typecheck and load, so neither takes half of 261 s: with at most 59 s of load each and the tests' 201 s shared in proportion to their count, about 175 s and 145 s, which no run has measured yet.
 model-plan-workflow-composition-tests tests v44_test.qnt in its workflow leg and faults_v44_test.qnt in its faults leg, the fixed-action tests and the planted faults of the rules of root spec version 44, each at seed 0x6542 and one sample.
 The approved leg holds all 33 properties, noLostWork, externalInterruption and defectNotice among them, in one simulator run of plan_workflow.qnt at seed 0x6542, 2,000 samples and 30 steps.
 No fast step expects an R2 property of the approved text to break.
@@ -3574,15 +3579,16 @@ The leg reports the grouped property-list result, names every property checked a
 A successful conjunction certifies all listed properties within that run's bounds.
 A failed group does not certify the other properties.
 The approved leg uploads its traces as `trace-plan-workflow-approved-<attempt>`, the trace of a hold run that broke a property.
-The eleven legs of the witness job keep all 43 witness checks, at most four to a leg, grouped by the times measured below.
+The eleven legs of the witness job keep all 43 witness checks, three to five to a leg, grouped so that each group's checker steps took at most 240 s in run 48364514902 (the table below).
 Every witness check runs 2,000 samples of 30 steps at seed 0x6542, except didOwnDefectRecovery's 50 steps, its step's `WITNESS_STEPS`, since a run that reaches that witness takes more than 30 steps.
 Each witness check first runs in the simulator, then uses TLC fallback on the same invariant if the simulator gives `ok`.
 The fallback uses a 2G heap and one worker.
 Simulator `violation` with a trace of at least one state whose status is `violation`, or TLC exit 12, passes that check; a simulator `violation` with no trace, which Quint gives where the module's init admits no state, fails it with no TLC run, and so do simulator errors and every other TLC exit; a simulator `violation` with a trace of the status `ok`, which Quint gives where a later sample's init gives no state, is no verdict, as `ok` is, so TLC decides.
 Only the witness legs install pinned Java and Apalache and start the shared server.
 The gen leg runs the generator tests under .github/scripts/bun_test_run.py, keeps their reports, and typechecks tests/models/plan-workflow/tsconfig.json.
-Each leg's timeout-minutes is the larger of its earlier limit and twice its checker steps' measured seconds plus its measured setup, rounded up to a minute, as the table below gives it; a leg whose checker steps have no measured time keeps its earlier limit.
-The fixture legs keep their limit of 6, which this layout does not change.
+Each leg's checker steps take at most 240 s in the slowest measured run, run 48364514902 at `792064e1`: 20% under the 5 minutes within which R4 has a fast leg's checker steps end, which leaves room for a slower runner.
+Each leg's timeout-minutes is the larger of its earlier limit and twice its checker steps' measured seconds plus its measured setup, rounded up to a minute, as the table below gives it; a new leg whose checker steps have no measured time keeps the limit of the leg it came from.
+The fixture legs' earlier limit is 6.
 
 Each leg of model-plan-workflow-fixtures samples one disposition or composition fixture of examples.qnt alone: disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle, composition-missing, composition-handover, composition-subset, composition-views, composition-default-child, composition-readiness, composition-legacy, composition-interruption, composition-interruption-scope or composition-labelled-handover.
 plan_workflow.qnt's init draws one setup of all of them, so the approved leg's run is no sample of each such fixture.
@@ -3590,14 +3596,19 @@ gen/texts.ts writes each fixture's main module, `fixture_<fixture>_approved.qnt`
 Each module binds the one workflow to that one setup of FIXTURES, with its own bounds, proposals and reduction flag, REDUCE_ALL, the witness flags, no plan and no fault: REDUCE_ALL reduces the setup where it reduces, and every move interleaves where it does not.
 Its init starts from `onlyElement(wf::setups)`, so a run ends with Quint's status error, never a pass, where Legion admits no setup of that name or more than one; a name that FIXTURES lacks and a setup that Legion refuses both leave none.
 A leg typechecks its module, then holds all 33 properties there at seed 0x6542, 2,000 samples and 30 steps, and uploads the trace of a hold run that broke a property as `trace-plan-workflow-fixtures-<fixture>-<attempt>`.
+composition-needs, composition-cycle and composition-missing instead typecheck in one leg, the part `typecheck`, and hold in another, the part `hold`, which uploads the trace: in one leg their two steps took 250 s, 261 s and 290 s in run 48364514902, and each hold alone took at most 238 s.
+The three are only in the matrix's `include`, since GitHub merges an entry of `include` that keeps a listed fixture into that fixture's leg rather than adding a leg.
+Each of the two legs names its part, so each step's `if:` and the outcomes step's `--leg` read it; a leg that kept the typecheck with no part would have the hold step's `if:` name the three fixtures.
 composition-interruption-scope instead holds in two legs, at seed 0x6542 and at seed 0x6543, 1,000 samples and 30 steps each, uploads each leg's traces as `trace-plan-workflow-fixtures-composition-interruption-scope-<seed>-<attempt>`, and runs no typecheck in its leg at 0x6543; each leg's hold is a check of its own, plan-workflow-fixtures-hold-composition-interruption-scope and plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543, so the fixture holds only where both legs pass and both ran.
 Dispatch keeps each result of a check of the spec files as a row of its own and lists a commit's rows newest first (`packages/envoy/internal/dispatch/specresults/specresults.go#Results`), combining none into one verdict, so one check written by both legs would let the later leg's result stand above the earlier one's.
 Its two checker steps have the fixed ids `check-plan-workflow-fixtures-typecheck` and `check-plan-workflow-fixtures-hold`, and its outcomes step passes `--leg plan-workflow-fixtures --suffix -<fixture>`, `-composition-interruption-scope-seed-0x6543` for the leg at 0x6543, as a deep part passes its suffix, so each leg reports its own of the job's 31 declarations and none of another leg's.
+A leg of one part passes `--leg plan-workflow-fixtures-<part>` with its fixture's suffix, so it takes its part's check of the fixture alone: the leg that typechecks writes no result of the hold, which the other leg writes.
+`--leg` and `--suffix` together take one check of the pair, so .github/scripts/model-outcomes.sh needed no new option for these legs.
 After the merge, the setups part of formal-models-deep checks each of these fixtures exhaustively in deep.qnt at its own bounds, and no check before the merge waits for that result.
 The family, its shards and the corpus modules have no composition input and no later version, so no composition or disposition result rests on them.
 
 A leg's outcomes step takes the checks of its job whose ids begin with the leg's prefix (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks), so two legs of one job whose ids share a prefix would each take both legs' checks, and each would write the other's skipped steps as could_not_run over the results of the leg that ran them.
-So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the checks-test, approved and gen legs of the caller's job and the legs of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does; or by the list of its check ids, `--checks`, as each witness leg and each typecheck leg of the caller's job does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-` and the seven typecheck ids the one prefix `plan-workflow-checks-typecheck-`.
+So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the checks-test, approved and gen legs of the caller's job and the legs of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does, beside `--leg plan-workflow-fixtures` or, in a leg of one part, `--leg plan-workflow-fixtures-<part>`; or by the list of its check ids, `--checks`, as each witness leg and each typecheck leg of the caller's job does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-` and the seven typecheck ids the one prefix `plan-workflow-checks-typecheck-`.
 With `--checks`, .github/scripts/model-outcomes.sh takes the listed steps and declarations alone and passes over each other check step of the job that the leg skipped, so that no leg writes another leg's result; it fails the job, after it writes the listed lines, where a check step outside the list ran, and it refuses a listed id that no step or no declaration of the job has.
 Each witness step names its group in its `if:`, and the outcomes step's CHECKS lists the ids of that group's steps, so a step that its group's list omits runs and fails its leg rather than losing its result.
 The two are not one list because each step's `if:` would then spell its own id, which takes .github/workflows/ci-job-models.yaml past its 64,000-byte limit.
@@ -3605,13 +3616,60 @@ Each typecheck step names its leg in its `if:`, as a witness step names its grou
 faults_test.qnt is a leg of model-plan-workflow-tests and not of the caller's job because its check id, plan-workflow-checks-test-faults, is a prefix of plan-workflow-checks-test-faults-deep, so no `--leg` of one job sets the two apart.
 Each declaration's test.job is its job's check-run name with no leg, as `packages/envoy/internal/dispatch/checkrunjob/checkrunjob.go#JobOf` maps the check run of a leg, so each job lists its own checks and its legs share them out.
 
-The legs follow the checker-step times of run 48338379992 at `379df9f8` on ubuntu-24.04-arm, where five check runs of the earlier nine jobs reached their limits.
+The legs follow the checker-step times of run 48364514902 at `792064e1` on ubuntu-24.04-arm, the slowest measured run, where seven legs' checker steps took more than 240 s: checks-typecheck 342 s, the fixture legs composition-missing 290 s, composition-cycle 261 s and composition-needs 250 s, witness group 11 264 s and group 9 245 s, and model-plan-workflow-tests's workflow leg 261 s.
+checks-typecheck ran all seven typechecks there: plan_workflow.qnt 51 s, deep.qnt 52 s, sim_deep.qnt 66 s, family_1232_approved.qnt 45 s, corpus_INFRA_4681_normal_approved.qnt 41 s, corpus_INFRA_3193_normal_approved.qnt 45 s and corpus_INFRA_3585_normal_approved.qnt 42 s; it is two legs since, of 169 s and 173 s.
+Each of the three fixtures typechecks in a leg and holds in another, didHandover moved from group 9 to group 4 and didManualClose from group 11 to group 7, the two groups with room, and workflow_test.qnt is two modules, each in a leg of its own.
+Eleven witness groups is the fewest that fit, since the 43 witnesses took 2,409 s in all, more than ten times 240 s.
+Each step's time is that of the leg where it ran, and a leg that this layout added takes its steps' times and its setup from the leg it came from.
+Setup is each job's measured steps besides its checker steps, and the witness legs take the largest setup of the witness jobs that ended:
+
+| Check run | Checker steps | Measured seconds | Setup seconds | timeout-minutes |
+| --- | --- | --- | --- | --- |
+| `model-plan-workflow (checks-typecheck)` | plan_workflow.qnt, deep.qnt and sim_deep.qnt | 51 + 52 + 66 = 169 | 30 | 8 |
+| `model-plan-workflow (checks-typecheck-facades)` | family_1232_approved.qnt and the three corpus modules | 45 + 41 + 45 + 42 = 173 | 30 | 8 |
+| `model-plan-workflow (checks-test)` | faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt | 70 + 2 = 72 | 24 | 6 |
+| `model-plan-workflow (approved)` | the hold run | 161 | 34 | 6 |
+| `model-plan-workflow (gen)` | the generator tests and typecheck | 8 + 2 = 10 | 38 | 5 |
+| `model-plan-workflow-tests (workflow)` | workflow_test.qnt, the first 65 tests of the module of 114 that took 261 s | not measured | 28 | 10 |
+| `model-plan-workflow-tests (rules)` | workflow_rules_test.qnt, the other 49 | not measured | 28 | 10 |
+| `model-plan-workflow-tests (faults)` | faults_test.qnt | 191 | 30 | 7 |
+| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt | 192 | 25 | 10 |
+| `model-plan-workflow-composition-tests (faults)` | faults_v44_test.qnt | 148 | 33 | 6 |
+| `model-plan-workflow-witnesses (1)` | didMerge, didAddPart, didStopNoReturn, didConfirm | 51 + 60 + 56 + 56 = 223 | 56 | 10 |
+| `model-plan-workflow-witnesses (2)` | didReturnAfterAttestation, didFix, didSubReport, didRetro | 54 + 63 + 54 + 54 = 225 | 56 | 10 |
+| `model-plan-workflow-witnesses (3)` | didFixNoCommit, didClose, didAgentWait, didJoinedReturn | 56 + 54 + 54 + 55 = 219 | 56 | 10 |
+| `model-plan-workflow-witnesses (4)` | didStalePass, didCancellation, didQualifiedNeed, didHandover | 55 + 65 + 56 + 53 = 229 | 56 | 10 |
+| `model-plan-workflow-witnesses (5)` | didStopAndRestart, didRestartedDone, didChildBoundary, didReadyBeforeVerification | 55 + 56 + 55 + 67 = 233 | 56 | 10 |
+| `model-plan-workflow-witnesses (6)` | didVersion, didNextChange, didCanonicalPart, didCanonicalize | 56 + 52 + 51 + 74 = 233 | 56 | 10 |
+| `model-plan-workflow-witnesses (7)` | didNoticeFailed, didMergeRefused, didSubstitute, didSessionReplacement, didManualClose | 33 + 33 + 34 + 34 + 52 = 186 | 56 | 10 |
+| `model-plan-workflow-witnesses (8)` | didTakeHead, didEarlyStart, didOwnerOnly, didInterruptionRecovery | 52 + 55 + 69 + 56 = 232 | 56 | 10 |
+| `model-plan-workflow-witnesses (9)` | didDefect, didCompositionRefused, didCanonicalAdmission | 56 + 79 + 57 = 192 | 56 | 10 |
+| `model-plan-workflow-witnesses (10)` | didLateDefect, didDispositionRefused, didTransfer, didOwnDefectRecovery | 52 + 51 + 61 + 61 = 225 | 56 | 10 |
+| `model-plan-workflow-witnesses (11)` | didSubsetClaim, didLegacyScoped, didDefectNotice | 96 + 59 + 57 = 212 | 56 | 10 |
+| `model-plan-workflow-fixtures (disposition-cancel)` | the typecheck and the hold | 31 + 78 = 109 | 26 | 6 |
+| `model-plan-workflow-fixtures (disposition-invalid)` | the typecheck and the hold | 51 + 127 = 178 | 34 | 7 |
+| `model-plan-workflow-fixtures (disposition-check)` | the typecheck and the hold | 31 + 46 = 77 | 47 | 6 |
+| `model-plan-workflow-fixtures (composition-needs, typecheck)` | the typecheck | 52 | 37 | 6 |
+| `model-plan-workflow-fixtures (composition-needs, hold)` | the hold | 198 | 37 | 8 |
+| `model-plan-workflow-fixtures (composition-cycle, typecheck)` | the typecheck | 49 | 31 | 6 |
+| `model-plan-workflow-fixtures (composition-cycle, hold)` | the hold | 212 | 31 | 8 |
+| `model-plan-workflow-fixtures (composition-missing, typecheck)` | the typecheck | 52 | 30 | 6 |
+| `model-plan-workflow-fixtures (composition-missing, hold)` | the hold | 238 | 30 | 9 |
+| `model-plan-workflow-fixtures (composition-handover)` | the typecheck and the hold | 47 + 145 = 192 | 29 | 7 |
+| `model-plan-workflow-fixtures (composition-subset)` | the typecheck and the hold | 51 + 132 = 183 | 31 | 7 |
+| `model-plan-workflow-fixtures (composition-views)` | the typecheck and the hold | 31 + 53 = 84 | 44 | 6 |
+| `model-plan-workflow-fixtures (composition-default-child)` | the typecheck and the hold | 49 + 133 = 182 | 38 | 7 |
+| `model-plan-workflow-fixtures (composition-readiness)` | the typecheck and the hold | 50 + 102 = 152 | 32 | 6 |
+| `model-plan-workflow-fixtures (composition-legacy)` | the typecheck and the hold | 47 + 130 = 177 | 36 | 7 |
+| `model-plan-workflow-fixtures (composition-interruption)` | the typecheck and the hold | 31 + 103 = 134 | 28 | 6 |
+| `model-plan-workflow-fixtures (composition-labelled-handover)` | the typecheck and the hold | 51 + 160 = 211 | 47 | 8 |
+| `model-plan-workflow-fixtures (composition-interruption-scope, 0x6542)` | the typecheck and the hold at 0x6542 | 51 + 178 = 229 | 35 | 9 |
+| `model-plan-workflow-fixtures (composition-interruption-scope, 0x6543)` | the hold at 0x6543 | 170 | 31 | 7 |
+
+The layout before this one followed run 48338379992 at `379df9f8`, also on ubuntu-24.04-arm, where five check runs of the earlier nine jobs reached their limits.
 There the checks leg was cancelled 134 s into faults_test.qnt after its seven typechecks, model-plan-workflow-composition-tests 84 s into faults_v44_test.qnt after v44_test.qnt, the first two witness jobs after ten of their twelve calls each, and the fixture leg composition-interruption-scope during its hold.
 The typecheck steps took 27 s to 52 s, the typechecks of the fifteen fixtures' main modules 31 s to 52 s.
-The typecheck leg is two legs since run 48364514902 at `792064e1`, also on ubuntu-24.04-arm, where the one leg checks-typecheck ran all seven typechecks in 342 s of checker steps: plan_workflow.qnt 51 s, deep.qnt 52 s, sim_deep.qnt 66 s, family_1232_approved.qnt 45 s, corpus_INFRA_4681_normal_approved.qnt 41 s, corpus_INFRA_3193_normal_approved.qnt 45 s and corpus_INFRA_3585_normal_approved.qnt 42 s; every other leg's checker steps there took at most 290 s.
-342 s is past the 5 minutes within which each leg's checker steps must end, so checks-typecheck now keeps plan_workflow.qnt, deep.qnt and sim_deep.qnt, 169 s of that run's steps, and checks-typecheck-facades takes the family and corpus modules, 173 s.
-Each keeps the earlier leg's limit of 8 minutes, above twice its seconds plus the 15 s of setup the leg took at `379df9f8`, 6 and 7 minutes rounded up.
-Setup is each job's measured steps besides its checker steps, and the witness legs take the largest setup of the witness jobs that ended:
+Its rows, and those of the typecheck split at `792064e1`, which took that leg's setup of 15 s, gave that layout's limits:
 
 | Check run | Checker steps | Measured seconds | Setup seconds | timeout-minutes |
 | --- | --- | --- | --- | --- |
@@ -3637,9 +3695,9 @@ Setup is each job's measured steps besides its checker steps, and the witness le
 | `model-plan-workflow-witnesses (10)` | didLateDefect, didDispositionRefused, didTransfer, didOwnDefectRecovery | 55 + 57 + 59 = 171; didLateDefect not measured | 57 | 10 |
 | `model-plan-workflow-witnesses (11)` | didSubsetClaim, didLegacyScoped, didManualClose, didDefectNotice | 87 + 51 + 56 + 53 = 247 | 57 | 10 |
 
-The four witnesses that run did not reach have no time yet, so each is in a group of three measured ones.
-A leg holds one test module at most, the finest split R4 allows, so v44_test.qnt and workflow_test.qnt leave no room for a runner 1.7 times slower, and neither does a witness group of four, whose measured groups took 227 s to 247 s.
-A run at the final head measures each leg.
+In that run four witnesses had no time, so each was in a group of three measured ones.
+A leg holds one test module at most, the finest split R4 allows, so a test module whose leg does not fit becomes two modules.
+A run at the final head measures each leg, workflow_test.qnt's and workflow_rules_test.qnt's among them.
 
 Bazel selects the five jobs as one, through the unit `model-plan-workflow/model-plan-workflow`.
 Each of the five writes that unit and its targets the same way in its env, so the selector reads one unit that every leg of the five runs, and it refuses a unit that two sub-jobs write differently.
@@ -3671,7 +3729,7 @@ The retained parts keep their result ids, trace uploads and shared outcomes/resu
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production legs, parts or declarations; the model's README preserves their measured results, plans, traces and commits as historical evidence.
 Each checker step has one declaration in .dispatch/spec/plan-workflow.yaml under the check-run name of the job that holds it, with no matrix leg, and each checker step of a fixture leg has one for each fixture.
-The model has 90 fast checks and 22 deep checker steps, 112 declarations in total: twelve checker steps in the legs of the job of the caller's id, one in each leg of model-plan-workflow-tests and of model-plan-workflow-composition-tests, 43 in the legs of model-plan-workflow-witnesses, three or four to a leg, and two in each fixture leg but the leg of composition-interruption-scope at 0x6543, which holds one.
+The model has 91 fast checks and 22 deep checker steps, 113 declarations in total: twelve checker steps in the legs of the job of the caller's id, one in each leg of model-plan-workflow-tests and of model-plan-workflow-composition-tests, 43 in the legs of model-plan-workflow-witnesses, three to five to a leg, and two in each fixture leg but the leg of composition-interruption-scope at 0x6543 and each leg of one part, which hold one.
 The jobs still run the ordinary Bun commands and .github/scripts/quint-check.sh, not a separate model runner.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
@@ -3758,8 +3816,9 @@ Plan-workflow declares its checks in .dispatch/spec/plan-workflow.yaml.
 Each declaration's test.job is the job's check-run name with no leg, `formal-models-deep / formal-models-deep`.
 Each leg ends with the outcomes step and the results step
 (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
-The outcomes step selects a fixture or airlock part's one check step through `--leg <part>`.
+The outcomes step runs .github/scripts/formal-models-deep-outcomes.sh, which runs model-outcomes.sh with the part's model id and selects a fixture or airlock part's one check step through `--leg <part>`.
 It selects a plan-workflow part's checker steps through OUTCOMES_LEG and OUTCOMES_SUFFIX, passed as `--leg` and `--suffix`.
+The script holds what the step's expression held, the model id of each fixture and airlock part among it, so that ci-job-models.yaml stays within 64,000 bytes.
 Every leg installs the Go that packages/envoy/go.mod
 names, since both steps build commands of it.
 A plan-workflow part's step after its install, .github/scripts/plan-workflow-deep-part.sh, reads the part's kind, text, shard and plan off its name.

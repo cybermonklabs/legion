@@ -8,9 +8,10 @@ name: CI job models
 # the fast check of the plan-workflow Quint model (tests/models/plan-workflow), and
 # `.github/workflows/ci.yaml#formal-models-deep` every model's deep parts, each a leg of its matrix.
 # The plan-workflow fast check uses five jobs for its caller: the job of the caller's id, in five legs,
-# `model-plan-workflow-tests` and `model-plan-workflow-composition-tests`, in two legs each, `model-plan-workflow-witnesses`,
-# in a leg for each group of witnesses, and `model-plan-workflow-fixtures`, in a leg for each fixture, with
-# the check run `model-plan-workflow / <job id>`, and a leg's with ` (<leg>)` after it.
+# `model-plan-workflow-tests` and `model-plan-workflow-composition-tests`, in a leg for each test module,
+# `model-plan-workflow-witnesses`, in a leg for each group of witnesses, and `model-plan-workflow-fixtures`, in a leg
+# for each fixture, or one for its typecheck and one for its hold, with the check run
+# `model-plan-workflow / <job id>`, and a leg's with ` (<leg>)` after it.
 # Each caller passes its own id as `job`, and keeps `needs: changes` and the whole `if:` that
 # decides whether its steps run, so the `if:` each job here carries only picks the jobs that run for
 # the caller. The jobs share a file because ci.yaml may call no more reusable workflows
@@ -489,9 +490,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [workflow, faults]
+        leg: [workflow, rules, faults]
     # Each leg's limit is the larger of its earlier one and twice its measured checker steps plus its setup, rounded up.
-    timeout-minutes: &test-limits ${{ fromJSON('{"workflow":10,"faults":6}')[matrix.leg] }}
+    timeout-minutes: ${{ matrix.leg == 'faults' && 7 || 10 }}
     env: *fast-unit
     defaults: *fast-directory
     steps:
@@ -505,6 +506,10 @@ jobs:
         name: Test workflow_test.qnt, the plan form, the witnesses and the findings
         if: &leg-workflow ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'workflow' }}
         run: ../../../.github/scripts/quint-check.sh test workflow_test.qnt --seed 0x6542 --samples 1
+      - id: check-plan-workflow-checks-test-rules
+        name: Test workflow_rules_test.qnt, the rules of version 40, the owner's acts and the versions
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'rules' }}
+        run: ../../../.github/scripts/quint-check.sh test workflow_rules_test.qnt --seed 0x6542 --samples 1
       - id: check-plan-workflow-checks-test-faults
         name: Test faults_test.qnt, the planted faults
         if: &leg-faults ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'faults' }}
@@ -528,7 +533,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: [workflow, faults]
-    timeout-minutes: *test-limits
+    timeout-minutes: ${{ matrix.leg == 'faults' && 6 || 10 }}
     env: *fast-unit
     defaults: *fast-directory
     steps:
@@ -574,7 +579,7 @@ jobs:
         with:
           java: 'true'
       - name: Start the pinned Apalache server
-        if: &fast-ready ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: *apalache-server
       - id: check-plan-workflow-witnesses-did-merge
         name: Reach didMerge
@@ -744,7 +749,7 @@ jobs:
         run: *witness
       - id: check-plan-workflow-witnesses-did-handover
         name: Reach didHandover
-        if: *group-9
+        if: *group-4
         env: {WITNESS: didHandover}
         run: *witness
       - id: check-plan-workflow-witnesses-did-canonical-admission
@@ -784,7 +789,7 @@ jobs:
         run: *witness
       - id: check-plan-workflow-witnesses-did-manual-close
         name: Reach didManualClose
-        if: *group-11
+        if: *group-7
         env: {WITNESS: didManualClose}
         run: *witness
       - id: check-plan-workflow-witnesses-did-defect-notice
@@ -805,14 +810,14 @@ jobs:
             "1": "plan-workflow-witnesses-did-merge plan-workflow-witnesses-did-add-part plan-workflow-witnesses-did-stop-no-return plan-workflow-witnesses-did-confirm",
             "2": "plan-workflow-witnesses-did-return-after-attestation plan-workflow-witnesses-did-fix plan-workflow-witnesses-did-sub-report plan-workflow-witnesses-did-retro",
             "3": "plan-workflow-witnesses-did-fix-no-commit plan-workflow-witnesses-did-close plan-workflow-witnesses-did-agent-wait plan-workflow-witnesses-did-joined-return",
-            "4": "plan-workflow-witnesses-did-stale-pass plan-workflow-witnesses-did-cancellation plan-workflow-witnesses-did-qualified-need",
+            "4": "plan-workflow-witnesses-did-stale-pass plan-workflow-witnesses-did-cancellation plan-workflow-witnesses-did-qualified-need plan-workflow-witnesses-did-handover",
             "5": "plan-workflow-witnesses-did-stop-and-restart plan-workflow-witnesses-did-restarted-done plan-workflow-witnesses-did-child-boundary plan-workflow-witnesses-did-ready-before-verification",
             "6": "plan-workflow-witnesses-did-version plan-workflow-witnesses-did-next-change plan-workflow-witnesses-did-canonical-part plan-workflow-witnesses-did-canonicalize",
-            "7": "plan-workflow-witnesses-did-notice-failed plan-workflow-witnesses-did-merge-refused plan-workflow-witnesses-did-substitute plan-workflow-witnesses-did-session-replacement",
+            "7": "plan-workflow-witnesses-did-notice-failed plan-workflow-witnesses-did-merge-refused plan-workflow-witnesses-did-substitute plan-workflow-witnesses-did-session-replacement plan-workflow-witnesses-did-manual-close",
             "8": "plan-workflow-witnesses-did-take-head plan-workflow-witnesses-did-early-start plan-workflow-witnesses-did-owner-only plan-workflow-witnesses-did-interruption-recovery",
-            "9": "plan-workflow-witnesses-did-defect plan-workflow-witnesses-did-composition-refused plan-workflow-witnesses-did-handover plan-workflow-witnesses-did-canonical-admission",
+            "9": "plan-workflow-witnesses-did-defect plan-workflow-witnesses-did-composition-refused plan-workflow-witnesses-did-canonical-admission",
             "10": "plan-workflow-witnesses-did-late-defect plan-workflow-witnesses-did-disposition-refused plan-workflow-witnesses-did-transfer plan-workflow-witnesses-did-own-defect-recovery",
-            "11": "plan-workflow-witnesses-did-subset-claim plan-workflow-witnesses-did-legacy-scoped plan-workflow-witnesses-did-manual-close plan-workflow-witnesses-did-defect-notice"
+            "11": "plan-workflow-witnesses-did-subset-claim plan-workflow-witnesses-did-legacy-scoped plan-workflow-witnesses-did-defect-notice"
             }')[format('{0}', matrix.group)] }}
         run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-witnesses' --checks "$CHECKS"
       - *fast-results
@@ -825,14 +830,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle,
-          composition-missing, composition-handover, composition-subset, composition-views, composition-default-child,
-          composition-readiness, composition-legacy, composition-interruption, composition-labelled-handover]
+        fixture: [disposition-cancel, disposition-invalid, disposition-check, composition-handover, composition-subset,
+          composition-views, composition-default-child, composition-readiness, composition-legacy, composition-interruption,
+          composition-labelled-handover]
         # composition-interruption-scope holds in two legs, at two seeds of 1,000 samples each, each leg's hold a check of its own.
         include:
           - {fixture: composition-interruption-scope, seed: '0x6542'}
           - {fixture: composition-interruption-scope, seed: '0x6543'}
-    timeout-minutes: 6 # provisional, the fixture legs' earlier limit
+          # These three typecheck in a leg and hold in another, as the two took over 240 s in one.
+          - {fixture: composition-needs, part: typecheck}
+          - {fixture: composition-needs, part: hold}
+          - {fixture: composition-cycle, part: typecheck}
+          - {fixture: composition-cycle, part: hold}
+          - {fixture: composition-missing, part: typecheck}
+          - {fixture: composition-missing, part: hold}
+    # Each leg's limit by the rule of the other legs: its fixture's, but 6 where it only typechecks and 7 at seed 0x6543.
+    timeout-minutes: >-
+      ${{ matrix.part != 'typecheck' && (matrix.seed == '0x6543' && 7 || fromJSON('{"disposition-invalid":7,
+      "composition-needs":8,"composition-cycle":8,"composition-missing":9,"composition-handover":7,"composition-subset":7,
+      "composition-default-child":7,"composition-legacy":7,"composition-labelled-handover":8,
+      "composition-interruption-scope":9}')[matrix.fixture]) || 6 }}
     env: *fast-unit
     defaults: *fast-directory
     steps:
@@ -841,12 +858,12 @@ jobs:
       - *fast-tools
       - id: check-plan-workflow-fixtures-typecheck
         name: Typecheck the fixture's main module
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.seed != '0x6543' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.seed != '0x6543' && matrix.part != 'hold' }}
         env: {FIXTURE: '${{ matrix.fixture }}'}
         run: ../../../.github/scripts/quint-check.sh typecheck "fixture_${FIXTURE//-/_}_approved.qnt"
       - id: check-plan-workflow-fixtures-hold
         name: Hold all 33 properties on the fixture alone
-        if: *fast-ready
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part != 'typecheck' }}
         env:
           FIXTURE: '${{ matrix.fixture }}'
           HOLDS: *holds
@@ -866,7 +883,7 @@ jobs:
         working-directory: .
         env:
           STEPS: ${{ toJSON(steps) }}
-        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-fixtures' --leg plan-workflow-fixtures --suffix '-${{ matrix.fixture }}${{ matrix.seed == '0x6543' && '-seed-0x6543' || '' }}'
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-fixtures' --leg plan-workflow-fixtures${{ matrix.part && format('-{0}', matrix.part) || '' }} --suffix '-${{ matrix.fixture }}${{ matrix.seed == '0x6543' && '-seed-0x6543' || '' }}'
       - *fast-results
       - *fast-ci-ok
 
@@ -914,17 +931,10 @@ jobs:
       BAZEL_UNIT: formal-models-deep/formal-models-deep
       BAZEL_TARGETS: //.github/ci/jobs:formal-models-deep_steps
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *fast-checkout
       # Every leg: airlock-fuzz runs go test, and the outcomes and results steps at the end build
       # their commands with the Go that packages/envoy/go.mod names.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      - *fast-go
 
       # fixture-simulate and fixture-tlc: Quint and its evaluator on PATH, and for TLC the JRE and
       # Apalache, each from its pinned row.
@@ -1096,19 +1106,14 @@ jobs:
           name: trace-${{ matrix.part }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/traces/
           if-no-files-found: ignore
-      # A fixture or airlock leg's one check step is check-<part>, so --leg takes that step alone, and no check step of
-      # another leg, which this leg skips; its model id is read off the map. A plan-workflow part passes the model id,
-      # leg and suffix that its read step writes (OUTCOMES_MODEL, OUTCOMES_LEG and OUTCOMES_SUFFIX).
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes
         name: List the outcome of each check step for its check
         if: ${{ !cancelled() }}
         env:
           STEPS: ${{ toJSON(steps) }}
-        run: >-
-          .github/scripts/model-outcomes.sh
-          '${{ env.OUTCOMES_MODEL || fromJSON('{"fixture-simulate":"fixture","fixture-tlc":"fixture","airlock-fuzz":"airlock"}')[matrix.part] }}'
-          'formal-models-deep / formal-models-deep' --leg '${{ env.OUTCOMES_LEG || matrix.part }}'${{ env.OUTCOMES_SUFFIX && format(' --suffix {0}', env.OUTCOMES_SUFFIX) || '' }}
+          PART: ${{ matrix.part }}
+        run: .github/scripts/formal-models-deep-outcomes.sh
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
