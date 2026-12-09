@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FetchStatus, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -14,7 +14,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
+import { agentMessagesQuery, sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
@@ -41,6 +41,7 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefreshLine } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { useIsHuman } from "../../hooks/useIsHuman";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -69,7 +70,6 @@ import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/Targ
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
-import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -1329,6 +1329,19 @@ function WindowedList({
   );
 }
 
+/** Whether `read`, one of the reads that place a row in its group, holds the list's first draw:
+ *  its first fetch is out and has neither answered nor failed. A row drawn before then would be
+ *  drawn in a group the answer can move it out of, and a press on it as it moves reaches no row.
+ *  A read that failed once, or that is not fetching (a read the page does not ask), holds
+ *  nothing: the rows are drawn without the grouping it would give. */
+function holdsFirstDraw(read: {
+  readonly data: unknown;
+  readonly failureCount: number;
+  readonly fetchStatus: FetchStatus;
+}): boolean {
+  return read.data === undefined && read.fetchStatus === "fetching" && read.failureCount === 0;
+}
+
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
  * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
@@ -1347,8 +1360,10 @@ export function AgentsPage(): ReactNode {
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
   // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys: a
-  // count read of their own, with no ask row (`useSessionAskCounts`).
-  const sessionCounts = useSessionAskCounts();
+  // count read of their own, with no ask row, asked only for a person, as `useSessionAskCounts`
+  // asks it. The page reads the read's state as well as its data (`holdsFirstDraw`).
+  const sessionCountsRead = useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() });
+  const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
   // in the person's other browsers at once.
@@ -1363,8 +1378,10 @@ export function AgentsPage(): ReactNode {
   // each answered, no session can be put in Needs you, so each group heading is drawn without its
   // count rather than with one taken from a read that has not come in (or whose first read
   // failed). Every row pill is absent at zero, so none of them draws a number from such a read
-  // either.
+  // either. The rows themselves wait for both reads' first answers (`groupingHeld`), so a row is
+  // first drawn in the group those answers put it in; a read that fails draws them ungrouped.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
+  const groupingHeld = holdsFirstDraw(sessionCountsRead) || holdsFirstDraw(agentStateRead);
   // The two card numbers and the search box's "issue key" field, from the one read: the first,
   // the reader's own work with this session - a question whose next move is a person's and which
   // waits on them, one meaning for every count of what waits on the reader, wherever it is shown.
@@ -1634,9 +1651,10 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  // The skeleton holds only until a first read of the list settles (`useAgentRows`): a poll that is
-  // out keeps the page the last read settled, its header, its rows and its note of a failure.
-  if (isPending) return <LoadingSkeleton label="Loading agents" />;
+  // The skeleton holds until a first read of the list settles (`useAgentRows`) and until the reads
+  // that group its rows have each answered or failed once (`groupingHeld`): a poll that is out
+  // keeps the page the last read settled, its header, its rows and its note of a failure.
+  if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list
   // that is refilling is no failure to report, and the page says so in its place.

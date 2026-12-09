@@ -6319,27 +6319,53 @@ test("j focuses the row it steps to when a focus inside that row named it last",
 });
 
 // The grouping, the group headings' counts and the row pills read the session counts and the agent
-// state: a heading says how many rows it holds only once the reads that place a row in its group
-// have answered, rather than counting every session as needing nothing.
-test("a group heading draws no count until the reads that place a row in its group answer", async () => {
+// state. The rows wait for those reads: a row drawn before them is drawn in a group their answer
+// can move it out of, under the reader's press. So while the session counts are out the list is
+// its loading state, and once they answer each row is first drawn in its group, and each heading
+// says how many rows it holds.
+test("the list draws its rows only once the reads that place a row in its group answer", async () => {
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
 
   try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(await screen.findByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+
+    held.resolve({ sessions: [PLANNER_COUNTS] });
     const region = await screen.findByRole("region", { name: "Agents" });
-    // The rows are listed: the agents read answered, and it is the session counts that are out.
-    await within(region).findByRole("heading", { level: 2, name: "Planner" });
+    // The Planner's activity alone would put it in Active: its asks waiting on the reader put it
+    // in Needs you, and it is first drawn there.
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+    expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A grouping read that fails holds the list no longer: the rows are drawn as their own activity
+// groups them, no session is put in Needs you, and no heading draws a count taken from a read that
+// did not answer.
+test("a session count read that fails draws the rows, with no heading's count and nobody in Needs you", async () => {
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ sessions: held.promise });
+
+  try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
+    held.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }));
+    const region = await screen.findByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "active");
+    expect(region.querySelector('[data-agent-section="needs-you"]')).toBeNull();
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
       expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();
       expect(
         screen.queryByTestId(`agents-group-count-${group}`),
-        `${group} counted before its reads answered`
+        `${group} counted from a read that failed`
       ).toBeNull();
     }
-
-    held.resolve({ sessions: [PLANNER_COUNTS] });
-    await waitFor(() => expect(screen.getByTestId("agents-group-count-needs-you")).toBeDefined());
-    expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
   } finally {
     page.view.unmount();
     page.restore();
