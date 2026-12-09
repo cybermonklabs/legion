@@ -19,7 +19,7 @@ import (
 func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	if err := store.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(t.Context(), "alice@d.example", "refresh-token"); err != nil {
+	if err := store.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(t.Context(), "alice@d.example", "refresh-token", ""); err != nil {
 		t.Fatal(err)
 	}
 	people := newMemoryPeople()
