@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -207,7 +208,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				committed, err := os.ReadFile(path)
+				committed, err := openapifiles.Read(path)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "claim",
+    srcs = [
+        "agentname.go",
+        "branch.go",
+        "claim.go",
+        "sessionwork.go",
+        "token.go",
+        "tree.go",
+        "wire.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/claim",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "claim_test",
+    srcs = [
+        "agentname_test.go",
+        "branch_test.go",
+        "claim_test.go",
+        "sessionwork_test.go",
+        "token_test.go",
+        "tree_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/project-tokens.json",  # keep
+        "//packages/envoy/internal/contracts:generated.go",  # keep
+    ],
+    embed = [":claim"],
+)
