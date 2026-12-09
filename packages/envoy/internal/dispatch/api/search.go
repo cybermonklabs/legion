@@ -1060,7 +1060,7 @@ var errSearchTimedOut = errors.New("the search statement ran past its statement_
 // statement that ran out. It says the result is unknown, since a reader who took it for an empty
 // result would conclude that nothing matches, when the search never finished to say so. It asks
 // for no retry, since a refusal that tells every caller to try again multiplies the load that
-// caused it (dispatch://INFRA-8706); the one hint it gives is what a caller can change.
+// caused it; the one hint it gives is what a caller can change.
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
 
 // endedSearchStatement is a search statement Postgres ended (searchStatementEnded), with the

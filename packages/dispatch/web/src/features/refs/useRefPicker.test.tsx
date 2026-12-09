@@ -537,7 +537,7 @@ test("the matched part of a document-backed ask links to the part, not the docum
 for (const [code, message] of [
   [
     "SEARCH_BUSY",
-    "every meaning-search slot was held and a search by keywords alone found nothing, so this search did not run and its result is unknown: this is not an empty result",
+    "every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result",
   ],
   [
     "SEARCH_TIMEOUT",

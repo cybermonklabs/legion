@@ -9,7 +9,7 @@ function busyResponse(): Response {
     {
       code: "SEARCH_BUSY",
       error:
-        "every meaning-search slot was held and a search by keywords alone found nothing, so this search did not run and its result is unknown: this is not an empty result",
+        "every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result",
     },
     { headers: { "Retry-After": "1" }, status: 503 }
   );
