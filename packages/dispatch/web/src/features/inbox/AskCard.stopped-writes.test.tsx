@@ -180,7 +180,7 @@ test("a clarification the reader stopped says Retry asks again under its key, no
   try {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    const field = card.getByLabelText("Your answer");
+    const field = card.getByLabelText("Ask a question back");
     await user.click(field);
     await user.paste("Ship what, exactly?");
     await askBack(user, view.container);
@@ -397,7 +397,7 @@ test("a stopped question back's Retry after the card moves to another ask posts 
   try {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    await user.click(screen.getByLabelText("Your answer"));
+    await user.click(screen.getByLabelText("Ask a question back"));
     await user.paste("Ship what, exactly?");
     await askBack(user, view.container);
     await stopTheLateWrite(queryClient);
@@ -443,7 +443,9 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
   try {
     jest.useFakeTimers();
     // user-event's paste carries text, never the file this field uploads.
-    fireEvent.paste(screen.getByLabelText("Your answer"), { clipboardData: { files: [shot] } });
+    fireEvent.paste(screen.getByLabelText("Ask a question back"), {
+      clipboardData: { files: [shot] },
+    });
     await tick(1_000);
     await untilAttempted(uploadArtifact, 1);
     await stopTheLateWrite(queryClient);
@@ -461,7 +463,7 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
     expect(again?.[0]).toEqual({ issue: "CORE-1" });
     expect(again?.[2].key).toBe(stoppedKey);
     expect(answerDraft("ask-1")).toBe(SHOT_TEXT);
-    expect(screen.getByLabelText("Your answer")).toHaveValue("");
+    expect(screen.getByLabelText("Ask a question back")).toHaveValue("");
   } finally {
     realClock();
     view.unmount();

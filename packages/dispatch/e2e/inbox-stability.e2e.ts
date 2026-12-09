@@ -181,7 +181,7 @@ test("a row being typed into keeps its draft when an agent's progress note flips
     await centreRow(row);
     // The question's own card, in the reading column once the row is selected - which is also
     // what holds the row there.
-    const field = (await askCard(page, target.ask.id)).getByLabel("Your answer");
+    const field = (await askCard(page, target.ask.id)).getByLabel("Ask a question back");
     await field.click();
     await field.fill("Ship it once the audit lands");
     const scrolled = await listScrollTop(page);
@@ -223,7 +223,7 @@ test("the reader's own Ask back leaves the view still and holds the row only whe
     // Scrolled, so the centre fallback is live too: on release nothing may follow the row down.
     await centreRow(row);
     const card = await askCard(page, target.ask.id);
-    const field = card.getByLabel("Your answer");
+    const field = card.getByLabel("Ask a question back");
     await field.click();
     await field.fill("Ship what, exactly?");
     // Ask back from the split button's menu: the box keeps its text, and the action reads Ask

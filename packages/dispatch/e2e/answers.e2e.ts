@@ -360,7 +360,7 @@ test("changing a decision block's answer rewrites the block in the document", as
     const block = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
     const hosted = block.locator("article[data-testid^=ask-]");
     await expect(hosted).toBeVisible();
-    await hosted.getByLabel("Your answer").fill("Release tonight.");
+    await hosted.getByLabel("Ask a question back").fill("Release tonight.");
     await hosted.getByRole("radio", { name: "Ship Release it" }).check();
     await hosted.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(block).toContainText("Answered by alice");

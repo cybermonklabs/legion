@@ -208,7 +208,8 @@ test("the answer box stands in place under the options with the split button's a
   try {
     const body = within(bodyOf(open.container));
     const hold = await body.findByRole("radio", { name: "Hold" });
-    const box = body.getByRole("textbox", { name: "Your answer" });
+    // The box is named for what it holds while no option is picked: a question back.
+    const box = body.getByRole("textbox", { name: "Ask a question back" });
     expect(box).toHaveAttribute("data-ask-answer", "");
     // With no option picked the action is Ask back.
     const action = body.getByRole("button", { name: "Ask back" });
@@ -314,8 +315,8 @@ test("on an ask with no options Ask back is the split button's menu item, and a 
     await user.click(body.getByRole("button", { name: "More actions" }));
     await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
     // The action reads Ask back, refusing with its reason while the box is empty, and the box
-    // takes the focus.
-    const box = body.getByRole("textbox", { name: "Your answer" });
+    // takes the focus, named for the question back it now holds.
+    const box = body.getByRole("textbox", { name: "Ask a question back" });
     expect(box).toHaveFocus();
     expect(box).toHaveAttribute("data-asking-back", "true");
     const askBack = body.getByRole("button", { name: "Ask back" });
@@ -644,7 +645,7 @@ test("the ask body sends no request", async () => {
   try {
     const body = within(bodyOf(view.container));
     expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
-    expect(body.getByRole("textbox", { name: "Reason" })).toBeTruthy();
+    expect(body.getByRole("textbox", { name: "Ask a question back" })).toBeTruthy();
     expect(body.getByRole("button", { name: "More actions" })).toBeTruthy();
     // Every read the body could start has had its chance to.
     await waitFor(() => expect(body.getByText(/^Approved at version 11/)).toBeTruthy());

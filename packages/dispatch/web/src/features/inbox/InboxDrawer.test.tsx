@@ -312,7 +312,7 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
 
     // `b` asks back, from the card: the box takes the focus and the action reads Ask back.
     await user.keyboard("b");
-    const box = within(card).getByLabelText("Your answer");
+    const box = within(card).getByLabelText("Ask a question back");
     await waitFor(() => expect(box).toHaveFocus());
     expect(within(card).getByRole("button", { name: "Ask back" })).toBeTruthy();
     expect(appKeymap.conflicts()).toEqual([]);

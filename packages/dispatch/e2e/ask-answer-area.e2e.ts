@@ -382,8 +382,9 @@ test("a decision block's answer area picks a session the same way and asks back 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     const card = await expectHosted(block);
-    // The answer box stands in place under the options.
-    const field = card.getByLabel("Your answer");
+    // The answer box stands in place under the options, named for the question back it holds
+    // while none is picked.
+    const field = card.getByLabel("Ask a question back");
     await pickPlanner(field, "Ask ");
 
     await startAskBack(card);

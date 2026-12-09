@@ -240,9 +240,12 @@ function renderCard({
     footer: scoped,
     section,
     user,
-    /** The compact card's answer box, which stands in place. */
+    /** The compact card's answer box, which stands in place, by the name it has in either mode:
+     *  the answer's, or the question back's while the action asks one. */
     async answerField() {
-      return (await scoped.findByLabelText("Your answer")) as HTMLTextAreaElement;
+      return (await scoped.findByLabelText(
+        /^(Your answer|Ask a question back)$/
+      )) as HTMLTextAreaElement;
     },
     /** The option rows of the record under the block, which a reply in the same footer - a
      *  list item of its own - is no part of. */

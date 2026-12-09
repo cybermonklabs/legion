@@ -677,7 +677,9 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     // what waits for it. The ask offers options and none is picked, so the split button's action
     // is Ask back, and one press of it sends the question.
     const questionCard = await askCard(page, questionShaped.id);
-    await questionCard.getByLabel("Your answer").fill("How does this fit our release plan?");
+    await questionCard
+      .getByLabel("Ask a question back")
+      .fill("How does this fit our release plan?");
     await expect(questionCard.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
     await questionCard.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect(questionCard.getByTestId(`thread-${questionShaped.id}`)).toContainText(

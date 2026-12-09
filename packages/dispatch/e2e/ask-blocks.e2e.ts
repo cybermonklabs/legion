@@ -101,7 +101,7 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     await expect(hosted.getByRole("radio")).toHaveCount(3);
     // Nothing chosen yet: the action under the answer box, which stands in place, asks a
     // question back while no option is picked, and has nothing to send.
-    const answer = hosted.getByLabel("Your answer");
+    const answer = hosted.locator("[data-ask-answer]");
     const submit = hosted.locator("[data-ask-action]");
     await expect(submit).toHaveText("Ask back");
     await expect(submit).toBeDisabled();
@@ -168,7 +168,7 @@ test("a reader asks back from a decision block: the question threads under the b
     await startAskBack(hosted);
     const askBack = hosted.locator("[data-ask-action]");
     await expect(askBack).toBeDisabled();
-    await hosted.getByLabel("Your answer").fill(question);
+    await hosted.getByLabel("Ask a question back").fill(question);
     await expect(askBack).toBeEnabled();
     await block.scrollIntoViewIfNeeded();
     await block.screenshot({
@@ -177,7 +177,7 @@ test("a reader asks back from a decision block: the question threads under the b
     await askBack.click();
 
     // The clarification remains directly visible under the block while the decision stays open.
-    await expect(hosted.getByLabel("Your answer")).toHaveValue("");
+    await expect(hosted.getByLabel("Ask a question back")).toHaveValue("");
     const thread = block.getByTestId(`thread-${blockAsk.id}`);
     await expect(thread).toContainText(questionLead);
     // The reply is typeset as the Inbox typesets it: a real list and a code box, not bare text.
@@ -234,7 +234,7 @@ test("a decision block that takes several answers keeps the box for the reader's
     const hosted = await expectHosted(block);
     const other = hosted.getByRole("checkbox", { exact: true, name: "Other" });
     const docs = hosted.getByRole("checkbox", { exact: true, name: "Docs" });
-    const box = hosted.getByLabel("Your answer");
+    const box = hosted.locator("[data-ask-answer]");
     const disclosure = hosted.locator("[data-ask-note-disclosure]");
     // Nothing ticked: the box stands in place, and no disclosure is drawn.
     await expect(box).toBeVisible();

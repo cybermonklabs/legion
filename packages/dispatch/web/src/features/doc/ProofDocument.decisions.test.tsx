@@ -255,7 +255,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     expect(block.queryByTestId("turn-ask-1")).toBeNull();
     // The decision offers options and none is picked, so the card's action asks back: one press
     // sends the box as a question back.
-    await user.click(block.getByLabelText("Your answer"));
+    await user.click(block.getByLabelText("Ask a question back"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));

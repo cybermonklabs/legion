@@ -157,13 +157,15 @@ test("`b` asks back over a picked option, and Escape takes the card back to Answ
     expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
     act(() => ship.focus());
     await user.keyboard("b");
-    const box = card().getByLabelText("Your answer");
+    const box = card().getByLabelText("Ask a question back");
     await waitFor(() => expect(box).toHaveFocus());
     expect(box).toHaveAttribute("data-asking-back", "true");
     expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(box).toHaveAttribute("data-asking-back", "false");
     expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    // The box is named for what it holds: the answer again, once Escape leaves Ask back.
+    expect(card().getByLabelText("Your answer")).toBe(box);
   } finally {
     view.unmount();
   }
@@ -230,7 +232,7 @@ test("a selection of an anchored ask's quote offers no Define, and q still quote
     act(() => chevron.focus());
     selectWordsOf(quote);
     await user.keyboard("q");
-    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveValue(
+    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveValue(
       "> The chosen passage.\n\n"
     );
 
@@ -588,7 +590,7 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
     await user.click(screen.getByText(ask.question));
     expect(screen.getByTestId(`ask-${ask.id}`)).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveFocus();
+    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -608,7 +610,7 @@ test("an ask body with no card around it is in hand the same way, and Enter puts
     const body = view.container.querySelector("[data-ask-body]");
     expect(body).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -640,7 +642,7 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     </KeymapProvider>
   );
   try {
-    const answer = (await card().findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const answer = (await card().findByLabelText("Ask a question back")) as HTMLTextAreaElement;
     // An answer this card sends: an option picked, and a note in the box.
     await user.click(await card().findByRole("radio", { name: /^Ship/ }));
     await user.click(answer);

@@ -103,8 +103,8 @@ export const ASK_FORM_WORDS = Object.freeze({
   other: "Other",
   placeholder: Object.freeze({
     add_note: "Add a note (optional)",
-    /** The box's placeholder while the action asks a question back: the menu's or `b`'s Ask
-     *  back, and an ask that offers options while none is picked. */
+    /** The box's placeholder, and its name, while the action asks a question back: the menu's
+     *  or `b`'s Ask back, and an ask that offers options while none is picked. */
     ask_back: "Ask a question back",
     note: "Note (optional)",
     own_words: "Answer in your own words",
@@ -124,7 +124,6 @@ export const ASK_FORM_WORDS = Object.freeze({
     answer: "Pick an option or write an answer.",
     empty: EMPTY_DRAFT_REFUSAL,
   } as const),
-  reason_label: "Reason",
   reason_required: "Reason (required)",
   save_answer: "Save answer",
   saving: "Saving…",

@@ -758,7 +758,7 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       });
     });
     const conversation = page.getByRole("region", { name: "Conversation" });
-    const answerBox = conversation.getByTestId(`ask-${ask.id}`).getByLabel("Your answer");
+    const answerBox = conversation.getByTestId(`ask-${ask.id}`).getByLabel("Ask a question back");
     const composer = page
       .getByRole("form", { name: "Comment composer" })
       .getByRole("textbox", { name: "Comment" });

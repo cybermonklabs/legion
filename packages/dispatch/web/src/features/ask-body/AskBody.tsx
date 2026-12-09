@@ -539,14 +539,17 @@ export function AskBody({
           className={`font-normal ${growingField}`}
           fieldRef={answerFieldRef}
           issueKey={displayedAsk.issue_key ?? undefined}
+          // The box is named for what it holds now, as its placeholder says: a question back
+          // while the action asks one, a reason while Request changes asks for one, else the
+          // answer.
           label={
-            reasonRequired
-              ? ASK_FORM_WORDS.reason_required
-              : isApproval
-                ? ASK_FORM_WORDS.reason_label
+            menu.asksBack
+              ? ASK_FORM_WORDS.placeholder.ask_back
+              : reasonRequired
+                ? ASK_FORM_WORDS.reason_required
                 : ASK_FORM_WORDS.your_answer
           }
-          labelHidden={!reasonRequired}
+          labelHidden={menu.asksBack || !reasonRequired}
           onKeyDown={(event) => {
             // Escape takes a box asking back to answering again (the card's `stop-asking-back`).
             if (event.key === "Escape" && menu.askingBack) {

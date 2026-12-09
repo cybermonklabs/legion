@@ -6297,8 +6297,12 @@ interface AskCardControl {
   readonly again: (scope: CardScope, user: UserEvent, control: HTMLElement) => Promise<void>;
 }
 
+/** The card's answer box, by the name it has in either mode: the answer's, or the question
+ *  back's while the action asks one. */
 function answerBoxOf(scope: CardScope): HTMLTextAreaElement {
-  return scope.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+  return scope.getByRole("textbox", {
+    name: /^(Your answer|Ask a question back)$/,
+  }) as HTMLTextAreaElement;
 }
 
 async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement> {
@@ -7025,7 +7029,9 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   );
   try {
     await settleReads();
-    await user.click(within(openCard.container).getByRole("textbox", { name: "Your answer" }));
+    await user.click(
+      within(openCard.container).getByRole("textbox", { name: "Ask a question back" })
+    );
     await user.paste(typed);
   } finally {
     undraw(openCard);
