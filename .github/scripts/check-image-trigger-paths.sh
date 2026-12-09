@@ -72,7 +72,8 @@
 #     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
 #     answer selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the answer selects publishes no
-#     image either way, so no pin can name the commit it skipped. Every other shape is refused.
+#     image either way, so no pin can name the commit it skipped. Other selector-output shapes
+#     are refused.
 #     GitHub compares case-insensitively, so this check does too.
 #     That answer reaches the job exactly when a change reaches one of the job's Bazel targets,
 #     so a build under such a gate is covered by its IMAGE TARGET: the test target whose `args`
@@ -86,6 +87,15 @@
 #     refused, naming them.
 #     A build with no such gate needs no image target: every admitted event reaches the native
 #     job, and every input is still held to that event's filters and the job's other gates.
+#     A DISPATCH-ONLY POLICY output also needs no image target. Its whole expression is optional
+#     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
+#     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
+#     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
+#     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
+#     workflow_dispatch and leaves empty on every path event. Widening disjuncts may also read
+#     its every_job output, and must end in 'true'. Unknown terms and unverified steps are
+#     refused. Such a policy cannot skip a path event, so every build input is checked against
+#     the workflow's triggers directly, with no Bazel filter.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -1199,14 +1209,21 @@ def gating_filters(
                 f"ready_for_review to the {event} types of {trigger}, or drop the draft term"
             )
     found = []
+    path_ungated = False
     for needed, output in outputs:
         reference = output_filter(document, needed, output)
         if reference is None:
+            if dispatch_only_output(document, needed, output):
+                # Outputs in this clause are OR-joined: one true on every PATH_EVENT
+                # makes the whole clause ungated, even beside a Bazel-selected output.
+                path_ungated = True
+                continue
             problems.append(
                 f"::error::{describe} builds or calls an image and is gated on "
                 f"needs.{needed}.outputs.{output}, which is not the changes job's Bazel answer (the "
-                f"output of a step that runs {SELECTOR_SCRIPT}) in a shape this check can read; hand "
-                f"the job that answer, or drop the gate"
+                f"output of a step that runs {SELECTOR_SCRIPT}) in a shape this check can read, nor a "
+                f"dispatch-only policy over the scope step DISPATCH_SCOPE_RUN pins; hand the job that "
+                f"answer, or drop the gate"
             )
             continue
         narrowing = reference[2]
@@ -1224,11 +1241,16 @@ def gating_filters(
         # paragraph): the build loop holds each build it gates to the build's image target.
         # Labelled by the output it reads, which jobs_selected_by reads.
         found.append((filter_label(needed, reference[1]), Selected(job_name), refusal))
-    return found, admitted
+    return [] if path_ungated else found, admitted
 
 
 def filter_label(needed: str, name: str) -> str:
     return f"jobs.{needed} filter {name}"
+
+
+def filter_reference(part: str, filter_ids: set[str]) -> bool:
+    """Whether any reference in `part` reads an output of a selector step."""
+    return any(m.group(1) in filter_ids for m in STEP_OUTPUT.finditer(part))
 
 
 def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, str] | None:
@@ -1268,11 +1290,8 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
         return None
     filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
 
-    def filter_reference(part: str) -> bool:
-        return any(m.group(1) in filter_ids for m in STEP_OUTPUT.finditer(part))
-
     disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
-    holders = [index for index, part in enumerate(disjuncts) if filter_reference(part)]
+    holders = [index for index, part in enumerate(disjuncts) if filter_reference(part, filter_ids)]
     if len(holders) != 1:
         return None
     index = holders[0]
@@ -1282,7 +1301,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
         return None
     conjuncts = split_top(disjuncts[index], "&&")
     reference = STEP_OUTPUT.fullmatch(unwrap(conjuncts[-1]))
-    if not reference or reference.group(1) not in filter_ids or any(filter_reference(part) for part in conjuncts[:-1]):
+    if not reference or reference.group(1) not in filter_ids or any(filter_reference(part, filter_ids) for part in conjuncts[:-1]):
         return None
     return reference.group(1), reference.group(2), " && ".join(conjuncts[:-1])
 
@@ -1292,6 +1311,85 @@ def widening(disjunct: str) -> bool:
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
     (ci.yaml's every-job term) and a bare `'true'` are the two."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
+
+
+# The scope step's whole run, not a search for its workflow_dispatch tests: another assignment
+# or output write could make a policy flag truthy on a path event. Pinning this small script
+# avoids interpreting shell control flow or importing a router helper absent from test fixtures.
+DISPATCH_SCOPE_RUN = """
+[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
+  echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
+  exit 1
+fi
+[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
+if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
+  echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
+  exit 1
+fi
+[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+[ "$GITHUB_EVENT_NAME" != schedule ] || v=true
+echo "every_job=$v" >> "$GITHUB_OUTPUT"
+echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
+echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
+[ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
+""".strip()
+
+
+def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
+    """True for a whole policy expression that cannot exclude any PATH_EVENT.
+
+    Only negated dispatch-only flags may narrow it. Earlier disjuncts must widen, with
+    antecedents consisting only of references to the same verified scope script's outputs.
+    Unknown terms, selector references and any change to that script are refused.
+    """
+    upstream = (document.get("jobs") or {}).get(needed) or {}
+    expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
+    if not (expression.startswith("${{") and expression.endswith("}}")):
+        return False
+    filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
+    if filter_reference(expression, filter_ids):
+        return False
+    disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
+    if disjuncts[-1] == "'false'":
+        disjuncts.pop()
+    if not disjuncts:
+        return False
+    dispatch_flags = {"two_builds_alone", "formal_models_deep"}
+    step_ids = set()
+    for index, part in enumerate(disjuncts):
+        if not widening(part):
+            return False
+        policy = index == len(disjuncts) - 1
+        conjuncts = [unwrap(term) for term in split_top(part, "&&")]
+        if policy and len(conjuncts) < 2:
+            return False
+        for term in conjuncts[:-1]:
+            negated = term.startswith("!")
+            if policy and not negated:
+                return False
+            reference = STEP_OUTPUT.fullmatch(unwrap(term[1:]) if negated else term)
+            allowed = dispatch_flags if policy else dispatch_flags | {"every_job"}
+            if not reference or reference.group(2) not in allowed:
+                return False
+            step_ids.add(reference.group(1))
+    for step_id in step_ids:
+        steps = [
+            step for step in upstream.get("steps") or []
+            if isinstance(step, dict) and str(step.get("id")) == step_id
+        ]
+        if len(steps) != 1 or str(steps[0].get("run", "")).strip() != DISPATCH_SCOPE_RUN:
+            return False
+        step = steps[0]
+        if "uses" in step or step.get("shell", "bash") != "bash":
+            return False
+        for owner in (document, upstream, step):
+            if any(name in (owner.get("env") or {}) for name in ("GITHUB_EVENT_NAME", "GITHUB_OUTPUT", "BASH_ENV", "ENV")):
+                return False
+            defaults = (owner.get("defaults") or {}).get("run") or {}
+            if defaults.get("shell", "bash") != "bash":
+                return False
+    return True
 
 
 def selector_step(step) -> bool:
