@@ -66,6 +66,56 @@ func TestLegionSimFitsModelsAndForecastsAHeldOutWindow(t *testing.T) {
 	}
 }
 
+// A format-3 window that holds no required-check course (`requiredChecks`) forecasts as it did
+// before a window could hold one. `legion-sim fit` on one.json and two.json and `legion-sim
+// forecast` of three.json over seeds 1 to 3, both with `--commit golden`, print and write to
+// --doc the document of testdata/forecast/three.md, which the same two commands wrote at the
+// commit testdata/forecast/CAPTURED.md names. Neither text is filtered before the comparison.
+func TestAForecastOfAWindowWithoutTheFieldIsUnchanged(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	dir := t.TempDir()
+	models := filepath.Join(dir, "models.json")
+	runLegionSim(t, binary, "fit", "--window", windowOne, "--window", windowTwo,
+		"--out", models, "--commit", "golden")
+
+	doc := filepath.Join(dir, "forecast.md")
+	printed := runLegionSim(t, binary, "forecast", "--window", windowThree, "--models", models,
+		"--seeds", "1-3", "--commit", "golden", "--doc", doc)
+	const captured = "testdata/forecast/three.md"
+	want := readFile(t, captured)
+	for _, got := range []struct{ how, text string }{
+		{"printed", printed},
+		{"wrote to --doc", readFile(t, doc)},
+	} {
+		if got.text != want {
+			line, gotLine, wantLine := firstDifferentLine(got.text, want)
+			t.Errorf("`legion-sim forecast` %s another document than %s: its line %d is %q, want %q",
+				got.how, captured, line, gotLine, wantLine)
+		}
+	}
+}
+
+// firstDifferentLine answers the number, from 1, of the first line at which got and want
+// differ, with that line of each, its newline included and "" past the end of its text; it
+// answers 0 when got and want are the same bytes.
+func firstDifferentLine(got, want string) (int, string, string) {
+	gotLines, wantLines := strings.SplitAfter(got, "\n"), strings.SplitAfter(want, "\n")
+	for i := range max(len(gotLines), len(wantLines)) {
+		var gotLine, wantLine string
+		if i < len(gotLines) {
+			gotLine = gotLines[i]
+		}
+		if i < len(wantLines) {
+			wantLine = wantLines[i]
+		}
+		if gotLine != wantLine {
+			return i + 1, gotLine, wantLine
+		}
+	}
+	return 0, "", ""
+}
+
 // runLegionSimFailing runs the built command with args and answers what it wrote on stdout
 // and on stderr together, with its exit status.
 func runLegionSimFailing(t *testing.T, binary string, args ...string) (string, int) {
