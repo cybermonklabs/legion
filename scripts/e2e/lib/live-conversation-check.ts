@@ -184,6 +184,46 @@ const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
 const asText = (parts: Fields[]) =>
   parts.filter((part) => part.type === "text").map((part) => text(part.text));
+
+export type LiteralInput = {
+  body: string;
+  nativeId?: string;
+  uuid?: string;
+  dispatchMessageId?: string;
+};
+
+/**
+ * Remove only the declared literal body of its own identified input, once. All other text,
+ * including another row with identical tags, remains subject to the fixture exposure guard.
+ * Frames require byte-exact words; only DOM whitespace is normalized.
+ */
+export function literalTagsExposed(
+  inputs: readonly LiteralInput[],
+  observation: {
+    id: string;
+    value: string;
+    dispatchMessageId?: string;
+    body?: string;
+    dom?: boolean;
+  }
+): boolean {
+  const { id, value, dispatchMessageId, body, dom } = observation;
+  let remaining = value;
+  for (const input of inputs) {
+    const own =
+      (input.nativeId !== undefined && input.nativeId === id) ||
+      (input.uuid !== undefined && (input.uuid === id || id.endsWith(`:${input.uuid}`))) ||
+      (input.dispatchMessageId !== undefined && input.dispatchMessageId === dispatchMessageId);
+    if (!own) continue;
+    if (dom) {
+      if (normalize(value) === normalize(input.body)) remaining = "";
+    } else if (body === input.body) {
+      remaining = value.replace(JSON.stringify(input.body).slice(1, -1), "");
+    }
+    break;
+  }
+  return excludedMarkers.some((marker) => remaining.includes(marker));
+}
 // A Send made from this view keeps its local key and names its Dispatch message in
 // `data-dispatch-turn`.
 const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
@@ -207,7 +247,20 @@ function currentFrames(wires: Wire[], mode: "frame" | "replay"): Captured {
   return { messages, results };
 }
 
-function assess(
+/** A person's whole input typed at a native Codex terminal: the selected rollout row is Codex's
+ *  own UserMessage, and Codex recorded the terminal's client id on it. A queued Dispatch Send
+ *  also has a client id, but it is judged by its Dispatch message instead. */
+function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
+  const item = fields(fields(row?.payload).item);
+  return (
+    check.dispatch === undefined &&
+    check.personText !== undefined &&
+    item.type === "UserMessage" &&
+    text(item.client_id) !== ""
+  );
+}
+
+export function assess(
   check: Check,
   selected: Selected,
   rows: Row[],
@@ -226,6 +279,7 @@ function assess(
   const styledEvent = event && !baseline;
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
+  const typed = typedTerminal(check, row);
   const marker = check.marker;
   // On head, two native rows can legitimately have the same text (for example, a style reminder).
   // The baseline's negative control also looks for the words under an unrelated identity.
@@ -259,18 +313,26 @@ function assess(
     if (tool) {
       return parts.some((part) => part.type === "tool-call" && part.toolCallId === tool.id);
     }
-    if (
+    const nativeMatch =
       (nativeId !== undefined && message.id === nativeId) ||
       (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
       // Where the row is expected missing, any frame of it counts, whatever sender it names.
-      ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
+      ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`));
+    // A typed terminal input is its own native row only: equal words elsewhere are another input.
+    if (typed) return nativeMatch;
+    if (
+      nativeMatch ||
       matchesMissingSource(parts[0]?.text) ||
       (attachmentWords !== undefined &&
         message.role === "user" &&
         asText(parts).some((part) => part.includes(attachmentWords))) ||
       (dispatch &&
         (message.dispatchMessageId === dispatch.id ||
-          (message.role === "user" &&
+          // Equal words stand for this Send only where neither the case nor the frame records an
+          // identity: a frame of another stored Send, or another native input, is never this one.
+          (nativeId === undefined &&
+            message.dispatchMessageId === undefined &&
+            message.role === "user" &&
             parts.some((part) => part.type === "text" && part.text === dispatch.body))))
     ) {
       return true;
@@ -313,6 +375,7 @@ function assess(
     ) {
       return [index];
     }
+    if (typed) return [];
     if (
       attachmentWords !== undefined &&
       (shown.testId === eventRow ||
@@ -435,6 +498,7 @@ function assess(
       source =
         message.role === "user" &&
         message.dispatchMessageId === dispatch.id &&
+        (nativeId === undefined || message.id === nativeId) &&
         parts.length === 1 &&
         parts[0]?.type === "text" &&
         first === dispatch.body &&
@@ -449,13 +513,13 @@ function assess(
         message.role === check.role &&
         marker !== undefined &&
         wireText.some((part) => part.includes(marker)) &&
-        domText.some((part) => part.includes(marker)) &&
+        domText.some((part) => part.includes(normalize(marker))) &&
         (check.exactPart === undefined ||
-          (wireText.includes(check.exactPart) && domText.includes(check.exactPart))) &&
+          (wireText.includes(check.exactPart) && domText.includes(normalize(check.exactPart)))) &&
         (check.personText === undefined ||
           (parts.length === 1 &&
             first === check.personText &&
-            domText.join(" ") === check.personText)) &&
+            domText.join(" ") === normalize(check.personText))) &&
         (check.role !== "assistant" ||
           (dom.model !== "" &&
             dom.model === message.model &&
@@ -572,7 +636,7 @@ export type Report = {
   failures: string[];
 };
 
-function problems(observed: Result, expected: Baseline): string[] {
+export function problems(observed: Result, expected: Baseline): string[] {
   if (expected === "missing" || expected === "withheld") {
     if (observed.count === 0 && !observed.transport) return [];
     return [
@@ -827,14 +891,30 @@ export async function checkPhase({
   const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
   // A person's Send may hold any words, a Claude Code row's tags among them, and its own words
   // are no excluded fixture data.
-  const sent = cases.flatMap(({ dispatch }) =>
-    dispatch === undefined ? [] : [dispatch.body, JSON.stringify(dispatch.body).slice(1, -1)]
-  );
-  const unsent = (value: string) => sent.reduce((rest, body) => rest.replaceAll(body, ""), value);
-  const exposes = (id: string, value: string, event: boolean) =>
+  const literalInputs: LiteralInput[] = cases.flatMap((check, index) => {
+    const row = selected[index]?.row;
+    const body = check.dispatch?.body ?? (typedTerminal(check, row) ? check.personText : undefined);
+    if (body === undefined) return [];
+    return [
+      {
+        body,
+        nativeId: typeof check.id === "string" ? check.id : row && check.id?.(row),
+        uuid: text(row?.uuid) || text(row?.id) || undefined,
+        dispatchMessageId: check.dispatch?.id,
+      },
+    ];
+  });
+  const exposes = (
+    id: string,
+    value: string,
+    event: boolean,
+    dispatchMessageId?: string,
+    body?: string,
+    dom = false
+  ) =>
     excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
     reveals(privateByUuid.get(id.slice(id.lastIndexOf(":") + 1)), value) ||
-    excludedMarkers.some((marker) => unsent(value).includes(marker)) ||
+    literalTagsExposed(literalInputs, { id, value, dispatchMessageId, body, dom }) ||
     (!event &&
       eventOnlyMarkers.some(
         (marker) =>
@@ -924,7 +1004,16 @@ export async function checkPhase({
               (row.testId === personRow ||
                 row.testId === "agent-message-other" ||
                 row.testId === eventRow) &&
-              exposes(row.id, value, event)
+              exposes(
+                row.id,
+                value,
+                event,
+                row.dispatchTurn?.startsWith("dispatch:")
+                  ? row.dispatchTurn.slice("dispatch:".length)
+                  : undefined,
+                undefined,
+                true
+              )
             );
           });
           exposed ||= view.frames.some(({ frame }) => {
@@ -936,7 +1025,17 @@ export async function checkPhase({
             if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
             const found = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
             if (found && reveals(found, stringLeaves(message))) return true;
-            return message.role === "user" && exposes(id, raw, isAgentStreamEventId(id));
+            const parts = blocks(message.parts);
+            return (
+              message.role === "user" &&
+              exposes(
+                id,
+                raw,
+                isAgentStreamEventId(id),
+                text(message.dispatchMessageId) || undefined,
+                parts.length === 1 && parts[0]?.type === "text" ? text(parts[0].text) : undefined
+              )
+            );
           });
           if (
             results.some(
