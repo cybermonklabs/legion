@@ -745,6 +745,58 @@ func TestAHeldTemplateReleasesOnInputEnd(t *testing.T) {
 	next.WaitExit(t, "the next process taking the released slot")
 }
 
+// TestAHeldTemplateWhoseBackendEndedFailsItsReleaseByName: the real held CLI keeps its hold on its
+// own connection to the server, the one named "dispatch-seed <its pid>" (connectServer), not on
+// ServerTemplate's "storetest template <its pid>". Once the server ends that backend, the hold is
+// gone with it; when stdin then closes, the release fails: the CLI exits nonzero naming the
+// template, and the process slot it took is free for the next process that asks for it.
+func TestAHeldTemplateWhoseBackendEndedFailsItsReleaseByName(t *testing.T) {
+	raw, server := templateServer(t)
+	binary := cmdtest.Build(t, "dispatch-seed")
+	dir := t.TempDir()
+	env := append(seedSlotEnvironment(dir, raw), testdb.SlotsDirEnv+"="+filepath.Join(dir, "dispatch-test-slots"))
+	holder, input, handoff := startHeldShape(t, binary, raw, emptyCountsPath, env)
+	dropAfter(t, server, handoff.Template)
+	if !strings.Contains(holder.Output.String(), "testdb: took 1 of 1 test connection slots") {
+		t.Fatalf("the held template CLI took no process slot:\n%s", holder.Output.String())
+	}
+	admin := adminOn(t, server)
+	var acquired bool
+	if err := admin.QueryRow(t.Context(), tryLockExclusive, shapeHoldClass, handoff.Template).Scan(&acquired); err != nil || acquired {
+		t.Fatalf("held template has no shared advisory hold: acquired=%t error=%v", acquired, err)
+	}
+	application := "dispatch-seed " + strconv.Itoa(handoff.HolderPID)
+	var backends, backend int
+	if err := admin.QueryRow(t.Context(), "select count(*), coalesce(min(pid), 0) from pg_stat_activity where application_name = $1",
+		application).Scan(&backends, &backend); err != nil || backends != 1 {
+		t.Fatalf("backends named %q: %d, want the hold's one: %v", application, backends, err)
+	}
+	var ended bool
+	if err := admin.QueryRow(t.Context(), "select pg_terminate_backend($1)", backend).Scan(&ended); err != nil || !ended {
+		t.Fatalf("end the hold's backend %d: %t, %v", backend, ended, err)
+	}
+	testwait.Until(t, "the hold's backend to end", func() (string, bool) {
+		var listed bool
+		err := admin.QueryRow(t.Context(), "select exists (select from pg_stat_activity where pid = $1)", backend).Scan(&listed)
+		return fmt.Sprintf("listed=%t error=%v", listed, err), err == nil && !listed
+	})
+	if err := admin.QueryRow(t.Context(), tryLockExclusive, shapeHoldClass, handoff.Template).Scan(&acquired); err != nil || !acquired {
+		t.Fatalf("the shared hold outlived its backend %d: acquired=%t error=%v", backend, acquired, err)
+	}
+	_, _ = admin.Exec(t.Context(), unlockExclusive, shapeHoldClass, handoff.Template)
+	_ = input.Close()
+	holder.WaitExit(t, "stdin EOF releasing a hold whose backend had ended")
+	output := holder.Output.String()
+	if holder.Cmd.ProcessState.Success() || !strings.Contains(output, "release the shared hold on shape template "+handoff.Template) {
+		t.Fatalf("the release of a hold whose backend %d had ended exited %d, want a nonzero exit naming shape template %s:\n%s",
+			backend, holder.Cmd.ProcessState.ExitCode(), handoff.Template, output)
+	}
+	next, nextInput := startSeedBudgetHolder(t, env)
+	_ = nextInput.Close()
+	next.WaitExit(t, "the next process taking the slot the failed release left")
+	t.Logf("ended backend %d; the holder exited %d:\n%s", backend, holder.Cmd.ProcessState.ExitCode(), output)
+}
+
 func TestAHeldTemplateKeepsItsSlotUntilAnOrphanedCloneExits(t *testing.T) {
 	raw, server := templateServer(t)
 	binary := cmdtest.Build(t, "dispatch-seed")

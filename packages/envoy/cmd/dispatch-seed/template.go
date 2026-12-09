@@ -335,28 +335,11 @@ func resetEmbeddingsAutovacuum(ctx context.Context, databaseURL string) error {
 }
 
 // endSessions ends each client session of the login still on database and waits until Postgres
-// lists none, under ctx: the seed closes its pool before it returns, but Postgres ends a backend a
-// moment after its client closes the connection, and a rename waits for none.
+// lists none (testdb.EndSessions, every sessionPoll), under ctx: the seed closes its pool before it
+// returns, but Postgres ends a backend a moment after its client closes the connection, and a rename
+// waits for none.
 func endSessions(ctx context.Context, conn *pgx.Conn, database string) error {
-	for {
-		if _, err := conn.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend' and usename = current_user`, database); err != nil {
-			return fmt.Errorf("end the sessions on %s: %w", database, err)
-		}
-		var listed int
-		if err := conn.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend'`, database).Scan(&listed); err != nil {
-			return fmt.Errorf("read the sessions on %s: %w", database, err)
-		}
-		if listed == 0 {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%d client sessions are still on %s: %w", listed, database, context.Cause(ctx))
-		case <-time.After(sessionPoll):
-		}
-	}
+	return testdb.EndSessions(ctx, conn, database, func() <-chan time.Time { return time.After(sessionPoll) })
 }
 
 // sweepShapeTemplates is step five: it drops each other template of shape on conn's server, and

@@ -482,11 +482,12 @@ func (c *templateConn) dropUnfinishedBuilds(ctx context.Context, s scheme, login
 }
 
 // endSessionsOn ends each client session of c's login still connected to build, and waits until
-// Postgres lists no client session on it, bounded by the caller's end. A migrate closes its
-// connections before it returns, but Postgres ends a backend a moment after its client closes the
-// connection, so one can still be listed; and one a migrate left open would make every clone of
-// the template fail. Postgres itself ends an autovacuum worker where the rename needs it to, and
-// a non-superuser may not. A session of another login is waited for under the same bound.
+// Postgres lists no client session on it (testdb.EndSessions, every testwait.Poll), bounded by the
+// caller's end. A migrate closes its connections before it returns, but Postgres ends a backend a
+// moment after its client closes the connection, so one can still be listed; and one a migrate left
+// open would make every clone of the template fail. Postgres itself ends an autovacuum worker where
+// the rename needs it to, and a non-superuser may not. A session of another login is waited for
+// under the same bound.
 func (c *templateConn) endSessionsOn(ctx context.Context, build string, end time.Time, bounded bool) error {
 	if bounded {
 		var cancel context.CancelFunc
@@ -495,25 +496,10 @@ func (c *templateConn) endSessionsOn(ctx context.Context, build string, end time
 	}
 	tick := time.NewTicker(testwait.Poll)
 	defer tick.Stop()
-	for {
-		if _, err := c.conn.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend' and usename = current_user`, build); err != nil {
-			return fmt.Errorf("end the sessions on the template's build %s: %w", build, err)
-		}
-		var listed int
-		if err := c.conn.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend'`, build).Scan(&listed); err != nil {
-			return fmt.Errorf("read the sessions on the template's build %s: %w", build, err)
-		}
-		if listed == 0 {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for the client sessions on the template's build %s to end: %w", build, context.Cause(ctx))
-		case <-tick.C:
-		}
+	if err := testdb.EndSessions(ctx, c.conn, build, func() <-chan time.Time { return tick.C }); err != nil {
+		return fmt.Errorf("the template's build: %w", err)
 	}
+	return nil
 }
 
 // sweep drops each of s's templates of login (namesTemplate) on c's server but name and those c

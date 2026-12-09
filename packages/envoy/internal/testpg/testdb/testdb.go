@@ -219,6 +219,33 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), end)
 }
 
+// EndSessions ends the current login's client sessions on database and waits until no client
+// sessions of any login remain. conn must be connected to another database. Postgres may still
+// list a backend after its client closes, preventing a rename or template clone. After each
+// nonzero count, it waits on poll(), preserving the caller's polling cadence. Only ctx bounds the
+// wait; no autovacuum worker or another login's session is terminated.
+func EndSessions(ctx context.Context, conn *pgx.Conn, database string, poll func() <-chan time.Time) error {
+	for {
+		if _, err := conn.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity
+			where datname = $1 and backend_type = 'client backend' and usename = current_user`, database); err != nil {
+			return fmt.Errorf("end the sessions on %s: %w", database, err)
+		}
+		var listed int
+		if err := conn.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = $1 and backend_type = 'client backend'`, database).Scan(&listed); err != nil {
+			return fmt.Errorf("read the sessions on %s: %w", database, err)
+		}
+		if listed == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%d client sessions are still on %s: %w", listed, database, context.Cause(ctx))
+		case <-poll():
+		}
+	}
+}
+
 // WithoutJIT is the statement that turns JIT off for every session that connects to the database
 // name from then on. Dispatch runs on a Cloud SQL for PostgreSQL instance (packages/envoy/infra's
 // gcp:Dispatch), and Cloud SQL lists LLVM JIT compilation among the features it does not support
