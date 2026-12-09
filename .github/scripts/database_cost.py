@@ -1448,34 +1448,44 @@ def log_groups(log: Path) -> list[dict]:
     """Each step's group of a job log as GitHub serves it, from its `##[group]Run <what>` line: what
     the step runs or uses, the inputs its `with:` lines print (a value that runs on over lines with no
     time of their own keeps them), and, for a step that uses an action, the lines after its
-    `##[endgroup]` up to the next step's group. A log that cannot be read holds none."""
-    try:
-        text = log.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+    `##[endgroup]` up to the next step's group. The log is read a line at a time, as read_spans reads
+    a span file, so only the groups stay in memory, never the log's text. It reads in text mode: UTF-8
+    with each byte it cannot decode replaced, and a line ending at a \\n, a \\r\\n or a \\r. The text
+    after the last line end is one line more, an empty one where the log ends at a line end or holds
+    no text. A log that cannot be read to its end holds none."""
     groups: list[dict] = []
     group: dict | None = None
     inputs, name = False, None
-    for raw in text.split("\n"):
-        stamped = LOG_STAMP.match(raw) is not None
-        line = LOG_STAMP.sub("", raw.replace("\x1b", "")).rstrip("\r")
-        if line.startswith(LOG_GROUP):
-            what = line[len(LOG_GROUP):].strip()
-            group = {"header": what, "with": {}, "lines": [], "open": True, "keep": what.startswith("actions/")}
-            groups.append(group)
-            inputs, name = False, None
-        elif group is not None and group["open"]:
-            if line.startswith("##[endgroup]"):
-                group["open"] = False
-            elif stamped and not line.startswith(" "):
-                inputs, name = line == "with:", None
-            elif inputs and stamped:
-                name, _, value = line.strip().partition(":")
-                group["with"][name] = value
-            elif inputs and name is not None:
-                group["with"][name] += "\n" + line
-        elif group is not None and group["keep"]:
-            group["lines"].append(line)
+    try:
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            while True:
+                raw = lines.readline()
+                ended = raw.endswith("\n")
+                if ended:
+                    raw = raw[:-1]
+                stamped = LOG_STAMP.match(raw) is not None
+                line = LOG_STAMP.sub("", raw.replace("\x1b", "")).rstrip("\r")
+                if line.startswith(LOG_GROUP):
+                    what = line[len(LOG_GROUP):].strip()
+                    group = {"header": what, "with": {}, "lines": [], "open": True, "keep": what.startswith("actions/")}
+                    groups.append(group)
+                    inputs, name = False, None
+                elif group is not None and group["open"]:
+                    if line.startswith("##[endgroup]"):
+                        group["open"] = False
+                    elif stamped and not line.startswith(" "):
+                        inputs, name = line == "with:", None
+                    elif inputs and stamped:
+                        name, _, value = line.strip().partition(":")
+                        group["with"][name] = value
+                    elif inputs and name is not None:
+                        group["with"][name] += "\n" + line
+                elif group is not None and group["keep"]:
+                    group["lines"].append(line)
+                if not ended:
+                    break
+    except OSError:
+        return []
     for group in groups:
         group["with"] = {key: value.strip() for key, value in group["with"].items()}
     return groups
@@ -3468,19 +3478,23 @@ class Model:
 
 def parse_case_lines(log: Path) -> list[tuple[str, str, list[str], bool]]:
     """Each case line of a skip counter log: its name, real or stand-in, its packages, and
-    whether the lines up to the next case line show the counter ran go test."""
+    whether the lines up to the next case line show the counter ran go test. The log is read a
+    line at a time in text mode (UTF-8 with each undecodable byte replaced), so only the cases
+    stay in memory, never the log's text. A log that cannot be read to its end holds none."""
+    cases: list[list] = []
     try:
-        text = log.read_text(encoding="utf-8", errors="replace")
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            for raw in lines:
+                if raw.endswith("\n"):
+                    raw = raw[:-1]
+                line = LOG_STAMP.sub("", raw.replace("\x1b", "")).rstrip("\r")
+                found = CASE_LINE.search(line)
+                if found:
+                    cases.append([found.group(1), found.group(2), (found.group(3) or "").split(), False])
+                elif cases and "go_test_exit=" in line:
+                    cases[-1][3] = True
     except OSError:
         return []
-    cases: list[list] = []
-    for raw in text.split("\n"):
-        line = LOG_STAMP.sub("", raw.replace("\x1b", "")).rstrip("\r")
-        found = CASE_LINE.search(line)
-        if found:
-            cases.append([found.group(1), found.group(2), (found.group(3) or "").split(), False])
-        elif cases and "go_test_exit=" in line:
-            cases[-1][3] = True
     return [tuple(case) for case in cases]
 
 
@@ -4473,20 +4487,29 @@ def phase_figures(ex: Execution, tests: set[str], which: str,
 
 
 def read_checkout(log: Path) -> tuple[str | None, str | None]:
+    """The last checked-out commit (the 40-hex line after `git log -1 --format=%H`) and the first
+    merge's target parent (`Merge <sha> into <parent>`) in a job log. The log is read a line at a
+    time in text mode (UTF-8 with each undecodable byte replaced), so only the two hashes stay in
+    memory, never the log's text. A log that cannot be read to its end gives `(None, None)`."""
+    commit = parent = None
+    expect_commit = False
     try:
-        text = log.read_text(encoding="utf-8", errors="replace")
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            for raw in lines:
+                if raw.endswith("\n"):
+                    raw = raw[:-1]
+                line = LOG_STAMP.sub("", raw.replace("\x1b", ""))
+                if expect_commit:
+                    candidate = line.strip()
+                    if re.fullmatch(r"[0-9a-f]{40}", candidate):
+                        commit = candidate
+                expect_commit = "git log -1 --format=%H" in line
+                if parent is None:
+                    merge = re.search(r"Merge ([0-9a-f]{40}) into ([0-9a-f]{40})", line)
+                    if merge:
+                        parent = merge.group(2)
     except OSError:
         return None, None
-    lines = [LOG_STAMP.sub("", line.replace("\x1b", "")) for line in text.split("\n")]
-    commit = parent = None
-    for index, line in enumerate(lines):
-        if "git log -1 --format=%H" in line and index + 1 < len(lines):
-            candidate = lines[index + 1].strip()
-            if re.fullmatch(r"[0-9a-f]{40}", candidate):
-                commit = candidate
-        merge = re.search(r"Merge ([0-9a-f]{40}) into ([0-9a-f]{40})", line)
-        if merge and parent is None:
-            parent = merge.group(2)
     return commit, parent
 
 
@@ -4997,10 +5020,26 @@ def report_command(args: argparse.Namespace) -> int:
     document, model = build_document(args)
     if model.run.run_id is not None and str(model.run.run_id) != str(args.run):
         raise Failure(f"--run {args.run} is not the run {args.into} holds ({model.run.run_id})")
+
+    def write_lines(write, *groups: list[str] | tuple[str, ...]) -> None:
+        # Defer newlines until text follows, discarding any trailing newlines.
+        pending_newlines = 0
+        for lines in groups:
+            for line in lines:
+                text = line.rstrip("\n")
+                if text:
+                    for _ in range(pending_newlines):
+                        write("\n")
+                    write(text)
+                    pending_newlines = 0
+                pending_newlines += len(line) - len(text) + 1
+        write("\n")
+
     if args.detail:
         title = f"# Detail tables of the database cost of run {model.run.run_id}, attempt {model.run.attempt}"
-        Path(args.detail).write_text("\n".join([title, ""] + document.detail_lines).rstrip("\n") + "\n", encoding="utf-8")
-    sys.stdout.write(document.text())
+        with Path(args.detail).open("w", encoding="utf-8") as detail:
+            write_lines(detail.write, (title, ""), document.detail_lines)
+    write_lines(sys.stdout.write, document.lines)
     return 0
 
 
