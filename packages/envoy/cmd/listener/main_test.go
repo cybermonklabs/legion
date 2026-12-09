@@ -4388,7 +4388,7 @@ func TestHealthzConsumerLag(t *testing.T) {
 	var state atomic.Pointer[listenerDeps]
 	state.Store(deps)
 	// Reuse one handler so a closure-local cached answer cannot hide behind a new handler.
-	handler := healthzHandler(&state, nil)
+	handler := healthzHandler(&state, nil, nil)
 
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 	defer cancel()
