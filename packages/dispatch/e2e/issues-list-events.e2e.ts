@@ -153,6 +153,10 @@ const RANK_READ_FAILURE = {
   body: JSON.stringify({ error: "The rank read failed." }),
 };
 
+/** The barriers this file has sent, across every row and ledger: each barrier writes a project
+ *  default repository no barrier before it wrote (`eventsDelivered`). */
+let barrierSerial = 0;
+
 /** Each quiet observation of step 1: five real minutes. */
 const QUIET_OBSERVATION_MS = 300_000;
 
@@ -451,7 +455,11 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger, reads?: List
 
   const eventsDelivered = async () => {
     ledger.barriers += 1;
-    const repository = `acme/list-barrier-${ledger.barriers}`;
+    // One name per barrier of the whole file, not per ledger: a row that writes a second ledger
+    // would otherwise send the name its first ledger's barrier left, which changes nothing and
+    // publishes no event.
+    barrierSerial += 1;
+    const repository = `acme/list-barrier-${barrierSerial}`;
     // Each step awaits its visibility changes before this barrier, never during it.
     const refetched = (await page.evaluate(() => document.hidden))
       ? undefined
@@ -1506,7 +1514,11 @@ test("c-quiet rank failure: after an event that changes one loaded page, the fai
     for (const key of drawn) {
       await expect(listRow(page, key).getByRole("status")).toContainText("Rank not read");
     }
-    await listRow(page, seed.a1).getByRole("button", { exact: true, name: "Retry" }).click();
+    // A press by keyboard: a pointer resting on the list would hover another row's issue link as
+    // the rows draw again, and its preview card reads that issue (`RefPreview`'s
+    // `prefetchReference`), a read of the reader's hand rather than of the Retry.
+    await listRow(page, seed.a1).getByRole("button", { exact: true, name: "Retry" }).focus();
+    await page.keyboard.press("Enter");
     await run.eventsDelivered();
     await run.enter("done");
     expectRankRetry(ledger, "rank Retry", keys);

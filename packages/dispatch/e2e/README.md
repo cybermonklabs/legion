@@ -618,6 +618,7 @@ The same file contains three failed-read regressions, run off-pod on a server wh
 
 - `c-quiet rank failure`: an event changes one loaded page; `page.route` answers its rank read with 500.
   The rows say "Rank not read", and each Retry press sends one more rank request.
+  The row presses Retry with keyboard focus and Enter, so pointer-driven issue previews do not add reads to the Retry count.
 
 - `c-quiet rank drag`: two held drags receive a failed rank response and a real inherited-chain response.
   Row heights stay unchanged until release; the drag helper rejects a scrolled view, and the server's fresh order must put the moved row at the pointer's target place.
@@ -630,6 +631,9 @@ The same file contains three failed-read regressions, run off-pod on a server wh
 The list's page and rank query factories set `retry: false`; every other query keeps its own options and the app's default `queryRetry`.
 A failed wave ends all reads waiting on its failed page, keeps its marks and the last shown pages, and starts nothing on its own.
 Rank marks keep their drag-start state until drop or cancel, while their queries continue to read.
+
+Each event barrier writes a project default-repository value that is unique across the file's rows and ledgers.
+Reusing a value can make the write a no-op, which emits no event for the barrier to observe.
 
 The row map is generated from the file's `@stack real` declaration; it has no checked-in row inventory.
 Each new row has its own `SLOW(>=2s)` reason.
