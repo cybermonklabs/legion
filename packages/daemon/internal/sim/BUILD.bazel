@@ -92,7 +92,13 @@ go_test(
         "workmarks_test.go",
         "workshape_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # imports_test.go parses every non-test Go file of each subpackage but collect.
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon/internal/sim/fit:go_files",  # keep
+        "//packages/daemon/internal/sim/queue:go_files",  # keep
+        "//packages/daemon/internal/sim/raw:go_files",  # keep
+        "//packages/daemon/internal/sim/window:go_files",  # keep
+    ],
     embed = [":sim"],
     deps = [
         "//packages/daemon/internal/phase",

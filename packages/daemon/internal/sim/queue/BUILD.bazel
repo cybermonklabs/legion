@@ -26,6 +26,10 @@ go_test(
         "window_test.go",
         "workwake_test.go",
     ],
+    # run_test.go builds raw's stack-branch-first raw directory.
+    data = [
+        "//packages/daemon/internal/sim/raw:files_testdata_raw_stack_branch_first_all",  # keep
+    ],
     embed = [":queue"],
     deps = [
         "//packages/daemon/internal/phase",

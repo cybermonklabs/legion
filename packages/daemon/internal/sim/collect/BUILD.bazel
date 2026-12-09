@@ -64,6 +64,10 @@ go_test(
         "verdicts_test.go",
         "walk_test.go",
     ],
+    # podgone_test.go reads the pod-end logs of raw's captured fixtures.
+    data = [
+        "//packages/daemon/internal/sim/raw:files_testdata_captured_log_any",  # keep
+    ],
     embed = [":collect"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
