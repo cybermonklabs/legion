@@ -437,7 +437,7 @@ func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
 	// This presence test needs a record that gives every measure. The fixture's reach-only
 	// ACME-8 ends its implementing work at 07:50 and records no move before its merging work
 	// at 20:10, so its capacity-only readiness is unestablished and the record cannot give
-	// waitOnlyForSlot (TestAForecastComparesNoMeasureItsRecordCannotGive covers that refusal).
+	// waitOnlyForSlot.
 	// Here its implementing work stays under way up to the merging work, an independent witness.
 	held := fixture(t, "three", "2001-03-07", 10)
 	reach := held.W.Issues["ACME-8"]
