@@ -79,6 +79,23 @@ The `envoy-test` fill in `.github/workflows/ci-caches.yaml` compiles the broker'
 through its untagged test builds; the command's non-test main and executable can still need
 compilation and linking.
 
+## Why leg 2 starts a second Postgres service
+
+`internal/cipher/requests`' `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase` compares the shared blocks each changed read and its merge-base counterpart read, on one warmed connection of their own.
+Leg 2 starts the `hot-reads-postgres` service for that test alone, and the unit step names it in `HOT_READS_COMPARISON_DATABASE_URL` (host port 5433); the test opens its store there with `storetest.OpenOn`.
+
+No other test may use it.
+On the shared `postgres` service the other tests of the leg's packages run beside the measurement, and their work can make repeated runs of one statement on one connection read different blocks, so the comparison would read their load rather than the statement.
+No other test reads the variable, and no step but its read-back and that one test reaches the service: the connection sampler, the round-trip probe and the CPU record are given `postgres` alone.
+
+It is the shared service's image, the digest of `.github/ci-images.yaml`'s pgvector-textsearch row, with the same `env`, `command:` line and `options`, so it runs the same PostgreSQL major, extensions and settings as the server every other test runs on, and a run installs no package for it.
+The comparison counts only on that major: the test reads `server_version_num` on both servers and fails before it builds its fixture when their majors differ, so a server of another major fails the test rather than being measured.
+
+A service whose image is an empty string does not start.
+The matrix's `include` gives leg 2 alone `comparison.postgres`, and the service's image, its read-back step's `if:` and the variable's value are all keyed on that one flag, so legs 1, 3, 4 and 5 start no second container, run no read-back for it and get an empty variable.
+The include names leg 2's existing combination, so it adds no job, and `strategy.job-total`, which the unit step hands `.github/scripts/go_legs.py`, stays 5.
+The flag is a matrix object rather than `matrix.leg == 2` because `.github/scripts/check-ci-images.sh` reads a conditional service image only in the form `${{ matrix.<name>.<flag> && '<image>' || '' }}` ([the tree-mode image check](ci.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point)).
+
 ## Why the unit leg samples its Postgres connections
 
 “Unit test envoy Go package” runs each leg's packages in one native `go test`, with several test binaries using the same Postgres service at once.

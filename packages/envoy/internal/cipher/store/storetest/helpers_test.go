@@ -59,7 +59,7 @@ func (l testLogin) role() string { return l.url.User.Username() }
 // When t ends it drops, through server's login, every database the login still owns: its template
 // and every copy or build of it that no other cleanup dropped. Then it drops the login.
 // `drop database … with (force)` ends every other backend on the database, and server's login may
-// end more of them than the login may: the superuser of CI and of OwnServer may end every backend,
+// end more of them than the login may: the superuser of CI and of ownServer may end every backend,
 // and the issue pod's legion_test, which holds pg_signal_backend
 // (packages/daemon/docker/legion-testpg), every backend but a superuser's. The login itself may end
 // only its own role's backends, so its own drop fails with "permission denied to terminate process"

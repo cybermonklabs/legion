@@ -43,9 +43,9 @@
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
 // dropped by hand when no run is going (docs/testing.md, "A database a Go test creates").
 //
-// For a test that no other test or test binary may reach, it starts a Postgres server of the
-// test's own (OwnServer, in a binary whose TestMain runs RunWithOwnServers), and OpenOn opens a
-// store there on a database made as URL makes one on the DatabaseURLEnv server.
+// For a test that must run on a server other than the DatabaseURLEnv one, OpenOn opens a store on
+// a migrated database of a server the test names, made as URL makes one on the DatabaseURLEnv
+// server.
 //
 // It also writes the rows only a database writer other than the broker could (Exec,
 // ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an
@@ -428,15 +428,14 @@ func Open(t testing.TB, params ...string) *store.Store {
 	return openStore(t, URL(t, params...))
 }
 
-// OpenOn is Open on server, a Postgres server the test holds (OwnServer's), rather than the
-// DatabaseURLEnv one: store.Open on a database of the test's own there, made as URL makes one, a
-// file copy of the migrated template of server's login and migration set (template) with JIT off
+// OpenOn is Open on server, a Postgres server the test names, rather than the DatabaseURLEnv one:
+// store.Open on a database of the test's own there, made as URL makes one, a file copy of the
+// migrated template of server's login and migration set (template) with JIT off
 // (testdb.WithoutJIT), dropped when t ends, whose connections use its migrated schema. The store
 // is closed when t ends. It makes the database through an admin pool of its own for server, which
 // is closed when t ends, after the database's drop. It reads no DatabaseURLEnv, so it skips
-// nothing; the server's login needs CREATEDB, as OwnServer's superuser has. Every connect to
-// server waits until the test binary's deadline (testdb.WithConnectDeadline), as one to
-// serverURL's does.
+// nothing; the server's login needs CREATEDB. Every connect to server waits until the test
+// binary's deadline (testdb.WithConnectDeadline), as one to serverURL's does.
 func OpenOn(t testing.TB, server url.URL) *store.Store {
 	t.Helper()
 	raw := testdb.WithConnectDeadline(t, server.String())

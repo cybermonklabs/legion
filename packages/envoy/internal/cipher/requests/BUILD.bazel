@@ -212,6 +212,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",

@@ -11,10 +11,10 @@ import (
 )
 
 // TestAnInvalidTemplateIsMadeAgain checks that the harness rebuilds a template marked invalid by
-// an interrupted drop (datconnlimit = -2) and copies all its migrations. It uses OwnServer so the
-// catalog update cannot invalidate a template another test process uses. OwnServer's login,
+// an interrupted drop (datconnlimit = -2) and copies all its migrations. It uses ownServer so the
+// catalog update cannot invalidate a template another test process uses. ownServer's login,
 // postgres, is the cluster's bootstrap superuser, which Postgres requires for an update of
-// pg_database (OwnServer itself skips outside CI through testdb.SkipOutsideCI when no local
+// pg_database (ownServer itself skips outside CI through testdb.SkipOutsideCI when no local
 // server can start).
 //
 // Control: remove "and datconnlimit <> -2" from makeTemplate's find, and testdb.DatabaseOn tries
@@ -23,7 +23,7 @@ import (
 func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	server := OwnServer(t)
+	server := ownServer(t)
 	admin, err := pgx.Connect(ctx, testdb.DatabaseURL(server, lockDatabase))
 	if err != nil {
 		t.Fatalf("connect to the test's own Postgres server: %v", err)

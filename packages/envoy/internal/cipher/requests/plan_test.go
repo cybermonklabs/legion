@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const pendingPageIndex = "credential_requests_approver_page"
@@ -391,6 +393,44 @@ func requireNoMoreBlocksThanBase(t testing.TB, label string, head, base float64)
 	}
 }
 
+// hotReadsComparisonDatabaseURLEnv names the Postgres server that only
+// TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase uses. CI's leg 2 starts it as
+// a second service from the shared server's image (.github/ci-notes/ci-job-envoy-go.md, "Why leg
+// 2 starts a second Postgres service").
+const hotReadsComparisonDatabaseURLEnv = "HOT_READS_COMPARISON_DATABASE_URL"
+
+// serverVersion is a server's server_version and server_version_num settings.
+type serverVersion struct {
+	version string
+	num     int
+}
+
+// major is the server's major version, server_version_num / 10000, as for every release since 10.
+func (v serverVersion) major() int { return v.num / 10000 }
+
+// readServerVersion reads server_version and server_version_num on the server databaseURL names,
+// on a plain connection of its own whose connect waits until the test binary's deadline
+// (testdb.WithConnectDeadline), closed before it returns. env is the variable that names the
+// server, for a failure to name it.
+func readServerVersion(t *testing.T, env, databaseURL string) serverVersion {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL))
+	if err != nil {
+		t.Fatalf("connect to the %s server: %v", env, err)
+	}
+	defer func() {
+		if err := conn.Close(ctx); err != nil {
+			t.Errorf("close the %s server's connection: %v", env, err)
+		}
+	}()
+	var v serverVersion
+	if err := conn.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int`).Scan(&v.version, &v.num); err != nil {
+		t.Fatalf("read the %s server's version: %v", env, err)
+	}
+	return v
+}
+
 // TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase holds each changed read, with
 // the new page index dropped, to reading no more shared blocks than its actual merge-base
 // counterpart in each plan mode, the two measured on one warmed connection of their own
@@ -398,14 +438,42 @@ func requireNoMoreBlocksThanBase(t testing.TB, label string, head, base float64)
 // comparison under the same measurement: one without its lateral barrier, and one whose names
 // join no index serves.
 //
-// The fixture is built on a Postgres server of the test's own (storetest.OwnServer), which no
-// other test or test binary uses: on a server the package's other tests share, their work beside
-// the measurement can make repeated runs of one statement on one connection read different
-// blocks. The server's settings are logged before the fixture is built.
+// The fixture is built on a Postgres server that no other test or test binary uses, the one
+// HOT_READS_COMPARISON_DATABASE_URL names, through storetest.OpenOn: on a server the package's
+// other tests share, their work beside the measurement can make repeated runs of one statement on
+// one connection read different blocks. An unset or empty HOT_READS_COMPARISON_DATABASE_URL skips
+// the test, and fails it on GitHub Actions (testdb.SkipOutsideCI). Before the fixture is built,
+// the test reads server_version and server_version_num on that server and on the
+// BROKER_TEST_DATABASE_URL one, logs both, and fails where their majors (server_version_num /
+// 10000) differ: the comparison counts only on the shared server's major. The dedicated server's
+// settings are logged before the fixture is built.
 func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testing.T) {
 	t.Parallel()
 	baseline := baselineReadQueries(t)
-	st := storetest.OpenOn(t, storetest.OwnServer(t))
+	dedicated := os.Getenv(hotReadsComparisonDatabaseURLEnv)
+	if dedicated == "" {
+		testdb.SkipOutsideCI(t, "%s must name the Postgres server that only this comparison uses", hotReadsComparisonDatabaseURLEnv)
+	}
+	shared := os.Getenv(storetest.DatabaseURLEnv)
+	if shared == "" {
+		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
+	}
+	server, err := url.Parse(dedicated)
+	if err != nil {
+		// url.Parse's error can quote the URL's password, so none of it is printed.
+		t.Fatalf("%s does not parse", hotReadsComparisonDatabaseURLEnv)
+	}
+	dedicatedVersion := readServerVersion(t, hotReadsComparisonDatabaseURLEnv, dedicated)
+	sharedVersion := readServerVersion(t, storetest.DatabaseURLEnv, shared)
+	t.Logf("server versions: %s server_version=%q server_version_num=%d; %s server_version=%q server_version_num=%d",
+		hotReadsComparisonDatabaseURLEnv, dedicatedVersion.version, dedicatedVersion.num,
+		storetest.DatabaseURLEnv, sharedVersion.version, sharedVersion.num)
+	if dedicatedVersion.major() != sharedVersion.major() {
+		t.Fatalf("the %s server runs PostgreSQL major %d (%s) and the %s server major %d (%s): the comparison counts only on the shared server's major",
+			hotReadsComparisonDatabaseURLEnv, dedicatedVersion.major(), dedicatedVersion.version,
+			storetest.DatabaseURLEnv, sharedVersion.major(), sharedVersion.version)
+	}
+	st := storetest.OpenOn(t, *server)
 	logServerSettings(t, st)
 	m, holder, login := hotReadFixtureOn(t, st)
 	if _, err := m.Store.Pool.Exec(t.Context(), `drop index if exists `+pendingPageIndex); err != nil {
