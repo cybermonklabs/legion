@@ -39,6 +39,7 @@ steps:
       - path: packages/contracts/generated/dispatch-frame/types.ts
       - path: packages/contracts/generated/dispatch-frame/index.ts
 writers:
+  - {path: packages/envoy/internal/dispatch/api, releases: [legion-envoy-v]}
   - {path: packages/envoy/internal/dispatch/outbox, releases: [legion-envoy-v]}
 readers:
   - {path: packages/envoy-client/src/delivery.ts, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}

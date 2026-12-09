@@ -69,8 +69,19 @@ The tolerant delivery shapes retain their keys through a mapped return type; the
 
 The check prints each match with its rule, entry, schema, file, symbol, first line and category.
 It fails, naming the declaration, on an unresolved non-builder object or struct, and on a file the scan cannot parse or an entry document it cannot read.
+
+Classify each entry-schema/declaration pair separately.
 The register's `copies` rows name declarations with their deleting child.
-`kept_names` covers only exact name matches of another concept, and `kept_matches` only structural matches of another contract.
+A real copy stays listed in `copies` on its own contract, even when the scan does not match that pair.
+When no own-contract pair exists, it stays listed in `copies` on the incidental pairs through which the scan reaches it.
+
+`kept_names` covers exact name matches of another concept, and `kept_matches` covers structural matches of another contract.
+A real copy may have a kept row on an incidental pair only while that same declaration has an own-contract `copies` row.
+That own-contract row's `child` must delete that declaration.
+The kept row's `reason` must name that `entry:schema/child`.
+A declaration that is a canonical producer of another registered contract is not a copy of the matched contract.
+Review holds these per-pair classifications.
+
 A row whose declaration is absent or ambiguous fails; a kept name must still match a schema name, and a kept match must still structurally match its schema.
 A frozen reader prints its release and immutable commit or captured-bytes sha256 provenance.
 One row covers one declaration under one schema, and a duplicate row cannot invent another occurrence.
@@ -189,7 +200,9 @@ An output of `kind: values` is JSON data a step emits, and names the `schema` of
 A writer or reader in another repository names that repository, and is neither looked for nor held to this repository's release prefixes.
 A register file holds no other key: a misspelled one fails its load.
 An entry may also name `checks`, the schemas of its document its TypeScript readers check, as `{answers, requests}`; `report_off`, each report part (`closed-objects`, `closed-sets` or `unbounded-integers`) it turns off, with the reason it is off; `cases`, its case tables (above); `root_name`, the schema name of its JSON Schema documents' root where the root has no `title` (above, "Copies across languages"); and `copies`, `kept_names` and `kept_matches`, the rows of the copy scan.
-A row of those three names a declaration by its `path`, its `symbol` and, where its file declares that symbol more than once, `at`, the trimmed text of its first line: a `copies` row names the `schema` it copies and the `child` that deletes it, a `kept_names` row the `reason` it holds another concept, and a `kept_matches` row the `schema` it matches and the `reason` it holds another contract.
+A row of those three names a declaration by its `path`, its `symbol` and, where its file declares that symbol more than once, `at`, the trimmed text of its first line.
+A `copies` row names the `schema` it copies and the `child` that deletes it.
+A `kept_names` row names its `reason`, and a `kept_matches` row its `schema` and `reason`, under "Copies across languages".
 A kept match that freezes a former released reader carries `frozen_reader: {release, provenance}`, the provenance `{commit: <40 hex digits>}` or `{sha256: <64 hex digits>}` of the bytes it holds.
 The register's reader refuses a row it cannot type, naming the file and the row: among them a `copies` row without `path`, `symbol` or `child`, a `frozen_reader` without a well-formed `provenance`, a `report_off` part of no such name or with no reason, and a `values` output without its `schema` (`packages/contracts/scripts/contracts-register.ts`).
 `bun run contracts:check` prints every entry and fails on each of these:

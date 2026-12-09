@@ -31,12 +31,20 @@ body: |-
   `kept_matches` row covers and no `sameoutput` metadata row exempts. A register file that writes
   none of those keys covers no match. The base register's keys do not change which matches fail.
 
+  `docs/contracts.md` states the per-pair classification rules for entry-schema/declaration
+  pairs: where real copies stay listed, when an incidental pair may use a kept row, and why a
+  canonical producer of another registered contract is not a copy. The scanner and checks do
+  not change.
+
   The Dispatch frame schema's definitions take the names of the zod schemas they are rendered
   from: `event`, `messageDelivery`, `commentDelivery`, `messagePayload` and `commentPayload` are
   now `DispatchEvent`, `DispatchTargetedMessageDelivery`, `DispatchTargetedCommentDelivery`,
   `DispatchTargetedMessagePayload` and `DispatchTargetedCommentPayload`, and so are the types
   `@legion/contracts/generated/dispatch-frame` exports for them. The frame's wire members and the
   edge listener's verdict on each payload do not change.
+  The frame's writer inventory lists both `packages/envoy/internal/dispatch/api` and
+  `packages/envoy/internal/dispatch/outbox` under `legion-envoy-v`, because both packages
+  produce frames.
 
   The fixture-register test runs the full contract check on the existing miniature repository
   with the real fixture entries, emitter and reader generator sources, pins, committed Go output
