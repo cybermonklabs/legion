@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tables",
+    srcs = [
+        "claims.go",
+        "coverage.go",
+        "modules.go",
+        "order.go",
+        "packages.go",
+        "places.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
+)
+
+go_test(
+    name = "tables_test",
+    srcs = [
+        "inventory_test.go",
+        "order_test.go",
+        "tables_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # The tests of the repository (-dispatch-root) read the module notes, walk packages/envoy
+        # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
+        # name, build constraint and imports, and run go list there, in the root Go workspace.
+        "//:dispatch_architecture",  # keep
+        "//:go_work",  # keep
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":tables"],
+    # Its tests run the host go (go list) over fixture trees outside the runfiles,
+    # with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
