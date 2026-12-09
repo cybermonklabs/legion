@@ -139,6 +139,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: core
@@ -148,10 +149,36 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every core parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-core-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-core-1
+          PARENTS: >-
+            ["TestAuditRuntimeMaintenancePrerequisite", "TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass",
+            "TestTheMergeBaseBrokerServesOnTheHeadSchema", "TestAuditRuntimeJudged", "TestAuditRuntimeWriter",
+            "TestAuditRuntimeRedaction", "TestAuditRuntimeFacts", "TestAuditRuntimeGenerationLock",
+            "TestAuditRuntimePartitions", "TestAuditRuntimeArchitecture"]
+        run: &require_parent_passes |
+          set -euo pipefail
+          label=//packages/envoy/cmd/cipherd:cipherd_test
+          results="$RUNNER_TEMP/bazel-test/$INVOCATION/test-results.jsonl"
+          ledger="$RUNNER_TEMP/go-test-events/bazel/$INVOCATION/executed.jsonl"
+          [[ -f "$results" && -f "$ledger" ]] || { echo "::error::the tagged run left no $results or no $ledger"; exit 1; }
+          # Each BEP result of the target by run, shard and attempt, with its cache provenance.
+          jq -r --arg label "$label" 'select((.id.label | ltrimstr("@@")) == $label) |
+            "\($label) run \(.id.run // 1) shard \(.id.shard // 0) attempt \(.id.attempt // 1): \(.status), \(.execution)"' "$results"
+          # Only a result this job executed has events: the ledger names its own file by its BEP id.
+          files=$(jq -nr --arg label "$label" --slurpfile ledger "$ledger" '
+            inputs | select((.id.label | ltrimstr("@@")) == $label and .execution == "executed") | .id as $id |
+            [$ledger[] | select(.id == $id) | .events] |
+            if length == 1 then .[0] else "::error::executed result \($id | tojson) has \(length) events files\n" | halt_error(1) end' "$results")
+          [[ -n "$files" ]] || { echo "::error::this job executed no result of $label (provenance above), so no parent ran in it"; exit 1; }
+          events=()
+          while IFS= read -r file; do
+            [[ -s "$RUNNER_TEMP/go-test-events/$file" ]] || { echo "::error::the events file $file of an executed result is missing or empty"; exit 1; }
+            events+=("$RUNNER_TEMP/go-test-events/$file")
+          done <<<"$files"
+          missing=$(jq -sr --argjson parents "$PARENTS" '. as $events | [$parents[] | select(. as $test |
+            any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass") | not)] | join(", ")' "${events[@]}")
+          [[ -z "$missing" ]] || { echo "::error::no pass event in this job's executed results for $missing"; exit 1; }
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -262,6 +289,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: backfill
@@ -271,10 +299,10 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every backfill parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-backfill-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeBackfill"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-backfill-1
+          PARENTS: '["TestAuditRuntimeBackfill"]'
+        run: *require_parent_passes
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -383,6 +411,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: export
@@ -392,10 +421,10 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every export parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-export-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeExport"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-export-1
+          PARENTS: '["TestAuditRuntimeExport"]'
+        run: *require_parent_passes
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -504,6 +533,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: export-large
@@ -513,10 +543,10 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every export-large parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-export-large-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeExportLarge"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-export-large-1
+          PARENTS: '["TestAuditRuntimeExportLarge"]'
+        run: *require_parent_passes
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -626,6 +656,7 @@ jobs:
           AUDIT_READER_PART: fixtures-a
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-fixtures-a
@@ -635,10 +666,10 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-reader-resources-fixtures-a-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeReaderResources"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-reader-resources-fixtures-a-1
+          PARENTS: '["TestAuditRuntimeReaderResources"]'
+        run: *require_parent_passes
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -748,6 +779,7 @@ jobs:
           AUDIT_READER_PART: fixtures-b
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-fixtures-b
@@ -757,10 +789,10 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-reader-resources-fixtures-b-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeReaderResources"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-reader-resources-fixtures-b-1
+          PARENTS: '["TestAuditRuntimeReaderResources"]'
+        run: *require_parent_passes
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -870,6 +902,7 @@ jobs:
           AUDIT_READER_PART: fixtures-c
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-fixtures-c
@@ -879,10 +912,10 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-reader-resources-fixtures-c-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeReaderResources"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-reader-resources-fixtures-c-1
+          PARENTS: '["TestAuditRuntimeReaderResources"]'
+        run: *require_parent_passes
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -992,6 +1025,7 @@ jobs:
           AUDIT_READER_PART: lifecycle
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-lifecycle
@@ -1001,10 +1035,10 @@ jobs:
             --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
             --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
-        run: |
-          events="$RUNNER_TEMP/go-test-events/bazel-reader-resources-lifecycle-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
-          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
-          jq -se '. as $events | ["TestAuditRuntimeReaderResources"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+        env:
+          INVOCATION: broker-multiprocess-reader-resources-lifecycle-1
+          PARENTS: '["TestAuditRuntimeReaderResources"]'
+        run: *require_parent_passes
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
