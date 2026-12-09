@@ -3425,19 +3425,17 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // writing the workspace now (the merger also: not to merge the pull request or put it in the merge
 // queue), not to complete its phase at the old head but at the new head the daemon names, to keep
 // its session and its turn's jobs, that it is told the new head when it lands, and that a result
-// it recorded at the old head stays a result of the old head. The reviewer writes nothing to the
-// workspace, and its process reads only the head its launch gave it: the daemon starts that
-// process again at the record's head, on its session, before it tells the reviewer that head
-// (supervise's ReviewHeadHolds). So the reviewer's hold says so and tells it to stop its review
-// rather than its writes, and says that the relaunch keeps its session and ends its process and the
-// jobs of its turn, instead of telling it to keep those jobs.
+// it recorded at the old head stays a result of the old head. The reviewer also stops its review
+// and preserves local edits before a relaunch. The daemon starts that process again at the
+// record's head, on its session, before it tells the reviewer that head
+// (supervise's ReviewHeadHolds). The relaunch keeps the session but ends the process and its jobs.
 //
 // The landed names both heads and how to read what changed (readMerge): for a merge of the base,
 // `git show --remerge-diff` for how the merge resolved the conflict and `git diff --stat` against
 // the merge's first parent for the files the base brought in, and for any other new head `git
-// diff` from the old head to the new; for the reviewer, the verified reader's diff since the old
-// head and its diff of the whole pull request at the new head, which the process it reaches reads,
-// since the daemon publishes a reviewer's landed only to a process launched at the record's head
+// diff` from the old head to the new. The reviewer also checks the full pull request at the
+// recorded head and distinguishes recorded reads from locally edited runs. The daemon publishes
+// a reviewer's landed only to a process launched at the record's head
 // (internal/daemon's deliverHeld). Then the worker goes on at the new head. To the merger in
 // merging it also says to merge the pull request or put it in the merge queue at the new head once
 // the checks the repository requires pass, with no new review, and the
@@ -3469,6 +3467,9 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
 			" Merge %s forward in the shared issue workspace, $LEGION_WORKSPACE."+
+			" Coordinate workspace writes with the active phase worker through its role topic before changing the working copy."+
+			" Preserve that worker's tracked and untracked local edits and evidence before the merge or a relaunch."+
+			" Do not remove or restore another role's files."+
 			" Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch."+
 			" Write no handoff and make no completion for this forward merge.%s",
 			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, own)
@@ -3481,8 +3482,11 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		case claim.RoleReviewer:
 			where = fmt.Sprintf(" The implementer is asked to merge %s forward in the shared issue workspace."+
 				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base)
-			stop = " Stop your review now."
-			keep = " Your session is kept. The relaunch at the new head ends this process and the jobs of your turn."
+			stop = " Stop your review and workspace writes now, including your jobs' writes."
+			keep = " Preserve your tracked and untracked local edits and evidence before the merge or relaunch." +
+				" Tell the implementer which paths you changed and where you saved them through its role topic." +
+				" Your session is kept, but it does not preserve uncommitted files." +
+				" The relaunch at the new head ends this process and the jobs of your turn."
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s. %s%s"+
 			" The issue stays in %s.%s%s"+
@@ -3535,12 +3539,16 @@ func (p MergeForwardMessage) tells() claim.Role {
 // changed (Message): for a merge of the base, `git show --remerge-diff` for how the merge resolved
 // the conflict (cybermonklabs/legion#4979), and `git diff --stat` against the merge's first parent
 // for the files the base brought in; for any other new head, `git diff` from the old head to the
-// new, whose diff holds the base's own changes too. The reviewer reads neither: its process reads
-// only the commit its launch gave it, so it reads with `legion review-read diff`, from the old
-// head and over the whole pull request, which shows the merge's resolution against the base.
+// new, whose diff holds the base's own changes too. The reviewer also checks the full pull request
+// at the recorded launch head and identifies the source commit and edits of local runs.
 func (p MergeForwardMessage) readMerge() string {
 	if p.Role == claim.RoleReviewer {
-		return fmt.Sprintf("run `legion review-read diff %s` after the relaunch at %s, and read the full pull request with `legion review-read diff` to check the merge resolution.", p.Head, p.Landed)
+		return fmt.Sprintf("use ordinary Git after the relaunch at recorded head %s."+
+			" Read `git diff %s %s` and, for a base merge, `git show --remerge-diff %s`."+
+			" Read the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"`."+
+			" Name the recorded base, head and range in your evidence."+
+			" Distinguish recorded-commit reads from local edits and name the source commit and edits for builds, tests and debugging.",
+			p.Landed, p.Head, p.Landed, p.Landed)
 	}
 	return fmt.Sprintf("for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict,"+
 		" and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.",

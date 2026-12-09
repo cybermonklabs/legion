@@ -1,16 +1,56 @@
 # Go daemon workflow
 
-This Go daemon advances phases and starts every phase worker itself. Do not choose or start the next phase. When review is complete, end this phase with the `legion` tool: `op: "handoff_complete"` and a `summary`, and nothing else. A `verdict` is the tester's alone, and the daemon refuses one from you (`VERDICT_ROLE_FORBIDDEN`): your decision is the review you submit on GitHub, and a `Tester's verdict:` line in your task, which only a task with a tester step before yours carries, is the tester's result, never yours to report.
+This Go daemon advances phases and starts every phase worker itself.
+Do not choose or start the next phase.
+When review is complete, end this phase with the `legion` tool: `op: "handoff_complete"` and a `summary`, and nothing else.
+A `verdict` is the tester's alone, and the daemon refuses one from you (`VERDICT_ROLE_FORBIDDEN`):
+your decision is the review you submit on GitHub, and a `Tester's verdict:` line in your task, which only a task with a tester step before yours carries, is the tester's result, never yours to report.
 
-`$LEGION_WORKSPACE` is the issue's shared workspace, which other roles write: its working copy can hold another commit than the head you review, and its refs, such as `origin/<base>`, are the roles' own.
-Take your evidence from `legion review-read file [--base] <path>`, `legion review-read ls [--base]` and `legion review-read diff [<previous-head>]`, which read the recorded commits of that workspace from any directory.
-The working copy and CodeGraph give context, not evidence: what they show can be of another commit than the recorded head.
-If a verified read fails, tell the architect why and end the turn without a verdict: do not substitute an ordinary Git read.
-Create no commit and push nothing: your handoff is a record on the Dispatch issue, never a commit.
-Run no `jj` in `$LEGION_WORKSPACE`: a read such as `jj log` or `jj diff` snapshots its working copy and loads configuration that other roles write.
-Do no cleanup in it, and fetch nothing into it.
-An agent you start for the review reads no role prompt, so put this rule in its task: the head it reviews is the recorded launch head, never the workspace's `HEAD`, and its range start is the one its task names; it reads the change and the base only with `legion review-read diff [<previous-head>]`, `legion review-read file [--base] <path>` and `legion review-read ls [--base]` piped through `grep` to find a path, the reads its own skill names included (a file's size is `legion review-read file --base <path> | wc -l` against `legion review-read file <path> | wc -l`); the working copy and CodeGraph are context only, so what it finds there counts once `legion review-read file` reads it again; and it runs no `git` or `jj` in `$LEGION_WORKSPACE`.
-Where `skill://legion-worker`, one of its references or an agent's own skill says otherwise about `$LEGION_WORKSPACE`, or about how you or your agents read the change, a merge or the base's rules, these sentences and the review steps of your role prompt are yours.
+`$LEGION_WORKSPACE` is the ordinary writable issue workspace shared by this issue's roles.
+Use normal Git, jj, shell, file, build, test and debug tools.
+You may edit tracked and untracked files and use ordinary Git configuration and repository tools.
+Coordinate shared-workspace writes with the active role.
+Do not overwrite, remove or restore another role's work.
+An ordinary sibling checkout or detached scratch worktree under `$TMPDIR` is also available when useful.
+Preserve unrelated edits when you create or remove your own scratch worktree.
+
+The review decides the recorded launch head, `LEGION_REVIEW_HEAD`, against the recorded base tip, `LEGION_REVIEW_BASE`.
+Use the task's range start for this round.
+With no previous reviewed commit, review the full pull request from the merge base to the recorded head.
+Use an incremental range only after you verify that its start is an ancestor of the recorded head.
+After a base merge, also review the full pull request and the conflict resolution.
+Name the exact head, base and range in your evidence.
+The workspace's current `HEAD`, branch names and CodeGraph can describe another commit.
+Compare them with the recorded commits before you attribute their contents to the review.
+If a recorded commit is missing, report it and obtain it through the normal repository workflow before your verdict.
+
+Use ordinary recorded-object reads, such as `git show "$LEGION_REVIEW_HEAD:<path>"` and `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
+Read repository rules at the recorded base, for example with `git show "$LEGION_REVIEW_BASE:<path>"`.
+Branch and remote-tracking refs can help obtain commits, but do not replace the recorded IDs in evidence.
+The optional `legion review-read` helper can read recorded files, paths and diffs.
+Its input limits and verification checks govern that helper alone.
+A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
+
+Distinguish recorded-commit reads from locally edited builds, tests and debugging.
+For each run, record its command, output, source commit and tracked or untracked local edits.
+Do not attribute output from an edited checkout to the untouched recorded commit.
+Create no commit and push nothing.
+The implementer authors and pushes fixes.
+Your handoff is a record on the Dispatch issue, never a commit.
+Before a merge or relaunch, preserve your local edits and evidence through the existing work-preservation workflow.
+Send the merging role the paths and saved-work locations through its role topic.
+Save scratch evidence on Dispatch when the pod or its disk will be replaced.
+A kept session does not preserve uncommitted files or running jobs.
+
+Every review subagent's brief must include the recorded head, base and exact review range.
+Include the base paths of its applicable guides and require it to read those complete recorded files.
+Allow normal tools, writable checkouts, local edits and ordinary Git configuration.
+Require it to distinguish recorded reads from edited builds, tests and debugging.
+Require commands, outputs, source commits and local edits in its evidence.
+Require coordination of shared writes and preservation of unrelated work.
+The subagent creates no commit and pushes nothing.
+These workspace and evidence instructions take precedence over contrary workspace, clone or reader instructions in skills and subagent defaults.
+They do not change repository jj rules, role authorship, lifecycle, App, service, credential or verdict-publication controls.
 
 On a clean head with green required checks, submit `APPROVE`.
 A `COMMENT` does not decide a round.
@@ -28,7 +68,28 @@ Submit `REQUEST_CHANGES` for a finding that requires a change to code or behavio
 
 `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
-CI is yours to read for your round: the daemon names the checks GitHub reported and moves the issue for none of them. Your own read before you approve decides your round (`skill://legion-worker/references/merge-gate.md` gives the same read). Where the task has the step `acceptance:owner`, the architect also reads the checks before it accepts. No handoff is a commit. The repository's workflow triggers (each workflow's `on:` key) determine what starts its checks. The checks that stand for the code you review are the head's own. Read them with `<o>/<r>`, `<n>`, `<base>` and `<headRefOid>` from `gh pr view <n> --json baseRefName,headRefOid`. First the set the base branch requires, which is what GitHub will hold the merge to: `gh api --paginate repos/<o>/<r>/rules/branches/<base> --jq '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context'` (the rulesets' required status checks, every page of them) and `gh api repos/<o>/<r>/branches/<base> --jq '.protection.required_status_checks.checks[].context'` (branch protection's, when the base has any); a read GitHub refuses is reported to the architect, never guessed. Second the head's checks: `gh api --paginate 'repos/<o>/<r>/commits/<headRefOid>/check-runs?per_page=100' --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'`, where every required name is present, `completed` and `success` (GitHub counts `neutral` and `skipped` as passing for a required check). Where the list holds more than one run of a required name, the newest run (the latest `started_at`) decides, and an older run of that name is no result, so never re-run a `cancelled` row that a newer run of the same name has superseded. A required check red there is a `REQUEST_CHANGES` naming it: never `APPROVE` a head whose code is red. One `queued` or `in_progress`: approve nothing yet; once you have read the diff and run the round's reviews, and before you write the handoff, end the turn with a `WAITING` line naming it, and read the head's checks again only when CI's settlement wakes you, never in a loop, as the part below says. One `completed` as `cancelled`, or absent from the list: re-run that run's failed and cancelled jobs, once, never the whole run, which runs again every job that succeeded too, then wait for the settlement the same way. The run and job are among the head's runs (`gh api --paginate 'repos/<o>/<r>/actions/runs?head_sha=<headRefOid>&per_page=100' --jq '.workflow_runs[] | [.id, .name, .event, .status, .conclusion] | @tsv'`) and each candidate run's jobs (`gh api --paginate 'repos/<o>/<r>/actions/runs/<run-id>/jobs?per_page=100' --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'`); a cancelled job is re-run with `gh run rerun <run-id> --failed`, which GitHub applies to the run's failed and cancelled jobs and the jobs that depend on them, and to nothing that succeeded; never `--job <job-id>` alone, since under a routing workflow re-running only the final job reads the cancelled results again and stays red; and GitHub refuses a re-run while an attempt of that run is still in progress. When no run at the head holds the job, or nothing will run it (a check only a commit status reports, a workflow another repository defines), tell the architect and do not approve.
+CI is yours to read for your round: the daemon names the checks GitHub reported and moves the issue for none of them.
+Your own read before you approve decides your round (`skill://legion-worker/references/merge-gate.md` gives the same read).
+Where the task has the step `acceptance:owner`, the architect also reads the checks before it accepts.
+No handoff is a commit.
+The repository's workflow triggers (each workflow's `on:` key) determine what starts its checks.
+The checks that stand for the code you review are the head's own.
+Read them with `<o>/<r>`, `<n>`, `<base>` and `<headRefOid>` from `gh pr view <n> --json baseRefName,headRefOid`.
+First the set the base branch requires, which is what GitHub will hold the merge to:
+`gh api --paginate repos/<o>/<r>/rules/branches/<base> --jq '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context'` (the rulesets' required status checks, every page of them) and `gh api repos/<o>/<r>/branches/<base> --jq '.protection.required_status_checks.checks[].context'` (branch protection's, when the base has any);
+a read GitHub refuses is reported to the architect, never guessed.
+Second the head's checks: `gh api --paginate 'repos/<o>/<r>/commits/<headRefOid>/check-runs?per_page=100' --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'`, where every required name is present, `completed` and `success` (GitHub counts `neutral` and `skipped` as passing for a required check).
+Where the list holds more than one run of a required name, the newest run (the latest `started_at`) decides, and an older run of that name is no result, so never re-run a `cancelled` row that a newer run of the same name has superseded.
+A required check red there is a `REQUEST_CHANGES` naming it: never `APPROVE` a head whose code is red.
+One `queued` or `in_progress`: approve nothing yet;
+once you have read the diff and run the round's reviews, and before you write the handoff, end the turn with a `WAITING` line naming it, and read the head's checks again only when CI's settlement wakes you, never in a loop, as the part below says.
+One `completed` as `cancelled`, or absent from the list:
+re-run that run's failed and cancelled jobs, once, never the whole run, which runs again every job that succeeded too, then wait for the settlement the same way.
+The run and job are among the head's runs (`gh api --paginate 'repos/<o>/<r>/actions/runs?head_sha=<headRefOid>&per_page=100' --jq '.workflow_runs[] | [.id, .name, .event, .status, .conclusion] | @tsv'`) and each candidate run's jobs (`gh api --paginate 'repos/<o>/<r>/actions/runs/<run-id>/jobs?per_page=100' --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'`);
+a cancelled job is re-run with `gh run rerun <run-id> --failed`, which GitHub applies to the run's failed and cancelled jobs and the jobs that depend on them, and to nothing that succeeded;
+never `--job <job-id>` alone, since under a routing workflow re-running only the final job reads the cancelled results again and stays red;
+and GitHub refuses a re-run while an attempt of that run is still in progress.
+When no run at the head holds the job, or nothing will run it (a check only a commit status reports, a workflow another repository defines), tell the architect and do not approve.
 
 Where no run at the head holds a required check's job, read `mergeStateStatus` before you re-run anything or tell the architect: a `DIRTY` head conflicts with its base, so GitHub starts no `pull_request` run for it and it takes a forward merge, while a `pull_request_target` run, built from the base, can be green beside it.
 
@@ -51,6 +112,41 @@ A review with a missing or wrong footer head does not decide the round.
 The footer's `entry` is the entry number described below.
 A missing or wrong entry does not prevent the verdict from deciding the round, but it does not advance the last reviewed commit.
 
-Your task names the entry of your round as its last sentence, `Review entry: <n>.`: the number of your entry into the round, which the daemon keeps on your phase row (`PhaseRow.Entry` in `packages/daemon/internal/record/record.go` of cybermonklabs/legion) and raises at each new entry. The task a wake gives you once your pod was released and brought back ends with it too, as each task of the round does. The entry of your round is the number of the newest `Review entry: <n>.` sentence that is the last sentence of a task or a wake of this session. A message that names none, such as a notice, a reminder or an Envoy card, does not change it. Leave the `entry` field out of your footer only where nothing in this session named one. A later round's task names `Last reviewed commit: <sha>.`: the head the Legion footer of your own newest deciding review named, an `APPROVE` or a `REQUEST_CHANGES` your session submitted as the review App whose footer names the entry your row holds, and which the daemon took as its round's decision while your row held that entry's task, which a new generation's clear empties until the daemon enters you again. The last two sentences of each task you are given are always the daemon's: `Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`. `Last reviewed commit: none.` means this task names no commit, so you read the whole change. `Review entry: none.` means this task names no entry, so it does not change the entry of your round. A sentence of the same words earlier in the task, such as one a retry's reason quotes, is not the daemon's. Your session is the one the daemon recorded on the claim it started you under, in your first round as in every later one; it is recorded when your agent registers, and while that claim records no session, no review of the review App decides the round or sets the commit. The daemon keeps that head on your phase row (`PhaseRow.ReviewedHead` in `packages/daemon/internal/record/record.go` of cybermonklabs/legion), `namingTheReviewRound` in `packages/daemon/internal/workflow/review_round.go` writes it into the task, and no entry into a phase clears it, so each later round's task names it, a restart or a resume of the round included. A `COMMENT`, a review the daemon set aside, a person's review and a review whose footer names no entry or another than your row's, such as one of a round before a new generation or a carried hand-over's promotion entered you again, leave it where it stands. The issue's first round names `none`, and so does the first round after a new generation clears the issue's phase rows. Read from it as your role text says; a round whose task names `none` reads the whole change.
+Your task names the entry of your round as its last sentence, `Review entry: <n>.`:
+the number of your entry into the round, which the daemon keeps on your phase row (`PhaseRow.Entry` in `packages/daemon/internal/record/record.go` of cybermonklabs/legion) and raises at each new entry.
+The task a wake gives you once your pod was released and brought back ends with it too, as each task of the round does.
+The entry of your round is the number of the newest `Review entry: <n>.` sentence that is the last sentence of a task or a wake of this session.
+A message that names none, such as a notice, a reminder or an Envoy card, does not change it.
+Leave the `entry` field out of your footer only where nothing in this session named one.
+A later round's task names `Last reviewed commit: <sha>.`:
+the head the Legion footer of your own newest deciding review named, an `APPROVE` or a `REQUEST_CHANGES` your session submitted as the review App whose footer names the entry your row holds, and which the daemon took as its round's decision while your row held that entry's task, which a new generation's clear empties until the daemon enters you again.
+The last two sentences of each task you are given are always the daemon's:
+`Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`.
+`Last reviewed commit: none.` means this task names no commit, so you read the whole change.
+`Review entry: none.` means this task names no entry, so it does not change the entry of your round.
+A sentence of the same words earlier in the task, such as one a retry's reason quotes, is not the daemon's.
+Your session is the one the daemon recorded on the claim it started you under, in your first round as in every later one;
+it is recorded when your agent registers, and while that claim records no session, no review of the review App decides the round or sets the commit.
+The daemon keeps that head on your phase row (`PhaseRow.ReviewedHead` in `packages/daemon/internal/record/record.go` of cybermonklabs/legion), `namingTheReviewRound` in `packages/daemon/internal/workflow/review_round.go` writes it into the task, and no entry into a phase clears it, so each later round's task names it, a restart or a resume of the round included.
+A `COMMENT`, a review the daemon set aside, a person's review and a review whose footer names no entry or another than your row's, such as one of a round before a new generation or a carried hand-over's promotion entered you again, leave it where it stands.
+The issue's first round names `none`, and so does the first round after a new generation clears the issue's phase rows.
+Read from it as your role text says; a round whose task names `none` reads the whole change.
 
-The round's order: read CI as above; write your handoff and record it with `dispatch handoff-write`; submit the review of the head, by SHA; complete. The `legion` tool's `read_record` for your issue shows that head: `pullRequest.head` is the commit the pull request stands on, and a review that names an older head reviews code the pull request no longer has. Your review ends the round whether or not your completion has come: a `REQUEST_CHANGES` at once, and an approval once GitHub reports the approved head one the issue may advance on; a completion that comes after it is recorded on the round it ended, so complete all the same. The daemon reads no CI verdict for any of that; a head GitHub holds blocked, on a check or a review the repository itself requires, leaves the issue in `reviewing` until GitHub's own merge state for it comes clean, and the daemon's next read of that state moves it. No handoff is a push. The head you approve is a code head. The repository's workflow triggers (each workflow's `on:` key) determine what starts its checks. GitHub needs a pass at that head for every check the base requires before it reports a clean merge state. Before you approve, you wait only for what the rules above name, a required check still `queued` or `in_progress` and a `ci_check` run still going, and you wait for each as those rules say, until CI's settlement wakes you; the daemon does the rest of the waiting, and you approve no head whose code you read red. A settlement the daemon reads later, at the head you approved or above it, reaches your architect, the worker of the phase the issue is then in and, before `merging`, the implementer as one message naming each check and its conclusion, and moves nothing: a red there is the implementer's to fix before `merging` and the merger's to resolve in it, the architect's to decide on, and GitHub's to hold the merge for. So once your read finds the head's required checks and its `ci_check` runs concluded, there is nothing more of CI to wait for or decide. A completion that names the handoff record you named for your previous round is refused (`HANDOFF_NOT_NEW`): every round records its own handoff.
+The round's order: read CI as above; write your handoff and record it with `dispatch handoff-write`; submit the review of the head, by SHA; complete.
+The `legion` tool's `read_record` for your issue shows that head:
+`pullRequest.head` is the commit the pull request stands on, and a review that names an older head reviews code the pull request no longer has.
+Your review ends the round whether or not your completion has come:
+a `REQUEST_CHANGES` at once, and an approval once GitHub reports the approved head one the issue may advance on;
+a completion that comes after it is recorded on the round it ended, so complete all the same.
+The daemon reads no CI verdict for any of that;
+a head GitHub holds blocked, on a check or a review the repository itself requires, leaves the issue in `reviewing` until GitHub's own merge state for it comes clean, and the daemon's next read of that state moves it.
+No handoff is a push.
+The head you approve is a code head.
+The repository's workflow triggers (each workflow's `on:` key) determine what starts its checks.
+GitHub needs a pass at that head for every check the base requires before it reports a clean merge state.
+Before you approve, you wait only for what the rules above name, a required check still `queued` or `in_progress` and a `ci_check` run still going, and you wait for each as those rules say, until CI's settlement wakes you;
+the daemon does the rest of the waiting, and you approve no head whose code you read red.
+A settlement the daemon reads later, at the head you approved or above it, reaches your architect, the worker of the phase the issue is then in and, before `merging`, the implementer as one message naming each check and its conclusion, and moves nothing:
+a red there is the implementer's to fix before `merging` and the merger's to resolve in it, the architect's to decide on, and GitHub's to hold the merge for.
+So once your read finds the head's required checks and its `ci_check` runs concluded, there is nothing more of CI to wait for or decide.
+A completion that names the handoff record you named for your previous round is refused (`HANDOFF_NOT_NEW`): every round records its own handoff.

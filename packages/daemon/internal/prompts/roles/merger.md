@@ -180,7 +180,8 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
    It holds the new head when `require_last_push_approval` is true, or when `required_approving_review_count` is above 0 and `dismiss_stale_reviews_on_push` is true.
    Once the daemon's message names the new head, ask for that approval with `envoy_publish` to the reviewer's role topic.
    Name the old head, the new head, the merge and the rule.
-   The reviewer reads only the head it was started at, so its answer waits for the daemon to start it at the new head.
+   The reviewer's verdict must name its recorded launch head.
+   If that head differs, the reviewer preserves its local edits before the daemon starts it again at the new head.
    In this case, merge or enqueue only after `gh pr view <n> --json reviewDecision` reads `APPROVED` and the required checks pass.
    Otherwise merge or enqueue once the required checks pass.
 

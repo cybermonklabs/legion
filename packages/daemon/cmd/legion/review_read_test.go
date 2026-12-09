@@ -124,21 +124,19 @@ func TestReviewReadBaseReadsTheLaunchBaseTip(t *testing.T) {
 		t.Errorf("review listing of the head = %q, want its two files and nothing of the checkout's untracked docs/untracked.md", headListing)
 	}
 
-	// A base read needs the base tip, and is refused with the variable's launch message where it
-	// is unset or names no full commit ID; a read of the head needs none.
+	// A base read rejects an unset or malformed base ID and names its variable. A head read needs
+	// no base.
 	unset := fixturegit.Runner{TB: t, Env: slices.DeleteFunc(slices.Clone(f.runner.Env), func(pair string) bool {
 		return strings.HasPrefix(pair, workspace.ReviewBaseEnv+"=")
 	})}
 	for _, tc := range []struct {
 		name   string
 		runner fixturegit.Runner
-		value  string
-	}{{"unset", unset, ""}, {"a branch", f.runner.With(workspace.ReviewBaseEnv + "=main"), "main"}} {
-		want := reviewLaunchVariable(workspace.ReviewBaseEnv, tc.value, "the full ID of the pull request's base tip").Error()
+	}{{"unset", unset}, {"a branch", f.runner.With(workspace.ReviewBaseEnv + "=main")}} {
 		for _, args := range [][]string{{"file", "--base", reviewReadName}, {"ls", "--base"}} {
 			out, err := tc.runner.Try(f.ws.Dir, append([]string{f.legion, "review-read"}, args...)...)
-			if err == nil || !strings.Contains(out, want) {
-				t.Errorf("review-read %s with %s %s = %v:\n%s\nwant the launch refusal %q", strings.Join(args, " "), workspace.ReviewBaseEnv, tc.name, err, out, want)
+			if err == nil || !strings.Contains(out, workspace.ReviewBaseEnv) {
+				t.Errorf("review-read %s with %s %s = %v:\n%s\nwant an error naming %s", strings.Join(args, " "), workspace.ReviewBaseEnv, tc.name, err, out, workspace.ReviewBaseEnv)
 			}
 		}
 		if got := tc.runner.Out(f.ws.Dir, f.legion, "review-read", "file", reviewReadName); got != "submitted\n" {

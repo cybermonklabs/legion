@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// reviewWorkspaceEnv names the issue workspace a review reads, in tmux and in a pod alike: the
-// reviewer's tools run from a directory of their own, not from the workspace.
+// reviewWorkspaceEnv names the issue workspace the optional recorded-object helper reads in
+// tmux and in a pod alike.
 const reviewWorkspaceEnv = "LEGION_WORKSPACE"
 
 // reviewLaunch is what a review read takes from the reviewer's launch environment.
@@ -49,7 +49,7 @@ func reviewLaunchVariable(name, value, want string) error {
 	if value != "" {
 		state = fmt.Sprintf("is %q", value)
 	}
-	return fmt.Errorf("%s %s; a Legion reviewer launch sets it to %s. Run review-read in the reviewer's launch environment; if it fails there, report the failed read to the architect and end the turn without a verdict", name, state, want)
+	return fmt.Errorf("review-read cannot use %s: it %s. Expected %s from the review launch", name, state, want)
 }
 
 // commit is the commit a file read or a listing reads, the base tip with atBase and else the

@@ -1294,10 +1294,18 @@ func (f mergedForwardFence) Message() string {
 	case f.Role == claim.RoleReviewer:
 		since := ""
 		if f.Replaced != "" {
-			since = fmt.Sprintf(" and `legion review-read diff %s`", f.Replaced)
+			since = fmt.Sprintf(" and `git diff %s %s`", f.Replaced, f.Head)
 		}
-		next = fmt.Sprintf("Pull request #%d stands at head %s. Your process reads only the head in `LEGION_REVIEW_HEAD`. Where that is not head %s, end this turn with no review: the daemon then starts your process again at head %s. At head %s, check the full pull request and the merge with `legion review-read diff`%s, then %s; this completion changed nothing",
-			f.Number, f.Head, f.Head, f.Head, f.Head, since, again)
+		next = fmt.Sprintf("Pull request #%d stands at head %s. Your verdict must name the recorded launch head in `LEGION_REVIEW_HEAD`."+
+			" If that is not head %s, preserve your local edits and evidence through the existing work-preservation workflow."+
+			" Coordinate shared writes with the implementer through its role topic."+
+			" Then end this turn with no review: the daemon starts your process again at head %s."+
+			" A kept session does not preserve uncommitted files."+
+			" At recorded head %s, use ordinary tools to check the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"`"+
+			" and the merge with `git show --remerge-diff %s`%s."+
+			" Name the recorded base, head and range, and distinguish recorded reads from edited builds, tests and debugging."+
+			" Record the source commit and local edits for each run, then %s. This completion changed nothing",
+			f.Number, f.Head, f.Head, f.Head, f.Head, f.Landed, since, again)
 	default:
 		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, do the phase's work at head %s, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Landed, f.Head, again)
