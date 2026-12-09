@@ -81,6 +81,7 @@ go_test(
         "staging_contract_fakes_external_test.go",
         "staging_contract_fakes_test.go",
         "staging_export_test.go",
+        "staging_recovery_test.go",
         "staging_resume_test.go",
         "staging_test.go",
         "tells_issue_test.go",
