@@ -8300,6 +8300,7 @@ Each item below names a path with its method and identity, then its purpose.
   `group` is `none` (the default), `project`, `status` or `priority`, ordered first by project key in byte order, lifecycle status, or resolved P0 through P3 and none last.
   Groups stay ascending even when the selected sort descends.
   Both lists keep `limit` and `offset`, and an exact `total` under the same filters and visibility as the page.
+  The page and `total` keep the issues of the projects the caller sees, bound as a `text[]` beside the caller's visibility argument, whose `all` passes every issue for the server's internal viewer alone (`access.SeenProjectClause`, `issueListAccessFilterV2`): an index of `issues` by project can serve that test, where the argument's jsonb test (`access.ProjectClause`), which the hierarchy filters below and each row's `parent` and `ancestors` still read, tests every row.
   Three hierarchy filters narrow both lists in SQL, before the page cut and `total`, beside every other filter, sort and group (R7 of INFRA-8202):
   `roots=true` keeps the issues with no parent the caller may read (none, a parent row that is gone, or one in a project the caller does not see), so such an issue is a root to that caller;
   `parent=<key>` keeps the direct children of the named issue, and none where the caller may not read it, as for a key no issue holds;

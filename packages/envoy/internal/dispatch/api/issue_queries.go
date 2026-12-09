@@ -1073,19 +1073,22 @@ const issueListFilterTerms = `
 // window [updated_from, updated_to) as $9 and $10 are closed_at's, and $19 the keys an external
 // reference resolved to (ref=), null where the request named no reference and the empty list for
 // one that resolved to none. $14 is the gate on the move read, $15 `own`, and $16 and $17 the
-// label filter's map, as in issueListFilters. $20 is the reader's visibility, $21 the assignee
-// logins and $22 whether none was named, and $23 the excluded labels' keys. Both label lists
+// label filter's map, as in issueListFilters. $20 is the reader's visibility argument
+// (access.VisibilityArgument), $21 the assignee logins and $22 whether none was named, $23 the
+// excluded labels' keys, and $26 the projects the reader sees (access.SeenProjects), which the
+// list's own visibility test reads beside $20's "all" (issueListAccessFilterV2). Both label lists
 // share one fold map, so their comparisons follow the same Unicode rule.
 //
-// The three hierarchy filters of R7 (dispatch://INFRA-8202/spec) read the reader's visibility at
-// $20 too, so an issue the reader may not read is in no result and no pairing of a readable issue
-// with a hidden parent shows: parent= ($3), whose exact match on parent_key issueListFilterTerms
-// keeps, also asks that the reader may read the issue it names, read once by key, so a hidden
-// parent answers as a key no issue holds does; roots=true ($24) keeps the issues with no parent the
-// reader may read, one whose parent_key is null, names a row that is gone, or names an issue of a
-// project the reader does not see, each parent read by key; and ancestor= ($25) keeps the issues
-// of the walk below the issue it names (subtree, issueSubtreeTermV2), which passes through no
-// issue the reader may not read. The handler refuses any two of them together.
+// The three hierarchy filters of R7 (dispatch://INFRA-8202/spec) read the reader's visibility
+// argument at $20 (access.ProjectClause), so an issue the reader may not read is in no result and
+// no pairing of a readable issue with a hidden parent shows: parent= ($3), whose exact match on
+// parent_key issueListFilterTerms keeps, also asks that the reader may read the issue it names,
+// read once by key, so a hidden parent answers as a key no issue holds does; roots=true ($24)
+// keeps the issues with no parent the reader may read, one whose parent_key is null, names a row
+// that is gone, or names an issue of a project the reader does not see, each parent read by key;
+// and ancestor= ($25) keeps the issues of the walk below the issue it names (subtree,
+// issueSubtreeTermV2), which passes through no issue the reader may not read. The handler refuses
+// any two of them together.
 var issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
 		  and ($19::text[] is null or i.key = any($19::text[]))
@@ -1100,12 +1103,19 @@ var issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTe
 		  and (not $24::boolean or i.parent_key is null or not ` + issueReadableSQL("i.parent_key", "root_parent") + `)
 		  and ($25::text = '' or i.key in (select walked.key from subtree walked where walked.depth > 0))`
 
-// issueListAccessFilterV2 applies access.ProjectClause to the filtered set, before either the
-// page or its total is computed. $20 binds access.VisibilityArgument(viewer).
-var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$20")
+// issueListAccessFilterV2 is the list's own visibility test, applied to the filtered set before
+// either the page or its total is computed: access.SeenProjectClause, which reads the projects the
+// reader sees off the text[] $26 binds (access.SeenProjects(viewer)) and the server's own viewer
+// off "all" of the visibility argument $20 binds (access.VisibilityArgument of the same viewer).
+// An index of issues by project_key can serve its `= any($26::text[])`, where
+// access.ProjectClause's jsonb test of each row made the count read every row. It passes the rows
+// access.ProjectClause passes; the list's other reads of the viewer (issueReadableSQL,
+// issueSubtreeTermV2) keep that clause over $20.
+var issueListAccessFilterV2 = access.SeenProjectClause("i.project_key", "$20", "$26")
 
-// issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds.
-const issueListFiltersV2Parameters = 25
+// issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds: $26, the projects
+// the reader sees (issueListAccessFilterV2).
+const issueListFiltersV2Parameters = 26
 
 // issueReadableSQL is true where the reader whose visibility $20 binds may read the issue keyExpr
 // names: a row of issues holds the key, read by its primary key under alias, and its project is

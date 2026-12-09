@@ -865,11 +865,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// alone, as GET /api/v1/issues reads them.
 	routeStatus := filters.RouteStatus
 	open := filters.Open || routeStatus != ""
+	// issueListFiltersV2's $20 and $26 are the same viewer twice: its visibility argument, which
+	// the hierarchy filters and each row's parent and ancestors read (access.ProjectClause), and
+	// the projects it sees, which the list's own visibility test reads beside the argument's "all"
+	// (issueListAccessFilterV2).
 	arguments := []any{projects, parseStatusFilter(filters.Status), parent,
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
-		access.VisibilityArgument(viewer), assignees, unassigned, withoutLabels, filters.Roots, ancestor}
+		access.VisibilityArgument(viewer), assignees, unassigned, withoutLabels, filters.Roots, ancestor,
+		access.SeenProjects(viewer)}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
