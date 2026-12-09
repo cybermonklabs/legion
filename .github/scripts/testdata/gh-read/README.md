@@ -1,13 +1,14 @@
 # GitHub CLI response traces
 
-The `.stderr` files below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
+The 15 tabled SDK `.stderr` traces below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
 The executable was `/usr/local/bin/gh`, SHA-256 `62885b97de6a0cd85e616cdd94bcda908bf5cf1018094385892b05cea3537163`.
 Its version command was `/usr/local/bin/gh --version`.
 The upstream release is https://github.com/cli/cli/releases/tag/v2.98.0.
 Each refused command exited 1.
-No command used a real credential or contacted GitHub.
+None of those 15 capture commands used a real credential or contacted GitHub.
 The token was the dummy string `t`.
 Every proxy and destination host was loopback or a `.localhost` placeholder.
+The sixteenth member, `gh-run-list-404.stderr`, is an imported one-line workflow-resolution diagnostic, described separately below.
 
 The original capture archive has SHA-256 `d63dfab0f55c6d795ea5aa21b1b9221f8d5ce36e760a7e4f73cbfbb180ff6d2c`.
 Only the stderr members used by these harnesses are imported here.
@@ -53,8 +54,9 @@ The GraphQL arguments were:
 api graphql -f 'query=query{repository(owner:"cybermonklabs",name:"legion"){pullRequest(number:999999999){number baseRefOid headRefOid}}}'
 ```
 
-Its response JSON is the captured pull-request NOT_FOUND body from the provider at public commit `ad4ba6dde9c8a55d6c3aa353c430f91b18c0165e`, path `.github/scripts/testdata/permanent-answers/gh/gh-api-graphql-pull-not-found.permanent.stderr.stdout`.
+The GraphQL response uses a previously captured pull-request NOT_FOUND body.
 That original body was captured with gh 2.98.0 using the same query.
+It is 226 bytes, SHA-256 `ea86ef1373f2243f65195e20d5ce331e24bc834a0ca8898f2b492e786652f46e`, and its decoded JSON equals this local trace's response body.
 The local response adds `x-ratelimit-limit: 5000`, `x-ratelimit-remaining: 0`, `x-ratelimit-used: 5000`, `x-ratelimit-reset: 4102444800` and `x-ratelimit-resource: graphql`.
 The trace here is the actual new local capture, not an edited trace.
 
@@ -85,7 +87,7 @@ The second response is the actual 404, not metadata inferred from Location.
 | pages-json-404-slurp.stderr | 46403ecfa741fe3be34b4e153c3193e0c39cf623f5b84b8b4009fbdf402df532 |
 | logs-empty302-404.stderr | 5037c44154c50981c9a1552b335032c7accd3c9630491f3b0e7e6064eeedb175 |
 
-`gh-run-list-404.stderr` is the unchanged historical member from public commit `4492d6d0970321d86215a19d08ef7310946534c2`.
+`gh-run-list-404.stderr` is the imported historical diagnostic, SHA-256 `d7b42b873afe03356972b4d647e985a7cfb9f97423855aeb7323d6fe65188074`.
 Its real command was `gh run list --repo cybermonklabs/legion --workflow 999999999999999 --limit 1`, gh 2.98.0, exit 1.
 It contains gh's workflow-resolution diagnostic, not an SDK trace.
 
@@ -94,17 +96,20 @@ It contains gh's workflow-resolution diagnostic, not an SDK trace.
 A caller harness can replay one of these response traces for a differently named consumer resource.
 The response bytes remain verbatim, but that route pairing is a fixture variant, not a capture of the consumer command.
 The stand-in counts the actual consumer route independently.
-The finite queues put valid completed success after each permanent refusal so another request changes the outcome or exact count.
+Finite retry-boundary cases queue a valid completed success after a permanent refusal so another request changes the outcome or exact count.
+Persistent-refusal fixtures do not all queue a success.
 Non-debug replay prints only gh's own last diagnostic, an explicitly derived diagnostic variant.
 
 The priority harness also derives a header variant by removing only the GraphQL capture's `X-Ratelimit-*` response headers.
 It labels that variant in place.
 The helper harness generates route/header/body variants through the stand-in, not by editing these files.
-Its page server's huge, gzip, missing-length and body-spoof shapes mirror the actual capture framing.
+The huge, gzip, missing-length and body-spoof page shapes are generated real-gh scenarios, not additional committed `.stderr` members.
 Nonempty redirect bodies remain unsupported even when they look like JSON or an omitted-body SDK note.
-The response-only tests send the outgoing phrase in both a body and a header, as the actual captures demonstrated.
-The silent-secondary test retains both the response message in the actual trace and gh's own diagnostic.
+The outgoing-phrase cases send the phrase in both a body and a header, as separately retained real-gh captures demonstrated.
+The silent-secondary case retains both the response message in the actual trace and gh's own diagnostic.
+Those generated scenarios and separately retained captures are not additional committed `.stderr` members.
 
-The fixture inventory and expected consumer filters are in `ci-router-outputs.test.sh`.
-Each reading caller gate declares its exact shared paths.
-The helper gate declares this whole family.
+`.github/scripts/BUILD.bazel` declares the helper's whole capture family and each reading caller's exact members.
+The existing `STEP_TRANSITIVE_READS` inventory in `.github/scripts/ci-bazel-jobs.test.sh` checks those declarations through its `step-transitive-reads` case.
+It also checks equality with the closed sixteen-member `*.stderr` inventory.
+BUILD data declares inputs, not which native harnesses run: the admitted native test job runs its complete suite.

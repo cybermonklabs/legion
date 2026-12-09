@@ -22,12 +22,9 @@
 # Why it is not every other ci-ok on the head. One of them can be another workflow run's own
 # ci-ok job check run: main-bypass-check.yaml starts this workflow with `gh workflow run ci.yaml
 # --ref main`, so that dispatched run's github.sha is main's tip, and the queue landed that tip
-# carrying its own merge group's green ci-ok. GitHub will not let this step rewrite it, which the
-# k28 probe of INFRA-1066 measured on 2026-11-06: an unfiltered copy of this step, run under
-# GITHUB_TOKEN against another run's completed ci-ok job check run (127883380092), was refused
-# three times with "Check run status and conclusions can only be updated internally by GitHub
-# Actions". The rewrite remains
-# impossible: a known permanent refusal now ends after one request, while an ordinary transient
+# carrying its own merge group's green ci-ok. GitHub owns that job check run's conclusion and
+# refuses a rewrite with "Check run status and conclusions can only be updated internally by
+# GitHub Actions". A known permanent refusal ends after one request, while an ordinary transient
 # failure can cost the whole ladder. Either leaves a warning about a verdict this step cannot
 # change.
 #

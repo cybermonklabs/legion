@@ -238,7 +238,7 @@ ends with the ci-ok-report step (.github/actions/ci-ok-report), which posts a fa
 at once when that job's own result decides a merge-group run of the queue's front group, so
 the queue drops a doomed group at the first failure rather than at the end of the run; a group
 behind the front posts nothing early, since the queue cannot drop it before the groups in front
-of it end (.github/scripts/ci-ok-report.sh's header says what that costs), and the ci-ok job
+of it end, and the ci-ok job
 holds a failing verdict of such a group until the group is the front
 (.github/scripts/ci-ok-hold.sh), so the queue builds nothing on a failed entry; on every other
 run the ci-ok job's last step then
@@ -1508,9 +1508,8 @@ Two workflows make it:
     that does start, after a refused read, lists no job while it waits in that group, so its own
     ci-ok fails 300 s after its `lead` ended. The group keeps that call waiting rather than
     cancelling it (`cancel-in-progress` is false; only a third call would cancel it), so it starts
-    once the first run ends and runs every suite again (#5347's run 45411425611: its `approval / changes` started 5 s after the
-    first run's `approval / ci-ok` ended). Its failed ci-ok stays until that run has ended and its
-    failed jobs are re-run (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while
+    once the first run ends and runs every suite again. Its failed ci-ok stays until that run
+    has ended and its failed jobs are re-run (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while
     the run is still running); the new attempt concludes as the suites that ran did. Its `lead`'s
     warning and its hold's error say so. Keying those two groups per run on this event instead was
     weighed and not taken: ci-image-build.yaml is part of every built image's build recipe
@@ -1523,10 +1522,8 @@ Two workflows make it:
     outputs equal to a merge group's for the same selection. This file's own ci-ok judges
     that run as `approval / ci-ok`, a name no ruleset reads.
   - `ci-ok` is the check main's ruleset reads. GitHub creates the check run of a job with no
-    needs when it creates the run, and that of a job with needs only once they have ended: on
-    run 45314504563, read at 2026-11-24T02:45:31Z, the `changes` and `pr-title` check runs were
-    there from 02:43:54Z while 23 jobs ran, and no ci-ok check run was. So `approval / ci-ok`
-    appears only at the run's end, and this job, which needs nothing, holds a pending ci-ok on
+    needs when it creates the run, and that of a job with needs only once they have ended.
+    So `approval / ci-ok` appears only at the run's end, and this job, which needs nothing, holds a pending ci-ok on
     the head from the run's first seconds, then concludes as `approval / ci-ok` concluded, or as
     the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`). A run that ends
     with no verdict fails it, and so does a caller that never starts, five minutes after `lead`
@@ -3741,8 +3738,7 @@ branch of .github/scripts/ci-ok-report.sh, so the queue reads the verdict and re
 groups above it without waiting for the rest of that run. A group behind the front posts
 nothing early: the queue takes its pull request out only once the groups in front of it have
 ended, and a failing ci-ok makes the queue count the group as no longer building and build
-another on it, which built 41 groups in 28 minutes behind one broken entry on 2026-11-22
-(.github/scripts/ci-ok-report.sh's header). Its run's ci-ok job reaches its verdict at the end of
+another on it, which a rebuild then discards. Its run's ci-ok job reaches its verdict at the end of
 the run and holds a failing one until the group is the front, for the same reason
 (.github/scripts/ci-ok-hold.sh). The cost: when the group becomes the front before that run
 ends, the entry leaves at the run's end, or when a later job of the run fails once the group is
@@ -3773,11 +3769,7 @@ the run it runs in.
 
 The act reads its run list through .github/scripts/gh-read.sh's gh_read, with up to three
 attempts for transient failures. A known permanent answer stops before a rate probe or retry.
-A refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request
-#5331's second group) went red whole when that list answered HTTP 500 once, in job 138706588845.
-A list still refused when the helper stops fails the job as before. From 2026-11-24T22:00Z to
-2026-11-27, 1,212 merge-group runs ran, 90 failed, and cancel-started succeeded in all 90.
-That historical sample does not measure the classifier. The removal act of
+A list still refused when the helper stops fails the job. The removal act of
 .github/workflows/merge-group-removed.yaml uses the same helper and ends UNKNOWN with no cancel
 when a read fails.
 
@@ -3796,24 +3788,29 @@ Only a validated empty intermediate redirect can lead to another frame.
 Outgoing headers and bodies are not response evidence, including under `--silent`.
 Paginated and traced run-list calls keep their original unread-budget representation
 for rate decisions. A permanent marker takes precedence before that representation can probe.
+`GH_READ_PERMANENT` is a private per-call pathname holding an empty file or the word `permanent`.
+gh_read creates it, supplies it only to its wrapped command and deletes it when that call ends.
 The marker applies throughout the wrapped command, including a nested wait if used.
-Completed gh calls own it sequentially, and the last completed gh clears or sets it.
+Completed gh calls, including untraced calls, clear it and can set it sequentially.
+The last completed gh decides the marker, but a successful wrapped command still returns 0.
 Run-list stderr is buffered until gh ends, then gh's own lines are forwarded without the trace.
 
-The production inventory has 27 physical gh_read sites in ten scripts:
+The multi-request parser, .github/scripts/gh-read.sh#_gh_read_json_pages, consumes prior successful
+frames line by line and replaces current
+page and header state. At the first non-2xx, nonredirect failure, `stream.read().splitlines()`
+materializes the remaining completed trace tail. An offsets list and joined evidence add linear
+storage. Memory is O(failed tail + current GraphQL page body + headers/longest line), with no
+local constant byte bound and no fixed bound on one input line. A timeout bounds time, not bytes.
+SDK per-body omission does not bound the total trace. The committed family's 16 members total
+16,391 bytes, with a maximum member of 1,952 bytes. Those static sizes do not bound production
+traces. No demonstrated exploit or measured parser-memory failure was established, and this
+description adds no byte cap, defensive gate or instrumented telemetry. It claims no SDK-wide
+cap or measured memory compliance.
 
-| Script under `.github/scripts/` | Sites | Disposition |
-| --- | ---: | --- |
-| cancel-started-act.sh | 6 | Started-list assignment exposes 77, removal ends UNKNOWN with status 1, report ends UNKNOWN with status 3 |
-| ci-ok-hold.sh | 2 | Unread creation keeps its fallback, failed refs end the hold |
-| ci-ok-reconcile.sh | 2 | Warns and continues, remembers only eligible IDs whose PATCH returned 77 |
-| ci-ok-report.sh | 2 | Keeps failing-post policy, forwards one scoped shutdown refusal to its child |
-| large-pr-lanes.sh | 6 | Readers preserve 77 to every retry boundary, terminal CLI branches return 1 |
-| post-check-run.sh | 1 | Refused POST still ends with status 1 |
-| priority-conflicts.sh | 2 | Unread priority page ends with status 1 before fetch |
-| runner-shutdown.sh | 1 | One private reader serves both resources and propagates 77 plus exact resource |
-| dispatch-browser-run-reads.sh | 1 | Any failed helper result remains reader status 1 with no output file |
-| dispatch-worker-image.sh | 4 | Refused reads end with status 1, including after its own dispatch, with no redispatch |
+Under the marker, paginated API and run-list calls produce a temporary on-disk trace and an awk
+scan even when the complete command succeeds. The Python multi-request parser runs only for a
+completed failure needing classification. No latency or heap measurement of this cost is
+claimed, and no result cache skips it.
 
 ci-ok.sh is the indirect shutdown consumer. One report action resets
 `_RUNNER_SHUTDOWN_REFUSED_ROUTE`, stores only a shutdown reader's status 77 payload, and passes it only
@@ -3949,8 +3946,8 @@ run is the ci-ok the queue reads, and it stays in progress while the step waits,
 still counts the group as building. A failing ci-ok on a group behind the front decides nothing
 sooner — the queue takes a failed entry out only once every group in front of it has ended —
 and makes the queue build the next entry at once, on top of the failed one, a group the rebuild
-then throws away. .github/scripts/ci-ok-hold.sh's header holds the measurement and says when the
-step stops sooner: once the queue no longer holds the group (its gh-readonly-queue branch is
+then throws away. .github/scripts/ci-ok-hold.sh stops sooner once the queue no longer holds the
+group (its gh-readonly-queue branch is
 gone or moved), on a read GitHub refuses, which prefers the failing verdict as every refusal of
 the ci-ok steps does, and when the group is CI_OK_HOLD_AGE_SECONDS, 170 minutes, old, counted
 from its run's creation, so the job concludes inside the queue's own 180-minute check timeout.

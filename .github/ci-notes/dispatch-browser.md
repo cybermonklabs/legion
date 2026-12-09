@@ -1988,13 +1988,9 @@ A known permanent refusal stops before a budget probe, ladder pause or restart.
 The helper returns 77, which this reader converts to its existing status 1 and one contextual
 error, without an output file. A headerless secondary limit still retains the transient ladder.
 Thus 30 + 30 s per attempt and 3 x 60 + 10 + 20 = 210 s remain transient upper bounds.
-The step's own work in the historical sample has a measured maximum of 4 s. It also runs
-packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
-full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at
-six legs and 2,255 rows about 2.1 MB), measured at 0.02 to 0.08 s on the development box over
-three runs;
-counted at a whole second, (4 + 1) x 1.15 = 5.75 s, and 210 + 5.75 = 215.75 s, at the next
-whole minute above, is the 4 min that step carries. The rule's two-minute floor does not bind.
+The step also runs packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists.
+Its configured budget remains four minutes, above the transient ladder bound.
+The rule's two-minute floor does not bind.
 
 A spent API budget is not in that bound: when the rate_limit route shows the core budget this
 read spends at 0, gh-read.sh's gh_wait_reset waits for its reset only when that falls at least

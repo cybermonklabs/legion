@@ -804,10 +804,6 @@ echo "case: an attempt whose wrapper was killed leaves no exit status on record"
 # before the wrapper can record status. The quiet third gh writes an empty stderr file.
 # This holds the missing-status description, not arbitrary death while gh is still running.
 #
-# The lock is not an empty one: with the fourth branch removed, so that the third branch
-# prints the empty status it holds, this case reads `exited , printing no HTTP status` and the
-# suite fails 2 checks, both in this case, measured 2026-11-08.
-#
 # The kill is held as well: the timeout stand-in captures its direct parent from `$PPID` in
 # `wrapper`, waits for its real timeout/helper child, then calls `kill -9 "$wrapper"`.
 # If that kill fails, the stand-in prints a staging diagnostic and exits 70. The wrapper then

@@ -263,10 +263,8 @@ conclude() {
 
 # read_jobs <run id>: one tab-separated row per job of that run, its newest execution
 # (`filter=latest`): name, status, conclusion, attempt, URL. Returns 77 for a permanent refusal
-# and the old failure status 1 otherwise. Both reads of a run's jobs here take 30 jobs to a page and
-# follow every page: an approval-time run calls ci.yaml, which can have more than 100 jobs, and on
-# 2026-11-28 this route at 100 to a page answered HTTP 502 after 11 s on both tries for the 122
-# jobs of run 46179591750, where each of its five pages at 30 answered in 0.9 to 4.9 s.
+# and the old failure status 1 otherwise. Both reads of a run's jobs here take 30 jobs to a page
+# and follow every page of the approval-time run, including the jobs of its called ci.yaml.
 read_jobs() {
   local status
   gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \

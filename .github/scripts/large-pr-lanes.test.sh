@@ -9,7 +9,7 @@
 #          when GitHub refuses the label a large pull request needs.
 #   lead   runs the suites unless an older run of the workflow at the same head has a ci-ok
 #          still open or passed, which it follows; a run of another workflow, a newer run and a
-#          failed one are no reason to follow, and a refused read runs the suites.
+#          failed one are no reason to follow.
 #   hold   the job named ci-ok of large-pr-lanes.yaml concludes exactly as `approval / ci-ok`
 #          does, waits while that job is absent, and while it is queued or running through any
 #          number of reads with every other job ended, reads an earlier attempt's verdict only
