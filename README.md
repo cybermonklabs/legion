@@ -139,14 +139,20 @@ bun run docs:dev
 
 ## Development
 
-You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
-names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
-(`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
-selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
-raise them. `tools/` is a module of its own workspace (`tools/go.work`); the TypeScript packages
-and the documentation site are Bun workspaces of the root `package.json`.
+You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
+Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
+The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra` and `tools/`,
+so each resolves the same version of every module it shares with another. Its `replace` holds
+`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
+(`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
+documentation site are Bun workspaces of the root `package.json`.
+
+For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
+the version CI uses: download the binary for your OS and architecture, make it executable on
+Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
+From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
 
 ```sh
 bun install                                                  # every workspace
@@ -162,40 +168,12 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
+bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
+bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
+bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
-
-The lint checks are the check tasks of the root `mise.toml`, which also pins their tools:
-golangci-lint, ShellCheck, actionlint and Conftest, with `mise.lock` holding each one's release
-tarball and checksum for linux-x64, linux-arm64, macos-x64 and macos-arm64, so installing them
-needs no Go. No task installs or downloads anything, so prepare the checkout first, then run
-every check task:
-
-```sh
-mise run check:prepare             # locked tools, frozen Bun workspace and all Go module dependencies
-mise run check:fast                # every check task of mise.toml
-```
-
-The preparation needs mise 2026.12.4 or later: an older mise warns
-`unsupported lockfile version 5`, and mise 2026.8.12's `mise install <tool>` rewrites `mise.lock`.
-It needs Go on `PATH` at the version `packages/daemon/go.mod` names, for `check:gofmt` and
-`check:golangci-boundaries`, which run with `GOTOOLCHAIN=local` and so download no toolchain, and
-Bun at the version `.bun-version` pins. `check:census` and `check:shellcheck` run Git, and
-`check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too. `mise run <task>`
-runs one task, such as `mise run check:actionlint`. CI's lint job runs its tasks in three
-groups: `mise run --continue-on-error ci:lint`, the tasks that load no Go package, on every run
-before the module-cache restore; `mise run --continue-on-error ci:lint-after-restore`,
-`check:nats-image` and `check:ci-citations`, which build or run Go, on every run after that
-restore; and `mise run --continue-on-error ci:lint-go`, `check:golangci-boundaries` and
-`check:legion-release-paths`, when the change selects the `go_notices` filter or the `changes`
-job did not succeed; that filter holds every input of those two tasks. Each command runs every
-task of its group and fails naming each one that failed, with `MISE_TASK_CACHE=off`,
-`MISE_TASK_RUN_AUTO_INSTALL=false` and `GIT_NO_LAZY_FETCH=1`, and on a pull request or a merge
-group with `MISE_AFFECTED_BASE` set to the commit the change is measured against. With
-`MISE_AFFECTED_BASE` unset, `check:shellcheck` reads every shell file and `check:census` compares
-the class values with `HEAD`'s own;
-`MISE_AFFECTED_BASE=$(git merge-base origin/main HEAD)` checks a branch's own change, as a pull
-request's lint job checks it.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
@@ -299,9 +277,9 @@ skills, and `CONTRIBUTING.md` the pull request process. The documentation site's
 Apache License 2.0; see [LICENSE](LICENSE). Code copied from other projects keeps its own license in
 a `LICENSE` file beside it.
 
-Every artifact this repository ships — each release, and the documentation site, which the
-`.github/workflows/docs-pages.yaml` builds and deploys on a push to `main` whose change selects
-the `docs` build rather than on a release — carries the licenses of the third-party
+Every artifact this repository ships — each release, and the documentation site, which
+`.github/workflows/docs-pages.yaml` builds and deploys on each push to `main` rather than on a
+release — carries the licenses of the third-party
 code in it, written at build time from what the build included, and the build fails when a
 dependency's license cannot be determined:
 

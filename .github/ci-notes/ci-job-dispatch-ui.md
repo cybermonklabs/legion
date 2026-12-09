@@ -56,21 +56,10 @@ three attempts of run 46036413948 and run 46045442090), every reading:
 Each lane's own wall after the split is web 171/149/148/184 s and harness 130/162/144/146 s,
 against 135.7 to 177.4 s and 112.7 to 154.7 s over 9 jobs before it.
 
-dispatch://INFRA-7728 added one step to dispatch-ui-harness, right after "Typecheck dispatch
-dashboard": "Check every TypeScript file is a root of exactly one program", the census
-(`bun run check:programs`) that holds every tracked TypeScript file of packages/dispatch and
-packages/proof-editor to exactly one of the programs CI typechecks. It reads TypeScript's parse
-of each project file and compiles nothing: 0.36 s wall in an issue pod, against the 48 to 63 s
-the typecheck took in the readings above, so it leaves the balance above as it was.
-
-## The check tasks and their comparison base
-
-Each job runs its checks through one mise group, `ci:dispatch-ui` or `ci:dispatch-ui-harness`, after its frozen Bun install and before its tests.
-On a pull request, its approval run or a merge group, dispatch-ui prepares the clone ratchet's base with `.github/scripts/edited-migrations-base.sh` before the group runs.
-Its fetch has 3 minutes, the bound ci.yaml's base step gives the same script's fetch.
-On a pull request the script deepens the checkout to two commits and prints `HEAD^1`.
-The group receives that output as `MISE_AFFECTED_BASE`; on other events it is empty and check:clones uses its event rule.
-The group runs under `!cancelled()`, so after an earlier step failed it still runs and reports beside that failure.
-Each job uploads `mise-report-<group>`, with the task report and the checked commit and base beside it.
-The tests, build and asset checks keep their own steps and records.
-
+dispatch://INFRA-7728 added one check to dispatch-ui-harness, beside the dashboard's typecheck:
+"Check every TypeScript file is a root of exactly one program", the census
+(`bun run check:programs`, the unit's target //packages/dispatch:check_programs) that holds
+every tracked TypeScript file of packages/dispatch and packages/proof-editor to exactly one of
+the programs CI typechecks. It reads TypeScript's parse of each project file and compiles
+nothing: 0.36 s wall in an issue pod, against the 48 to 63 s the typecheck took in the readings
+above, so it leaves the balance above as it was.

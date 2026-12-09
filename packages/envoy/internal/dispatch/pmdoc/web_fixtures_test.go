@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // checkWebFixture is the `--check` of pmdoc/gen, for the fixture Go writes rather than the ones
@@ -32,19 +34,18 @@ var pmdocStartDir, pmdocStartDirErr = os.Getwd()
 // runs it from the repository root, where a path relative to the process reaches nothing, and
 // TestTheWebFixtureFindsItsFilesFromAnyDirectory moves the process before it reads.
 //
-// A build without -trimpath records this file's absolute path (runtime.Caller), and the folder
-// of that path is the package's wherever the binary runs. A build with -trimpath, which the mise
-// checks pass so a worktree reuses Go's build cache, records only the file's module path
-// (github.com/sjawhar/envoy/internal/dispatch/pmdoc/web_fixtures_test.go), so the folder is the
-// one the binary started in (pmdocStartDir), the package's own under `go test`. A trimmed binary
-// started in another folder fails here, rather than reading and writing paths relative to that
-// folder.
+// Bazel records this file's workspace-relative path, which testcheckout.Runfile resolves in
+// its runfiles tree. A normal Go build records an absolute path, which that helper preserves.
+// A Go build with -trimpath records the module path instead, so without Bazel's runfiles the
+// folder is the one the binary started in (pmdocStartDir), the package's own under `go test`.
+// A trimmed binary started in another folder fails here rather than using that folder's files.
 func pmdocSourceDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("this test binary carries no path for web_fixtures_test.go")
 	}
+	file = testcheckout.Runfile(file)
 	if filepath.IsAbs(file) {
 		return filepath.Dir(file)
 	}

@@ -6,9 +6,12 @@ name: CI job tool-fallback-arm
 # own. .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof, which that job's `# why:`
 # line names, says what the arm64 half proves and why it needs both jobs.
 #
-# The split is for the filters. The tool_fallback filter names this file beside ci.yaml and the
-# tool-fallback job's own file, so a change to these steps selects this job alone, where a change
-# to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 # action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
@@ -57,10 +60,9 @@ jobs:
     # a stand-in curl shortens that job's arranged refusals, and this job, whose measured runs
     # drive no such ladder, must not move.
     # That paragraph is about the two Bun halves, which run first, behind no stand-in curl.
-    # The other cases are the arm64 installs of crane, changie, gotestsum, jj and elan, and of
-    # golangci-lint, ShellCheck, actionlint and Conftest through .github/actions/install-mise's
-    # `tools: rows`, once from their release assets and once more under the fault, from their ghcr
-    # copies; those faulted installs try their primary first, as every install action does, so they run
+    # The other cases are the arm64 installs of crane, changie, gotestsum, jj and elan, once
+    # from their release assets and once more under the fault, from their ghcr copies;
+    # those faulted installs try their primary first, as every install action does, so they run
     # behind the stand-in curl the tool-fallback job uses, which ends each arranged refusal in
     # about a second, and the Bun halves above it are left as they were measured.
     # Their budget, added to the 15 of the Bun halves, from the slowest run that still passes:
@@ -69,26 +71,16 @@ jobs:
     # ci_tools_curl). Before the stand-in curl that is the release asset of each healthy install,
     # which is the outage this job exists to survive; after it, the primary of each faulted
     # install is refused at once by the fault and cut to about a second by the stand-in, and the
-    # slow source left is its ghcr copy. install-jj makes two fetches each time, mise and jj
-    # itself (jdx/mise-action's download of mise and mise's own download of jj on the healthy
-    # half, the mise copy and the jj copy on the faulted half), and install-mise four, one for
-    # each tool (mise's own download of each tarball on the healthy half, each copy on the
-    # faulted half), so the nine healthy and nine faulted tool installs make (5 + 1 + 4) × 2 = 20
-    # fetches: 20 × 124 s, 41.3 minutes (42). The faulted install-jj also carries
-    # jdx/mise-action's own six attempts at github.com before
-    # .github/actions/install-mise's fallback reads the copy: the fault refuses each at once, the
-    # action's back-off between them is at most 2 + 4 + 8 + 16 + 30 = 60 s (`download-retry.ts` at
-    # its pin), and the stand-in shortens none of it, since the action's curl carries no `--retry`
-    # for the stand-in's bound to cut (2). The faulted install-mise carries mise's own attempts
-    # at each tool's release asset before its tool step reads the copy, which no stand-in
-    # shortens either, since mise fetches with a client of its own: about 8 s a tool behind a
-    # refusal (measured at mise 2026.12.4 in a gVisor issue pod), about 32 s for the four (1).
-    # The six probes that mark the log before these faulted installs each make two requests
-    # bounded at 15 s (3). The probe
-    # that reads the fault before any install meets it is already in the Bun halves' 15. The rest
-    # of these cases, the readings, the stand-in and the removals, took 2 s in run 44073112404 and
-    # 1 s in the every-job run 46131305951 at 8cc4da41 (1). That is 49, and with the Bun halves'
-    # 15 it is 64, so the limit is the next minute up, 65.
+    # slow source left is its ghcr copy. install-jj makes two fetches each time, mise's archive
+    # and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so
+    # the five healthy and five faulted installs make (5 + 1) × 2 = 12 fetches: 12 × 124 s,
+    # 24.8 minutes (25). The five probes that mark the log before these faulted installs each
+    # make two requests bounded at 15 s (3). The probe that reads the fault before any install
+    # meets it is already in the Bun halves' 15. The rest of these cases, the readings, the
+    # stand-in and the removals, took 2 s in run 44073112404 and 1 s in the every-job run
+    # 46131305951 at 8cc4da41 (1). That is 29, and with the Bun halves' 15 it is 44, so the limit
+    # is the next minute up, 45. setup-bazel's three arm64 rows are the job below's, for the
+    # reason its comment gives.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.
@@ -101,12 +93,17 @@ jobs:
     # `continue-on-error`, so a held install here is loud by itself: the bound fails the job at
     # about 11.5 minutes, the steps after it are skipped, and the job uploads its log. The last
     # install of the job started 72 s into run 44073112404, so its bound ends near 12.7 minutes
-    # in, and the limit of 65 is reached first only when the steps before an install take more
-    # than about 53 minutes. Either way this job has a log. The forty-one
+    # in, and the limit of 45 is reached first only when the steps before an install take more
+    # than about 33 minutes. Either way this job has a log. The twenty-nine
     # timed installs of tool-fallback need their own clock to distinguish a timeout from a refusal.
-    timeout-minutes: 65
+    timeout-minutes: 45
     env:
-      JOB_TIMEOUT_MINUTES: 65 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
+      # a change reaches them. No step runs that target: the proof runs actions, and the target
+      # checks only that their files parse, which the steps prove by running.
+      BAZEL_UNIT: tool-fallback-arm/tool-fallback-arm
+      BAZEL_TARGETS: //.github/ci/jobs:tool-fallback-arm_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,11 +128,8 @@ jobs:
       # The healthy path of the other arm64 rows, with nothing faulted: each action picks its
       # -aarch64 row from `uname -m`, reads the release asset that row names, and holds the
       # bytes to the row's digest before it puts the tool on PATH. install-jj does that twice:
-      # the mise .github/actions/install-mise installs with jdx/mise-action is held to the
-      # mise-aarch64 row, and the jj mise installs is held to the jj-aarch64 row. install-mise's
-      # `tools: rows` reads the golangci-lint-aarch64, shellcheck-aarch64, actionlint-aarch64 and
-      # conftest-aarch64 rows, and mise holds each release tarball to mise.lock's linux-arm64
-      # checksum, which is the row's digest.
+      # the mise it installs jj with is the mise-aarch64 row, and the jj mise installs is held
+      # to the jj-aarch64 row.
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
@@ -151,16 +145,8 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/install-elan
 
-      - timeout-minutes: 11
-        uses: ./.github/actions/install-mise
-        with:
-          tools: rows
-
       # What each installed tool answers, against the row it was held to, and the jj binary held
-      # to its row once more where the job's PATH finds it. The tools mise installed are run
-      # through mise with the spec the rig builds from each row, as install-mise builds it: a bare
-      # `mise x -- <tool>` inside this checkout would first install every missing tool of the root
-      # mise.toml from its release asset, outside the row's fallback this job reads.
+      # to its row once more where the job's PATH finds it.
       - name: Read what the release assets served of the other arm64 rows
         run: |
           set -euo pipefail
@@ -174,14 +160,6 @@ jobs:
           "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           "$proof" version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
-          golangci_lint=$("$proof" mise-spec golangci-lint-aarch64)
-          "$proof" version-answers golangci-lint-aarch64 "$(mise x "$golangci_lint" -- golangci-lint version)" || wrong="$wrong golangci-lint-aarch64"
-          shellcheck=$("$proof" mise-spec shellcheck-aarch64)
-          "$proof" version-answers shellcheck-aarch64 "$(mise x "$shellcheck" -- shellcheck --version | sed -n 's/^version: //p')" || wrong="$wrong shellcheck-aarch64"
-          actionlint=$("$proof" mise-spec actionlint-aarch64)
-          "$proof" version-answers actionlint-aarch64 "$(mise x "$actionlint" -- actionlint -version | sed -n 1p)" || wrong="$wrong actionlint-aarch64"
-          conftest=$("$proof" mise-spec conftest-aarch64)
-          "$proof" version-answers conftest-aarch64 "$(mise x "$conftest" -- conftest --version | sed -n 's/^Conftest: //p')" || wrong="$wrong conftest-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
@@ -272,32 +250,12 @@ jobs:
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # mise's own install of jj goes, so the faulted install must reach the release host and
-      # read the copy, as in the tool-fallback job, and mise itself goes with it, from bin/ of that
-      # directory, so install-mise must fetch mise too. golangci-lint, ShellCheck, actionlint and
-      # Conftest, which the healthy half installed there, go with it as well, so the faulted
-      # install-mise below must read their copies. The directory is the one mise and install-mise
-      # read: MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then ~/.local/share/mise. mise's download
-      # cache goes too, MISE_CACHE_DIR, then $XDG_CACHE_HOME/mise, then ~/.cache/mise: the healthy
-      # half filled it with each tarball, pinned by the lock's checksum, and with it in place the
-      # faulted install-mise installs golangci-lint, actionlint and Conftest from it, reading no
-      # copy, after mise's own 504s (measured at mise 2026.12.4 in a gVisor issue pod).
+      # read the copy, as in the tool-fallback job.
       - name: Take mise's install away, so the faulted install must read the copy
-        run: |
-          set -euo pipefail
-          dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
-          cache=${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}
-          for path in "$dir" "$cache"; do
-            if [ -z "$path" ] || [ "$path" = / ]; then
-              echo "::error::mise's data or cache directory resolves to '$path', which this step does not remove" >&2
-              exit 1
-            fi
-          done
-          rm -rf -- "$dir" "$cache"
-          echo "$dir is gone, mise's own binary with it, and so is mise's download cache $cache"
+        run: rm -rf "$HOME/.local/share/mise"
 
-      # Two rows meet the fault here: the mise-aarch64 binary, which jdx/mise-action cannot
-      # download and install-mise's fallback then reads from its copy, and the jj-aarch64 binary
-      # mise cannot fetch, which install-jj reads from its copy.
+      # Two rows meet the fault here: the mise-aarch64 archive the action's first step fetches,
+      # and the jj-aarch64 binary mise cannot fetch, which the second step reads from its copy.
       - timeout-minutes: 11
         uses: ./.github/actions/install-jj
 
@@ -311,37 +269,6 @@ jobs:
           "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
-          if [ -n "$wrong" ]; then
-            echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
-            exit 1
-          fi
-          "$proof" refusals github.com
-
-      - name: Mark the fault's log before the faulted golangci-lint, ShellCheck, actionlint and Conftest install
-        run: .github/scripts/ci-tools-proof.sh probe github.com
-
-      # mise is in place from its copy, so jdx/mise-action finds it and skips its download, and
-      # the tool step's own `mise install --locked` of each tool meets the fault, so each of the
-      # golangci-lint-aarch64, shellcheck-aarch64, actionlint-aarch64 and conftest-aarch64 rows'
-      # copies serves its tarball.
-      - timeout-minutes: 11
-        uses: ./.github/actions/install-mise
-        with:
-          tools: rows
-
-      - name: Read the golangci-lint, ShellCheck, actionlint and Conftest the copies served
-        run: |
-          set -euo pipefail
-          proof=.github/scripts/ci-tools-proof.sh
-          wrong=""
-          golangci_lint=$("$proof" mise-spec golangci-lint-aarch64)
-          "$proof" version-answers golangci-lint-aarch64 "$(mise x "$golangci_lint" -- golangci-lint version)" || wrong="$wrong golangci-lint-aarch64"
-          shellcheck=$("$proof" mise-spec shellcheck-aarch64)
-          "$proof" version-answers shellcheck-aarch64 "$(mise x "$shellcheck" -- shellcheck --version | sed -n 's/^version: //p')" || wrong="$wrong shellcheck-aarch64"
-          actionlint=$("$proof" mise-spec actionlint-aarch64)
-          "$proof" version-answers actionlint-aarch64 "$(mise x "$actionlint" -- actionlint -version | sed -n 1p)" || wrong="$wrong actionlint-aarch64"
-          conftest=$("$proof" mise-spec conftest-aarch64)
-          "$proof" version-answers conftest-aarch64 "$(mise x "$conftest" -- conftest --version | sed -n 's/^Conftest: //p')" || wrong="$wrong conftest-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
             exit 1
@@ -375,6 +302,108 @@ jobs:
       # it: the ci-ok-report step below can read the run's jobs and post a check run with gh, which
       # would otherwise go through a proxy that is about to go. The rig writes the emptied variables, as it
       # wrote the proxy ones.
+      - name: Stop routing this job through the fault
+        if: always()
+        run: .github/scripts/ci-tools-proof.sh stop-fault
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: tool-fallback-arm
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
+  # proved as the job above proves its other rows: once from their release assets and once more
+  # under the fault, from their ghcr copies. A job of its own because the job above's budget is
+  # 44 of its 45 minutes (no change raises a job's ceiling), and
+  # these six fetches would add 12.4 minutes to it.
+  # ci.yaml's call decides whether this file runs, so this job runs where that one does.
+  # The budget, added up as the job above adds up its own, from the slowest run that still
+  # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch
+  # that can be slow and still be served, at the 124 s a ladder takes against a host that hangs,
+  # the three release assets of the healthy install and the three ghcr copies of the faulted one,
+  # whose primaries the fault refuses and the stand-in cuts to about a second: 6 × 124 s, 12.4
+  # minutes (13); the two probes, each two requests bounded at 15 s (1); the readings, the fault's
+  # start and stop and the stand-in, seconds in the job above, where setup-bazel restores no cache
+  # (restore-cache: "false") (1). That is 16, and a job its own limit cuts off reports
+  # `cancelled`, which ci-ok fails, so the limit is the next minute up, 17. Each install step
+  # declares `timeout-minutes: 11`, for the reason the job above gives.
+  tool-fallback-arm-bazel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 17
+    env:
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The healthy path, with nothing faulted: the action picks the -aarch64 rows from `uname -m`
+      # and holds each binary to its row's digest before it puts it on PATH.
+      - timeout-minutes: 11
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback-arm
+          bazel-diff: "true"
+          restore-cache: "false"
+      - name: Read the bazelisk, Bazel and bazel-diff the release assets served
+        run: |
+          set -euo pipefail
+          # shellcheck source=.github/scripts/ci-tools.sh
+          . .github/scripts/ci-tools.sh
+          proof=.github/scripts/ci-tools-proof.sh
+          wrong=""
+          # bazelisk answers its own version only through `bazel version`, which starts a Bazel
+          # server behind it, so its reading is the digest of the binary on PATH, as jj's is.
+          ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
+          "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
+          if [ -n "$wrong" ]; then
+            echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
+            exit 1
+          fi
+
+      # The fault, its first reading and the stand-in curl, as in the job above.
+      - name: Start the fault in front of GitHub's release assets
+        run: .github/scripts/ci-tools-proof.sh start-fault
+
+      - name: Read the fault before any install meets it
+        run: .github/scripts/ci-tools-proof.sh probe github.com
+
+      - name: Shorten the ladder of every fetch this job arranges to fail
+        run: .github/scripts/ci-tools-proof.sh shorten-ladder
+
+      - name: Mark the fault's log before the faulted setup-bazel install
+        run: .github/scripts/ci-tools-proof.sh probe github.com
+
+      # setup-bazel fetches its three rows on every run, whatever it finds, so nothing is taken
+      # away here: the binaries the healthy half left are overwritten by the ones the copies serve.
+      - timeout-minutes: 11
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback-arm
+          bazel-diff: "true"
+          restore-cache: "false"
+      - name: Read the bazelisk, Bazel and bazel-diff the copies served
+        run: |
+          set -euo pipefail
+          # shellcheck source=.github/scripts/ci-tools.sh
+          . .github/scripts/ci-tools.sh
+          proof=.github/scripts/ci-tools-proof.sh
+          wrong=""
+          ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
+          "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
+          if [ -n "$wrong" ]; then
+            echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
+            exit 1
+          fi
+          "$proof" refusals github.com
+
+      # As in the job above: the ci-ok report below must not be routed through a proxy that is
+      # about to go.
       - name: Stop routing this job through the fault
         if: always()
         run: .github/scripts/ci-tools-proof.sh stop-fault

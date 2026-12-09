@@ -57,5 +57,6 @@ of the tree and writes nothing, here or anywhere.
 A pull request's merge ref is this run's checkout, so a pull request that changes the
 check is measured by its own copy of it, as `.github/workflows/ci.yaml#ci-filters` job is. The script
 reports every fault of every file in one run; its header says what each fault is.
-The step runs `mise run check:workflow-files` after installing mise without tools.
-The sparse checkout includes `.github`, `mise.toml` and `mise.lock`, so it reads the head's task and the install action's pins.
+
+The checker also reads Bazel's selector and cache-matrix helpers and the program checks in `.dispatch/spec`.
+Its sparse checkout includes `.github`, `bazel` and `.dispatch` so those inputs are present.

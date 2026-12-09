@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
@@ -32,7 +33,13 @@ var legionBuildDir string
 // links legionLinkFlags alone.
 var legionBuild = sync.OnceValues(func() (string, error) {
 	binary := filepath.Join(legionBuildDir, "legion")
-	if out, err := exec.Command("go", "build", "-ldflags", legionLinkFlags(), "-o", binary, ".").CombinedOutput(); err != nil {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	build := exec.Command("go", "build", "-ldflags", legionLinkFlags(), "-o", binary, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return binary, nil
