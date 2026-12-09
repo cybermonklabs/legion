@@ -15,7 +15,7 @@ import (
 )
 
 // Saving a document takes time linear in a pathological run over the tested ladder sizes. Search
-// indexing that reads a run of `a_` or `q_` in quadratic time, or a pmdoc parse of `a_b*` in nearly
+// indexing that reads a run of `a_` in quadratic time, or a pmdoc parse of `a_b*` in nearly
 // quadratic time, makes a save grow far faster than that: on one loaded machine, 64 KiB of `a_`
 // saved in 46 s against 0.3 s for a linear save, and 128 KiB of `a_b*` in 33 s against 1.3-2.1 s.
 // A linear save's time follows the runner's load, so no wall-clock bound holds on every runner;
@@ -27,8 +27,8 @@ import (
 // times the bound. Written as paragraph text, the larger runs make more elements than one write
 // may (TestUploadRefusesADocumentTooLargeToStore), so each run is a code block's text: the
 // document stores it whole and search indexes it whole, which is where a quadratic save spends
-// its time, and pmdoc's linear-time test holds the parser on the same runs. The `)_` ladder stops
-// at 256 KiB, and `)_` is held to the same growth.
+// its time, and pmdoc's linear-time test holds the parser on the same runs. The `)_` ladder is the
+// linear-time comparison, held to the same growth.
 //
 // A comment, a comment edit, a message and a broadcast hold up to contracts.DispatchBlockUnits
 // characters in one block, 32,000: sixteen times 2,000, a length too short for a ladder to tell a
