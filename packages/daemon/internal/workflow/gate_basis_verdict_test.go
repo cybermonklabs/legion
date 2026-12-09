@@ -22,16 +22,15 @@ import (
 // actor. A read of a closed request that carries no read of its close is no read the seed makes,
 // and an error.
 //
-// Only a person's approval, or Dispatch's carry of one, opens the step (R2 of
-// dispatch://INFRA-6845): an approval of the basis version by a session, by an App (`github_app`)
-// or of kind `plan_review` decides nothing either (D-5), so with the ancestor at work it neither
-// opens nor ends the step, with a verdict that says why, and with the ancestor done the leave alone
-// ends the wait. A person's approval of the basis version opens the step, and a person's changes
-// request of it ends the wait as it does today.
+// Only a person's approval, or Dispatch's carry of one, opens the step: an approval of the basis
+// version by a session, by an App (`github_app`) or of kind `plan_review` decides nothing either,
+// so with the ancestor at work it neither opens nor ends the step, with a verdict that says why,
+// and with the ancestor done the leave alone ends the wait. A person's approval of the basis
+// version opens the step, and a person's changes request of it ends the wait as it does today.
 //
-// A carry (carries_version, the version the person approved however many carries stand between,
-// D-18) opens a step that waits on version N where Dispatch carried the person's approval onto N:
-// a person's carry at a version above N whose carries_version is N opens it with no reviews read;
+// A carry (carries_version, the version the person approved however many carries stand between)
+// opens a step that waits on version N where Dispatch carried the person's approval onto N: a
+// person's carry at a version above N whose carries_version is N opens it with no reviews read;
 // one whose carries_version O is below N opens it only where the person's newest approved review
 // of N, older than the carry in Dispatch's list (newest first, its head the read's carry itself),
 // is a carry of O by the same person and of kind `person`; a carries_version above N, no review of
@@ -41,7 +40,9 @@ import (
 // A carry of a session's approval or of a plan review is no person's and opens nothing; a carry of
 // a person's approval of N opens only where that approval would, so the ancestor's leave ends the
 // wait first; and in hash mode a carry that Dispatch reports standing below the latest version
-// opens the step, while one whose digest Dispatch owes decides nothing.
+// opens the step, one whose digest Dispatch owes decides nothing, and a session's approval of the
+// basis version that Dispatch reports standing at a newer latest version is no person's, so the
+// newer version ends the wait.
 func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	t.Parallel()
 	nobody := dispatch.Approval{IssueKey: basisAncestor, State: "approved", LatestVersion: 4, Version: new(4), At: basisApprovedAt.Add(24 * time.Hour), Seq: 60}
@@ -51,8 +52,8 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	// review is a review of version by by, of kind, made hours after the person's first approval
 	// of the ancestor's document, Dispatch's carry of the approval of carries where carries is not
 	// 0; approvalOf is Dispatch's approval read showing that review as the document's latest
-	// review, at the latest version latest. Every review Dispatch shows after INFRA-6844 carries
-	// the carries_version key.
+	// review, at the latest version latest. Every review from a Dispatch that records carries
+	// holds the carries_version key.
 	review := func(by dispatch.Actor, kind string, version, carries int, state string, hours int) dispatch.Review {
 		shown := dispatch.Review{Version: version, State: state, Actor: by, At: basisApprovedAt.Add(time.Duration(hours) * time.Hour), Kind: new(kind), CarryKnown: true}
 		if carries != 0 {
@@ -92,6 +93,9 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	standingBelowLatest.LatestVersion, standingBelowLatest.DigestOwed, standingBelowLatest.CurrentSHA256 = 6, new(false), new("6e7d")
 	owed := standingBelowLatest
 	owed.DigestOwed, owed.CurrentSHA256 = new(true), nil
+	// A session's approval of version 4 that Dispatch reports standing at its latest version 5.
+	sessionStanding := approvedBy(session, "person", 4, 0)
+	sessionStanding.LatestVersion, sessionStanding.DigestOwed, sessionStanding.CurrentSHA256 = 5, new(false), new("6e7d")
 	for _, tc := range []struct {
 		name     string
 		approval dispatch.Approval
@@ -208,12 +212,14 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 		{name: "waiting on version 4, the ancestor done, a person's carry to version 5 of their approval of version 4",
 			approval: approvedBy(basisPerson, "person", 5, 4), ancestor: done, want: leave},
 
-		// Hash mode: a carry Dispatch reports standing below the latest version.
+		// Hash mode: an approval Dispatch reports standing below the latest version.
 		{name: "hash mode, waiting on version 4, a person's carry to version 5 of version 4 that Dispatch reports standing at its latest version 6",
 			approval: standingBelowLatest, ancestor: ancestorAtWork, want: opensOn(standingBelowLatest)},
 		{name: "hash mode, waiting on version 4, the same carry while Dispatch owes the latest version's digest",
 			approval: owed, ancestor: ancestorAtWork,
 			want: basisVerdict{text: "Dispatch owes the digest of the ancestor's latest version, so its read neither opens nor ends the step waiting on it"}},
+		{name: "hash mode, waiting on version 4, a session's approval of version 4 that Dispatch reports standing at its latest version 5",
+			approval: sessionStanding, ancestor: ancestorAtWork, want: newer(5, 4)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			basis := *pendingBasis()

@@ -881,15 +881,14 @@ type basisVerdict struct {
 //   - A version of the document newer than the basis version ends the wait, unless a person's
 //     approval of the basis version stands for it (approvesVersion, below), or the read is
 //     Dispatch's carry of a person's approval that it carried onto the basis version
-//     (dispatch.CarryOpens, D-18 of dispatch://INFRA-6845), which opens the step as that approval
-//     would.
+//     (dispatch.CarryOpens), which opens the step as that approval would.
 //   - With the basis version the latest, its latest review decides. A person's approval of it
-//     (dispatch.Approval.ByPerson, R2 of dispatch://INFRA-6845) opens the step at that review's
-//     place in the ancestor's event log, on an ancestor that still meets R1's first condition as
-//     the store and the read show it, and ends the wait on one that has left it. A changes request
-//     on it ends the wait, whoever made it. An approval that is no person's — a session's, an
-//     App's, Dispatch's own, a plan review, or one that names nobody — decides nothing: the
-//     ancestor's leaving R1's first condition ends the wait, and nothing else changes anything.
+//     (dispatch.Approval.ByPerson) opens the step at that review's place in the ancestor's event
+//     log, on an ancestor that still meets R1's first condition as the store and the read show
+//     it, and ends the wait on one that has left it. A changes request on it ends the wait,
+//     whoever made it. An approval that is no person's — a session's, an App's, Dispatch's own, a
+//     plan review, or one that names nobody — decides nothing: the ancestor's leaving R1's first
+//     condition ends the wait, and nothing else changes anything.
 //   - With no such review, the request no longer open, closed or replaced by another
 //     (RequestClosed), ends the wait. The seed read the request's close from Dispatch by its id
 //     (intake.BasisRead.Closed), and the end names who closed it (the actor the close names, or
@@ -903,9 +902,10 @@ type basisVerdict struct {
 // In hash mode (a read whose approval carries digest_owed, dispatch://INFRA-6065 R5), the basis
 // version is approved where Dispatch reports the approval of that version standing
 // (dispatch.Approval.Stands), whatever the latest version: such an approval of the basis version
-// decides as above, and a newer version ends the wait only where none stands. A read that shows
-// the digest owed decides nothing, the ancestor's leave included: Dispatch's verdict on that
-// version is still to come, and its artifact.digest is a cue that reads again (pendingBasisCue).
+// decides as above, and a newer version ends the wait unless the standing approval is a person's
+// or Dispatch's carry of one. A read that shows the digest owed decides nothing, the ancestor's
+// leave included: Dispatch's verdict on that version is still to come, and its artifact.digest is
+// a cue that reads again (pendingBasisCue).
 // A read of a Dispatch that sends no digest_owed keeps the rules above exactly.
 //
 // So an event delivered late or replayed changes nothing that Dispatch no longer shows: an approval
@@ -928,7 +928,7 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 	carried, _ := dispatch.CarryOpens(approval, read.Reviews, basis.Version)
 	changes, _ := approval.ChangesRequestedLatest()
 	switch {
-	case approval.LatestVersion > basis.Version && !approved && !carried:
+	case approval.LatestVersion > basis.Version && !approvedByPerson && !carried:
 		return ends(newerVersionAct(approval.LatestVersion, document, basis.Version), ""), nil
 	case changes == basis.Version:
 		reason := ""
