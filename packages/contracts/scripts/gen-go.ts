@@ -42,12 +42,14 @@ import {
   DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
+  DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   ID_AMBIGUOUS,
@@ -852,17 +854,23 @@ const ProjectNameMax = ${PROJECT_NAME_MAX}
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
 // outside the Proof schema, before any sync. The code also closes a browser that hands back the
-// history a rebuild of its document replaced, with a reason of its own. Generated from
-// DOCUMENT_SCHEMA_CLOSE_CODE and DOCUMENT_SCHEMA_CLOSE_REASON in packages/contracts so the server's
-// close and the dashboard's reading of it cannot drift apart.
+// history a rebuild of its document replaced, with DocumentRebuiltCloseReason. Generated from
+// DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON and DOCUMENT_REBUILT_CLOSE_REASON in
+// packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
+const DocumentRebuiltCloseReason = ${JSON.stringify(DOCUMENT_REBUILT_CLOSE_REASON)}
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
-// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
-// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
-// sends either code yet.
+// close a browser whose update the document refuses. The main server sends only the update-refused
+// reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
+// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
+// It does not send that refusal for a deletion, a child count or order rule, an update that only
+// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
+// part closes no page. No server sends the other reasons yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
+// Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -887,6 +895,13 @@ const DocumentBusyCloseReason = ${JSON.stringify(DOCUMENT_BUSY_CLOSE_REASON)}
 // apart.
 const DocumentClientIdParameter = ${JSON.stringify(DOCUMENT_CLIENT_ID_PARAMETER)}
 const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAGE_PREFIX)}
+
+// DocumentUpdateRefusedMessagePrefix starts the Hocuspocus stateless message the server sends
+// after earlier answers and before SyncStatus(0) and the update-refused close. Its payload is a
+// JSON array of numeric [client, clock] pairs, each Yjs client with a refused item once at its
+// smallest refused clock. Older pages ignore it. Generated from
+// DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
+const DocumentUpdateRefusedMessagePrefix = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider

@@ -277,19 +277,31 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  *  `contracts.DocumentSchemaCloseReason`. */
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
+/** The reason the document websocket closes with `DOCUMENT_SCHEMA_CLOSE_CODE` when a page sends
+ *  history a rebuild of its document replaced. Generated into Go as
+ *  `contracts.DocumentRebuiltCloseReason`. */
+export const DOCUMENT_REBUILT_CLOSE_REASON = "the document was rebuilt after this page loaded it";
+
 /**
- * The close code the document websocket (`/ws/doc/{room}`) is to refuse one browser's update with
- * when applying it would take the document past a bound of its own: the size bound every server
- * write obeys (`pmdoc.MaxDocumentBytes`, with a small allowance past it for the editor's own
- * derived writes and for typing, and nothing at all once the document has crept past that
- * allowance), or the values one apply may decode. No server sends this code yet. The server must
- * neither store nor relay such an update, and must close that one browser with this code and
- * `DOCUMENT_TOO_LARGE_CLOSE_REASON`. It is in the 4400-4499 band collaborative servers publish as
- * permanent, and the pinned `@hocuspocus/provider` reconnects on it
- * (`DOCUMENT_NEWER_CONTENT_CLOSE_CODE` names the codes it stops on), so the dashboard must act on
- * the close itself — drop the refused edit and re-read the document — instead of reconnecting
- * into the same refusal. The two bounds only a rebuild clears are to close with
- * `DOCUMENT_NEEDS_REBUILD_CLOSE_REASON` under this same code. Generated into Go as
+ * The close code the document websocket (`/ws/doc/{room}`) uses to refuse one page's update.
+ * The main server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
+ * inserts a node, mark or attribute the Proof schema never admits at its place, including the
+ * node-depth and decoded attribute-value nesting bounds. It does not send that refusal for a
+ * deletion, a child count or order rule, an update that only waits for a predecessor, or a value
+ * the decoder could not decode. A later refusal of a parked part closes no page.
+ *
+ * No server sends the other reasons for this code yet. Those reasons are reserved for bounds of
+ * the document: the size bound every server write obeys (`pmdoc.MaxDocumentBytes`, with a small
+ * allowance past it for the editor's own derived writes and for typing, and nothing at all once
+ * the document has crept past that allowance), or the values one apply may decode. The server is
+ * to neither store nor relay such an update, and is to close that one page with this code and
+ * `DOCUMENT_TOO_LARGE_CLOSE_REASON`. The two bounds only a rebuild clears are to close with
+ * `DOCUMENT_NEEDS_REBUILD_CLOSE_REASON` under this same code.
+ *
+ * It is in the 4400-4499 band collaborative servers publish as permanent, and the pinned
+ * `@hocuspocus/provider` reconnects on it (`DOCUMENT_NEWER_CONTENT_CLOSE_CODE` names the codes it
+ * stops on), so the dashboard must act on the close itself — drop the refused edit and re-read
+ * the document — instead of reconnecting into the same refusal. Generated into Go as
  * `contracts.DocumentTooLargeCloseCode`.
  */
 export const DOCUMENT_TOO_LARGE_CLOSE_CODE = 4413;
@@ -319,16 +331,15 @@ export const DOCUMENT_TOO_TANGLED_CLOSE_REASON = "DOC_TOO_TANGLED";
  *  and offer the rebuild. Generated into Go as `contracts.DocumentNeedsRebuildCloseReason`. */
 export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
 
-/** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
- *  update holds content the document does not take: bytes the server's decoder refuses, or content
- *  the Proof editor never sends (a subdocument, a root the schema has no place for, an entry of the
- *  list a rebuild writes), or when it would leave a document this build cannot render where the
- *  document rendered before. The server must store and relay nothing of it. A browser whose parked
- *  edit lands in a drain of the pending queue that would leave such a document is to be closed
- *  with it too, and the drain discarded. Permanent like the size refusal, and for the same reason:
- *  the one browser that sent it would send it again on every reconnect, so the dashboard must drop
- *  the refused edit and re-read the document. Generated into Go as
- *  `contracts.DocumentUpdateRefusedCloseReason`. */
+/** The reason the document websocket closes with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when a page
+ *  update's own apply inserts a node, mark or attribute the Proof schema never admits at its
+ *  place. This includes the node-depth and decoded attribute-value nesting bounds. The server
+ *  stores and relays nothing of the refused update. It does not send this refusal for a deletion,
+ *  a child count or order rule, an update that only waits for a predecessor, or a value the
+ *  decoder could not decode. A later refusal of a parked part closes no page.
+ *  Permanent like the size refusal, and for the same reason: the page that sent it would send it
+ *  again on every reconnect, so the dashboard must drop the refused edit and re-read the
+ *  document. Generated into Go as `contracts.DocumentUpdateRefusedCloseReason`. */
 export const DOCUMENT_UPDATE_REFUSED_CLOSE_REASON = "DOC_UPDATE_REFUSED";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
@@ -374,6 +385,13 @@ export const DOCUMENT_CLIENT_ID_PARAMETER = "client_id";
  *  must write and announce its presence under no other id. Generated into Go as
  *  `contracts.DocumentClientIdMessagePrefix`. */
 export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
+
+/** The start of the Hocuspocus stateless message the server sends after earlier answers and before
+ *  `SyncStatus(0)` and the close with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON`. The payload after
+ *  this prefix is a JSON array of numeric `[client, clock]` pairs. Each Yjs client with a refused
+ *  item appears once, at its smallest refused clock. Pages from older builds ignore the message.
+ *  Generated into Go as `contracts.DocumentUpdateRefusedMessagePrefix`. */
+export const DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX = "dispatch.update_refused:";
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) is to refuse with when the memory
