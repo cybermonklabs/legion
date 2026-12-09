@@ -19,7 +19,7 @@ const forwardMergeReadVersion = 20261208190641
 
 const forwardMergeReadRelease = "the release that records a forward-merge read"
 
-func TestTheForwardMergeReadMigrationAddsItsKindAndItsWayBackTakesOutOneProjectsReads(t *testing.T) {
+func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndKindAndItsWayBackRemovesReadsDatabaseWide(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	migrateThrough(t, store, forwardMergeReadVersion-1)
@@ -101,7 +101,7 @@ func TestTheForwardMergeReadMigrationAddsItsKindAndItsWayBackTakesOutOneProjects
 	}
 	conn := openWayBackConn(t, store)
 	for run := 1; run <= 2; run++ {
-		if _, err := conn.run(t, block, "LEGION"); err != nil {
+		if _, err := conn.run(t, block, ""); err != nil {
 			t.Fatalf("run %d of the database-wide way back: %v", run, err)
 		}
 		if got, want := rowsAsText(t, store, `select issue || ' ' || kind from outbox order by id`),

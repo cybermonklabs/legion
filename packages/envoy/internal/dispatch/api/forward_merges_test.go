@@ -352,6 +352,11 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 				body: fmt.Sprintf(`{"answers":[{"pair":{"from":%q,"to":%q},"error":"git fetch failed using %s"}]}`, approvedFrom, newTo, mintedToken),
 			},
 			{
+				name: "per-answer worker Error crossing the reason bound",
+				body: fmt.Sprintf(`{"answers":[{"pair":{"from":%q,"to":%q},"error":%q}]}`, approvedFrom, newTo,
+					strings.Repeat("x", gitHubReasonBytes-len(mintedToken)/2)+mintedToken+strings.Repeat("y", 64)),
+			},
+			{
 				name: "old worker omitting conflict_merges",
 				body: fmt.Sprintf(`{"answers":[{"pair":{"from":%q,"to":%q},"forward_merge_only":true}]}`, approvedFrom, newTo),
 			},
@@ -379,6 +384,9 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 					t.Fatalf("worker error leaked minted token: %s", response.Body.String())
 				}
 				got := decodeStrict[forwardMergesResponse](t, response)
+				if strings.Contains(got.Reason, mintedToken[:len(mintedToken)/2]) {
+					t.Fatal("structured worker Error exposed a credential fragment at the reason bound")
+				}
 				if got.Read || got.ForwardMergeOnly || got.ConflictMerges != nil || got.Reason == "" || got.Base != baseSHA {
 					t.Fatalf("%s answer = %+v, want read=false with reason and base=%s", tc.name, got, baseSHA)
 				}
@@ -415,4 +423,73 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_repeated_fixture_credential_must_not_be_returned"
+	const diagnostic = "worker refused fetch"
+	for _, tc := range []struct {
+		echoes       int
+		clippedBytes int
+	}{
+		{echoes: 2, clippedBytes: len(token) / 2},
+		{echoes: 4, clippedBytes: len(token) - 1},
+		{echoes: 8, clippedBytes: 3},
+	} {
+		t.Run(fmt.Sprintf("%d echoes and %d boundary bytes", tc.echoes, tc.clippedBytes), func(t *testing.T) {
+			t.Parallel()
+			base := strings.Repeat("a", 40)
+			from := strings.Repeat("1", 40)
+			to := strings.Repeat("2", 40)
+			githubURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{
+				baseSHA: base, mintedToken: token,
+			})
+			prefix := diagnostic + ": " + strings.Repeat(token+" ", tc.echoes)
+			// Earlier complete echoes shrink; the last echo is incomplete at the raw read bound.
+			lastStart := 512 + len(token) - tc.clippedBytes
+			body := prefix + strings.Repeat("x", lastStart-len(prefix)) + token
+			var workerCalls atomic.Int32
+			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				workerCalls.Add(1)
+				var req conflicts.ForwardMergeRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode worker request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/forward-merges" || req.FetchToken != token {
+					t.Error("worker did not receive the forward-merge request's credential")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, body)
+			}))
+			t.Cleanup(worker.Close)
+			handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, worker.Client()), true)
+			response := agentRequest(t, handler, http.MethodGet,
+				forwardMergePath("acme", "widgets", "main", from, to), nil, "agent-token")
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s, want a not-read response", response.Code, response.Body.String())
+			}
+			got := decodeStrict[forwardMergesResponse](t, response)
+			if got.Read || got.ForwardMergeOnly || got.ConflictMerges != nil || got.Base != base || got.From != from || got.To != to {
+				t.Fatalf("worker HTTP error answer = %+v, want read=false with the requested pair and resolved base", got)
+			}
+			_, tail, hasDiagnostic := strings.Cut(got.Reason, diagnostic)
+			if !strings.Contains(got.Reason, "502") || !hasDiagnostic {
+				t.Fatalf("worker error lost its failure status or safe diagnostic: %s", got.Reason)
+			}
+			if strings.Contains(got.Reason, token[:tc.clippedBytes]) || strings.Contains(response.Body.String(), token) {
+				t.Fatal("forward-merge response exposed a credential fragment after repeated echoes shortened the worker error")
+			}
+			if len(diagnostic)+len(tail) > 512 {
+				t.Fatalf("worker diagnostic has %d bytes, want at most 512", len(diagnostic)+len(tail))
+			}
+			if workerCalls.Load() != 1 {
+				t.Fatalf("workerCalls = %d, want 1", workerCalls.Load())
+			}
+		})
+	}
 }

@@ -76,6 +76,8 @@ type Request struct {
 	Questions  []Question `json:"questions"`
 }
 
+func (r Request) fetchToken() string { return r.FetchToken }
+
 // Answer is one question's verdict, with the files git names for a conflict and the reason for
 // an error. Files holds the first of them, sorted, within the answer's bounds; FileCount counts
 // them all.
@@ -104,6 +106,8 @@ type ForwardMergeRequest struct {
 	Base       string             `json:"base"`
 	Pairs      []ForwardMergePair `json:"pairs"`
 }
+
+func (r ForwardMergeRequest) fetchToken() string { return r.FetchToken }
 
 // ForwardMergeAnswer says whether To only merges Base into From and resolves no conflict doing
 // so: From is an ancestor of To, and every commit of From..To that Base does not hold is a merge of
