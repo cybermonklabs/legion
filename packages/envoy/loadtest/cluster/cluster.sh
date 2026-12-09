@@ -1405,8 +1405,8 @@ find_pod() {
 # running_pod PODS ROLE [NAME]: in PODS (kubectl get pods -o json), a running pod with that role
 # label (and that name), not being deleted; empty when none.
 running_pod() {
-  jq -r --arg label "$ROLE_LABEL" --arg role "$2" --arg name "${3:-}" '[.items[] | select(.metadata.deletionTimestamp == null
-    and .status.phase == "Running" and .metadata.labels[$label] == $role and ($name == "" or .metadata.name == $name))
+  jq -r --arg role_label "$ROLE_LABEL" --arg role "$2" --arg name "${3:-}" '[.items[] | select(.metadata.deletionTimestamp == null
+    and .status.phase == "Running" and .metadata.labels[$role_label] == $role and ($name == "" or .metadata.name == $name))
     | .metadata.name][0] // empty' <<<"$1"
 }
 
