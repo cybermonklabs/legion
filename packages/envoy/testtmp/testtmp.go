@@ -1,5 +1,5 @@
 // Package testtmp makes a temporary directory for a test that binds a unix socket,
-// short enough that the socket's path fits what Linux holds. Both Go modules use it.
+// short enough that the socket's path fits what the system holds. Both Go modules use it.
 // It is an ordinary package so commands can import helpers that a _test.go file cannot share.
 package testtmp
 
@@ -7,13 +7,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
-// MaxSocketPath is the longest unix socket path Linux takes. Its sun_path holds 108 bytes with the
-// terminating zero, so Go answers anything longer with `invalid argument` at bind, listen or dial,
-// and a tmux server socket with `Filename too long` (docs/testing.md).
-const MaxSocketPath = 107
+// maxSocketPath is the longest unix socket path this helper holds a test to on goos. A unix
+// socket path must fit its sockaddr_un's sun_path less the terminating zero, or Go answers
+// `invalid argument` at bind, listen or dial (SockaddrUnix.sockaddr in the syscall package's
+// syscall_linux.go and syscall_bsd.go), and a tmux server socket `Filename too long`
+// (docs/testing.md). Linux's sun_path holds 108 bytes (UNIX_PATH_MAX in the kernel's
+// include/uapi/linux/un.h), so linux gets 107; macOS's holds 104 (xnu's bsd/sys/un.h), so macOS
+// gets 103. Any other system also gets 103: a cap that is safe wherever sun_path holds at least
+// 104 bytes, not that system's measured maximum. Dir asks for runtime.GOOS's.
+func maxSocketPath(goos string) int {
+	if goos == "linux" {
+		return 107
+	}
+	return 103
+}
+
+// MaxSocketPath is maxSocketPath of the system running this. A caller in either Go module can
+// hold a path of its own to the limit Dir holds its directories to.
+var MaxSocketPath = maxSocketPath(runtime.GOOS)
 
 // prefix names every directory this package makes. It is two bytes because each byte it spends is
 // one the caller's own path under the directory cannot have, and nothing has to recognise the
@@ -47,9 +62,10 @@ const fallbackBase = "/tmp"
 // docs/testing/unix-sockets-in-go-tests.md names those directories in both modules.
 func Dir(t testing.TB, longest string) string {
 	t.Helper()
+	limit := maxSocketPath(runtime.GOOS)
 	base := os.TempDir()
 	dir, size, err := attempt(t, base, longest)
-	if err == nil && size <= MaxSocketPath {
+	if err == nil && size <= limit {
 		return dir
 	}
 	if err != nil {
@@ -57,12 +73,12 @@ func Dir(t testing.TB, longest string) string {
 	} else {
 		_ = os.RemoveAll(dir)
 		t.Logf("testtmp: %q under %s is %d bytes, past the %d a unix socket path holds; falling back to %s",
-			longest, base, size, MaxSocketPath, fallbackBase)
+			longest, base, size, limit, fallbackBase)
 	}
 	fallbackDir, fallbackSize, fallbackErr := attempt(t, fallbackBase, longest)
-	if fallbackErr != nil || fallbackSize > MaxSocketPath {
+	if fallbackErr != nil || fallbackSize > limit {
 		t.Fatalf("testtmp: no base leaves room for %q within the %d bytes a unix socket path holds: %s; %s",
-			longest, MaxSocketPath, outcome(base, size, err), outcome(fallbackBase, fallbackSize, fallbackErr))
+			longest, limit, outcome(base, size, err), outcome(fallbackBase, fallbackSize, fallbackErr))
 	}
 	return fallbackDir
 }
