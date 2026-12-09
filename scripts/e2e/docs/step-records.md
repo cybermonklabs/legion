@@ -8,7 +8,8 @@
   Sign-off succeeds after Dispatch restarts on the same database and port.
   Dispatch stops again while the retro completes.
   The CLI then reports an unreachable server, and the outbox keeps unfinished records.
-  After restart, the CLI must print ended review, acceptance and retro records within the longest backoff and one lease.
+  Dispatch restarts after the second outage.
+  The CLI must print ended second-review, acceptance and retro records within the longest backoff and one lease.
   After the merge, the CLI must print its ended record within the same bound.
   `dispatch steps --issue <KEY>`, run as a person with their personal token, prints `<KEY>: 10 steps in 1 tasks`, the line `task default needs …` of the default plan, which the check passes over, and the ten runs, each ended with its result and an agent, each of kind `step` with its model, and reports the failed review missing once its record is deleted from Dispatch's database;
   a step write that names another session is refused `403 STEP_WRITER`, and the same body as the daemon's own session is taken.
@@ -46,11 +47,11 @@ The reader is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.t
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `walk-to-the-second-review-with-dispatch-up` | planning, implementing and testing, each completing with its handoff record; a person's review requesting changes on the pull request's head; implementing and testing again | the issue in `implementing` after the review, then in `reviewing` again; each of those completions reads its handoff record from Dispatch, which is why Dispatch is up for them (with it stopped, the completion is refused `502 DISPATCH_READ_FAILED`) |
-| `a-phase-moves-while-dispatch-is-down` | Two Dispatch outages around review, sign-off and the retro, followed by GitHub's merge | Refused sign-off leaves accepting unchanged, and ended step and merge records arrive within their existing bounds |
+| `a-phase-moves-while-dispatch-is-down` | two Dispatch outages around the second review, sign-off and the retro, followed by GitHub's merge | `502 DISPATCH_FAILED` preserves `accepting`, with unreachable CLI and unfinished `step_record` controls, then passed records within longest backoff plus one lease (94 s) |
 | `walk-to-done-with-one-failed-review` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 10 steps in 1 tasks`, the line of the plan's one task (`task default needs []: 1 planner passed, …`), which the parse passes over as no run, and exactly ten lines of runs: step 1; steps 2 and 3 attempts 1 and 2; step 4 attempt 1 `failed` and attempt 2 `passed`; step 5; the retro; the merge; each of task `default` with its role and type, an agent, a start, an end and its result, and each of kind `step` with the model `stand-in/model`; control: the failed review's record deleted from Dispatch's database (its `workflow_nodes` row and every `workflow_tuples` row naming it), the same parse of the same command reports `4 step reviewer review attempt 1 … failed` missing |
 | `a-write-that-names-another-session-is-refused` | a step write to a new id with the agent's bearer and the actor `ses_step_agent`; then the same body with the daemon's own credential (the token its `dispatch_token_file` holds) and the actor `legion-daemon:<PROJECT>` | `403 STEP_WRITER` and no record of that id; control: `200` and the record read back; what the check holds, and no more: a write that names another session is refused, while a credential that proves no session can still name the daemon's session, as it can for the daemon's status writes |
 
-### The two outages
+**The two-outage sequence:**
 
 1. Stop Dispatch before the second review approves.
 
@@ -79,7 +80,7 @@ The reader is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.t
 13. Publish GitHub's merge event.
 
     The issue reaches `verifying`.
-    Reading its checks closes it as `done`, because the project requires no production check and this issue has no checks.
+    Reading its checks closes it as `done`, because the project runs no production check and this issue has no checks.
 
 14. Require the merge record ended `passed` within the same bound after the merge.
 
