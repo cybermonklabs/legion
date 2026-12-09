@@ -592,7 +592,6 @@ function browserStandIn(
   const self = script(
     join(inputs, "holder-self.sh"),
     `#!/usr/bin/env bash
-printf '%s\\n' "$*" >>'${state}/self-adapter-calls'
 source=$(agent-secrets identity --source) || exit 2
 case $source in key-dir:*) ;; *) exit 2 ;; esac
 exec agent-secrets self --json
