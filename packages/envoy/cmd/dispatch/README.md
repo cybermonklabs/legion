@@ -1956,7 +1956,7 @@ A migration creates each of the three extensions.
 The indexes ship in a later release.
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
-The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump that container's databases and restore them into a new container on the pinned image.
+The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump that container's databases and restore them into a new container on the pinned image; it refuses a `dispatch-pg` whose server runs with `pg_textsearch.compress_segments` on the same way (Search, below, says why the setting is off).
 The database retains the migrated schema; tests only truncate rows they create.
 
 ## A large test database
@@ -6624,6 +6624,7 @@ The read of those indexes is a statement of its own at the top level of its quer
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
 The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off inside a savepoint it rolls back, since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list holds only items whose vector holds a word of the question.
+Every server Dispatch runs on must set `pg_textsearch.compress_segments` off (production's Cloud SQL as a database flag, the test servers on their command line or in their image's `postgresql.conf.sample`) until Dispatch requires `pg_textsearch` 1.6.0: 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting block starts, past the end of a segment whose last block starts near it, and every search and vacuum that reads such an index then fails with `XX000 Invalid logical page` until a `REINDEX` ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0; `TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo`).
 The read takes its candidates after every narrowing below and the reader's visibility, so a narrowed search reads the best matches it keeps.
 Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`).
 A question writes an operator where it writes a double quote, `websearch_to_tsquery`'s phrase mark, or where its `websearch_to_tsquery` is not the AND of each of its words read alone by `phraseto_tsquery`, as an exclusion or an `OR` makes it.
