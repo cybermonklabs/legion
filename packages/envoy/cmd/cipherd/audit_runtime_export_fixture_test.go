@@ -128,7 +128,7 @@ func (f *exportJudgedFixture) prepare(t *testing.T, r *exportRig) {
 	t.Helper()
 	session := r.cliSession()
 	args := append([]string{"request"}, f.keys...)
-	args = append(args, "--reason", "audit large judged row fixture", "--json")
+	args = append(args, "--reason", "audit large judged row fixture", "--ttl", "15m", "--json")
 	code, out, _ := exportCLI(t, r.x.in.agentSecrets, r.front.URL, session.keyDir, args...)
 	var answer struct {
 		ID    string `json:"request_id"`
