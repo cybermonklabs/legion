@@ -23,9 +23,10 @@
 # stubbed: every top-level captured answer of .github/scripts/testdata/permanent-answers/ through the
 # default pattern, curl against a stand-in that counts its requests, install-frozen-bun.sh,
 # the run text of .github/actions/install-omp, pull-test-images and install-tmux, each copy of
-# the Dockerfiles' inline retry() read off its file and run under dash and BusyBox's sh, the
-# worker image's notices reads and mise download through their RUNs' retry(), and the pi-legion
-# skill-scenarios rig's fetch of the Oh My Pi archive.
+# the Dockerfiles' inline retry() read off its file and run under dash and BusyBox's sh, the first
+# copy under both against a command that ignores TERM, which the copy must KILL five seconds after
+# its 1 s bound and then retry, the worker image's notices reads and mise download through their
+# RUNs' retry(), and the pi-legion skill-scenarios rig's fetch of the Oh My Pi archive.
 #
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
@@ -634,11 +635,14 @@ check "its last line is the error annotation, naming the download and the attemp
 # These cases use the consumer interface, under the caller's real shell options. The retry
 # sleeps are stubbed, but neither timeout's clock nor the stand-in's wait is. A short first
 # bound keeps this section narrow; the recovered attempt checks stdin, arguments and stdout.
+# The stand-in's first attempt ignores TERM and ends itself with status 3 after 20 s, so a
+# forced stop that regresses fails the checks below in finite time instead of hanging the test.
 echo "case: a TERM-ignoring attempt is forcibly killed with status 124, then the retry recovers"
 cat > "$work/ignores-term.py" <<'PY'
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 count = Path(sys.argv[1])
@@ -649,7 +653,8 @@ if attempt == 1:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     print("partial failed output", flush=True)
     print("TERM ignored", file=sys.stderr, flush=True)
-    signal.pause()
+    time.sleep(20)
+    sys.exit(3)
 else:
     assert sys.argv[2:] == ["an argument with spaces", ""], sys.argv
     assert sys.stdin.read() == "the input\n"
@@ -1205,6 +1210,14 @@ done
 # RUN whose retried commands run no tool with captured answers fails a check that names it:
 # nothing here could drive its pattern.
 #
+# One more case runs the first copy, which every copy equals by the check above, under dash with
+# GNU timeout and under BusyBox's sh with BusyBox's timeout, as `retry 1` with the stubbed sleeps,
+# against the kill-grace cases' ignores-term.py: its first attempt ignores TERM and ends itself
+# only after 20 s, and its second succeeds. The copy must KILL the first attempt five seconds
+# after its 1 s bound, print that it failed and return 0 from the second, so the whole call takes
+# 6 to 9 s. A copy whose timeout sends TERM alone runs that attempt its whole 20 s and fails here,
+# in finite time.
+#
 # The copy's sleeps are stubbed by a shell function, `sleep() { :; }`, written ahead of the RUN's
 # text, and not by a `sleep` on PATH as the cases above stub them: the BusyBox of GitHub's
 # ubuntu-24.04 runner is built to run its own applets before it searches PATH, so its sh never
@@ -1343,6 +1356,37 @@ for (( n = 1; n <= copies; n++ )); do
     check "$where under $shell: its sleeps are stubbed, so its ${#samples[@]} answers took ${took}s, under 10 s" \
       "$([ "$took" -lt 10 ] && echo true || echo false)"
   done
+done
+
+echo "case: the inline retry() kills a TERM-ignoring attempt five seconds after its bound, then retries"
+where=$(cat "$work/copies/1.where")
+{
+  printf 'sleep() { :; }\n'
+  cat "$work/copies/1.function"
+  printf 'retry 1 "the TERM-ignoring tool" python3 "$1" "$2" "an argument with spaces" ""\n'
+} > "$work/kill-copy.sh"
+for shell in dash busybox; do
+  if [ "$shell" = dash ]; then
+    run=(dash "$work/kill-copy.sh") path=$PATH
+  else
+    run=(busybox sh "$work/kill-copy.sh") path="$work/busybox-bin:$PATH"
+  fi
+  rm -f "$work/ignores-term.count"
+  inline_status=0
+  began=$(date +%s)
+  printf 'the input\n' | PATH="$path" "${run[@]}" "$work/ignores-term.py" "$work/ignores-term.count" \
+    > "$work/kill-copy.out" 2> "$work/kill-copy.err" || inline_status=$?
+  took=$(($(date +%s) - began))
+  attempts=$(grep -c . "$work/ignores-term.count" || true)
+  echo "  measured (inline retry() under $shell): ${took}s, exit $inline_status, $attempts attempts"
+  check "$where under $shell: the bound plus five-second kill grace ends attempt 1, the call taking 6 to 9 s" \
+    "$([ "$took" -ge 6 ] && [ "$took" -le 9 ] && echo true || echo false)"
+  check "$where under $shell: it prints that attempt 1 failed" \
+    "$(grep -qx 'retry: the TERM-ignoring tool: attempt 1 of 5 failed' "$work/kill-copy.err" && echo true || echo false)"
+  check "$where under $shell: attempt 2 runs, and no third" "$(is "$attempts" 2)"
+  check "$where under $shell: retry returns attempt 2's 0" "$(is "$inline_status" 0)"
+  check "$where under $shell: the TERM-ignoring process is no longer alive" \
+    "$(kill -0 "$(head -n 1 "$work/ignores-term.count")" 2> /dev/null && echo false || echo true)"
 done
 
 # The worker image's notices reads and mise download, each a curl through its RUN's own retry():
@@ -1504,7 +1548,7 @@ run_pinned() {
   rm -rf "$work/rig-work"
   mkdir -p "$work/rig-work"
   set +e
-  out=$(CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/cut-curl:$work/stub:$PATH" SKILL_SCENARIOS_OMP_RELEASES="$origin" work="$work/rig-work" bash -c '
+  out=$(CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/cut-curl:$work/stub:$PATH" SKILL_SCENARIOS_OMP_RELEASES="$origin" env work="$work/rig-work" bash -c '
     fail() { echo "fail: $*" >&2; exit 1; }
     . "$1"
     pinned_omp_sha256 github:o/r@1.2.3 "$2"' rig "$work/pinned-omp.sh" "$1" 2>&1)

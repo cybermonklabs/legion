@@ -1029,7 +1029,9 @@ harness_test(
 )
 
 # Job test: the download retry helper, install-frozen-bun.sh, the retried actions, the four
-# Dockerfiles' inline retry() copies, and pi-legion's rig archive fetch.
+# Dockerfiles' inline retry() copies, and pi-legion's rig archive fetch. Its kill-grace cases judge
+# real-clock waits against 6 to 9 s windows, which a busy machine breaks: exclusive, so Bazel runs
+# it alone.
 harness_test(
     name = "ci_retry_test",
     timeout = "long",
@@ -1048,6 +1050,7 @@ harness_test(
         "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
         "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
     ],
+    tags = ["exclusive"],
 )
 
 # Job test: the CI fault proxy and download-retry-proof.sh's rig and host tallies.
