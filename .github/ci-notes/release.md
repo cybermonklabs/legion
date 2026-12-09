@@ -132,11 +132,7 @@ what it fails on.
 The list also includes `tools/moves/cmd/` and `tools/moves/internal/`, beside the `tools/go.mod` and `tools/go.sum` it holds because the root go.work uses `./tools`.
 The worker image compiles `legion-carry` from those paths and those module files, though the daemon binary does not link it.
 A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
-Git exclusion pathspecs omit tools' `_test.go` files, testdata, `internal/testrepo` and `internal/splittest`.
-The registry, moves README and other tools commands are not version inputs.
-`.github/scripts/check-image-trigger-paths.sh` checks the release push paths against the Dockerfile and its context, including the carry inputs.
-`.github/scripts/check-legion-release-paths.sh` checks the daemon binary's dependency closure and the module files of the root workspace, `tools/go.mod` among them, but not the carry's source paths.
-`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the carry's dependency and embed reading.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is no input, the checks that hold these paths, and the carry's dependency and embed reading.
 
 ## Why GOPROXY falls through to direct
 

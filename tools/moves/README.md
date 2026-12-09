@@ -8,12 +8,12 @@ The carry applies every map the target added since the branch's merge base B to 
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
 This build handles `file_rename`, `file_split` and `go_decl_extract`.
-A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
+A build older than a map's kind or one of its fields refuses that map as `bad-move-map`, with a reason that says the kind is none of the kinds the build knows, or that the map is not the manifest schema because of an unknown field ("Build `legion-carry`", below).
 
 ## Build `legion-carry`
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
-Build it yourself only when the pod has no `legion-carry`, or when that binary refuses a map as `unsupported-kind` because it is older than the kind's transform.
+Build it yourself only when the pod has no `legion-carry`, or when that binary is older than a map: it then refuses the map as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema.
 
 Build it from cybermonklabs/legion's `main`, not from the branch you carry, which may predate the tool or a transform a newer move needs.
 When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
@@ -21,9 +21,9 @@ When you carry a branch of cybermonklabs/legion, build in a worktree of the fetc
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
-GOTOOLCHAIN=local go -C "$src/tools" mod download
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 git worktree remove "$src"
 ```
 
@@ -31,13 +31,15 @@ When you carry a branch of another repository, that repository holds only its mo
 Build in a clone of cybermonklabs/legion of its own, outside the carried checkout, then run that binary in the carried checkout:
 
 ```bash
-src=$(mktemp -d) && git clone --quiet --depth 1 https://github.com/cybermonklabs/legion.git "$src"
-GOTOOLCHAIN=local go -C "$src/tools" mod download
+src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
+git -C "$src" sparse-checkout set tools
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 rm -rf -- "$src"
 ```
 
+`GOWORK=off` builds the tools module alone: under the root `go.work`, `go mod download` would fetch the modules of every module the workspace uses.
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 
 In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
@@ -115,7 +117,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
         - internal/redact
   ```
 
-- With `"symbols_scope": "module"`, in every target, and in a module-keyed file only inside the sources' section, the module that owns a match decides whether the key is rewritten.
+  In every target, and in a module-keyed file only inside the sources' section, the module that owns a match decides whether the key is rewritten.
   The path before the key is the run of ASCII letters, digits, `_`, `-`, `.` and `/` right before it; where that run is empty or does not end with `/`, no module owns the match, and otherwise its last `/` is dropped.
   Of the module directories and module paths (the path each `go.mod` names) that the path before the key passes through as whole segments, the longest owns the match, the sources' own module included; at equal lengths, whichever comes first in the tree's order owns it.
   The root's `.` never counts as a directory, but the root's module path counts.
@@ -373,7 +375,7 @@ bin=$(command -v legion-carry) || bin=
 ```
 
 If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
-If the selected binary refuses a map as `unsupported-kind`, build it the same way and run the same command again with the new `"$bin"`.
+If the selected binary refuses a map as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema, build it the same way and run the same command again with the new `"$bin"`.
 Build at most once for one carry.
 For any other refusal, failure or conflict, follow the handling below, and do not build.
 
