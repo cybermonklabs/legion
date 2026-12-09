@@ -20,25 +20,52 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/hooks"
 )
 
-// The test webhook secrets every receiver a test starts holds, test values and no secret.
+// The test secrets every receiver a test starts holds, test values and no secret: GitHubSecret is
+// the webhook secret of FirstApp, the App the rig configures, and SlackSecret is Slack's signing
+// secret.
 const (
 	GitHubSecret = "intake-test-github-secret"
 	SlackSecret  = "intake-test-slack-secret"
 )
 
-// AppHook is the example hook list's App hook: legion-envoy's webhook, as a GitHub delivery from it
-// carries it (X-GitHub-Hook-Installation-Target-Type integration, X-GitHub-Hook-ID its id).
-var AppHook = hooks.Hook{Kind: hooks.App, Owner: hooks.LegionEnvoy, ID: "500000001", Profile: "intake-legion-envoy-hook"}
+// ExampleApp is a GitHub App an installation could configure: its entry on the processor's hook
+// list and the webhook secret the installation gives the receiver for it
+// (ENVOY_GITHUB_WEBHOOK_SECRET).
+type ExampleApp struct {
+	Hook          hooks.Hook
+	WebhookSecret string
+}
 
-// HookList is the example hook list: AppHook alone.
-func HookList() hooks.List { return hooks.List{AppHook} }
+// FirstApp and SecondApp are two different single Apps an installation could configure, test
+// values and no App of any deployment. Each has a slug, a webhook id, an App id, a Cipher profile
+// entry and a webhook secret of its own, and each App id differs from its webhook id. SecondApp's
+// App id is FirstApp's webhook id, so a test that reads both reads an App id equal to another
+// hook's webhook id. The rig configures FirstApp (HookList, GitHubSecret).
+var (
+	FirstApp = ExampleApp{
+		Hook:          hooks.Hook{Kind: hooks.App, Owner: "example-app-one", ID: "500000001", AppID: "900000001", Profile: "intake-example-app-one-hook"},
+		WebhookSecret: GitHubSecret,
+	}
+	SecondApp = ExampleApp{
+		Hook:          hooks.Hook{Kind: hooks.App, Owner: "example-app-two", ID: "500000002", AppID: "500000001", Profile: "intake-example-app-two-hook"},
+		WebhookSecret: "intake-test-example-app-two-github-secret",
+	}
+)
 
-// GitHubHeaders are the hook headers a delivery from AppHook carries.
-func GitHubHeaders() map[string]string {
+// ExampleApps is both example Apps, so a test that runs under each covers both.
+func ExampleApps() []ExampleApp { return []ExampleApp{FirstApp, SecondApp} }
+
+// HookList is the example hook list the rig's processors read: FirstApp's hook alone.
+func HookList() hooks.List { return hooks.List{FirstApp.Hook} }
+
+// GitHubHeaders are the hook headers a delivery from hook, an App's webhook, carries:
+// X-GitHub-Hook-Installation-Target-Type integration, X-GitHub-Hook-Installation-Target-ID its App
+// id and X-GitHub-Hook-ID its webhook id.
+func GitHubHeaders(hook hooks.Hook) map[string]string {
 	return map[string]string{
 		"X-GitHub-Hook-Installation-Target-Type": "integration",
-		"X-GitHub-Hook-Installation-Target-ID":   "5341305",
-		"X-GitHub-Hook-ID":                       AppHook.ID,
+		"X-GitHub-Hook-Installation-Target-ID":   hook.AppID,
+		"X-GitHub-Hook-ID":                       hook.ID,
 	}
 }
 
@@ -49,8 +76,8 @@ func GitHubSignature(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// GitHubRequest is a GitHub delivery of event with the id delivery to url, signed under
-// GitHubSecret, with AppHook's headers and headers after them.
+// GitHubRequest is a GitHub delivery of event with the id delivery to url from FirstApp, the App
+// the rig configures: signed under its webhook secret, with its headers and headers after them.
 func GitHubRequest(t testing.TB, url, event, delivery string, body []byte, headers map[string]string) *http.Request {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, bytes.NewReader(body))
@@ -60,8 +87,8 @@ func GitHubRequest(t testing.TB, url, event, delivery string, body []byte, heade
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-GitHub-Delivery", delivery)
-	request.Header.Set("X-Hub-Signature-256", GitHubSignature(GitHubSecret, body))
-	for name, value := range GitHubHeaders() {
+	request.Header.Set("X-Hub-Signature-256", GitHubSignature(FirstApp.WebhookSecret, body))
+	for name, value := range GitHubHeaders(FirstApp.Hook) {
 		request.Header.Set(name, value)
 	}
 	for name, value := range headers {
