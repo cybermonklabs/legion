@@ -322,7 +322,7 @@ If no row remains, focus moves to the empty message.
 **Clear selection** returns focus to the last checkbox you marked if its row is still listed.
 
 The **Type** filter has a value for each type, so **Comment** and **Message** narrow the list to
-the threads that start from no ask, which is also what the address `/replies` opens.
+the comment threads and the issue message threads, which is also what the address `/replies` opens.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
 **Mark read** and **Dismiss**.

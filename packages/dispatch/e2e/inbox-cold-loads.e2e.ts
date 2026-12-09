@@ -17,7 +17,7 @@
  * `HOLD_MS` before it lets it go, and fails if no thread read reached the hold. Nothing writes
  * while the loads run, so no row's data changes under them.
  *
- * It is a measurement, not a row of the browser lane: twenty loads of seven views, eight seconds
+ * It is a measurement, not a row of the browser lane: twenty loads of eight views, eight seconds
  * each, are about twenty minutes. So it runs only when `DISPATCH_E2E_COLD_LOADS` names how many
  * loads each view makes, alone and in Chromium:
  *
@@ -64,17 +64,19 @@ const HOLD_MS = 200;
 /** The reading column stands beside the list from 1280 px: the expert's desktop. */
 const VIEWPORT = { height: 950, width: 1440 };
 
-/** The Inbox's views: the Inbox, each type's filter, a saved address that still names `reply`,
- *  which reads as Comment and Message, and the old Replies address, which goes to
+/** The Inbox's views: the Inbox, each type's filter but Message, a saved address that still names
+ *  `reply`, which reads as Comment and Message, and the old Replies address, which goes to
  *  `/?type=comment,message`. Each one lands on the Inbox's own address, `/`, with `query` as its
- *  `type`, or with no type for `/`, and draws rows of `types` alone. */
+ *  `type` - the reading column rebuilds the address from the parsed filter as it picks the first
+ *  row (`buildInboxPath`), so `reply` lands as `comment,message` - or with no type for `/`, and
+ *  draws rows of `types` alone. */
 const VIEWS: readonly {
   path: string;
   query: string | null;
   types: readonly InboxRowType[] | undefined;
 }[] = [
   { path: "/", query: null, types: undefined },
-  { path: "/?type=reply", query: "reply", types: ["comment", "message"] },
+  { path: "/?type=reply", query: "comment,message", types: ["comment", "message"] },
   { path: "/?type=question", query: "question", types: ["question"] },
   { path: "/?type=decision", query: "decision", types: ["decision"] },
   { path: "/?type=approval", query: "approval", types: ["approval"] },
@@ -345,8 +347,9 @@ const WORDS = [
   "Tundra",
 ] as const;
 
-/** Ten rows of each of the Inbox's five types for alice (`WORDS`), each written as
- *  a person and a session write them, and every one of them listed before the loads begin. */
+/** Ten rows of each of five of the Inbox's six types for alice (`WORDS`) - every type but Message,
+ *  which no view narrows to alone - each written as a person and a session write them, and every
+ *  one of them listed before the loads begin. */
 async function seedEveryType(): Promise<void> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });

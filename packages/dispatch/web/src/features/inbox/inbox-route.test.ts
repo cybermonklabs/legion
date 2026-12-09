@@ -135,9 +135,8 @@ test("the inbox drops filter values, sorts and groupings it does not know", () =
   expect(parseInboxSearch("?project=+,CORE")).toEqual({ filters: { project: ["CORE"] } });
 });
 
-// `reply` is no type the Filter offers, but a saved address can carry it: it names the threads
-// that start from no ask, the comment and the message threads, so it opens the list narrowed to
-// Comment and Message.
+// `reply` is no type the Filter offers, but a saved address can carry it for the comment threads
+// and the issue message threads, so it opens the list narrowed to Comment and Message.
 test("an address carrying the old Reply type opens the list narrowed to Comment and Message", () => {
   expect(parseInboxSearch("?type=reply")).toEqual({ filters: { type: ["comment", "message"] } });
   expect(parseInboxSearch("?type=reply,agent")).toEqual({

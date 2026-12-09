@@ -77,8 +77,7 @@ const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
 const REPEATED = repeatedParam();
 
 /** The types `type=reply` reads as: `reply` is no type the Filter offers, but a saved address can
- *  carry it for the threads that start from no ask, which are the comment and the message
- *  threads. */
+ *  carry it for the comment threads and the issue message threads. */
 const REPLY_TYPES = ["comment", "message"] as const;
 
 /**
