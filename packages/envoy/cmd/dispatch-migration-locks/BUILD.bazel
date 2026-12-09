@@ -89,3 +89,10 @@ go_srcs(
         ":dispatch-migration-locks",
     ],
 )
+
+# The Dispatch harness and browser suite read the every-page table inventory.
+# keep
+exports_files(
+    ["every_page_tables.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)

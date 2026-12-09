@@ -123,10 +123,11 @@ bun_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
-        # Workflow files and scripts the lane's tests read as text.
+        # Workflow files, scripts and the every-page inventory the lane's tests read as text.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy/cmd/dispatch-migration-locks:every_page_tables.json",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
@@ -244,6 +245,7 @@ filegroup(
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:srcs",
+        "//packages/envoy/cmd/dispatch-migration-locks:every_page_tables.json",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/scripts:lib/pg-url.sh",

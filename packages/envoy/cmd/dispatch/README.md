@@ -3700,6 +3700,9 @@ Sessions hold each existing table that the migration touches and that the releas
 The typed reader of `internal/pgmigrate` and the locks of a first run with no holder give the tables the migration touches, with their views, column defaults, inheritance, triggers and foreign keys.
 The release's non-test Go and SQL function bodies under `cmd/dispatch` and `internal/dispatch`, read at its commit, give the tables it uses through the same catalog reader.
 Each operation follows its own inheritance and partition rules; an UPDATE that moves a row includes its DELETE and INSERT trigger effects, and MERGE follows its UPDATE and DELETE foreign-key actions separately.
+Relation selection keeps all potential foreign-key dependencies.
+Static row counting for `one-table` excludes only automatic foreign-key paths ruled out by a plain top-level UPDATE's assigned columns.
+Triggers, rules, generated columns, schema changes and unknown operations keep that counting conservative, even on empty tables.
 The reader follows PostgreSQL 18's rewrite of direct, undecorated, unqualified multi-array `unnest(...)` items in `FROM` into single-array `pg_catalog.unnest(...)` calls.
 It still follows dependencies inside every argument and resolves other call forms normally.
 An unresolved function still keeps every existing table and reports the fallback reason.
@@ -3771,6 +3774,8 @@ With a session holding its lock through every attempt, the job also proves the r
 three attempts, a failed exit and no row in `schema_migrations`, then, once the lock is released, a fresh process on the same database that runs the migration and completes.
 A transactional migration takes that proof from a holder run whose holders outlasted every attempt.
 Where the release's reads and writes block none of its statements, the proof's session blocks the statement where the migration's shape allows, and otherwise holds a relation that the migration touches `ACCESS EXCLUSIVE`, in a transaction that it rolls back, so each lock that the migration takes there waits.
+The retry proof prefers relations targeted by top-level SQL over neighbors found only in the dependency inventory.
+Migrations that reach relations only through called code keep the conservative inventory fallback.
 It picks the holder's statement by the relation's kind, since `LOCK TABLE` refuses a materialized view and a sequence:
 `LOCK TABLE` for a table, a foreign table or a view, `REFRESH MATERIALIZED VIEW … WITH NO DATA` for a materialized view, which runs none of the view's query, and `ALTER SEQUENCE … OWNER TO` its catalog owner for a sequence.
 Keeping the sequence's owner preserves its ownership link while PostgreSQL takes `ACCESS EXCLUSIVE`; plain reads, `nextval` and early-bound default references then wait.
