@@ -588,7 +588,7 @@ GROUPS = [
         "TestACorrectivePassThatPlansNothingNamesTheWindowTheWriteBeforeItLeft",
         "TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing",
         "TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf",
-        "TestADeliveredSendAndADeafHoldersSendBothKeepNothing",
+        "TestADeliveredSendToAHolderThatAnswersNothingKeepsNothing",
         "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
         "TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix",
         "TestADottedMachineIDStartsAndDelivers",

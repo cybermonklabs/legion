@@ -885,34 +885,30 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 	}
 }
 
-// Keeping is only for a role the listener cannot deliver to. A live holder's send is delivered and
-// keeps nothing, though the holder answers nothing at all (startStandIn), so the delivered send is
-// a deaf holder's send: the stream stored its forward on its agent subject, which is the whole of
-// a forward's outcome (startRoleForward).
-func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
+// Keeping is only for a role the listener cannot deliver to. A send to a live holder is delivered
+// and keeps nothing, though the holder answers nothing at all (startStandIn): the stream stored its
+// forward on the holder's agent subject, which is the whole of a forward's outcome
+// (startRoleForward).
+func TestADeliveredSendToAHolderThatAnswersNothingKeepsNothing(t *testing.T) {
 	t.Parallel()
 	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
+	const (
+		role   = "kept-live-holder"
+		holder = "ses_kept_live_holder"
+	)
+	claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
+	startStandIn(t, uri, holder)
 
-	t.Run("a live holder is delivered", func(t *testing.T) {
-		t.Parallel()
-		const (
-			role   = "kept-live-holder"
-			holder = "ses_kept_live_holder"
-		)
-		claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
-		startStandIn(t, uri, holder)
-
-		recorder, answer := publishToRole(t, d, role,
-			`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"the holder is here"}`)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("publish to a live holder: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
-		}
-		if answer.Kept || answer.KeptReason != "" || answer.Holder != holder {
-			t.Fatalf("the answer is %+v, want a delivered send to %s with no kept fields", answer, holder)
-		}
-		assertNothingKept(t, client, role)
-	})
+	recorder, answer := publishToRole(t, d, role,
+		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"the holder is here"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("publish to a live holder: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
+	}
+	if answer.Kept || answer.KeptReason != "" || answer.Holder != holder {
+		t.Fatalf("the answer is %+v, want a delivered send to %s with no kept fields", answer, holder)
+	}
+	assertNothingKept(t, client, role)
 }
 
 // The drain's budget counts its forwards, not its reads. A role unheld for long enough gathers
