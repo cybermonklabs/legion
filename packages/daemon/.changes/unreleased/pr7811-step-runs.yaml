@@ -57,6 +57,7 @@ body: |-
   An unmarked legacy count-0 row with no agent or record remains a run because its origin is
   ambiguous. Only placeholders explicitly marked by this release's way back are removed at the
   next upgrade.
+  Changes to `recordtest.go` select the worker-image build.
 time: 2026-12-07T09:00:00Z
 custom:
   Issue: pr7811
