@@ -437,7 +437,7 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 			"GitHub holds no merge-group run of %s created on %s, so no group of GitHub's is compared", repo, date)})
 	case !known:
 		failures = append(failures, mergeBotShadowFailureV2{shadowMembershipsUnknown, fmt.Sprintf(
-			"no queue read holds the merge group of any of the %d merge-group runs of %s on %s, so no run's members are known", len(runs), repo, date)})
+			"no queue read identifies every pull request and head in a nonempty membership for any of the %d merge-group runs of %s on %s", len(runs), repo, date)})
 	}
 	if len(runs) > 0 && !tested {
 		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowGroupsNotTested, fmt.Sprintf(

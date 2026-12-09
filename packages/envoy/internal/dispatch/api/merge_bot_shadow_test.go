@@ -395,6 +395,9 @@ func TestTheShadowDayRequiresNamedMemberHeads(t *testing.T) {
 			if !slices.Equal(kinds, want) {
 				t.Fatalf("entries %+v: day failures %v, want %v", row.entries, kinds, want)
 			}
+			if !row.known && !strings.Contains(report.Failures[0].Detail, "identifies every pull request and head") {
+				t.Fatalf("unknown membership detail must explain unnamed entries, not deny the recorded queue read: %q", report.Failures[0].Detail)
+			}
 		})
 	}
 }
