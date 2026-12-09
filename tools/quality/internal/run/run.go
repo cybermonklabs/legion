@@ -109,12 +109,21 @@ const (
 	StatusFailed        = "FAILED"
 )
 
-// abandonAfter is how long Execute waits, once a side's deadline has passed, for a Run that does
-// not return on its context, before it reports the side FAILED without it. It is longer than the
-// longest cleanup a tool runs after its context ends, the tsc tool's one-minute tscCleanTimeout
-// (which this package cannot import), so a Run that returns on its context reaches within with
-// its own error and its tails; only a Run that does not return on its context costs that wait.
-var abandonAfter = 75 * time.Second
+// CleanupAfterContext is the longest a tool's Run may spend, once its context has ended, on
+// cleanup it must finish before it returns. A tool that cleans up after its context ends bounds
+// that cleanup by this constant.
+const CleanupAfterContext = time.Minute
+
+// abandonAfter is how long within waits, once the caller's context has ended (the report's own
+// deadline), for a call that has not returned, before it reports the call failed without it. The
+// report must still write its files inside its harness's bound, so this wait stays short.
+var abandonAfter = 10 * time.Second
+
+// sideAbandonAfter is how long within waits, once a side's own deadline has passed while the
+// caller's context still runs, for a call that has not returned. It is long enough for a Run that
+// returns on its context after its cleanup (CleanupAfterContext) to reach within with its own
+// error and its tails.
+var sideAbandonAfter = CleanupAfterContext + 15*time.Second
 
 // Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
 // is "not applicable" and names the classes and triggers that would select the tool. (2) Each of
@@ -228,11 +237,13 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 }
 
 // within runs call under a deadline of its own. A call the deadline ends is the error "did not end
-// within <deadline>", and one the caller's context ends is that context's cause. Where such a call
-// returns, within abandonAfter, an error whose text is not the context's own error or cause (a
-// tool's command names itself, its directory and its standard error), the error goes on with that
-// text: "did not end within <deadline>: <the call's error>". A call that does not return on its
-// context is left behind abandonAfter after the context ended.
+// within <deadline>", and one the caller's context ends is that context's cause. Once the deadline
+// has passed, within waits up to sideAbandonAfter for the call to return; once the caller's context
+// has ended, before or during that wait, it waits up to abandonAfter from then. A call that has not
+// returned by the first of these is left behind. Where the call returns in that wait an error whose
+// text is not the context's own error or cause (a tool's command names itself, its directory and
+// its standard error), the error goes on with that text: "did not end within <deadline>: <the
+// call's error>".
 func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -252,9 +263,19 @@ func within[T any](ctx context.Context, deadline time.Duration, call func(contex
 			return a.value, a.err
 		}
 	case <-callCtx.Done():
+		side := time.NewTimer(sideAbandonAfter)
+		defer side.Stop()
 		select {
 		case a = <-done:
-		case <-time.After(abandonAfter):
+		case <-side.C:
+		case <-ctx.Done():
+			caller := time.NewTimer(abandonAfter)
+			defer caller.Stop()
+			select {
+			case a = <-done:
+			case <-side.C:
+			case <-caller.C:
+			}
 		}
 	}
 	var zero T

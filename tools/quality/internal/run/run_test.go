@@ -337,9 +337,9 @@ func TestDeadlineIsFailed(t *testing.T) {
 }
 
 func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
-	saved := abandonAfter
-	abandonAfter = 20 * time.Millisecond
-	t.Cleanup(func() { abandonAfter = saved })
+	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
+	abandonAfter, sideAbandonAfter = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	tool := shellTool()
@@ -357,6 +357,66 @@ func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 		requireReason(t, row, "did not end within 30ms")
 	case <-time.After(10 * time.Second):
 		t.Fatal("Execute waited for a Run that ignores its context")
+	}
+}
+
+// TestSideDeadlineWaitsForTheRunsCleanupError: a Run that returns its own error some time after
+// its side's deadline, later than abandonAfter and sooner than sideAbandonAfter, reaches the row
+// with that error.
+func TestSideDeadlineWaitsForTheRunsCleanupError(t *testing.T) {
+	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
+	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
+	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
+	tool := shellTool()
+	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+		<-ctx.Done()
+		time.Sleep(100 * time.Millisecond)
+		return Result{}, errors.New("cleanup x: its tails")
+	}
+	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+	env.Deadline = 30 * time.Millisecond
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	requireStatus(t, row, StatusFailed)
+	requireReason(t, row, "did not end within 30ms: cleanup x: its tails")
+}
+
+// TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon: once the report's context has ended, a Run
+// that ignores its context is left behind after abandonAfter, not sideAbandonAfter, whether the
+// report's context ends first or ends while within waits on the side's own deadline, and the row
+// names the report's cause.
+func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
+	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
+	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
+	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
+	for _, order := range []struct {
+		name         string
+		side, report time.Duration
+	}{
+		{"the report's context ends first", time.Minute, 30 * time.Millisecond},
+		{"the side's deadline ends first", 30 * time.Millisecond, 100 * time.Millisecond},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			tool := shellTool()
+			tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
+				<-release
+				return Result{}, nil
+			}
+			env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+			env.Deadline = order.side
+			ctx, cancel := context.WithTimeoutCause(context.Background(), order.report, errors.New("the report's 14m0s deadline passed"))
+			defer cancel()
+			done := make(chan Row, 1)
+			go func() { done <- Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
+			select {
+			case row := <-done:
+				requireStatus(t, row, StatusFailed)
+				requireReason(t, row, "the report's 14m0s deadline passed")
+			case <-time.After(5 * time.Second):
+				t.Fatal("Execute waited toward sideAbandonAfter for a Run that ignores the report's deadline")
+			}
+		})
 	}
 }
 

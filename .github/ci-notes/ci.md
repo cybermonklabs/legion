@@ -1862,7 +1862,7 @@ filesystem, including dirty, untracked and generated inputs and relative workspa
 omits `.git` and `.jj` administration.
 It reuses the installed dependencies without another install.
 The copy is a POSIX `cp -R -P -p`, which copies each symbolic link as a link with its text and
-keeps mode and times; it requests no copy-on-write and makes no hard link that compiler writes
+keeps mode and times; it makes no hard link that compiler writes
 could follow back into the original.
 Both roots run the same clean, declaration build and checks within the side's six-minute bound,
 without increasing its four-process limit.

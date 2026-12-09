@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -56,11 +55,11 @@ var tscCompositeFlags = func() []string {
 // tscParallel is how many tsc processes run at once.
 const tscParallel = 4
 
-// tscCleanTimeout bounds both roots' final cleans and removal of the twin. Cleanup runs under a
-// context the side's deadline does not end, so a side cut short still attempts to delete its
-// outputs; it shares one independent minute rather than receiving a minute per root.
-// `tsc -b --clean` deletes files and compiles nothing, which takes seconds, so one minute is ample.
-const tscCleanTimeout = time.Minute
+// tscCleanTimeout bounds both roots' final cleans and removal of the twin, which share it. Cleanup
+// runs under a context the side's deadline does not end, so a side cut short still attempts to
+// delete its outputs. `tsc -b --clean` deletes files and compiles nothing, which takes seconds, so
+// run.CleanupAfterContext's minute is ample.
+const tscCleanTimeout = run.CleanupAfterContext
 
 var (
 	// tscLockEntry is the root bun.lock's top-level typescript package: `"typescript":
