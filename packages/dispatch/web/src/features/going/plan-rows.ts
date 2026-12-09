@@ -1,4 +1,8 @@
-import { type DispatchToolLabel, dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
+import {
+  type DispatchToolLabel,
+  dispatchToolSpecs,
+  personToolSpecs,
+} from "@legion/contracts/dispatch-tools";
 
 import type {
   Actor,
@@ -680,9 +684,12 @@ export function rowText(row: GoingPlanRow): string {
   return textOf(args.body) || textOf(args.question);
 }
 
-/** Each tool's label, the words the bar shows for its call (`dispatch-tools.ts`), by its name. */
+/** Labels for every tool the bar may call: the command line's and the person-only ones, by name. */
 const TOOL_LABELS: ReadonlyMap<string, DispatchToolLabel> = new Map(
-  dispatchToolSpecs.map((spec): [string, DispatchToolLabel] => [spec.name, spec.label])
+  [...dispatchToolSpecs, ...personToolSpecs].map((spec): [string, DispatchToolLabel] => [
+    spec.name,
+    spec.label,
+  ])
 );
 
 /** A comment or an issue message as the row of a tool that edits or deletes it read it
