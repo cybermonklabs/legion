@@ -1321,9 +1321,6 @@ const PRIORITY_FAULTS = [
   },
 ] as const;
 
-/** One of the two fault tabs, open with its issues table drawn, read as the project List is.
- *  `spot`, which stands under the tab's label, records its checks: on the tab as it opens, and
- *  under its one narrowing. */
 async function openPriorityFault(
   page: Page,
   fault: (typeof PRIORITY_FAULTS)[number],
@@ -1563,8 +1560,7 @@ async function expectChipsStandFor(bar: Locator, count: number, where: string): 
  *  or - on the priorities table's bar, which has no trigger - its chips do, counted with the N of
  *  its `+N more` (`expectChipsStandFor`), so a bar that drew one chip of four never passes for one
  *  that drew all four. The chips line reads its chips' widths after the commit that drew them and
- *  draws again by that reading, so two frames more hold both. `spot`, standing in the state of
- *  those narrowings, records that the bar stands for them. */
+ *  draws again by that reading, so two frames more hold both. */
 export async function settledBar(
   page: Page,
   name: SurfaceName,
@@ -1591,8 +1587,7 @@ export async function settledBar(
  * on the pages that keep their narrowings there; on the Inbox drawer and the search bar, which
  * keep them in their own state, the search bar offering four, by picks in the Filter panel; and
  * on an issue's Artifacts tab, which has no trigger and no chip, by one word typed in its search
- * box, which no count stands for. Hands back what is on, in the words a failure names it by, and
- * `spot` records the bar's count in that state.
+ * box, which no count stands for. Hands back what is on, in the words a failure names it by.
  */
 async function narrowBar(
   page: Page,
@@ -1796,8 +1791,6 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
   return { ...line, ...(await placeholderRoom(bar)) };
 }
 
-/** Each of `controls` at the pointer's drawn height, and on a phone with a 44x44 px target; `spot`,
- *  standing in the state they were read in, records both checks. */
 export function expectControlSizes(
   controls: readonly BarControl[],
   where: string,
@@ -1831,8 +1824,7 @@ function saidOf(reading: BarReading): string {
 
 /** The chips a wide bar stands for: the ones its line draws, then the ones its `+N more` lists in
  *  the panel it opens, read once the line and `N` add up to `count`; `N` itself is read against
- *  the panel. `spot`, standing in the state the bar is read in, records each check and whether the
- *  line drew a `+N more`. */
+ *  the panel. */
 async function chipsOfBar(
   page: Page,
   bar: Locator,
@@ -1868,8 +1860,7 @@ async function chipsOfBar(
  *  1 px; its first control the search box, with room for its whole placeholder; the page not
  *  scrolled sideways; and in the narrow layout no chip in its line - but the priorities table's one
  *  `+N more` - and **Filters**, the display menu and **More** showing no words but a badge's
- *  number, each with its name. Hands back the bar as it read it. `spot`, standing in the state the
- *  bar is read in, records each check and the layout the bar took. */
+ *  number, each with its name. Hands back the bar as it read it. */
 async function expectOneBar(
   page: Page,
   name: SurfaceName,
@@ -1937,8 +1928,7 @@ async function expectOneBar(
 }
 
 /** **New document** and **Upload** are items of **More** in an issue's Artifacts tab's narrow
- *  bar, and buttons of the line in no layout of it but the wide one. `spot`, standing in the state
- *  the bar was read in, records each check. */
+ *  bar, and buttons of the line in no layout of it but the wide one. */
 async function expectActionsInMore(
   page: Page,
   bar: Locator,
@@ -1972,8 +1962,7 @@ async function expectActionsInMore(
  *  bar - and its first row outside the bar, and the bar one line with its search box first and
  *  its placeholder whole, with no narrowing on and with six, or as many as the page has, each
  *  read on before the bar is measured under them. It reads `options.surface` where the caller hands
- *  it the page, open at `size` with nothing put on it since, and else opens the page itself;
- *  `options.spot` records each check it completes. */
+ *  it the page, open at `size` with nothing put on it since, and else opens the page itself. */
 export async function expectOneBarOn(
   page: Page,
   name: SurfaceName,
@@ -2148,8 +2137,7 @@ export function designOf(reading: BarReading): string[] {
  * and its one filled action, its icon alone with its name in the narrow layout; **Mark all read**
  * an item of **More**, with **View** beside it in the narrow layout; at the phone width no item
  * outside the bar's box or over another's; and on the page, an agent narrowing counted by
- * **Filter** and listed at the top of its panel. `spot` records each check, at rest and under that
- * narrowing.
+ * **Filter** and listed at the top of its panel.
  */
 async function expectInboxBar(
   page: Page,
@@ -2232,8 +2220,7 @@ async function expectInboxBar(
   await closeControlPanel(page.getByTestId("main-content"));
 }
 
-/** Read exactly this bar's controls and their resting paint, in its own layout. `spot`, standing
- *  at rest, records each check and the layout the bar took. */
+/** Read exactly this bar's controls and their resting paint, in its own layout. */
 async function expectRestingBar(
   bar: Locator,
   name: SurfaceName,
@@ -2274,10 +2261,6 @@ async function expectRestingBar(
   return rest;
 }
 
-/** A bar above an issues table of the priorities page, or of a priority's own page, under its one
- *  status narrowing: the bar counts it, and its chip is the status `status`, in the Filters panel
- *  in the narrow layout and in the line or behind `+N more` in the wide one. `spot`, standing in
- *  that narrowing's state, records each check and the layout the bar took. */
 async function expectPriorityIssueChips(
   page: Page,
   region: Locator,
@@ -2309,8 +2292,7 @@ async function expectPriorityIssueChips(
 
 /** `k-bar`'s reading of the List's bar - the project List's, or the one above an issues table of
  *  the priorities page - with one flag and one column filter on, at `address`: **Filters** counts
- *  the two, and its open panel lists `chips`, each with the control that removes it. `spot`
- *  records each check in that state. */
+ *  the two, and its open panel lists `chips`, each with the control that removes it. */
 async function expectFlagAndColumn(
   page: Page,
   bar: Locator,
@@ -2345,8 +2327,7 @@ async function expectFlagAndColumn(
  *  the wide layout the chips that do not fit stand behind one `+N more`, each chip once; in the
  *  narrow one none stands in the line, the trigger's badge says their number and no Clear filters
  *  is drawn; at every width the trigger's panel lists them all at its top, each with the control
- *  that removes it. `at` names the page, its width and the narrowings on; `spot`, standing in
- *  their state, records each check and the layout the bar took. */
+ *  that removes it. `at` names the page, its width and the narrowings on. */
 async function expectNarrowingsListed(
   page: Page,
   bar: Locator,
@@ -2387,7 +2368,7 @@ async function expectNarrowingsListed(
 
 /** That `reading`, a bar under narrowings, draws **Clear filters** as the control right after its
  *  trigger, in the trigger's group, a button of its own. `at` names the page, its width and what
- *  is on; `spot`, standing in that state, records both checks. */
+ *  is on. */
 function expectClearBesideTrigger(
   reading: BarReading,
   at: string,
@@ -2467,8 +2448,7 @@ async function restingTriggerFill(page: Page, bar: Locator, where: string): Prom
  *  trigger, in the trigger's group, and a press on it takes both off - the trigger counts
  *  nothing, the line draws no chip and no `+N more`, Clear filters goes, and the address holds
  *  neither narrowing's key; in the narrow layout none is drawn. `at` names the page, its width
- *  and the tab; `spot` records each check, with the two on and once Clear filters is pressed, and
- *  the layout the bar took. */
+ *  and the tab. */
 async function expectClearTakesBoth(
   page: Page,
   bar: Locator,
@@ -2528,8 +2508,7 @@ async function expectClearTakesBoth(
 /** `k-bar`'s reading of a fault tab's line under six narrowings, made before any panel is
  *  opened: in the wide layout the six do not fit a bar at 1280x800, so one `+N more` holds at
  *  least one of them, and each chip the line draws stands inside the bar, its right edge at most
- *  the bar's within 1 px. The narrow layout draws no chip in the line (`expectNarrowingsListed`).
- *  `spot`, standing in the state of the six, records each check and the layout the bar took. */
+ *  the bar's within 1 px. The narrow layout draws no chip in the line (`expectNarrowingsListed`). */
 async function expectLineFits(
   bar: Locator,
   at: string,
@@ -2570,8 +2549,7 @@ async function expectLineFits(
 }
 
 /** `assertPageFits`, its failure naming `at`: one row reads both fault tabs in each layout, so the
- *  page and the tab must be in the failure itself and not only in the line under it. `spot`,
- *  standing in the state the page is read in, records that it does not scroll sideways. */
+ *  page and the tab must be in the failure itself and not only in the line under it. */
 async function expectPageFitsAt(page: Page, at: string, spot?: CoverageSpot): Promise<void> {
   try {
     await assertPageFits(page);
@@ -2591,8 +2569,7 @@ async function expectPageFitsAt(page: Page, at: string, spot?: CoverageSpot): Pr
  *  each fault tab's issues table, which is the List's, is read as the List's is: under one flag
  *  and one column filter, which **Clear filters** takes off in the wide layout, and under six
  *  narrowings, whose chips stand inside the bar, behind `+N more` in the wide layout, on a page
- *  that does not scroll sideways. `spot` records each check it completes and each layout the bar
- *  took. */
+ *  that does not scroll sideways. */
 export async function expectBarDesign(
   page: Page,
   name: SurfaceName,
@@ -2776,8 +2753,7 @@ export async function expectBarDesign(
  * act the first row is read against its narrowed top as well; on the phone's Inbox the panel Inbox
  * options is opened and shut on the narrowed page; and the priority page is narrowed by a word in
  * its search box, on the page as it opened, before its Unclaimed flag goes on on the page opened
- * afresh, so neither narrowing is read under the other. `options.spot` records each check it
- * completes.
+ * afresh, so neither narrowing is read under the other.
  */
 export async function expectNoGrowth(
   page: Page,
@@ -2825,8 +2801,6 @@ async function gapOf(surface: Surface, top: number): Promise<{ boxes: string[]; 
   return { boxes: await gapBoxes(surface.root, (await topOf(surface.row)) + row, top), row };
 }
 
-/** `expectNoGrowth` on the open `surface`, `narrowing` the narrowing its first act puts on and the
- *  state it names; `unmoved` and `spot` as `expectNoGrowth` takes them. */
 async function expectSurfaceNoGrowth(
   page: Page,
   surface: Surface,

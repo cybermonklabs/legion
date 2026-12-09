@@ -25,11 +25,9 @@
  */
 import { readFileSync } from "node:fs";
 
-/** The rows that record their coverage. */
 const COVERAGE_ROWS = ["k-one-row", "k-bar", "k-no-growth"] as const;
 export type CoverageRow = (typeof COVERAGE_ROWS)[number];
 
-/** The name of the attachment each of those rows writes its record in. */
 export type CoverageAttachment = "table-controls coverage";
 const COVERAGE_ATTACHMENT: CoverageAttachment = "table-controls coverage";
 
@@ -41,7 +39,6 @@ const OBSERVATIONS = [
   "the line draws no +N more",
 ] as const;
 
-/** Every check a row records, and the observations. */
 const CHECKS = [
   ...OBSERVATIONS,
   // The control row, read on each page as it opens.
@@ -147,7 +144,6 @@ export interface CoverageTuple {
   readonly check: Check;
 }
 
-/** What one row attaches: the row, the project and the title it ran under, and its tuples. */
 export interface CoverageRecord {
   readonly row: CoverageRow;
   readonly project: string;
@@ -169,7 +165,6 @@ interface Observation {
   readonly check: Check;
 }
 
-/** A place of the inventory: a row in a project, a surface at a size, and a state. */
 interface Place {
   readonly row: CoverageRow;
   readonly project: string;
@@ -190,8 +185,6 @@ interface InventoryFork extends Place {
   readonly when?: Observation;
 }
 
-/** The base inventory: each row's title by row and project, its checks and its forks.
- *  The parser skips `#` lines as comments. */
 interface BaseInventory {
   readonly titles: ReadonlyMap<string, string>;
   readonly checks: readonly InventoryCheck[];
@@ -202,17 +195,14 @@ const KNOWN_CHECKS: ReadonlySet<string> = new Set(CHECKS);
 const KNOWN_OBSERVATIONS: ReadonlySet<string> = new Set(OBSERVATIONS);
 const KNOWN_ROWS: ReadonlySet<string> = new Set(COVERAGE_ROWS);
 
-/** A row in a project, as a problem names it. */
 function rowOf(row: string, project: string): string {
   return `${row} in ${project}`;
 }
 
-/** `check` at `place`, as the one string a set of checks holds. */
 function key(place: Place, check: string): string {
   return JSON.stringify([place.row, place.project, place.surface, place.width, place.state, check]);
 }
 
-/** `check` at `place`, as a problem names it. */
 function placeOf(place: Place, check: string): string {
   const { project, row, state, surface, width } = place;
   return `${rowOf(row, project)}: ${surface} at ${width}, ${state}: ${check}`;
@@ -306,13 +296,11 @@ function parseInventory(text: string): BaseInventory {
   return { checks, forks, titles };
 }
 
-/** The committed base inventory's file. */
 const BASE_INVENTORY_FILE = new URL(
   "./__tests__/fixtures/table-controls-base-inventory.tsv",
   import.meta.url
 );
 
-/** The committed base inventory. */
 export function readBaseInventory(): BaseInventory {
   return parseInventory(readFileSync(BASE_INVENTORY_FILE, "utf8"));
 }
@@ -362,10 +350,8 @@ export function compareCoverage(base: BaseInventory, records: readonly CoverageR
   return problems;
 }
 
-/** The fields of `T`, each of a type not yet known: a value read from outside, before its check. */
 type Unread<T> = Partial<Record<keyof T, unknown>>;
 
-/** `value` as a record, or the reason it is none. */
 function parseCoverageRecord(value: unknown): CoverageRecord {
   const record = value as Unread<CoverageRecord> | null;
   if (typeof record !== "object" || record === null) throw new Error("a record is an object");
@@ -408,13 +394,10 @@ interface ReportSuite {
   readonly suites?: readonly ReportSuite[];
 }
 
-/** A Playwright JSON report, as far as the reader reads it. */
 interface Report {
   readonly suites?: readonly ReportSuite[];
 }
 
-/** The records a report holds, and its problems: a row whose last attempt did not pass, and a
- *  record that could not be read. */
 interface ReportCoverage {
   readonly records: CoverageRecord[];
   readonly problems: string[];

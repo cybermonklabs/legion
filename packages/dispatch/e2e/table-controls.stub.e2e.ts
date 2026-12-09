@@ -112,7 +112,7 @@ async function headerLineOf(root: Locator): Promise<
 /** `k-one-row`'s reading of a header line at `where`: the parts `expected` in that order from its
  *  start, each after the one before it, every part centred on the same line within 1 px, the line as
  *  tall as its tallest part within 1 px, so it is one line, and room in its search box for the
- *  whole placeholder. `spot`, standing in the state the line is read in, records each check. */
+ *  whole placeholder. */
 async function expectOneHeaderLine(
   root: Locator,
   where: string,
@@ -169,8 +169,7 @@ const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Close"'] as con
 
 /**
  * A wide window can still contain a narrow drawer. Check the drawer and bar separately
- * so a bar that fits the window but overflows the drawer fails. `spot`, standing in the state the
- * drawer is read in, records both checks.
+ * so a bar that fits the window but overflows the drawer fails.
  */
 async function expectDrawerNotSideways(
   drawer: Locator,
@@ -183,10 +182,6 @@ async function expectDrawerNotSideways(
   spot.ran("the drawer's bar does not scroll sideways");
 }
 
-/** `k-one-row`'s reading of the header line of `name`, the Inbox or its drawer, open as `surface`,
- *  at `where`: one line of its parts (`expectOneHeaderLine`), and in the drawer a drawer and a bar
- *  that do not scroll sideways (`expectDrawerNotSideways`). `spot`, standing in the state the line
- *  is read in, records each check. */
 async function expectInboxHeaderLine(
   name: SurfaceName,
   surface: Surface,
@@ -216,13 +211,9 @@ const BAR_PADDING: Record<ControlSize, string> = {
   toolbar: "4px 8px 4px 8px",
 };
 
-/** The checks one row completes, each a `CoverageTuple`, which the row attaches as its
- *  `CoverageRecord` when it ends, for `table-controls-coverage.ts` to compare with the inventory of
- *  the code at the base commit. Each row makes its own, so what it costs is the row's. */
 class Coverage {
   readonly #tuples = new Map<string, CoverageTuple>();
 
-  /** Where the row reads `surface` at `size`. */
   at(surface: SurfaceName, size: { height: number; width: number }): CoverageSpot {
     return this.#spot(surface, `${size.width}x${size.height}`, []);
   }
@@ -239,7 +230,6 @@ class Coverage {
     };
   }
 
-  /** Attaches each check the row ran, once, as the record of `row`. */
   async attach(testInfo: TestInfo, row: CoverageRow): Promise<void> {
     const name: CoverageAttachment = "table-controls coverage";
     const record: CoverageRecord = {
@@ -257,7 +247,7 @@ class Coverage {
  *  the Inbox's reading column draws (`[data-ask-card]`) and one outside it. Each is moved by as
  *  much as its own box misses that place, whatever box it is laid out in, and both are read to
  *  stand between the two lines before the census is. Answers what `straysBetween` then names of
- *  the two. `spot` records each check. */
+ *  the two. */
 async function probedStrays(surface: Surface, top: number, spot: CoverageSpot): Promise<string[]> {
   const bottom = await topOf(surface.firstRow);
   const card = surface.root.locator("[data-ask-card]").first();
@@ -307,12 +297,6 @@ async function probedStrays(surface: Surface, top: number, spot: CoverageSpot): 
   }
 }
 
-/** `k-one-row`'s reading of the control row of `surface`, open at `size` with nothing put on it:
- *  exactly one control row, its height above 0, which goes into `measured` for the `control row
- *  heights` attachment; on the Inbox and its drawer exactly one header line, holding a search box;
- *  nothing between the title, or that line, and the first row outside the control row; on the
- *  Inbox off a phone, the census checked against two probes (`probedStrays`); and on a phone, a
- *  page no wider than its viewport. `spot` records each check. */
 async function expectSingleControlRow(
   page: Page,
   surface: Surface,
@@ -373,13 +357,6 @@ async function expectSingleControlRow(
   }
 }
 
-/** `k-one-row`'s pass over the pages: each opened once at each of the project's widths and read,
- *  with nothing put on it, for its one control row (`expectSingleControlRow`), then - but for the
- *  phone's Inbox, whose bar its own k-one-row case reads - for its one bar with no narrowing on
- *  and under its narrowings (`expectOneBarOn`), on the page as it opened. On the Inbox and its
- *  drawer the same visit reads the header line (`expectInboxHeaderLine`): with no narrowing on
- *  before the bar is read, and under the bar's six narrowings after. The control row heights it
- *  read are attached as `control row heights`, so far as it read them. */
 async function expectOneRowAndBarOnEachPage(
   page: Page,
   scene: SurfaceScene,
