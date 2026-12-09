@@ -116,7 +116,6 @@ func unsubscribeFilterLossRig(t *testing.T, sessionID string, topics ...string) 
 }
 
 // loseFilterRead drops a real Info request's connection and cancels its caller at the failure log.
-// Each caller checks the captured failure and context with its own assertion text.
 func loseFilterRead(t *testing.T, rig *sessionConsumerRig, relay *testnats.UnansweredRelay, call func(context.Context)) (*filterReadReturnLog, context.Context) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
