@@ -1185,10 +1185,16 @@ write_role_apps
 # release is refused by name rather than at the build line in the rig. After write_github_apps, so
 # the App inputs' own checks above run whatever the Bun. A bun that cannot run (a version
 # manager's shim with no version set, say) is refused with its own words, never read as a Bun of
-# no version.
+# no version: its version is read from stdout alone, so a warning it prints on stderr is no part of
+# it, and the same run's stderr goes to a scratch file, which the refusal quotes.
 bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
-bun_said=$(bun --version 2>&1) ||
-  fail "the bun first on PATH ($(command -v bun || echo 'no bun')) could not run \`bun --version\`: $bun_said"
+bun_err=$(mktemp "$work/bun-stderr.XXXXXX") || fail "cannot make a scratch file under $work to keep bun's stderr in"
+bun_said=$(bun --version 2>"$bun_err") || {
+  bun_why=$(<"$bun_err")
+  rm -f "$bun_err"
+  fail "the bun first on PATH ($(command -v bun || echo 'no bun')) could not run \`bun --version\`: $bun_why"
+}
+rm -f "$bun_err"
 bun_running=$(printf '%s' "$bun_said" | tr -d '[:space:]')
 [ "$bun_running" = "$bun_pin" ] ||
   fail "refusing to run under Bun ${bun_running:-<no version>}: .bun-version pins $bun_pin, and the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568). Put the pinned Bun first on PATH ($(command -v bun) is the one found)"

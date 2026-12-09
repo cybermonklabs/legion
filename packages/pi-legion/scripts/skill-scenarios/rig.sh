@@ -550,17 +550,28 @@ fi
 # (`process.execPath`), and every command below starts that binary by its path (`$bun_bin`), never
 # `bun` by name: no later command reaches the shim, whatever its environment. A bun that cannot run
 # is refused with its own words, the `--version` check's and the resolve's, never read as a bun of
-# no version.
+# no version. The version and the path are read from stdout alone, so a warning on stderr is part
+# of neither; each probe's stderr goes to a scratch file, which a refusal quotes from that same run.
 [ -f "$root/.bun-version" ] || fail "$root holds no .bun-version, the Bun release the rig runs on"
 bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
 bun_found=$(command -v bun) || fail "no bun on PATH: the rig runs on the Bun $root/.bun-version pins, $bun_pin; put it first on PATH"
-bun_said=$(bun --version 2>&1) ||
-  fail "the bun first on PATH ($bun_found) could not run \`bun --version\`: $bun_said"
+bun_err=$(mktemp "${TMPDIR:-/tmp}/rig-bun-stderr.XXXXXX") ||
+  fail "cannot make a scratch file under ${TMPDIR:-/tmp} to keep bun's stderr in"
+bun_said=$(bun --version 2>"$bun_err") || {
+  bun_why=$(<"$bun_err")
+  rm -f "$bun_err"
+  fail "the bun first on PATH ($bun_found) could not run \`bun --version\`: $bun_why"
+}
 bun_running=$(printf '%s' "$bun_said" | tr -d '[:space:]')
-[ "$bun_running" = "$bun_pin" ] ||
+[ "$bun_running" = "$bun_pin" ] || {
+  rm -f "$bun_err"
   fail "refusing to run under Bun ${bun_running:-<no version>}: $root/.bun-version pins $bun_pin, and every command of the rig runs on the bun first on PATH. Put the pinned Bun first on PATH ($bun_found is the one found)"
-bun_bin=$(bun -e 'process.stdout.write(process.execPath)' 2>&1) ||
-  fail "the bun first on PATH ($bun_found) could not run to name the binary it runs: $bun_bin"
+}
+bun_bin=$(bun -e 'process.stdout.write(process.execPath)' 2>"$bun_err") || bun_bin=
+bun_why=$(<"$bun_err")
+rm -f "$bun_err"
+[[ $bun_bin == /* && -x $bun_bin ]] ||
+  fail "the bun first on PATH ($bun_found) could not run to name the binary it runs: $bun_why${bun_bin:+ (it named $bun_bin)}"
 
 # The judge's model and thinking level, the same for every judge session (cmd_judge_omp), recorded
 # in each session's judge-model.txt. The model is the one every model route enables for a profile

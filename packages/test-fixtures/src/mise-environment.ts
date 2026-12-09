@@ -4,7 +4,7 @@ import path from "node:path";
 
 /** The mise variables `callerMiseEnvironment` gives a child: the three directories always, and
  *  each of the others only when the caller names it. */
-export type CallerMiseEnvironment = {
+type CallerMiseEnvironment = {
   MISE_DATA_DIR: string;
   MISE_CONFIG_DIR: string;
   MISE_STATE_DIR: string;
@@ -15,10 +15,10 @@ export type CallerMiseEnvironment = {
 };
 
 /**
- * The caller's mise configuration, as variables for a child process that runs under a HOME of its
- * own: where its installs and its config are, the system config and trusted paths it names, and
- * `stateDir`, the child's own state directory, which `seedMiseState` fills with copies of the
- * caller's trust decisions.
+ * The caller's mise configuration, read from this process's environment and home directory, as
+ * variables for a child process that runs under a HOME of its own: where its installs and its
+ * config are, the system config and trusted paths it names, and `stateDir`, the child's own state
+ * directory, which `seedMiseState` fills with copies of the caller's trust decisions.
  *
  * A tool on PATH can be a mise shim, and a shim needs the caller's installs (the data directory)
  * and the caller's global config, which pins the version it runs. mise finds both through HOME
@@ -61,14 +61,12 @@ export type CallerMiseEnvironment = {
  *
  * The caller's config carries its `[env]` too, which a shim applies over the child's own
  * variables (src/cli/exec.rs:374-441). Nothing here stops that, so a child that must keep its own
- * values sets MISE_NO_ENV=1 beside these, as both rig tests do: mise then picks the tool version
+ * values sets MISE_NO_ENV=1 beside these, as the rig test does: mise then picks the tool version
  * and loads no config env (src/config/mod.rs:1554-1557).
  */
-export function callerMiseEnvironment(
-  stateDir: string,
-  env: Record<string, string | undefined> = process.env,
-  home: string = homedir()
-): CallerMiseEnvironment {
+export function callerMiseEnvironment(stateDir: string): CallerMiseEnvironment {
+  const env = process.env;
+  const home = homedir();
   const value = (name: string) => pathVariable(env, name, home);
   // mise's Windows data home (LOCALAPPDATA, env.rs:95-100) is not copied: rig.sh, which these
   // variables are for, is bash, and its tests run only on Linux and macOS.
@@ -101,9 +99,10 @@ export function callerMiseEnvironment(
 const trustRecords = ["trusted-configs", "ignored-configs"];
 
 /**
- * Makes `stateDir`, the child's own mise state directory, and copies into it the caller's trust
- * and ignore records, so the child decides as the caller would whether a project config loads, and
- * what it writes stays in `stateDir`.
+ * Makes `stateDir`, the child's own mise state directory, and copies into it the trust and ignore
+ * records of the caller, this process, read through its environment and home directory, so the
+ * child decides as the caller would whether a project config loads, and what it writes stays in
+ * `stateDir`.
  *
  * The caller's state directory is MISE_STATE_DIR, else $XDG_STATE_HOME/mise, else
  * ~/.local/state/mise (crates/mise-util/src/env.rs:102-103, 160-161), and its records are its
@@ -117,11 +116,9 @@ const trustRecords = ["trusted-configs", "ignored-configs"];
  * than a tree nothing removes. Call it in a hook, never at module scope: a `bun test -t <pattern>`
  * that selects no row of the file runs the module body and no hook.
  */
-export function seedMiseState(
-  stateDir: string,
-  env: Record<string, string | undefined> = process.env,
-  home: string = homedir()
-): void {
+export function seedMiseState(stateDir: string): void {
+  const env = process.env;
+  const home = homedir();
   const callerState =
     pathVariable(env, "MISE_STATE_DIR", home) ??
     under(

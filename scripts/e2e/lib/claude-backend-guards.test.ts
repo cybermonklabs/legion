@@ -367,10 +367,11 @@ printf 'status %s: %s\\n' "$status" "$found"`;
     () => {
       // A process that makes itself non-dumpable (prctl PR_SET_DUMPABLE 0) has its /proc entries
       // owned by root, so its own user can no longer read its environment. The stand-in is the Bun
-      // running this file, as every agent stand-in here is, and calls prctl through bun:ffi in
-      // libc.so.6, the C library that Bun is itself linked against. It writes its ready file only
-      // once prctl succeeded and PR_GET_DUMPABLE reads 0, and keeps its stderr; the run asserts it
-      // is still running, not a zombie, on both sides of the check.
+      // running this file, as every agent stand-in here is, and calls prctl through bun:ffi in the
+      // C library it opens by the name libc.so.6, glibc's name for it: where that name opens no
+      // library, the stand-in exits before its ready file, and the row fails with its stderr. It
+      // writes its ready file only once prctl succeeded and PR_GET_DUMPABLE reads 0, and keeps its
+      // stderr; the run asserts it is still running, not a zombie, on both sides of the check.
       const r = run(`
 ready=$scratch/ready err=$scratch/stderr
 env -i ${rig.join(" ")} CLAUDE_CODE_OAUTH_TOKEN=dummy "$BUN" -e '
