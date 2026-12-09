@@ -1,4 +1,0 @@
-{
-  "status": 200,
-  "body": "{\"plan\":{\"version\":2,\"tasks\":[{\"id\":\"rig-a\",\"steps\":[\"implementer\",\"reviewer\"]}]}}\n"
-}

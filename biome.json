@@ -39,7 +39,6 @@
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!.github/scripts/testdata/go-cpu",
-      "!!.github/scripts/testdata/database-cost",
       "!!bazel/testdata/coverage-list",
       "!!tools/bazelci/testdata",
       "!!tools/moves/internal/transform/testdata/specifiers",

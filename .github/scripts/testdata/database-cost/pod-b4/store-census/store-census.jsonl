@@ -1,8 +1,0 @@
-{"Time":"2026-12-05T02:02:27.854507447Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/dispatch/store"}
-{"Time":"2026-12-05T02:02:27.976725028Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/store","Test":"TestCensusAdmitsTheBackfillIndexes"}
-{"Time":"2026-12-05T02:02:27.976790799Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/store","Test":"TestCensusAdmitsTheBackfillIndexes","Output":"=== RUN   TestCensusAdmitsTheBackfillIndexes\n","OutputType":"frame"}
-{"Time":"2026-12-05T02:02:35.012292337Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/store","Test":"TestCensusAdmitsTheBackfillIndexes","Output":"--- PASS: TestCensusAdmitsTheBackfillIndexes (7.04s)\n","OutputType":"frame"}
-{"Time":"2026-12-05T02:02:35.012337097Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/store","Test":"TestCensusAdmitsTheBackfillIndexes","Elapsed":7.04}
-{"Time":"2026-12-05T02:02:35.012378867Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/store","Output":"PASS\n","OutputType":"frame"}
-{"Time":"2026-12-05T02:02:35.075215718Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/store","Output":"ok  \tgithub.com/sjawhar/envoy/internal/dispatch/store\t7.220s\n"}
-{"Time":"2026-12-05T02:02:35.075271949Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/store","Elapsed":7.221}

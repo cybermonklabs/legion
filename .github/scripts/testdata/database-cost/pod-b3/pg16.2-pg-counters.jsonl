@@ -1,1 +1,0 @@
-{"var":"LEGION_TEST_PG_DSN","vars":["LEGION_TEST_PG_DSN"],"server":"7715637798607171820","server_version_num":160002,"system_identifier":"7715637798607171820","instance_id":"20d83f62a542","source":"pg_stat_bgwriter","num_timed":0,"num_requested":0,"num_done":null,"write_time":0,"sync_time":0,"buffers_written":0,"stats_reset":"2026-12-05 02:15:14.956266+00","read_s":0.021929}

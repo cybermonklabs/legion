@@ -1,6 +1,0 @@
-TestEverySecretFormNamesTheSourceItUses aws=1 gcp=1 memory=1
-TestNoSecretFormAsksTheBrokerForACredential aws=1 gcp=1 memory=1
-TestUseCommandOutsideASessionReachesTheMachineSource aws=1 gcp=1 memory=1
-TestTheChainSkipsAbsenceAndStopsOnABrokenSource aws=1 gcp=1 memory=1
-TestSettingsNameTheGoogleExchangeAudienceOnEitherStore aws=1 gcp=1 memory=1
-go_test_exit=0

@@ -1,8 +1,0 @@
-{"Time":"2026-12-05T01:49:06.249584168Z","Action":"start","Package":"github.com/sjawhar/legion/daemon/internal/api"}
-{"Time":"2026-12-05T01:49:06.389918654Z","Action":"run","Package":"github.com/sjawhar/legion/daemon/internal/api","Test":"TestRigPlanCheck"}
-{"Time":"2026-12-05T01:49:06.390012063Z","Action":"output","Package":"github.com/sjawhar/legion/daemon/internal/api","Test":"TestRigPlanCheck","Output":"=== RUN   TestRigPlanCheck\n","OutputType":"frame"}
-{"Time":"2026-12-05T01:49:07.934734202Z","Action":"output","Package":"github.com/sjawhar/legion/daemon/internal/api","Test":"TestRigPlanCheck","Output":"testdb: migrated template legion_api_test in 1.544s\n"}
-{"Time":"2026-12-05T01:49:08.042703058Z","Action":"output","Package":"github.com/sjawhar/legion/daemon/internal/api","Test":"TestRigPlanCheck","Output":"--- PASS: TestRigPlanCheck (1.65s)\n","OutputType":"frame"}
-{"Time":"2026-12-05T01:49:08.042760828Z","Action":"pass","Package":"github.com/sjawhar/legion/daemon/internal/api","Test":"TestRigPlanCheck","Elapsed":1.65}
-{"Time":"2026-12-05T01:49:08.042779448Z","Action":"output","Package":"github.com/sjawhar/legion/daemon/internal/api","Output":"PASS\n","OutputType":"frame"}
-{"Time":"2026-12-05T01:49:08.185815506Z","Action":"pass","Package":"github.com/sjawhar/legion/daemon/internal/api","Elapsed":1.936}
