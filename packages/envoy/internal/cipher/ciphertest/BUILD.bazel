@@ -33,6 +33,7 @@ go_library(
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
