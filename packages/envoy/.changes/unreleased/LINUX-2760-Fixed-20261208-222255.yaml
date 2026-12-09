@@ -1,14 +1,19 @@
 kind: Fixed
 body: |-
-  Dispatch's writing boxes continue a list on the box's newline key: the next item keeps its
-  indent and marker, a numbered item counts on up to 999999999, and a task item gets an empty
-  box. On an item with nothing in it, the newline key removes the marker and adds no line. On a
-  blank marker line whose item still holds words or items below it, the key starts a new item
-  there that takes them, as the document editor's Enter does. The new item takes the item's
-  later lines, including lines that continue its words without its indent and its content after
-  a blank line, and keeps them when the next number is wider. One undo restores the text before
-  the key, including words just
-  typed. The newline key is Shift+Enter in the
+  Dispatch's writing boxes continue a list on the box's newline key, as the document editor's
+  Enter does at the same place: the next item keeps its indent and marker, a numbered item counts
+  on up to 999999999, and a task item gets an empty box. Inside an item's words the new item
+  takes the rest of the line. At the start of the words, or before them, the new item takes all
+  the words, a task's box with them, and the item left above is empty. On the empty last item of
+  a sublist, the newline key moves the item out one level, as Shift+Tab does. On another empty
+  item of a sublist, it removes the marker and leaves a line of the parent item, and at the first
+  level it removes the marker and ends the list; either way a blank line separates that line
+  from the list items before and after it, so the words typed there are a paragraph of their
+  own. On a blank marker line whose item still holds words or items below it, the key starts a
+  new item there that takes them. The new item takes the item's later lines, including lines
+  that continue its words without its indent and its content after a blank line, and keeps them
+  when the next number is wider. One undo restores the text before the key, including words
+  just typed. The newline key is Shift+Enter in the
   agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key
   is Enter, and Shift+Enter stays a plain new line. The writing boxes no longer display default

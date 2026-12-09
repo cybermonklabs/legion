@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
+import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
-import { gfmItems, markdownItems } from "../../__tests__/markdown-list-items";
+import { gfmItems, type MarkdownNode, markdownItems } from "../../__tests__/markdown-list-items";
 import { listNewlineEdit, textareaListNewline } from "./textarea-list-tab";
 import { applyListKey, itemDepth } from "./textarea-list-tab-fixture";
 
@@ -16,6 +19,33 @@ function pressNewline(text: string, caret = text.length) {
  *  browser's own newline. */
 function applyNewline(text: string, caret = text.length): string | undefined {
   return pressNewline(text, caret)?.text;
+}
+
+/** `text` with `Zed` typed at `caret`, where the newline key left the caret. */
+function typeZed(text: string, caret: number): string {
+  return `${text.slice(0, caret)}Zed${text.slice(caret)}`;
+}
+
+/** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
+ *  words, a task's box not among them, and each other block as its type. */
+function firstItemBlocks(markdown: string): readonly string[] {
+  const firstItem = (node: MarkdownNode): MarkdownNode | undefined => {
+    if (node.type === "listItem") return node;
+    for (const child of node.children ?? []) {
+      const found = firstItem(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  const tree = fromMarkdown(markdown, {
+    extensions: [gfmTaskListItem()],
+    mdastExtensions: [gfmTaskListItemFromMarkdown()],
+  });
+  return (firstItem(tree)?.children ?? []).map((block) =>
+    block.type === "paragraph"
+      ? (block.children ?? []).map((child) => child.value ?? "").join("")
+      : block.type
+  );
 }
 
 // The newline key at the end of a list item's line starts the next item of the same list, with
@@ -40,6 +70,241 @@ for (const [before, caret, after] of [
 ] as const) {
   test(`the newline key continues the list: ${JSON.stringify(before)} at ${caret}`, () => {
     expect(applyNewline(before, caret)).toBe(after);
+  });
+}
+
+// Inside an item's words the newline key splits the item there, as the editor's Enter does: the
+// next item of the same list, with the same indent and kind of marker, takes the rest of the line
+// and the item's later lines. A number counts on, a wider one moving the later lines at the
+// content column with it, and after a task's words the new item gets an empty box. The lines the
+// item reads lazily go on with the moved words and stay. The caret ends at the start of the moved
+// words, so the words typed next go before them in the new item.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- Alpha\n- Bravo",
+    12,
+    "- Alpha\n- Br\n- avo",
+    15,
+    [
+      ["Alpha", null, 1, null],
+      ["Br", null, 1, null],
+      ["avo", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Br", null, 1, null],
+      ["Zedavo", null, 1, null],
+    ],
+  ],
+  [
+    "1. One\n2. Bravo",
+    12,
+    "1. One\n2. Br\n3. avo",
+    16,
+    [
+      ["One", null, 1, null],
+      ["Br", null, 1, null],
+      ["avo", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Br", null, 1, null],
+      ["Zedavo", null, 1, null],
+    ],
+  ],
+  [
+    "- [x] Bravo",
+    8,
+    "- [x] Br\n- [ ] avo",
+    15,
+    [
+      ["Br", null, 1, true],
+      ["avo", null, 1, false],
+    ],
+    [
+      ["Br", null, 1, true],
+      ["Zedavo", null, 1, false],
+    ],
+  ],
+  [
+    "9. Nine",
+    5,
+    "9. Ni\n10. ne",
+    10,
+    [
+      ["Ni", null, 1, null],
+      ["ne", null, 1, null],
+    ],
+    [
+      ["Ni", null, 1, null],
+      ["Zedne", null, 1, null],
+    ],
+  ],
+  [
+    "- One",
+    3,
+    "- O\n- ne",
+    6,
+    [
+      ["O", null, 1, null],
+      ["ne", null, 1, null],
+    ],
+    [
+      ["O", null, 1, null],
+      ["Zedne", null, 1, null],
+    ],
+  ],
+  [
+    "9. Nine\n   1. Child",
+    5,
+    "9. Ni\n10. ne\n    1. Child",
+    10,
+    [
+      ["Ni", null, 1, null],
+      ["ne", null, 1, null],
+      ["Child", "ne", 2, null],
+    ],
+    [
+      ["Ni", null, 1, null],
+      ["Zedne", null, 1, null],
+      ["Child", "Zedne", 2, null],
+    ],
+  ],
+  [
+    "- One\nlazy",
+    3,
+    "- O\n- ne\nlazy",
+    6,
+    [
+      ["O", null, 1, null],
+      ["ne\nlazy", null, 1, null],
+    ],
+    [
+      ["O", null, 1, null],
+      ["Zedne\nlazy", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key splits an item inside its words: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// At the start of an item's words, or before them on its line, where the editor has no place and
+// reads the caret at the start of the words (the line's start, the indent, a quote prefix, the
+// marker, its padding or a task's box), the newline key splits the item at that start: the item
+// before the caret is left empty, and the new item takes all the words. A task's box stays with
+// its words, and the emptied item gets the empty box, as the editor's Enter leaves them. An item
+// with nothing after its marker cannot interrupt a paragraph, so where the emptied item opens its
+// list right after one, a blank line goes before it. The caret ends at the start of the words.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- [x] Bravo",
+    0,
+    "- [ ] \n- [x] Bravo",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["Bravo", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["ZedBravo", null, 1, true],
+    ],
+  ],
+  [
+    "- [x] Bravo",
+    3,
+    "- [ ] \n- [x] Bravo",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["Bravo", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["ZedBravo", null, 1, true],
+    ],
+  ],
+  [
+    "- Bravo",
+    0,
+    "- \n- Bravo",
+    5,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+  [
+    "1. Bravo",
+    1,
+    "1. \n2. Bravo",
+    7,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+  [
+    "> - Bravo",
+    0,
+    "> - \n> - Bravo",
+    9,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - Bravo",
+    8,
+    "- Alpha\n\n  - \n  - Bravo",
+    18,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["Bravo", "Alpha", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["ZedBravo", "Alpha", 2, null],
+    ],
+  ],
+  [
+    "Para\n- Bravo",
+    5,
+    "Para\n\n- \n- Bravo",
+    11,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key splits an item at the start of its words: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
   });
 }
 
@@ -298,28 +563,263 @@ for (const [before, after, caret, items] of [
   });
 }
 
-// On an empty item, one that holds nothing beyond its marker line, the newline key ends the list:
-// the item's marker goes, a task's box with it, and no line is added. A quote stays around the
-// line. A new empty item that Tab nested under its parent's words is a list item too, though
-// CommonMark reads it as more of those words.
-for (const [before, after] of [
-  ["- ", ""],
-  ["1. ", ""],
-  ["- [x] ", ""],
-  ["- One\n- ", "- One\n"],
-  ["1. One\n2. ", "1. One\n"],
-  ["- [ ] One\n- [ ] ", "- [ ] One\n"],
-  ["- One\n  - Two\n  - ", "- One\n  - Two\n"],
-  ["> - One\n> - ", "> - One\n> "],
-  ["- One\n  - ", "- One\n"],
-  ["1. One\n   1. ", "1. One\n"],
-  ["- One\n  -", "- One\n"],
-  ["> - One\n>   - ", "> - One\n> "],
+// On an empty item of the first level, one that holds nothing beyond its marker line, the newline
+// key ends the list wherever the caret stands on the line, as the editor's Enter does: the item's
+// marker goes, a task's box with it, and a blank line goes between the emptied line and each line
+// with words right before and after it, none at the start or the end of the text, so that the
+// words typed there are a paragraph of their own outside the list. A quote stays around the line
+// and its blank lines. The caret stays on the emptied line. GFM reads the same items after the
+// key and after typing `Zed` there: `Zed` is no item.
+for (const [before, at, after, caret, items] of [
+  ["- ", 2, "", 0, []],
+  ["1. ", 3, "", 0, []],
+  ["- [x] ", 6, "", 0, []],
+  ["- One\n- ", 8, "- One\n\n", 7, [["One", null, 1, null]]],
+  ["1. One\n2. ", 10, "1. One\n\n", 8, [["One", null, 1, null]]],
+  ["- [ ] One\n- [ ] ", 16, "- [ ] One\n\n", 11, [["One", null, 1, false]]],
+  ["> - One\n> - ", 12, "> - One\n>\n> ", 12, [["One", null, 1, null]]],
+  ["- Alpha\n- ", 8, "- Alpha\n\n", 9, [["Alpha", null, 1, null]]],
+  [
+    "- Alpha\n- \n- Bravo",
+    10,
+    "- Alpha\n\n\n\n- Bravo",
+    9,
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  ["- \n- Alpha", 1, "\n\n- Alpha", 0, [["Alpha", null, 1, null]]],
+  ["> - Alpha\n> - ", 14, "> - Alpha\n>\n> ", 14, [["Alpha", null, 1, null]]],
+  ["- One\n- \nAfter", 8, "- One\n\n\n\nAfter", 7, [["One", null, 1, null]]],
 ] as const) {
-  test(`the newline key on an empty item ends the list: ${JSON.stringify(before)}`, () => {
-    const ended = applyNewline(before);
-    expect(ended).toBe(after);
-    expect(ended?.split("\n").length).toBe(before.split("\n").length);
+  test(`the newline key on an empty item of the first level ends the list: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(items);
+  });
+}
+
+// On an empty last item of a sublist, the newline key moves the item out one level, wherever the
+// caret stands on the line, as Shift+Tab moves it and as the editor's Enter does: it becomes the
+// next item of its parent's list, with the number Shift+Tab gives it. A bare marker gets the
+// space after it that typing into the item needs. A new empty item that Tab nested under its
+// parent's words is a list item too, though CommonMark reads it as more of those words. The caret
+// ends at the end of the moved marker line, so the words typed next go into the moved item.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- Parent\n  - ",
+    13,
+    "- Parent\n- ",
+    11,
+    [
+      ["Parent", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["Parent", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- Parent\n  - ",
+    9,
+    "- Parent\n- ",
+    11,
+    [
+      ["Parent", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["Parent", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "1. Parent\n   1. ",
+    16,
+    "1. Parent\n1. ",
+    13,
+    [
+      ["Parent", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["Parent", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- One\n  - Two\n  - Three\n  - ",
+    27,
+    "- One\n  - Two\n  - Three\n- ",
+    26,
+    [
+      ["One", null, 1, null],
+      ["Two", "One", 2, null],
+      ["Three", "One", 2, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Two", "One", 2, null],
+      ["Three", "One", 2, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- One\n  - Two\n  - ",
+    18,
+    "- One\n  - Two\n- ",
+    16,
+    [
+      ["One", null, 1, null],
+      ["Two", "One", 2, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Two", "One", 2, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- One\n  - ",
+    10,
+    "- One\n- ",
+    8,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "1. One\n   1. ",
+    13,
+    "1. One\n1. ",
+    10,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- One\n  -",
+    9,
+    "- One\n- ",
+    8,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "> - One\n>   - ",
+    14,
+    "> - One\n> - ",
+    12,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- [x] One\n  - [ ] ",
+    18,
+    "- [x] One\n- [ ] ",
+    16,
+    [
+      ["One", null, 1, true],
+      ["[ ]", null, 1, null],
+    ],
+    [
+      ["One", null, 1, true],
+      ["Zed", null, 1, false],
+    ],
+  ],
+] as const) {
+  test(`the newline key moves an empty last item of a sublist out: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// On an empty item of a sublist with an item after it, the newline key takes the marker away, a
+// task's box with it, and leaves the line in the parent item at the parent's content column, as
+// the editor's Enter makes the item a paragraph of the parent. A blank line goes between that line
+// and the items right before and after it, which stay in sublists of the parent: without it a
+// later number other than 1 could not interrupt the paragraph typed there. The later items keep
+// their numbers, and the blank lines keep the quote prefix. The caret ends on the line at the
+// parent's content column, where `Zed` typed is a paragraph of the parent between its sublists.
+for (const [before, at, after, caret, items] of [
+  [
+    "- Parent\n  - Before\n  - \n  - Tail",
+    24,
+    "- Parent\n  - Before\n\n  \n\n  - Tail",
+    23,
+    [
+      ["Parent", null, 1, null],
+      ["Before", "Parent", 2, null],
+      ["Tail", "Parent", 2, null],
+    ],
+  ],
+  [
+    "1. Parent\n   1. Before\n   2. \n   3. Tail",
+    29,
+    "1. Parent\n   1. Before\n\n   \n\n   3. Tail",
+    27,
+    [
+      ["Parent", null, 1, null],
+      ["Before", "Parent", 2, null],
+      ["Tail", "Parent", 2, null],
+    ],
+  ],
+  [
+    "- [ ] Parent\n  - [ ] Before\n  - [ ] \n  - [ ] Tail",
+    36,
+    "- [ ] Parent\n  - [ ] Before\n\n  \n\n  - [ ] Tail",
+    31,
+    [
+      ["Parent", null, 1, false],
+      ["Before", "Parent", 2, false],
+      ["Tail", "Parent", 2, false],
+    ],
+  ],
+  [
+    "> - Parent\n>   - Before\n>   - \n>   - Tail",
+    30,
+    "> - Parent\n>   - Before\n>\n>   \n>\n>   - Tail",
+    30,
+    [
+      ["Parent", null, 1, null],
+      ["Before", "Parent", 2, null],
+      ["Tail", "Parent", 2, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key on an empty item inside a sublist leaves a paragraph line of the parent: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    const typed = typeZed(after, caret);
+    expect(gfmItems(typed)).toEqual(items);
+    expect(firstItemBlocks(typed)).toEqual(["Parent", "list", "Zed", "list"]);
   });
 }
 
@@ -394,13 +894,12 @@ for (const [before, after, caret, items] of [
   });
 }
 
-// Away from the end of a list item's own line the newline key is the browser's: in plain text, in
-// code, in an item's words, on an item's later line, on a number that cannot start a list inside
-// a paragraph, and on a bare marker under a paragraph.
+// Away from a list item's own line the newline key is the browser's: in plain text, in code, on
+// an item's later line, on a number that cannot start a list inside a paragraph, and on a bare
+// marker under a paragraph.
 for (const [text, caret] of [
   ["Plain text", 10],
   ["# Heading", 9],
-  ["- One", 3],
   ["```md\n- One", 11],
   ["    - One", 9],
   ["- One\n  more", 12],
@@ -424,12 +923,13 @@ test("after item 999999999 the newline key adds a plain line and no marker", () 
 });
 
 // A list written with the newline key and Tab alone: the key continues each list, Tab nests the
-// new item, the key continues the sublist, and the key on its empty item ends the list. CommonMark
-// reads the second and third items under the first.
-for (const [first, nested, next] of [
-  ["- One", "- One\n  - Two\n  - Three", "  - "],
-  ["1. One", "1. One\n   1. Two\n   2. Three", "   3. "],
-  ["- [ ] One", "- [ ] One\n  - [ ] Two\n  - [ ] Three", "  - [ ] "],
+// new item, the key continues the sublist, the key on its empty last item moves it out to the
+// first level, and the key on it there ends the list. CommonMark reads the second and third items
+// under the first.
+for (const [first, nested, next, outdented] of [
+  ["- One", "- One\n  - Two\n  - Three", "  - ", "- "],
+  ["1. One", "1. One\n   1. Two\n   2. Three", "   3. ", "3. "],
+  ["- [ ] One", "- [ ] One\n  - [ ] Two\n  - [ ] Three", "  - [ ] ", "- [ ] "],
 ] as const) {
   test(`the newline key and Tab write a nested list: ${JSON.stringify(first)}`, () => {
     let text = `${applyNewline(first)}Two`;
@@ -441,8 +941,30 @@ for (const [first, nested, next] of [
     expect(itemDepth(text, "Three")).toBe(2);
     const continued = applyNewline(text);
     expect(continued).toBe(`${nested}\n${next}`);
-    expect(applyNewline(continued ?? "")).toBe(`${nested}\n`);
+    const lifted = applyNewline(continued ?? "");
+    expect(lifted).toBe(`${nested}\n${outdented}`);
+    expect(applyNewline(lifted ?? "")).toBe(`${nested}\n\n`);
   });
+}
+
+/** Puts in `document.execCommand`, which happy-dom lacks, a stand-in that does to `field` what the
+ *  browser's insertText and delete do: the text, none for delete, takes the selection's place,
+ *  and the caret goes after it. Returns the commands it ran and the step that takes it out. */
+function standInExecCommand(field: HTMLTextAreaElement) {
+  const commands: (readonly [string, string | undefined])[] = [];
+  const original = document.execCommand;
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: (command: string, _showUi?: boolean, value?: string) => {
+      commands.push([command, value]);
+      field.setRangeText(value ?? "", field.selectionStart, field.selectionEnd, "end");
+      return true;
+    },
+  });
+  const restore = () => {
+    Object.defineProperty(document, "execCommand", { configurable: true, value: original });
+  };
+  return { commands, restore };
 }
 
 // The newline key makes its whole edit, the later lines it moves included, with one native
@@ -452,18 +974,7 @@ test("the newline key's one insertText leaves the caret after the new item's mar
   const field = document.createElement("textarea");
   field.value = "9. Nine\n   1. Child";
   field.setSelectionRange(7, 7);
-  const commands: (readonly [string, string])[] = [];
-  const original = document.execCommand;
-  // happy-dom has no execCommand. This one does what the browser's insertText does with the
-  // text: it takes the selection's place, and the caret goes after it.
-  Object.defineProperty(document, "execCommand", {
-    configurable: true,
-    value: (command: string, _showUi: boolean, value: string) => {
-      commands.push([command, value]);
-      field.setRangeText(value, field.selectionStart, field.selectionEnd, "end");
-      return true;
-    },
-  });
+  const { commands, restore } = standInExecCommand(field);
   try {
     const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
     expect(textareaListNewline(event, field, "Enter")).toBe(true);
@@ -472,9 +983,38 @@ test("the newline key's one insertText leaves the caret after the new item's mar
     expect(field.value).toBe("9. Nine\n10. \n    1. Child");
     expect([field.selectionStart, field.selectionEnd]).toEqual([12, 12]);
   } finally {
-    Object.defineProperty(document, "execCommand", { configurable: true, value: original });
+    restore();
   }
 });
+
+// Each other edit of the key is one native command too, insertText, or delete where the edit only
+// takes text away, so one undo takes it back. The caret then goes where the edit puts it, which
+// the command does not leave it at: at the start of the words a split moves, at the end of a
+// moved marker line, and on the line an empty item leaves.
+for (const [value, at, command, after, caret] of [
+  ["- Alpha\n- Bravo", 12, ["insertText", "\n- "], "- Alpha\n- Br\n- avo", 15],
+  ["- Bravo", 0, ["insertText", "\n- "], "- \n- Bravo", 5],
+  ["- Parent\n  - ", 13, ["insertText", "- "], "- Parent\n- ", 11],
+  ["- Alpha\n- \n- Bravo", 10, ["insertText", "\n\n\n"], "- Alpha\n\n\n\n- Bravo", 9],
+  ["- ", 2, ["delete", undefined], "", 0],
+] as const) {
+  test(`the newline key's one command leaves the caret where its edit puts it: ${JSON.stringify(value)} at ${at}`, () => {
+    const field = document.createElement("textarea");
+    field.value = value;
+    field.setSelectionRange(at, at);
+    const { commands, restore } = standInExecCommand(field);
+    try {
+      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
+      expect(textareaListNewline(event, field, "Enter")).toBe(true);
+      expect(event.defaultPrevented).toBe(true);
+      expect(commands).toEqual([command]);
+      expect(field.value).toBe(after);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([caret, caret]);
+    } finally {
+      restore();
+    }
+  });
+}
 
 // The newline key leaves a box that takes no typing alone, as it does an input method's Enter,
 // an Enter a host's own key took, and an Enter over a selection. Ctrl/Cmd+Enter and Alt+Enter

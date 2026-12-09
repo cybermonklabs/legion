@@ -18,6 +18,8 @@ interface Located {
   readonly previous: Item | undefined;
   readonly parent: Item | undefined;
   readonly list: List;
+  /** The block right before `list` in the blocks that hold it. */
+  readonly before: Block | undefined;
   readonly quotes: number;
   readonly depth: number;
 }
@@ -40,6 +42,7 @@ function locate(
       const item = node.children[index];
       if (item.position?.start.line === line) {
         return {
+          before: nodes[nodes.indexOf(node) - 1],
           depth: depth + 2,
           item,
           list: node,
@@ -854,27 +857,34 @@ interface NewlineEdit extends SourceEdit {
   readonly caret: number;
 }
 
+/** The column, after its quotes, where the content of the item whose marker `head` reads starts:
+ *  CommonMark puts it one column past a marker that ends its line. */
+function contentIndent(head: ListMarker): number {
+  const blankStart = head.at + head.token.length + head.padding.length === head.end;
+  return head.indent + (blankStart ? head.token.length + 1 : head.width);
+}
+
 /** Moves each later line, up to `end`, of the item whose marker `head` reads inside `quotes`
- *  quotes so that it stays in the item the newline key starts after `head`'s line, by adding the
- *  moves to `edits`. After the new item's marker line, which holds no words, the lines the item
+ *  quotes so that it stays in the item the newline key starts on a new marker line, by adding the
+ *  moves to `edits`. Where that marker line holds no words (`blankLine`), the lines the item
  *  reads lazily right after its marker line, those left of its content column or short of some
  *  of its quotes, can fall out of the list: each moves to that column plus `shift`, the width a
- *  wider number adds, after the marker line's quotes where it lacks them. A later line at or past
- *  the content column moves right by `shift`. A blank line stays, and so does a lazy line after
- *  a line at the content column: it continues the paragraph that line opens. */
+ *  wider number adds, after the marker line's quotes where it lacks them. Where it holds words,
+ *  those lines go on with its paragraph and stay. A later line at or past the content column
+ *  moves right by `shift`. A blank line stays, and so does a lazy line after a line at the
+ *  content column: it continues the paragraph that line opens. */
 function shiftLaterLines(
   text: string,
   head: ListMarker,
   end: number,
   shift: number,
   quotes: number,
-  edits: SourceEdit[]
+  edits: SourceEdit[],
+  blankLine: boolean
 ): void {
-  // CommonMark puts the content of an item whose marker ends its line one column past the marker.
-  const blankStart = head.at + head.token.length + head.padding.length === head.end;
-  const content = head.indent + (blankStart ? head.token.length + 1 : head.width);
+  const content = contentIndent(head);
   const markerLineStart = head.at - head.indentEnd;
-  let lazy = true;
+  let lazy = blankLine;
   let at = text.indexOf("\n", head.end) + 1;
   while (at > 0 && at < end) {
     const newline = text.indexOf("\n", at);
@@ -923,26 +933,96 @@ function newItemPlace(text: string, lineEnd: number, end: number, quotes: number
   return lineEnd;
 }
 
-/** What the newline key does with the caret at the end of a list item's own line, as the Proof
- *  editor's Enter splits the item there: it starts the next item of that list, with the item's
- *  indent and kind of marker, and the new item takes every later line the item held, lazy ones
- *  included (`shiftLaterLines`). A numbered item counts on, and a task item, checked or not, is
- *  followed by an empty box. An item is empty only when it holds nothing beyond its marker line:
- *  there the key ends the list, the item's marker goes and no line is added. On a blank marker
- *  line, nothing after the marker but maybe a task's box, of an item that holds more, the line
- *  keeps an empty item and the new item takes the box as it is. The lines the item reads lazily
- *  right after its marker line, which can fall out of the list after the new item's marker line,
- *  move to the item's content column inside its quotes. Where the next number is wider, they and
- *  the item's later lines at or past its content column move right by as much, so all of them
- *  stay in the new item. Where blank lines follow the item's marker line and the item goes on
- *  after them, the new item's marker line goes after them, right before that content
- *  (`newItemPlace`). The caret ends at the end of the new item's marker line. Undefined
- *  everywhere else, and after item 999999999, the largest number CommonMark reads: there the
- *  newline is the browser's own. */
+/** Whether the line that starts at `at` holds anything after its first `quotes` quotes. */
+function holdsWords(text: string, at: number, quotes: number): boolean {
+  const newline = text.indexOf("\n", at);
+  const line = text.slice(at, newline === -1 ? text.length : newline);
+  return line.slice(indentation(line, quotes).indentEnd).trim() !== "";
+}
+
+/** The newline key on an empty item, one that holds nothing beyond its marker line, whose line
+ *  starts at `start` and whose marker `head` reads, as the Proof editor's Enter in an empty item.
+ *  The last item of a sublist moves out one level as Shift+Tab moves it (`itemTabEdit`), with the
+ *  space after a bare marker that typing into it needs, and the caret ends at the end of its
+ *  marker line. Any other empty item loses its marker, a task's box with it, and its line becomes
+ *  a paragraph line: in a sublist, of the parent item, at that item's content column; at the
+ *  first level, outside the list. A blank line, inside the item's quotes, then goes between that
+ *  line and each line with words right before and after it, so the words typed there are a
+ *  paragraph of their own and the list items around it stay items. The caret ends on that line,
+ *  after its indent. */
+function emptyItemEdit(
+  text: string,
+  start: number,
+  located: LineItem,
+  head: ListMarker
+): NewlineEdit {
+  const { found, original } = located;
+  if (found.parent !== undefined && found.list.children.at(-1) === found.item) {
+    const lift = itemTabEdit(text, start, located, true);
+    if (lift !== undefined && (lift.start !== lift.end || lift.replacement !== "")) {
+      const lineEnd = lift.map(head.end) - lift.start;
+      const space = head.padding === "" ? " " : "";
+      return {
+        caret: lift.start + lineEnd + space.length,
+        end: lift.end,
+        start: lift.start,
+        text: `${lift.replacement.slice(0, lineEnd)}${space}${lift.replacement.slice(lineEnd)}`,
+      };
+    }
+  }
+  const from = start + head.prefixEnd;
+  let indent = "";
+  if (found.parent !== undefined) {
+    const parent = marker(text, found.parent, found.quotes, original);
+    indent =
+      parent === undefined
+        ? text.slice(from, head.at)
+        : " ".repeat(Math.max(0, parent.baseColumn + contentIndent(parent) - head.baseColumn));
+  }
+  const blank = `${text.slice(start, from).trimEnd()}\n`;
+  // On the second line the line before is the first, empty one; `lastIndexOf` would find its end.
+  const previous = start < 2 ? 0 : text.lastIndexOf("\n", start - 2) + 1;
+  const above = start > 0 && holdsWords(text, previous, found.quotes);
+  const next = text.indexOf("\n", head.end) + 1;
+  const edits: SourceEdit[] = above ? [{ end: start, start, text: blank }] : [];
+  edits.push({ end: head.end, start: from, text: indent });
+  if (next > 0 && holdsWords(text, next, found.quotes)) {
+    edits.push({ end: next, start: next, text: blank });
+  }
+  const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+  return {
+    caret: from + (above ? blank.length : 0) + indent.length,
+    end: joined.end,
+    start: joined.start,
+    text: joined.replacement,
+  };
+}
+
+/** What the newline key does with the caret on a list item's own line, as the Proof editor's
+ *  Enter does at the same place, where the editor has no place before the item's words
+ *  (`itemPlace`) and none in the blanks after them. It splits the item: the next item of that
+ *  list, with the item's indent and kind of marker, takes what follows the caret and every later
+ *  line the item held. A numbered item counts on. After a task's words, or inside them, the new
+ *  item gets an empty box. At the start of the words, the new item takes all of them, a task's
+ *  box with them, and the item left before the caret gets the empty box; where that item opens
+ *  its list right after a paragraph, which an item with nothing after its marker cannot
+ *  interrupt, a blank line goes before it. The caret ends at the start of the words the new item
+ *  takes. At the end of the words the new item's marker line holds none, and the caret ends at
+ *  its end. On a blank marker line, nothing after the marker but maybe a task's box, of an item
+ *  that holds more, the line keeps an empty item and the new item takes the box as it is. The
+ *  lines the item reads lazily right after its marker line, which can fall out of the list after
+ *  a new marker line with no words, move to the item's content column inside its quotes
+ *  (`shiftLaterLines`). Where the next number is wider, they and the item's later lines at or
+ *  past its content column move right by as much, so all of them stay in the new item. Where
+ *  blank lines follow the item's marker line and the item goes on after them, a new marker line
+ *  with no words goes after them, right before that content (`newItemPlace`). An empty item, one
+ *  that holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined everywhere else,
+ *  and after item 999999999, the largest number CommonMark reads: there the newline is the
+ *  browser's own. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
   const candidate = markerLine(text, start);
-  if (candidate === undefined || caret !== candidate.end) return undefined;
+  if (candidate === undefined || caret > candidate.end) return undefined;
   const located = locateLine(text, start, candidate);
   if (located === undefined) return undefined;
   const { found, original } = located;
@@ -951,10 +1031,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const itemEnd = found.item.position?.end.offset;
   if (head === undefined || itemEnd === undefined) return undefined;
   const end = original(itemEnd);
-  if (head.empty && end <= head.end) {
-    const from = start + head.prefixEnd;
-    return { caret: from, end: head.end, start: from, text: "" };
-  }
+  if (head.empty && end <= head.end) return emptyItemEdit(text, start, located, head);
   let token = head.token;
   if (found.list.ordered) {
     const next = Number(head.token.slice(0, -1)) + 1;
@@ -964,22 +1041,49 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     token = `${next}${head.token.at(-1)}`;
   }
   const words = head.at + head.token.length + head.padding.length;
-  // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
-  const split = head.empty ? words : newItemPlace(text, head.end, end, found.quotes);
-  // After a task with words, the new item gets an empty box.
+  // A task with words gives a new item an empty box.
   const box = head.empty ? null : /^\[[ xX]\]([ \t]+)/.exec(text.slice(words, head.end));
+  const emptyBox = box === null ? "" : `[ ]${box[1]}`;
   // A bare marker gets the space after it that typing into the new item needs.
   const padding = head.padding === "" ? " " : head.padding;
-  const item = `${token}${padding}${box === null ? "" : `[ ]${box[1]}`}`;
-  const line = `\n${text.slice(start, head.at)}${item}`;
-  const edits: SourceEdit[] = [{ end: split, start: split, text: line }];
+  const newMarker = `\n${text.slice(start, head.at)}${token}${padding}`;
+  const place = itemPlace(text, head, caret);
+  const atEnd = text.slice(place, head.end).trim() === "";
+  const edits: SourceEdit[] = [];
+  let lineCaret: number;
+  if (atEnd) {
+    // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
+    const split = head.empty ? words : newItemPlace(text, head.end, end, found.quotes);
+    const line = `${newMarker}${emptyBox}`;
+    edits.push({ end: split, start: split, text: line });
+    // The caret ends at the end of the new marker line, after the box a blank marker line passes on.
+    lineCaret = (head.empty ? head.end : split) + line.length;
+  } else if (place <= words + (box?.[0].length ?? 0)) {
+    // The emptied item cannot interrupt the paragraph its list opens right after.
+    const paragraph = found.previous === undefined ? found.before : undefined;
+    const paragraphEnd =
+      paragraph?.type === "paragraph" ? paragraph.position?.end.offset : undefined;
+    const blank =
+      box === null &&
+      paragraphEnd !== undefined &&
+      text.indexOf("\n", original(paragraphEnd)) + 1 === start
+        ? `${text.slice(start, start + head.prefixEnd).trimEnd()}\n`
+        : "";
+    if (blank !== "") edits.push({ end: start, start, text: blank });
+    // The box goes on with the words, after the new marker.
+    const line = `${emptyBox}${newMarker}`;
+    edits.push({ end: words, start: words, text: line });
+    lineCaret = words + (box?.[0].length ?? 0) + blank.length + line.length;
+  } else {
+    const line = `${newMarker}${emptyBox}`;
+    edits.push({ end: place, start: place, text: line });
+    lineCaret = place + line.length;
+  }
   const column = head.baseColumn + head.indent;
   const shift = markerWidth(token, padding, column) - head.width;
-  shiftLaterLines(text, head, end, shift, found.quotes, edits);
-  const joined = joinEdits(text, split, edits[edits.length - 1].end, edits);
-  // The caret ends at the end of the new marker line, after the box a blank marker line passes on.
-  const lineEnd = (head.empty ? head.end : split) + line.length;
-  return { caret: lineEnd, end: joined.end, start: split, text: joined.replacement };
+  shiftLaterLines(text, head, end, shift, found.quotes, edits, atEnd);
+  const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+  return { caret: lineCaret, end: joined.end, start: joined.start, text: joined.replacement };
 }
 
 /** Whether the list keys leave a press alone: one another key handler took, one of an input
