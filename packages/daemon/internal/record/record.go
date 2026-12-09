@@ -1289,7 +1289,8 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // keyed agent is one agent across the tasks of its key. RunsAsAgent is the name of the agent whose
 // claim a start runs the step on (PlaceAgents' claimAgent): the step's stored name, a second agent
 // of a role on its own numbered claim and a keyed agent on its key's one name in every role it
-// works, and the role's own name for a step whose row holds no name. A read that goes from a claim
+// works, and none for a step whose row holds no name, whose stored run names its worker once its
+// start (StepRunClaim) has run it on its role's own claim. A read that goes from a claim
 // to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names the
 // claim it runs on; a read that asks whether an agent is busy or waits for it reads Agent —
 // workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
@@ -1423,32 +1424,28 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 }
 
 // PlaceAgents reads the logical agent and the claim name assigned to a place before its run starts.
-// A planned step uses its stored name, including a key shared across roles. The owner's step names
-// no issue agent. A planned step whose row holds no name has no plan name, and runs on the claim of
-// role's own name, as the release that wrote such a row ran it: the release before
-// plan_steps.agent leaves the column's default, the empty string, on every row it writes (store
-// migration 20261128145833_plan_step_agent). After insertion, the run's claim identifies its worker.
+// A planned step uses its stored name, including a key shared across roles.
+// The owner's step names no issue agent. After insertion, the run's claim identifies its worker.
 func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
 	agent = PlaceAgent(step, planned, role)
-	if planned && agent == "" && !step.PlanAgent().Owner() {
-		return agent, claim.RoleAgentName(role)
-	}
 	return agent, agent
 }
 
-// StepRunClaim selects the claim for a new run: the token of the claim name PlaceAgents gives a
-// planned step, its stored agent name or, for a row that holds none, its role's own. The owner's
-// step and a place without a plan step use their canonical role's claim. Existing runs keep the
-// claim they stored, including runs admitted by an earlier release.
+// StepRunClaim selects the claim for a new run. A planned step uses its stored agent name.
+// The owner's step and a place without a plan step use their canonical role's claim, and so does a
+// planned step whose row holds no name: released rows hold none, since a release before
+// plan_steps.agent leaves the column's default, the empty string, on every row it writes (store
+// migration 20261128145833_plan_step_agent), and that release ran such a step on its role's own
+// claim. The fallback is the start's alone: a reader of a running step's worker reads the claim
+// the step's stored run names (RunsAsAgent is none for such a step). Existing runs keep the claim
+// they stored, including runs admitted by an earlier release.
 func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(project)
 	if err != nil {
 		return "", err
 	}
-	if planned {
-		if _, agent := PlaceAgents(step, planned, role); agent != "" {
-			return claim.AgentToken(project, issue, agent)
-		}
+	if agent := step.AgentName(); planned && !step.PlanAgent().Owner() && agent != "" {
+		return claim.AgentToken(project, issue, agent)
 	}
 	return claim.NewToken(project, issue, role)
 }

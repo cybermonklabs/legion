@@ -657,7 +657,7 @@ func TestProjectKeepsAnUnplannedDefaultStepDistinctFromAPlannedDefaultStep(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			member := record.Issue{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
 				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b"}
-			member.Running = record.RunningOf(member, tc.planned, []pods.RunningRow{{
+			member.Running = record.RunningOf(record.PhaseCopy{Phase: member.Phase, Hold: member.Hold}, tc.planned, []pods.RunningRow{{
 				Task: "default", Kind: record.PlaceStep, Position: 2, Role: "implementer", Agent: "implementer", At: 2,
 			}})
 			store := projectionStore{

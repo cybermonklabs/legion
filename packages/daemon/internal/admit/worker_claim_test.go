@@ -218,8 +218,8 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	stored := &record.StoredPlan{
 		Version: record.PlanVersion{Issue: key, Generation: 1, Version: 1},
 		Tasks: []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", State: record.TaskRunning, Place: stepA.Place},
-			{Issue: key, Generation: 1, Task: "b", State: record.TaskRunning, Place: stepB.Place},
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning, Place: stepA.Place},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning, Place: stepB.Place},
 		},
 		Steps: map[string][]record.PlanStep{
 			"a": {{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"}},
@@ -791,6 +791,10 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 			t.Fatalf("move b to testing: %v", err)
 		}
+		// b's step runs: its tester's run is open at testing on test-b, as b's start opens it
+		// (record.Store.StartRun); the fence keeps a start only where its task's run stands.
+		startStepRun(t, tx, records, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+			agentToken(t, key, "test-b"), record.RunEntry{Entry: 3}, fixedNow)
 		for _, task := range []string{"a", "b"} {
 			if err := workflow.StartOrOwe(ctx, tx, records, key, record.SuperviseRequest{
 				Op: "start", Tree: key, Role: claim.RoleTester, Claim: agentToken(t, key, claim.Agent("test-"+task)),
@@ -844,6 +848,10 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 				t.Fatalf("move %s to testing: %v", task, err)
 			}
 		}
+		// b's step runs: its tester's run is open at testing on test-b, as b's start opens it; a's
+		// start is held by the wait, so a has no open run.
+		startStepRun(t, tx, records, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+			testB, record.RunEntry{Entry: 3}, fixedNow)
 		held = record.ChildrenWait{Owner: storedTaskID(t, tx, records, key, 1, "a"), Start: phase.Testing, Task: "Test a.",
 			Reason: "a child is open", Since: fixedNow, Children: []string{"LEGION-316"}}
 		parent.SetChildrenWait(&held)

@@ -376,6 +376,13 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID,
 					TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 			}
+			if one.ChildrenWait != nil {
+				// The wait of a plan of several tasks holds the start of the one task the test
+				// names, read from the store: b, whose step's completion the guard must leave out.
+				owned := *one.ChildrenWait
+				owned.Owner = taskOf(t, tx, one.Key, one.Generation, "b").ID
+				one.SetChildrenWait(&owned)
+			}
 			seeded := seedAt(t, tx, one, one.Phase)
 			token := claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer")
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token,

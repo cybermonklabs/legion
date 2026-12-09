@@ -129,8 +129,9 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	legacyHeldRoot(t, pool, unknown, nil)
 	legacyHeldRoot(t, pool, admitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, stopped, nil)
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs alone", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != stepRunsAndAfter(t) {
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs and every one after them, %d",
+			applied, err, stepRunsAndAfter(t))
 	}
 
 	engine := stepEngine(nil)
@@ -218,8 +219,9 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	legacyHeldRoot(t, pool, todoAdmitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, retryUnknown, nil)
 	legacyHeldRoot(t, pool, retryAdmitted, string(phase.Admitted))
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs alone", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != stepRunsAndAfter(t) {
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs and every one after them, %d",
+			applied, err, stepRunsAndAfter(t))
 	}
 	records := record.NewStore()
 	engine := stepEngine(nil)
@@ -289,4 +291,22 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 				end.key, written.Phase, written.Hold)
 		}
 	}
+}
+
+// stepRunsAndAfter is how many embedded migrations the deploy's migrate applies over the release
+// before the step runs: the step runs (stepRunsMigration) and every migration after them, the
+// waits on step runs and the owner of a wait on open children among them.
+func stepRunsAndAfter(t *testing.T) int {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	pending := 0
+	for _, migration := range all {
+		if migration.Version >= stepRunsMigration {
+			pending++
+		}
+	}
+	return pending
 }

@@ -78,8 +78,8 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			}
 			branches[id] = branch
 		}
-		mustTaskWrite(t, records.HoldTask(ctx, tx, key, 1, "h", record.HoldEscalated))
-		mustTaskWrite(t, records.StopTask(ctx, tx, key, 1, "m", "its owner stopped it"))
+		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
+		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
