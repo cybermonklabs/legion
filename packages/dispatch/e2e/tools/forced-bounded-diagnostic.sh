@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Forces the timeout diagnostics of two bounded rows: the generic bounded child in
 # packages/test-fixtures/src/bounded-run.test.ts and the public leg's T5 relay hold in
-# packages/dispatch/e2e/acceptance/outside-agent-public.test.ts. Each row names its own forced
+# packages/envoy/scripts/dispatch-acceptance/outside-agent-public.test.ts. Each row names its own forced
 # timeout, so machine load does not decide its result. At the head, the script runs the checked-in
 # tests. In another checkout (BASE_DIR), it first copies three files from the head
 # (FORCED_HEAD_DIR): the two test files and acceptance/outside-agent-fixture.ts, which the public
@@ -13,10 +13,10 @@ if [ "$PWD" = "${BASE_DIR:-}" ]; then
   : "${FORCED_HEAD_DIR:?FORCED_HEAD_DIR is required while forcing the base}"
   cp "$FORCED_HEAD_DIR/packages/test-fixtures/src/bounded-run.test.ts" \
     packages/test-fixtures/src/bounded-run.test.ts
-  cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/acceptance/outside-agent-public.test.ts" \
-    packages/dispatch/e2e/acceptance/outside-agent-public.test.ts
-  cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/acceptance/outside-agent-fixture.ts" \
-    packages/dispatch/e2e/acceptance/outside-agent-fixture.ts
+  cp "$FORCED_HEAD_DIR/packages/envoy/scripts/dispatch-acceptance/outside-agent-public.test.ts" \
+    packages/envoy/scripts/dispatch-acceptance/outside-agent-public.test.ts
+  cp "$FORCED_HEAD_DIR/packages/envoy/scripts/dispatch-acceptance/outside-agent-fixture.ts" \
+    packages/envoy/scripts/dispatch-acceptance/outside-agent-fixture.ts
 fi
 
 run_forced() {
@@ -56,7 +56,7 @@ first=0
 ) || first=$?
 second=0
 run_forced 'a T5 relay hold that never closes leaves a named timeout diagnostic' \
-  bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-agent-public.test.ts || second=$?
+  bun test --randomize --timeout 60000 packages/envoy/scripts/dispatch-acceptance/outside-agent-public.test.ts || second=$?
 case "$first:$second" in
   0:0) exit 0 ;;
   1:1) exit 1 ;;
