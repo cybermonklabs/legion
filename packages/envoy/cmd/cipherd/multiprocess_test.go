@@ -485,7 +485,7 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := conn.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(testwait.Context(t), query, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
@@ -1046,12 +1046,16 @@ func TestTwoBrokers(t *testing.T) {
 		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
 		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
 
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
 		if err != nil {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
-		defer func() { _ = holder.Rollback(ctx) }()
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			defer cancel()
+			_ = holder.Rollback(cleanup)
+		}()
 		// Exactly one row, which is the only one there is to block on: the ask above made this
 		// session's single grant, and a lock that found none would leave the release below
 		// running straight through instead of waiting.

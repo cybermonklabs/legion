@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"net/http"
 	"os"
 	"strconv"
 	"testing"
@@ -20,11 +21,20 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const cipherdTestParallelism = 4
 
-// TestMain sets the package's default -parallel (cipherdTestParallelism) and removes the binaries
-// the package's tests built (cmdtest.Main).
+// Test requests share an owned pool, so closing an unrelated httptest server cannot retire its
+// idle connections. Keep DefaultTransport concrete and unchanged for production client setup.
+var (
+	brokerTransport = http.DefaultTransport.(*http.Transport).Clone()
+	brokerHTTP      = &http.Client{Transport: brokerTransport}
+)
+
+// TestMain sets the package's default parallelism, then removes built binaries and closes the
+// process-owned HTTP pool after all tests return.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(cmdtest.Main(m))
+	code := cmdtest.Main(m)
+	brokerTransport.CloseIdleConnections()
+	os.Exit(code)
 }

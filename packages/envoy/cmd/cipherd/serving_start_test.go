@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestABrokerThatDiesBeforeServingRecordsNoServingBeat runs the REAL broker binary configured so
@@ -33,7 +34,7 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 	serving := func() string {
 		t.Helper()
@@ -51,7 +52,11 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the OAuth secret: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+		defer cancel()
+		_ = holder.Rollback(cleanup)
+	})
 	if _, err := holder.Exec(ctx, `lock table oauth_provider_secret in access exclusive mode`); err != nil {
 		t.Fatalf("lock oauth_provider_secret: %v", err)
 	}

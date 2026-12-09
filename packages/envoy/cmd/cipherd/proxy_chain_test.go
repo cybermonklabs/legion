@@ -59,7 +59,11 @@ func localProxyEnv(t *testing.T, databaseURL string) []string {
 // healthz answers GET /healthz at addr: its status and body.
 func healthz(t *testing.T, addr string) (int, string) {
 	t.Helper()
-	resp, err := http.Get("http://" + addr + "/healthz")
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatalf("GET http://%s/healthz: %v", addr, err)
 	}
