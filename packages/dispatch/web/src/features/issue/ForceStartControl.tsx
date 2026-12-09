@@ -10,11 +10,18 @@ import { pageHeaderControl } from "../../theme/classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
-/** Observe AuthGate's cookie-authority answer without starting another read.
- *  A failed refresh can retain cached authority, so only a successful answer grants visibility. */
-export function ForceStartControl({ issueKey }: { issueKey: string }): ReactNode {
+/** Whether the signed-in answer grants Force start: AuthGate's cookie-authority answer, observed
+ *  without starting another read. A failed refresh can retain cached authority, so only a
+ *  successful answer grants it. The control reads it, and so does a table that keeps room for the
+ *  control only where it can show (the Issues list, `IssuesTable`). */
+export function useForceStartGranted(): boolean {
   const signedIn = useQuery({ ...whoAmIQuery(), enabled: false });
-  if (!signedIn.isSuccess || signedIn.data.force_start !== true) return null;
+  return signedIn.isSuccess && signedIn.data.force_start === true;
+}
+
+export function ForceStartControl({ issueKey }: { issueKey: string }): ReactNode {
+  const granted = useForceStartGranted();
+  if (!granted) return null;
   return <ForceStartAction issueKey={issueKey} key={issueKey} />;
 }
 

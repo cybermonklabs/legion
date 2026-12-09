@@ -1031,13 +1031,17 @@ describe("no page builds a control or an address of its own", () => {
 });
 
 describe("the shared controls are defined once, under components/", () => {
-  test("Force start has one definition shared by both issue pages", () => {
+  test("Force start has one definition shared by both issue pages and the Issues list's rows", () => {
     const defines = /\b(?:function|const|let|class)\s+ForceStartControl\b/;
     const definedIn = FEATURE_FILES.filter(([relativePath, file]) =>
       defines.test(codeOf(relativePath, file))
     ).map(([relativePath]) => relativePath);
     expect(definedIn).toEqual(["features/issue/ForceStartControl.tsx"]);
-    for (const host of ["features/issue/IssueHeader.tsx", "features/issue-page/IssueMargin.tsx"]) {
+    for (const host of [
+      "features/issue/IssueHeader.tsx",
+      "features/issue-page/IssueMargin.tsx",
+      "features/project/issues-table-rows.tsx",
+    ]) {
       const file = FEATURE_FILES.find(([relativePath]) => relativePath === host);
       expect(file).toBeDefined();
       if (file === undefined) throw new Error(`missing issue action host ${host}`);

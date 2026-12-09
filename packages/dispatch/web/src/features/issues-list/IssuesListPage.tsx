@@ -12,8 +12,9 @@ import { useListAddress } from "./list-address";
  * Its groups, in this order, each on a line of its own: Heading (the page's name), then the
  * Issues table's listing across projects (`IssuesTable`'s `{ across }`), whose own groups are
  * Controls (`IssuesListControls`: the view chips, the filters, the grouping and the order),
- * Notices (a read that failed, with its retry) and Table (the rows, a page at a time, or the
- * loading state while the list's first page is out, or the sentence of a list with no row).
+ * Notices (a read that failed, with its retry) and Table (the rows, a page at a time, each with
+ * the shared Force start control after its columns for a reader the signed-in answer grants it,
+ * or the loading state while the list's first page is out, or the sentence of a list with no row).
  *
  * The address holds the view, every filter, the grouping and the order (`useListAddress`), and
  * each control change pushes one history entry, so a reload, a shared link and Back and Forward

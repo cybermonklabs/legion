@@ -19,6 +19,7 @@ import {
   type ReactNode,
   type RefObject,
   type SetStateAction,
+  type SyntheticEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -383,6 +384,16 @@ export function SortableListRow({
   };
   return children(drag);
 }
+
+/** What an element inside a sortable row (`SortableListRow`) spreads so that a press on the
+ *  control it holds is that control's own: the two starts the row takes a drag from, a mouse
+ *  button's and a touch's (`ListMoveRows`' sensors), stopped before they reach the row. A click,
+ *  a key and the pointer events pass, so the control still presses, and the table's capture-phase
+ *  reads of a press (`ARM_ON_PRESS`) still see it. */
+export const KEEP_PRESS_FROM_ROW_DRAG = {
+  onMouseDown: (event: SyntheticEvent) => event.stopPropagation(),
+  onTouchStart: (event: SyntheticEvent) => event.stopPropagation(),
+};
 
 /**
  * Where `element` stands in the list's layout, for the anchor that keeps the reader's place

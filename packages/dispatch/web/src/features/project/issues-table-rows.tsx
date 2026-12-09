@@ -23,18 +23,22 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ForceStartControl } from "../issue/ForceStartControl";
+import { KEEP_PRESS_FROM_ROW_DRAG } from "../issues-list/list-moves";
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 
-/** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
- *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
- *  reason: from its own press until the list read again moves its issue up the queue and takes
- *  it away, so it keeps the focus while its write is out and its going is the press's doing. */
+/** One issue's row: its cells, then the Issues list's shared Force start control (`forceStart`)
+ *  or the Start next the reader reaches by hovering it, which is held while a table action is out
+ *  (`busy`, `heldPress`) as a `StepButton` is, and for the same reason: from its own press until
+ *  the list read again moves its issue up the queue and takes it away, so it keeps the focus while
+ *  its write is out and its going is the press's doing. */
 export function IssueRow({
   across = false,
   busy,
   drag,
+  forceStart = false,
   index,
   measure,
   moved,
@@ -50,6 +54,11 @@ export function IssueRow({
   /** Optional sortable-row props supplied by the listing. Its ref includes `measure`; ordinary
    *  project rows neither register a drag nor load a sortable hook. */
   drag?: ComponentProps<"tr">;
+  /** Draws the shared Force start control (`ForceStartControl`) for the row's issue after its
+   *  columns: set by the Issues list across projects alone (`IssuesTable`'s listing
+   *  `{ across }`), for a reader the signed-in answer grants it. A press on the control is its
+   *  own: it never starts the row's drag (`KEEP_PRESS_FROM_ROW_DRAG`). */
+  forceStart?: boolean;
   index: number;
   measure: (element: Element | null) => void;
   /** The issues this action has just changed, which the row shows until the next one. */
@@ -79,9 +88,14 @@ export function IssueRow({
         cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
         highlight={changed ? selectedCardBg : undefined}
         row={row}
-        // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
+        // A table that offers neither Force start (`forceStart`) nor Start next (`onStartNext`)
+        // draws no cell after its columns.
         trailing={
-          onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
+          forceStart ? (
+            <div {...KEEP_PRESS_FROM_ROW_DRAG}>
+              <ForceStartControl issueKey={issue.key} />
+            </div>
+          ) : onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
             <button
               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
               {...heldPress(busy, () => onStartNext(issue.key))}

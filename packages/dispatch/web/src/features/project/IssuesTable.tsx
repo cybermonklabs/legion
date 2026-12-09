@@ -41,6 +41,7 @@ import {
   focusVisibleRing,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { useForceStartGranted } from "../issue/ForceStartControl";
 import { controlSet, type ListGrouping } from "../issues-list/list-declaration";
 import { ISSUES_KEYS } from "../issues-list/list-keys";
 import {
@@ -180,6 +181,11 @@ const ACROSS_OPENS = [
 /** The columns pinned at the left of a desktop's box: the registry's, but the checkbox the list
  *  has none of. */
 const ACROSS_PINS = ["priority", "key", "title"] as const satisfies readonly IssueTableColumnId[];
+
+/** The width the Issues list draws after its columns for the shared Force start control, where
+ *  the signed-in answer grants it (`useForceStartGranted`), and only there: room for its button
+ *  on one line while it reads "Requesting start…", with the result it shows wrapping under it. */
+const ACROSS_FORCE_START_WIDTH = 160;
 
 /** The Issues list's one stored layout, whatever its view: a column a reader widens is wider in
  *  every view. */
@@ -1034,9 +1040,12 @@ function WholeIssuesTable({
  * out, its loading state stands in the table's place. It reads the next page when the rows the
  * box shows come within 20 of the last row it holds and a page follows (`DataTable`'s
  * `onNearEnd`), and on no timer. It draws no status bar, no count and no pager: the server's
- * `total` says only whether a page follows. No reader selects its rows. In board order, drag
- * and Shift+J/K rank them through the board's shared move core, without leaving their group;
- * the live region announces each placement and a refused move rolls back with its reason.
+ * `total` says only whether a page follows. No reader selects its rows. For a reader the
+ * signed-in answer grants Force start, each row draws the shared control after its columns
+ * (`ForceStartControl`), a press on which is its own and never lifts the row; no other reader's
+ * table keeps room for it. In board order, drag and Shift+J/K rank them through the board's
+ * shared move core, without leaving their group; the live region announces each placement and a
+ * refused move rolls back with its reason.
  */
 function AcrossIssuesTable({
   controls,
@@ -1056,11 +1065,13 @@ function AcrossIssuesTable({
   const text = useAgentText();
   const rows = useMemo(() => buildItems(pages.items, text.label), [pages.items, text]);
   const openedLabels = useOpenedGroups();
+  const forceStart = useForceStartGranted();
+  const actions = forceStart ? ACROSS_FORCE_START_WIDTH : 0;
   const columnsLayout = issueTableLayout(
     listingColumns(listing, false),
     ACROSS_OPENS,
     undefined,
-    0,
+    actions,
     ACROSS_PINS,
     false
   );
@@ -1143,6 +1154,7 @@ function AcrossIssuesTable({
                   const props = {
                     across: true,
                     busy: false,
+                    forceStart,
                     index,
                     measure,
                     moved: NOTHING_MOVED,
@@ -1160,6 +1172,7 @@ function AcrossIssuesTable({
                 scrollTestId="issues-table-scroll"
                 size="compact"
                 stackColumn="title"
+                trailingWidth={actions}
               />
             </ListMoveRows>
           </RankMarksContext.Provider>
