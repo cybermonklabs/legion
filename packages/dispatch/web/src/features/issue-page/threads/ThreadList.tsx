@@ -19,7 +19,11 @@ import {
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { standsFailed } from "../../../api/read-failure";
-import { promoteFetchOutOf } from "../../../api/read-purpose";
+import {
+  openInteractiveScope,
+  promoteFetchOutOf,
+  useReadScopeHold,
+} from "../../../api/read-purpose";
 import { useReadRetries, useReadRetry } from "../../../api/read-retry";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -284,6 +288,7 @@ function useWaitingChoice({
   heldSettled,
   issueKey,
   on,
+  requested,
   rows,
   shown,
 }: {
@@ -292,9 +297,12 @@ function useWaitingChoice({
   readonly heldSettled: boolean;
   readonly issueKey: string;
   readonly on: boolean;
+  /** Whether the person still waits on the current choice or page, rather than an idle refresh. */
+  readonly requested: boolean;
   readonly rows: readonly MyReplyRow[] | undefined;
   readonly shown: number;
 }): ChoiceView & { readonly read: readonly ThreadRecord[] } {
+  const client = useQueryClient();
   const asked = (rows ?? []).slice(0, shown);
   const unheld = on ? asked.filter((row) => !held.has(row.thread_id)) : [];
   // Each read is Dashboard's thread read, under its key, so the page sends one read for both
@@ -307,6 +315,14 @@ function useWaitingChoice({
           return { ...read, enabled: heldSettled };
         })
       : [],
+  });
+  // Enabling a dependent read joins the scope the choice held. A read already out has no new
+  // subscription to promote it, so a requested page also joins its exact outstanding fetches.
+  useEffect(() => {
+    if (!requested || !heldSettled) return;
+    for (const row of unheld) {
+      promoteFetchOutOf(client, threadQuery(issueKey, row).queryKey);
+    }
   });
   // Each unheld row's records: from its own read once that answered, an empty list where that
   // read stands failed, which it goes on doing while it is read again (`standsFailed`), and
@@ -377,7 +393,7 @@ export interface ThreadLists {
   readonly choose: (next: ThreadChoice) => void;
   /** What the choice that is on draws. */
   readonly view: ChoiceView;
-  /** Asks the choice that is on for its next 20 rows. */
+  /** Asks for the next 20 rows, or joins the requested page's reads while it is busy. */
   readonly showNext: () => void;
   /** Each record a page or a thread's read that the view holds gives, by the record's id. */
   readonly records: ReadonlyMap<string, ThreadRecord>;
@@ -407,9 +423,15 @@ export interface ThreadLists {
  */
 export function useThreadLists(issue: IssueDetails): ThreadLists {
   const { key, project } = issue;
+  const client = useQueryClient();
   const [choice, setChoice] = useState<ThreadChoice>(FIRST_CHOICE);
   const [opened, setOpened] = useState<ReadonlySet<ThreadChoice>>(() => new Set([FIRST_CHOICE]));
   const [shown, setShown] = useState(FIRST_SHOWN);
+  // Opening a choice keeps its reads subscribed, not owned. Only an unfinished choice/page
+  // request holds its scope through slow prerequisites and the dependent thread subscriptions.
+  const [waitingRequested, setWaitingRequested] = useState(false);
+  const requestedWaiting = choice === "waiting" && waitingRequested;
+  useReadScopeHold(requestedWaiting);
 
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const login = viewer.data?.login;
@@ -474,6 +496,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     heldSettled: settled,
     issueKey: key,
     on: opened.has("waiting"),
+    requested: requestedWaiting,
     rows: waitingRows(replies.data, project),
     shown: shown.waiting,
   });
@@ -495,12 +518,13 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   // A read the marks come from that stands failed keeps its line while it is read again
   // (`standsFailed`), and its Retry is the reader's read (`useReadRetries`).
   const retries = useReadRetries();
-  const markFailures: FailedRead[] = [
+  const markReads = [
     { id: "viewer", query: viewer, queryKey: whoAmIQuery().queryKey },
     { id: "replies", query: replies, queryKey: dashboardRepliesQuery(key).queryKey },
     { id: "state", query: state, queryKey: userStateQuery().queryKey },
     { id: "events", query: events, queryKey: threadEventsQuery(key).queryKey },
-  ].flatMap(({ id, query, queryKey }) =>
+  ];
+  const markFailures: FailedRead[] = markReads.flatMap(({ id, query, queryKey }) =>
     standsFailed(query)
       ? [
           {
@@ -513,13 +537,35 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
       : []
   );
 
-  const choose = useCallback((next: ThreadChoice) => {
-    setChoice(next);
-    setOpened((before) => (before.has(next) ? before : new Set([...before, next])));
-  }, []);
-  const showNext = useCallback(
-    () => setShown((before) => ({ ...before, [choice]: before[choice] + THREADS_PAGE })),
-    [choice]
+  useEffect(() => {
+    if (!requestedWaiting) return;
+    for (const route of all) {
+      if (route.pages === undefined && route.error === null) route.promote();
+    }
+    for (const { query, queryKey } of markReads) {
+      if (query.data === undefined) promoteFetchOutOf(client, queryKey);
+    }
+  });
+  useLayoutEffect(() => {
+    if (
+      waitingRequested &&
+      (choice !== "waiting" ||
+        markFailures.length > 0 ||
+        waitingView.failed.length > 0 ||
+        (settled && replies.data !== undefined && !waitingView.busy))
+    ) {
+      setWaitingRequested(false);
+    }
+  });
+
+  const choose = useCallback(
+    (next: ThreadChoice) => {
+      if (next === "waiting") openInteractiveScope(client);
+      setWaitingRequested(next === "waiting");
+      setChoice(next);
+      setOpened((before) => (before.has(next) ? before : new Set([...before, next])));
+    },
+    [client]
   );
 
   const views: Readonly<Record<ThreadChoice, ChoiceView>> = {
@@ -529,6 +575,15 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     waiting: waitingView,
   };
   const on = views[choice];
+  const showNext = useCallback(() => {
+    if (choice === "waiting") {
+      openInteractiveScope(client);
+      setWaitingRequested(true);
+    }
+    // A busy press joins the page already requested; it must not ask for another 20.
+    if (on.busy) return;
+    setShown((before) => ({ ...before, [choice]: before[choice] + THREADS_PAGE }));
+  }, [choice, client, on.busy]);
   const records = new Map<string, ThreadRecord>();
   for (const record of [
     ...[...held.values()].flat(),

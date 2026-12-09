@@ -12,9 +12,9 @@ import { DASHBOARD_WORDS } from "../page-words";
  * shows stay drawn.
  *
  * A press asks the view for the next 20 rows, and the view reads a route's next page only then
- * (R3, R15). While those rows wait on a read the control reads busy, and a press asks for nothing
- * more, as a failed read's Retry does (`FailedReadLine`): the control is never disabled, so the
- * focus stays on it.
+ * (R3, R15). While those rows wait on a read the control reads busy, and a press asks the view
+ * to join that page's reads, not advance another page. The view promotes any waiting thread
+ * fetches. The control is never disabled, so the focus stays on it.
  */
 export function ShowNext({
   busy,
@@ -25,7 +25,7 @@ export function ShowNext({
   readonly busy: boolean;
   /** The number the control says is left. */
   readonly left: number;
-  /** Asks for the next 20 rows. */
+  /** Asks for the next 20 rows, or joins the current page's reads while busy. */
   readonly onShow: () => void;
 }): ReactNode {
   if (left <= 0) return null;
@@ -33,9 +33,7 @@ export function ShowNext({
     <button
       aria-busy={busy || undefined}
       className={`self-start rounded-lg border px-3 py-1 text-sm font-medium aria-busy:opacity-50 ${pageLineBorder} ${pageMutedText}`}
-      onClick={() => {
-        if (!busy) onShow();
-      }}
+      onClick={onShow}
       type="button"
       {...pageChrome}
     >
