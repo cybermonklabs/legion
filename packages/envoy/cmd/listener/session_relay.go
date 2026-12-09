@@ -74,7 +74,7 @@ const (
 	// relay takes the session for unreachable and pauses: it sends nothing more until it probes the
 	// session again after relayPauseFirst, or until a registration of the session heard after that
 	// frame went out ends the pause (relayRun.waitPause).
-	relayReceiptWait = 3 * time.Second
+	relayReceiptWait = 30 * time.Second
 	// relayPauseFirst and relayPauseMax bound the wait before a paused relay restarts at the ack
 	// floor and sends the session its unanswered messages again; it doubles from the first to the
 	// max while the session answers none of them, and a frame the session answers puts it back to
