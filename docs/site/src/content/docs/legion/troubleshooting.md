@@ -2603,26 +2603,40 @@ waits on that issue, and the error it logs at each attempt names it (`prepare wh
 <KEY> for admission: …`). To let the boot complete, move that issue out of `triage`, to `todo`,
 or take its `legion` label off: the next attempt reads no log for it, and the listing applies.
 
-### A recorded issue whose next change's `todo` the listing shows
+### A recorded issue whose listing needs a status source
 
-The same line also comes from a recorded issue whose next change's own `todo` write the daemon has not yet seen come back.
-For such an issue, when the listing shows another status than the record, the daemon reads the issue's Dispatch event log after the record's sequence and up to the listing's, to learn whether the status the listing shows is that write's (its event carries the write's `write_id`).
-When that read cannot decode an event, the line above names the event, and the daemon leaves that one issue out of the listing's admission.
+The same unreadable-log line also comes from preparing a newer listing of a recorded issue.
+Every issue still in the workflow needs this read when the listing's sequence is newer than the record's `LastDispatchSeq`, even when their statuses match or no marked status write is open.
+Outside the workflow, a committed close (phase `done` with status `done`) needs the read when the listed status differs; any other recorded issue needs it only when the status differs and an open marked-write identity needs matching.
+Equal or older sequenced listings read no history.
+The read recovers the author of the listed status's actual change and any marked-write identity, including the `write_id` of a next change's own `todo`.
+This lets the daemon preserve a committed close through an earlier daemon status echo without hiding a fresh person's move.
 
-When Dispatch answers that read with a 5xx, the daemon logs the error line `workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again`, with the fields `issue`, `status`, `code` and `error`, and leaves that one issue out too.
-Every other failure of that read (no answer at all, or any 4xx) fails the whole listing, as for the label's read above.
+`EventsAfter` reads the issue's log after the record's `LastDispatchSeq` through the log's current end, in 200-event pages.
+`NewestStatusChange` then selects the newest status change at or below the listing's sequence; that sequence bounds selection, not the network read.
+Comments, messages and claims can advance the log without advancing the issue record's `LastDispatchSeq`.
+An in-workflow record can therefore trail the listing even when no issue field changed, adding a paged walk for each such issue at boot or retry.
 
-An issue left out either way is not lost: after the boot, once the daemon has prepared the repositories its records name, it reads the project's listing and that issue's log again, first after 30 seconds and then at a doubling interval up to 10 minutes.
+An unreadable event page, or an event the daemon cannot decode at or below the listing's sequence, produces the unreadable-log line above, naming the issue, event, sequence and error.
+The daemon leaves that one issue out of admission, keeping its record and marked-write identity unchanged while the rest of the listing applies.
+When Dispatch answers the history read with a 5xx, the daemon instead logs `workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again`, with the fields `issue`, `status`, `code` and `error`, and leaves that one issue out too.
+Every other failure of that read, including no answer at all, any 4xx or an answer whose body is not a page of events, fails the whole listing.
+
+An issue left out for an unreadable log or a 5xx is owed a retry after the listing commits.
+After the boot, once the daemon has prepared the repositories its records name, it reads the project's listing and each owed issue's history again, first after 30 seconds and then at a doubling interval up to 10 minutes.
+The boot's listing attempt has a five-minute context deadline; a production retry pass has a 15-second context deadline for its listing, preparation and reconciliation.
+History reads run in listing order, one issue at a time.
 Each failed attempt is logged.
-Once both reads succeed, the listing's status applies as the boot's listing would have applied it.
-The retry ends there, or earlier once the issue leaves the workflow or the daemon has applied a fact of the issue at or past the listing's sequence.
+Once the reads succeed, the prepared listing goes through the same admission and status-source rules as the boot's listing, including a hold while the consumer catches up.
+A successful retry pass keeps an obligation only for an issue it leaves out again.
+It drops an obligation if the record disappears, the listing no longer returns the issue, or the record reaches or passes the omitted summary's sequence.
+It also drops the obligation if the issue was in the workflow when omitted and has since left it; an issue already closed when omitted can still need its history retried.
+A failure of the whole retry listing leaves every obligation owed for the next attempt.
 
-A 5xx clears by itself: once Dispatch answers the read, the next attempt applies the listing's status, and nobody needs to act.
-
-An event the daemon cannot decode fails every attempt the same way, because Dispatch never rewrites a log.
-The line comes back at each attempt, every 10 minutes once the interval has reached its cap, and the listing's status never applies.
-The retry ends only once the daemon applies the issue's next event or the issue leaves the workflow.
-A person ends the line: any change to the issue in Dispatch, such as a new title or a move to another status, writes the issue's next event, and once the daemon has applied that event the retry no longer reads the issue.
+A temporary 5xx needs no issue edit: once Dispatch answers the read, the next successful attempt prepares the listing again.
+An event the daemon cannot decode fails each attempt that still includes it, because Dispatch never rewrites a log.
+The line comes back at each attempt, every 10 minutes once the interval reaches its cap.
+A person can end the repeated line with an edit or move that writes the issue's next event: once the daemon applies that event at or past the omitted summary's sequence, the retry owes no further read.
 
 ## An architect is told `pull-request-missing`
 

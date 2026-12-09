@@ -70,15 +70,24 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // the record or no marked write is open: the record can commit a close before admission applies
 // the prepared fact. Outside the workflow, only a different listed status needs the source, and
 // only for a committed done/done record or an open marked-write identity
-// (record.Store.OpenStatusWrites). Equal or older sequenced listings read no log. The read stays
-// outside intake transactions. Its error is the read's: a page the client cannot read, or a log
-// the daemon cannot decode at or below the listing's sequence, is a *dispatch.EventLogError;
-// listedWriteLeftOut says what the listing does with each failure.
+// (record.Store.OpenStatusWrites). Equal or older sequenced listings read no log.
+//
+// EventsAfter reads after recorded.LastDispatchSeq through the log's current end, in pages of
+// 200, outside intake transactions. NewestStatusChange bounds the selected status change by
+// listed.Seq, not the network read. Comments, messages and claims can advance the log without
+// advancing recorded.LastDispatchSeq, adding a paged walk for an in-workflow issue at boot or
+// retry. A page the client cannot read, or an event the daemon cannot decode at or below
+// the listing's sequence, is a *dispatch.EventLogError; listedWriteLeftOut says what the
+// listing does with each failure.
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
-	if !recorded.Behind(listed.Seq) || !record.InWorkflow(recorded) && listed.Status == recorded.Status {
+	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) && (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) {
+	inWorkflow := record.InWorkflow(recorded)
+	if !inWorkflow && listed.Status == recorded.Status {
+		return nil, nil
+	}
+	if !inWorkflow && (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) {
 		var open bool
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error

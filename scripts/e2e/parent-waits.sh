@@ -79,8 +79,8 @@
 # restart-person-roundtrip/, equal-sequence-todo/, held-boot-listing/, held-retry-listing/ and
 # held-listing-person/. It needs no kube context, no tmux, no agent and no GitHub, so it runs in a
 # Legion pod, in CI and on a devbox alike. Ten negative controls each change the daemon and run
-# the whole script; the separate retry and held-person controls are in docs/parent-waits.md. With record.ChildOpen
-# (packages/daemon/internal/record/children_first.go)
+# the whole script; the separate retry and held-person controls are in docs/parent-waits.md.
+# With record.ChildOpen (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose
 # condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run fails at step 5,

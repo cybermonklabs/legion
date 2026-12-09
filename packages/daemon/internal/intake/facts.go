@@ -73,11 +73,12 @@ type DispatchIssue struct {
 	// A listing recovers no ActorSession.
 	ActorSession string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
-	// or a listing's recovered status-change actor at S <= Seq. S can precede a title edit at
-	// the listing's Seq by another author. True means the source is the issue's daemon session,
-	// which tells the daemon's own status write from a user's or an untyped actor's: a pending
-	// hand-over fence is consumed only by its daemon-authored todo event. It supplies neither
-	// PersonActor nor authority to confirm never-merged work.
+	// or a listing's recovered status-change actor. The status change's sequence is at or below
+	// the listing's Seq; a later title edit by another author can advance that Seq without changing
+	// the status source. True means the source is the issue's daemon session, which tells the
+	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
+	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
+	// authority to confirm never-merged work.
 	DaemonActor bool
 	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
 	// nonempty id as decoded, or the operator's own write through its grant (api's

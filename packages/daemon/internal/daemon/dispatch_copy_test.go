@@ -287,10 +287,11 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 }
 
 // copyBoard is Dispatch as a copyRuntime reads it, through the daemon's own client: the calls
-// every boot makes (servedBootCall), the project's listing, and each issue it serves by key, to the
-// daemon's read of that issue's row (dispatch.Client.IssueRow) and to the daemon's status write on
-// it, which it answers with the issue as the write leaves it. A test fills it before the runtime
-// reads it and never changes it after. Any other request fails the test.
+// every boot makes (servedBootCall), the project's listing, an empty event-log page for each
+// listed issue, and each issue it serves by key, to the daemon's read of that issue's row
+// (dispatch.Client.IssueRow) and to the daemon's status write on it, which it answers with the
+// issue as the write leaves it. A test fills it before the runtime reads it and never changes it
+// after. Any other request fails the test.
 type copyBoard struct {
 	listing []map[string]any
 	issues  map[string]map[string]any

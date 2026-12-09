@@ -144,12 +144,12 @@ The next pass holds R on C.
 It passes when the driver prints `--- PASS: TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive`.
 
 The `held-boot-listing` and `held-retry-listing` runs restart before the checks close, while C is still verifying with committed status `testing`, DispatchStatus `retro` and LastDispatchSeq 1.
-The daemon's actual testing write has reached Dispatch; its status-change event at S=2 stays in HTTP history but never reaches NATS.
-The listing shows testing at V=2, equal to the preparation-time committed status, with no open marked write.
+The daemon's actual testing write has reached Dispatch; its status-change event at sequence 2 stays in HTTP history but never reaches NATS.
+The listing shows testing at observation sequence 2, equal to the preparation-time committed status, with no open marked write.
 An unrelated unrecorded labelled triage root supplies a different real Dispatch envelope.
 Its label-setter HTTP history read waits in repository preparation, before `ApplyFact` and its advisory fact lock.
 Admission therefore retains C's original prepared listing until that consumer reaches the measured stream target, without blocking the independent checks close.
-The native admission-held log identifies C and V; consumer information establishes the outstanding delivery.
+The native admission-held log identifies C and the listing's observation sequence; consumer information establishes the outstanding delivery.
 Neither run waits for the new child-history read to exist, so the boot ordering can also reach its outcome assertion on the old production source.
 
 Only after that hold is observed does the test release C's close read.
@@ -169,15 +169,17 @@ The close and release ordering is otherwise identical to the boot case.
 The request-count assertion follows the child outcome and `parentKeeps`, so a source gate that skips the read can still reach its close/release failure rather than stop on instrumentation.
 
 The `held-listing-person` counterpart retains the daemon's testing at 2, then a genuine user's in_progress at 3 and testing at 4, all absent from NATS.
-It prepares the same status-equal verifying record, holds the listing at V=4, commits the real checks close and releases the original snapshot through the same boundary.
-The recovered source at S=4 is a person by `dispatch.Actor.Person()`, not merely another session.
+It prepares the same status-equal verifying record, holds the listing at observation sequence 4, commits the real checks close and releases the original snapshot through the same boundary.
+The recovered status change at sequence 4 is authored by a person by `dispatch.Actor.Person()`, not merely another session.
 Its outcome assertion requires testing at 4 and unchanged generation; the fresh move must not stay hidden behind done.
 A real admission pass must hold the parent on C with no slot.
 These runs use `testwait` milestones and release blocked HTTP requests before daemon/database cleanup, including on failure.
 
 Only an actual changed-status event strictly after the record's applied sequence and at or below the listing's sequence can supply this history proof.
-`listedWrite` reads `EventsAfter(record.LastDispatchSeq)` and selects `intake.NewestStatusChange(events, listed.Seq)`.
-Every newer listing of a record still in `record.InWorkflow` reads that bounded history, even if the listed status matches or no marked-write identity is open, because the record can close before application.
+`listedWrite` calls `EventsAfter(record.LastDispatchSeq)`, which reads through the log's current end in 200-event pages.
+`intake.NewestStatusChange(events, listed.Seq)` then selects only a status change at or below the listing's sequence; that sequence does not bound the network read.
+Every newer listing of a record still in `record.InWorkflow` reads that history, even if the listed status matches or no marked-write identity is open, because the record can close before application.
+Comments, messages and claims can advance the log without advancing the issue record's `LastDispatchSeq`, so each qualifying issue can add a paged log walk at boot or retry.
 Outside the workflow, a different listed status reads for committed done/done or an open marked-write identity; equal or older sequenced listings still read no history.
 The listing sets `StatusMoveSeq` to the selected change's sequence only when that change's `dispatch.Actor.Person()` is true (`Kind == "user"`), preserving `DaemonActor` and marked-write identity independently.
 The engine takes that proof as a move only while `0 < StatusMoveSeq <= Seq` (workflow's `statusMoved`).
@@ -292,7 +294,7 @@ That mutation preserves a close for every such phase-status observation, includi
 Run only `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive`, with its own fresh broker.
 It must fail the assertion starting `the held listing hid the person's fresh testing round trip behind the checks close`, after delivery and observation advance to 4.
 Clearing only one distinction is not this control: either the recovered person classification or its movement proof still prevents blanket preservation.
-The earlier ten controls remain required.
+Every earlier control remains required.
 
 For an isolated live control, in a subshell at the repository root set `set -euo pipefail` and `root=$PWD`, source `scripts/e2e/lib/live-daemon-proof.sh`, then call `live_daemon_proof LABEL SLUG TEST EVIDENCE`.
 Use the exact test above and a separate evidence directory for each control; the helper builds that mutant's driver and starts a fresh broker.

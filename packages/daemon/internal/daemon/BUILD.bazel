@@ -558,6 +558,7 @@ go_test(
         "parent_waits_close_live_test.go",
         "parent_waits_echo_order_live_test.go",
         "parent_waits_every_start_test.go",
+        "parent_waits_held_listing_live_test.go",
         "parent_waits_live_test.go",
         "parent_waits_no_slot_test.go",
         "parent_waits_restart_live_test.go",
