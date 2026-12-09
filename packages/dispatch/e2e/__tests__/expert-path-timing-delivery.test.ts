@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { displayMilliseconds } from "../../scripts/expert-path/expert-path-browser";
 import { deliveryMatches } from "../../scripts/expert-path/expert-path-delivery";
 import {
@@ -17,7 +18,6 @@ import {
   deliveryLogs,
   deliveryParts,
   deliveryRow,
-  dirs,
   evidence,
   figures,
   issues,
@@ -33,6 +33,8 @@ import {
   uuid,
   window,
 } from "./expert-path-timing-fixtures";
+
+const dirs = temporaryDirectories("expert-path-timing");
 
 test("Send joins by message and session; an eligible Send without accept stays a 60 s bound", () => {
   const input = allSteps();

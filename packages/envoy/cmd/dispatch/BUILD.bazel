@@ -196,6 +196,7 @@ go_test(
         "decisions_step_command_test.go",
         "decisions_step_test.go",
         "defect_causes_test.go",
+        "define_side_question_kill_test.go",
         "delivery_audit_test.go",
         "deploys_e2e_test.go",
         "devsignin_restart_test.go",
