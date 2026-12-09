@@ -134,10 +134,11 @@ var sideAbandonAfter = CleanupAfterContext + 15*time.Second
 // each finding on a path whose class at its side is not one of the tool's, and count it. (5) Fill
 // each empty anchor from the side's file. (6) Compare the sides through the change's renames.
 // Each failure is a FAILED row with its reason, and Execute stops at the first. env.Deadline of 0
-// is DefaultDeadline; a side the deadline ends is FAILED "did not end within <deadline>", and one
-// that ctx ends is FAILED with ctx's cause (context.WithTimeoutCause names the report's deadline).
-// Either reason goes on with the error that the Plan or the Run returned, where that error says
-// more than the context's own (within).
+// is DefaultDeadline. The Plan or a side that the deadline or ctx ends is FAILED with ctx's cause
+// once ctx has ended by the time within answers, whichever ended it (context.WithTimeoutCause
+// names the report's deadline), and FAILED "did not end within <deadline>" when only its own
+// deadline ended it. Either reason goes on with the error that the Plan or the Run returned, where
+// that error says more than the context's own (within).
 func Execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	start := time.Now()
 	row := execute(ctx, t, env, changes)
@@ -236,14 +237,15 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	return row
 }
 
-// within runs call under a deadline of its own. A call the deadline ends is the error "did not end
-// within <deadline>", and one the caller's context ends is that context's cause. Once the deadline
-// has passed, within waits up to sideAbandonAfter for the call to return; once the caller's context
-// has ended, before or during that wait, it waits up to abandonAfter from then. A call that has not
-// returned by the first of these is left behind. Where the call returns in that wait an error whose
-// text is not the context's own error or cause (a tool's command names itself, its directory and
-// its standard error), the error goes on with that text: "did not end within <deadline>: <the
-// call's error>".
+// within runs call under a deadline of its own. The error of a call that the deadline or the
+// caller's context ends is the caller's context's cause once that context has ended by the time
+// within answers, whichever ended the call, and "did not end within <deadline>" when only the
+// call's own deadline ended it. Once the deadline has passed, within waits up to sideAbandonAfter
+// for the call to return; once the caller's context has ended, before or during that wait, it
+// waits up to abandonAfter from then. A call that has not returned by the first of these is left
+// behind. Where the call returns in that wait an error whose text is not the context's own error
+// or cause (a tool's command names itself, its directory and its standard error), the error goes
+// on with that text, as in "did not end within <deadline>: <the call's error>".
 func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()

@@ -1832,8 +1832,8 @@ is the check run
 `quality-report`, posted complete through .github/scripts/post-check-run.sh, which no ruleset
 requires. It is failure when a tool could not read its input, ran past its deadline or was not at
 its pin (a FAILED row), or when a path has no class or one the table does not hold.
-The FAILED row of a side that a deadline ended names the deadline: the side's own (`did not end within 6m0s`) or the report's.
-Where a deadline stopped a command, the row names that command and its directory (`tools/quality/internal/tools/exec.go#ended`).
+The FAILED row of a side that a deadline ended names the report's deadline once the report's deadline has passed, and the side's own (`did not end within 6m0s`) otherwise.
+Where a deadline stopped a command, the row names that command and its directory (`tools/quality/internal/tools/exec.go#ended`) when the tool returns within the wait that follows the deadline: up to 75 s after a side's own deadline, and up to 10 s after the report's.
 The row retains the last 20 lines available from standard error and, when non-empty, standard output.
 A failed check is read by Legion's daemon, which wakes the pull request's roles on "`<head>` failed
 quality-report", so a role sees a tool that could not read the change as it sees any failed
