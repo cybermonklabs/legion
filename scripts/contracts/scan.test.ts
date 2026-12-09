@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { fixtureSuite, write } from "./fixture";
+import { passes, refuses } from "./copy-fixture";
+import { fixtureSuite, type Ran, write } from "./fixture";
 import { compilerPinProblem } from "./scan";
 
 // The copy scan of docs/contracts.md, "Copies across languages". Each row plants a JSON Schema
@@ -79,6 +80,21 @@ function hits(stdout: string): Hit[] {
   });
 }
 
+/** Refuses the run for each match it printed and for nothing else. No list row of this file
+ * covers a match, so each match fails, naming its rule, entry, schema and declaration. */
+function refusesEachMatch(done: Ran, label: string) {
+  const found = hits(done.stdout);
+  refuses(
+    done,
+    label,
+    ...found.map(
+      (hit) =>
+        `contracts:check: copies: unlisted ${hit.rule} match of ${hit.entry} schema ${hit.schema}: ${hit.path}#${hit.symbol} at ${JSON.stringify(hit.at)} (${hit.category}, line `
+    ),
+    `contracts:check: ${found.length} problem${found.length === 1 ? "" : "s"}`
+  );
+}
+
 const lines = (...text: string[]) => `${text.join("\n")}\n`;
 
 // T24: one declaration of each category the scan knows, in each language, all named Widget, a
@@ -146,8 +162,7 @@ describe("bun run contracts:check", () => {
   test("the name rule reads each declared category and no other", () => {
     const root = treeWith({ "planted/names.ts": NAMES_TS, "planted/names.go": NAMES_GO });
     const done = suite.run(root, ["--check"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
+    refusesEachMatch(done, "name rule categories");
     const found = hits(done.stdout)
       .filter((hit) => hit.rule === "name" && hit.entry === "fixture-schema")
       .map((hit) => `${hit.path}#${hit.symbol} ${hit.category} ${hit.schema}`)
@@ -186,8 +201,7 @@ describe("bun run contracts:check", () => {
       "planted/root.ts": "export type WidgetDocument = { widget: string };\n",
     });
     const done = suite.run(root, ["--check"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
+    refusesEachMatch(done, "root name");
     expect(hits(done.stdout)).toContainEqual(
       expect.objectContaining({
         rule: "name",
@@ -335,8 +349,8 @@ describe("bun run contracts:check", () => {
   for (const [name, files, expected] of structural) {
     test(`the structural rule finds ${name}`, () => {
       const done = suite.run(treeWith(files), ["--check"]);
-      expect(done.stderr).toBe("");
-      expect(done.exitCode).toBe(0);
+      if (expected.length === 0) passes(done, name);
+      else refusesEachMatch(done, name);
       const found = hits(done.stdout)
         .filter((hit) => hit.rule === "structural" && hit.entry === "fixture-schema")
         .map((hit) => `${hit.path}#${hit.symbol} ${hit.schema}`)
@@ -460,8 +474,7 @@ describe("builder and literal rules through contracts:check", () => {
     test(`reads ${name} without exempting the planted copy`, () => {
       const root = treeWith({ "planted/builder.ts": text });
       const done = suite.run(root, ["--check"]);
-      expect(done.stderr).toBe("");
-      expect(done.exitCode).toBe(0);
+      refusesEachMatch(done, name);
       expect(done.stdout).toContain("copy scan: builder:");
       const matches = hits(done.stdout).filter(
         (hit) =>
@@ -550,8 +563,7 @@ describe("builder and literal rules through contracts:check", () => {
       "planted/direct.ts": source("export const Direct = z.object({ wa: z.string().optional() });"),
     });
     const done = suite.run(root, ["--check"]);
-    expect(done.exitCode).toBe(0);
-    expect(done.stderr).toBe("");
+    refusesEachMatch(done, "direct shape");
     expect(
       hits(done.stdout).filter(
         (hit) =>

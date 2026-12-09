@@ -379,7 +379,6 @@ export interface BaseEntry extends SchemaEntry {
   compatibility?: string;
   cases: { path: string }[];
   hasCopies: boolean;
-  hasCopyLists: boolean;
   copies: { path: string; symbol: string; at?: string | undefined; schema: string }[];
 }
 
@@ -413,7 +412,6 @@ export function parseBaseRegisterFile(file: string, contents: string): BaseEntry
       return typeof path === "string" ? [{ path }] : [];
     }),
     hasCopies: has("copies"),
-    hasCopyLists: ["copies", "kept_names", "kept_matches"].some(has),
     copies: copies.data,
     ...(typeof rootName === "string" ? { root_name: rootName } : {}),
     source: {

@@ -100,8 +100,9 @@ After selecting the landing base, CI derives and deduplicates these metadata com
 It fetches each exact SHA through `fetch-depth-if-shallow.sh --depth=1`, without fetching all history or making a full clone shallow.
 The pristine generated-file check still runs before writing outputs, and missing immutable source still fails.
 
-Unlisted-match failures are temporarily enabled only when a head or base register file writes a `copies`, `kept_names` or `kept_matches` key.
-This condition includes empty lists and is removed when the first inventory is seeded; until then, the report prints unlisted matches without failing them.
+Each match fails, naming its rule, entry, schema and declaration, unless a list row covers it or a `sameoutput` metadata row exempts it (`scripts/contracts/copies.ts`).
+An absent `copies`, `kept_names` or `kept_matches` key covers no match, the same as an empty list.
+The keys the base register files write do not change which matches fail.
 The rows of `scripts/contracts/copies.test.ts`, `copy-history.test.ts`, `copy-history-controls.test.ts`, `copy-base-workspace.test.ts`, `sameoutput.test.ts` and `sameoutput-boundaries.test.ts` hold the list and history rules.
 The rows of `scripts/contracts/scan.test.ts`, `packages/contracts/scripts/contracts-scan.test.ts` and the `TestContractScan*` rows of `tools/contractscan` hold the scanners.
 

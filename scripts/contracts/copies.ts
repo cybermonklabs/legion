@@ -1,11 +1,8 @@
 // A listed row locates one declaration. Coverage is per schema; physical occurrences count once.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   type BaseEntry,
   type Entry,
   fileId,
-  parseBaseRegisterFile,
   type RegisterDirs,
 } from "../../packages/contracts/scripts/contracts-register";
 import type { Declaration } from "../../packages/contracts/scripts/contracts-scan";
@@ -163,31 +160,19 @@ export function copyListProblems(
       message: `${BASE_REF}: its copy inventory is unreadable: ${error instanceof Error ? error.message : String(error)}`,
     });
   }
-  // Initial lists are delivered separately from the consumer. Empty written keys enable coverage
-  // too, and an established base cannot turn coverage off by dropping its head's keys.
-  const enabled =
-    baseEntries.some((entry) => entry.hasCopyLists) ||
-    entries.some(
-      (entry) =>
-        parseBaseRegisterFile(entry.file, readFileSync(join(root, entry.file), "utf8")).hasCopyLists
-    );
-  if (enabled) {
-    for (const match of scan.matches) {
-      const { declaration, entry, schema, rule } = match;
-      if (exempt.has(declaration)) continue;
-      if (covered.get(JSON.stringify([entry, schema, rule]))?.has(declaration)) continue;
-      if (rule === "name" && covered.get(JSON.stringify([entry, rule]))?.has(declaration)) continue;
-      problems.push({
-        kind: "copies",
-        entry,
-        file: declaration.path,
-        message: `unlisted ${rule} match of ${entry} schema ${schema}: ${declaration.path}#${declaration.symbol} at ${JSON.stringify(declaration.at)} (${declaration.category}, line ${declaration.line})${sameOutputFile(declaration.path) === undefined ? "" : "; no sameoutput metadata row names this old declaration"}`,
-      });
-    }
-  } else
-    lines.push(
-      "copy lists: unlisted-match enforcement is deferred while neither head nor base register has a copies, kept_names or kept_matches key; remove this condition when the initial inventory is seeded"
-    );
+  // Each match fails unless a list row covers it or a sameoutput metadata row exempts it.
+  for (const match of scan.matches) {
+    const { declaration, entry, schema, rule } = match;
+    if (exempt.has(declaration)) continue;
+    if (covered.get(JSON.stringify([entry, schema, rule]))?.has(declaration)) continue;
+    if (rule === "name" && covered.get(JSON.stringify([entry, rule]))?.has(declaration)) continue;
+    problems.push({
+      kind: "copies",
+      entry,
+      file: declaration.path,
+      message: `unlisted ${rule} match of ${entry} schema ${schema}: ${declaration.path}#${declaration.symbol} at ${JSON.stringify(declaration.at)} (${declaration.category}, line ${declaration.line})${sameOutputFile(declaration.path) === undefined ? "" : "; no sameoutput metadata row names this old declaration"}`,
+    });
+  }
   if (!("kind" in base)) {
     try {
       problems.push(...copyHistoryProblems(base, baseEntries, scan, copies));

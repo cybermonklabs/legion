@@ -167,8 +167,10 @@ describe("copy lists (T26, T41)", () => {
 });
 
 describe("unlisted copy controls", () => {
-  const controls: [string, string, string, boolean][] = [
-    ["planted zod copy", "planted/zod.ts", copied, false],
+  // Neither the base nor the zod row's register writes a copies, kept_names or kept_matches key.
+  // The other rows write an empty copies list. Each planted match fails either way.
+  const controls: [string, string, string, boolean, string?][] = [
+    ["planted zod copy with no list key", "planted/zod.ts", copied, false, ""],
     [
       "planted Go copy",
       "planted/copy.go",
@@ -195,14 +197,9 @@ describe("unlisted copy controls", () => {
       false,
     ],
   ];
-  for (const [name, path, text, pass] of controls) {
+  for (const [name, path, text, pass, lists = "copies: []\n"] of controls) {
     test(name, () => {
-      const root = treeWith(
-        suite,
-        "copies: []\n",
-        { [path]: text },
-        { Widget: widget, Gadget: gadget }
-      );
+      const root = treeWith(suite, lists, { [path]: text }, { Widget: widget, Gadget: gadget });
       const done = suite.run(root, ["--check"]);
       if (pass) passes(done, name);
       else
