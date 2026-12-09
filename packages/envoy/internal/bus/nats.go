@@ -3553,11 +3553,11 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // JetStream acknowledgement each end with that bound. A core publish and its flush take nats.go's
 // connection lock before they wait on ctx, so a send made while a reconnect's handshake holds that
 // lock waits for that attempt, up to the client's connect timeout (connectTimeout, 5 s), past that
-// bound; readWithin lists such calls. The listener's wake report publishes this way
-// (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus ends inside the
-// bound the report gave it, but for that wait. The listener's HTTP handlers bound their publishes
-// by their own ctx the same way, through PublishEachWithin (the webhook routes),
-// PublishAckWithinKeptFor (the send route) and PublishAckOn (the publish route).
+// bound; readWithin lists such calls. The listener's HTTP handlers bound their publishes by their
+// own ctx the same way, through PublishEachWithin (the webhook routes), PublishAckWithinKeptFor
+// (the send route) and PublishAckOn (the publish route), and its wake reports through
+// PublishStoredAck (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus
+// ends inside the bound the report gave it, but for that wait.
 func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) error {
 	_, err := c.PublishReportingDuplicateWithin(ctx, item)
 	return err

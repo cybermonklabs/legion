@@ -963,21 +963,26 @@ const senderStampReadTimeout = 1 * time.Second
 // it: only the store's word that the key is gone can make a record-based stopped answer or a 404,
 // and a store or a bus that did not answer earns the 503 that asks the sender to try the same
 // route again. A target with no entry within the gone horizon that is not handed off raises the
-// wake report whatever the record says, exactly where a 404 always raised it; one whose probe met
-// no responders raises none, as a lingering entry never did, and nor does a no_receiver target,
-// which runs. The route publishes that report off its answer, and again until the stream
-// acknowledges it, the grant refuses it, wakeReportBudget ends or the listener stops
-// (reportAgentWake, publishWakeReport). When wakeReportsInFlight reports are already retrying, the
-// listener drops the report and logs `legion wake report dropped` (wakeReporter.report). A message
-// the route stores for a target with no entry is on the session's agent subject, so each
-// listener's durable reads it too. When the session still has no entry within the gone horizon
-// after the one wait, the listener the session's interest row names, or each listener when the
-// session has no row, offers it to the stopped Legion agent's daemon again and, when no daemon
-// takes it, stores one more wake report (decideNoRecordAgentMessage). The daemon takes the first
-// wake of a released role and no second one (TakePodWake). A target that cannot take the
-// payload's delivery mode (deliveryModeVerdict for a session with an entry,
-// stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
-// answers is written through record, so this route's one line per request is written with it.
+// wake report whatever the record says, at each answer it then gets, exactly where a 404 always
+// raised it; one whose probe met no responders raises none, as a lingering entry never did, and
+// nor does a no_receiver target, which runs. The route publishes that report off its answer, and
+// again until the stream acknowledges it, the grant refuses it, wakeReportBudget ends or the
+// listener stops (reportAgentWake, publishWakeReport). When wakeReportsInFlight reports are already
+// retrying, the listener drops the report and logs `legion wake report dropped`
+// (wakeReporter.report). The report is keyed on the message the stream holds for the send
+// (agentWakeID): the copy this send stored, or the one an earlier send under the same idempotency
+// key stored, which a repeat finds (requestRecord.held), and the request's own envelope where the
+// stream holds no copy of it (the 404, the 403, the connected-only 409 and a publish that failed).
+// A message the route stores for a target with no entry is on the session's agent subject, so
+// each listener's durable reads it too. When the session still has no entry within the gone
+// horizon after the one wait, the listener the session's interest row names, or each listener when
+// the session has no row, offers it to the stopped Legion agent's daemon again and, when no daemon
+// takes it, reports the wake again under the same key (decideNoRecordAgentMessage), which the
+// stream already holds, so one message stores one wake report. The daemon takes the first wake of
+// a released role and no second one (TakePodWake). A target that cannot take the payload's
+// delivery mode (deliveryModeVerdict for a session with an entry, stoppedDeliveryModeVerdict for
+// one with only a record) is the 403 naming it. Every one of those answers is written through
+// record, so this route's one line per request is written with it.
 //
 // Before any of them, a message of an agent session whose count under the operator's sender limit
 // is empty is the 429 refuseSenderRateLimited writes, with nothing read, reported or stored
@@ -1140,6 +1145,22 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		hasEntry := err == nil
 		var known session.KnownSession
+		// wakeOwed is a send whose target has no entry and whose message no daemon took: it owes
+		// the target's agent wake, which wake reports at each answer from the point the wake is
+		// owed, before the answer is written (the request's line names the sender of a charge that
+		// cost one), under the event id of the message the stream holds for the send, or of the
+		// request's own envelope where it holds none (reportAgentWake). The wake is what the
+		// message costs its sender, but for a repeat of a stored copy and for a publish the bus
+		// refused because a narrowing began after the send's read of the stream's subjects
+		// (bus.Client.UndeployedRefusal), which sent nothing: each costs nothing
+		// (senderCharge.published).
+		wakeOwed := false
+		wake := func(eventID string) {
+			if wakeOwed {
+				reportAgentWake(d.wakes, logger, targetSession, eventID)
+				charge.woke()
+			}
+		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			// A stopped Legion agent whose daemon answers for it takes the message through that
 			// daemon (handOffToLegion), ahead of the known-session record below: that record
@@ -1183,15 +1204,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			// Nothing took the message. A session of a released Legion issue pod is gone from the
 			// bucket with its pod, and this answer is the only sight of the message meant for it
-			// that no daemon answers: the wake is reported so the pod comes back, whether its
-			// record lets the message be stored for it below or the 404 here leaves the sender's
-			// next attempt to reach it.
-			reportAgentWake(d.wakes, logger, targetSession)
-			// The wake is what this message costs its sender, whatever is answered below, but for
-			// a publish the bus refused because a narrowing began after the check above, which
-			// sent nothing and costs nothing (senderCharge.published).
-			charge.woke()
+			// that no daemon answers: the wake is owed so the pod comes back, whether its record
+			// lets the message be stored for it below or the 404 here leaves the sender's next
+			// attempt to reach it. The 404 stores nothing, so its wake names the request's own
+			// envelope.
+			wakeOwed = true
 			if !recorded {
+				wake(item.EventID)
 				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
 				return
 			}
@@ -1209,6 +1228,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			verdict = stoppedDeliveryModeVerdict(targetSession, known, item.Payload)
 		}
 		if verdict.refusal != "" {
+			wake(item.EventID)
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, verdict.refusal)
 			return
 		}
@@ -1239,6 +1259,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			state = sessionStateNoReceiver
 		}
 		if request.ConnectedOnly && state == sessionStateStopped {
+			wake(item.EventID)
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
@@ -1247,9 +1268,21 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err != nil {
+			// A publish that failed leaves item the request's own envelope, and the stream holds no
+			// copy this send could read, so the wake names that envelope.
+			wake(item.EventID)
 			record.refuseBusUnavailable(w, err)
 			return
 		}
+		// The wake names the copy the stream holds: the one this send stored, or the earlier one a
+		// repeat under the same idempotency key found (requestRecord.held), whose event id the
+		// repeat's answer carries only where its sender may read that copy (requestSender.answer).
+		// So every listener's durable that decides the stored message reports the same wake.
+		stored := item.EventID
+		if record.held != "" {
+			stored = record.held
+		}
+		wake(stored)
 		// Counted here, and only here: the send is accepted and the stream has stored it. A
 		// publish the bus refused stored nothing, and a duplicate the stream recognised stored
 		// nothing new, so neither is a message now waiting for a session that stopped answering,

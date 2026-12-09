@@ -223,12 +223,15 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 
 // reportNoRecordWake reports the wake of sessionID, a session with no record whose message no
 // Legion daemon took (decideNoRecordAgentMessage), with one publish the stream must store
-// (storeAgentWake), and settles the message on its answer. A stored report is logged and counted
-// delivery_status="wake_reported", and the message is acknowledged; its attempt entry stays, so a
-// redelivery an acknowledgement lost on the wire brings is an attempt-dedupe skip and reports no
-// second wake. A report the stream did not store sends the message back for the agent wait, so its
-// next delivery reads the record again and tries the report again; it takes a free slot when there
-// is one, and is sent back whether or not it got one. At the stream's last delivery
+// (storeAgentWake), and settles the message on its answer. The report is keyed on item's event id,
+// the stored message's (agentWakeID), as the send route's report of the same message is
+// (reportAgentWake), so the stream keeps one report of the message whichever listeners decide it,
+// and a report it already held under that key counts as stored. A stored report is logged and
+// counted delivery_status="wake_reported", and the message is acknowledged; its attempt entry
+// stays, so a redelivery an acknowledgement lost on the wire brings is an attempt-dedupe skip and
+// reports no second wake. A report the stream did not store sends the message back for the agent
+// wait, so its next delivery reads the record again and tries the report again; it takes a free
+// slot when there is one, and is sent back whether or not it got one. At the stream's last delivery
 // (consumerMaxDeliver), or with nothing that redelivers or bounds the message - a core delivery, or
 // metadata that does not parse - a report not stored is logged and the message is acknowledged,
 // since the stream sends it no more.
@@ -251,7 +254,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID)
+	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.EventID)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

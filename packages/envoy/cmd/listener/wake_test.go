@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -80,8 +81,8 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 // client in a test answers its 404s as it always did.
 func TestAWakeReportWithNoBusIsDropped(t *testing.T) {
 	t.Parallel()
-	publishWakeReport(context.Background(), clock.Real(), nil, logging.New("test"), wakeReport{Kind: wakeKindReady})
-	reportAgentWake(nil, logging.New("test"), "")
+	publishWakeReport(context.Background(), clock.Real(), nil, logging.New("test"), wakeReport{Kind: wakeKindReady}, freshWakeID())
+	reportAgentWake(nil, logging.New("test"), "", "")
 	if !bus.StreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the stream does not capture the wake topic")
 	}
@@ -154,7 +155,8 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 
 // requireEveryWakeReportCrossesTheBus publishes a report of each kind through a client of the
 // server at clientURL, each publish made inside around (around(i, publish) for the i-th report),
-// and reads what crossed the bus on a core subscriber of readURL, one message for each report.
+// and reads what crossed the bus on a core subscriber of readURL, one message for each report,
+// each under its key as its stream message id and its dedupe key, with the event id made of it.
 func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
 	t.Helper()
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), as its
@@ -186,22 +188,29 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 	} {
 		// The report's attempt, budget and retry waits and the client's acknowledgement wait are held
 		// to the give-up (heldToTheGiveUp), so each report is one attempt that ends when the stream
-		// answers it, however late, and the row reads one message per report. A followed-topic report
-		// is stored once under its key (storeKeyedWake), as the delivery stores it.
+		// answers it, however late, and the row reads one message per report. Each goes under the
+		// key its producer gives it: the route's role wake and listener_ready one of their own
+		// (freshWakeID), the route's agent wake its message's (agentWakeID), and a followed-topic
+		// report its interval's, stored once under it (storeKeyedWake), as the delivery stores it.
 		reportClock := heldToTheGiveUp(t)
 		logger := logging.New("test")
 		var key string
 		var stored error
 		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
 			around(i, func() {
-				if report.Kind != wakeKindFollowed {
-					publishWakeReport(context.Background(), reportClock, client, logger, report)
+				switch report.Kind {
+				case wakeKindFollowed:
+					now := time.Now()
+					report.At = now.UnixMilli()
+					key = followedWakeID(report.Session, report.Topic, now)
+					stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key)
 					return
+				case wakeKindAgent:
+					key = agentWakeID(report.Session, id.New())
+				default:
+					key = freshWakeID()
 				}
-				now := time.Now()
-				report.At = now.UnixMilli()
-				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key)
+				publishWakeReport(context.Background(), reportClock, client, logger, report, key)
 			})
 		})
 		if stored != nil {
@@ -246,14 +255,12 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if report.Kind == wakeKindFollowed {
-			if payload["topic"] != report.Topic || payload["session"] != report.Session {
-				t.Errorf("followed-topic payload = %v, want topic %s and session %s", payload, report.Topic, report.Session)
-			}
-			if item.EventID != keyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
-				t.Errorf("followed-topic event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
-					item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
-			}
+		if item.EventID != keyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
+			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
+				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
+		}
+		if report.Kind == wakeKindFollowed && (payload["topic"] != report.Topic || payload["session"] != report.Session) {
+			t.Errorf("followed-topic payload = %v, want topic %s and session %s", payload, report.Topic, report.Session)
 		}
 	}
 }
@@ -321,7 +328,7 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 	go func() {
 		defer close(reported)
 		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-released"})
+			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", id.New()))
 	}()
 
 	// The first attempt finds no stream and ends: the report says it will try again and waits
@@ -400,7 +407,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
 		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-denied"})
+			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", id.New()))
 	})
 	elapsed := time.Since(started)
 	output := logs.String()
@@ -447,12 +454,12 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	logger := logging.NewWithWriter("test", logs)
 
 	for i := range wakeReportsInFlight {
-		reportAgentWake(reporter, logger, fmt.Sprintf("session-%d", i))
+		reportAgentWake(reporter, logger, fmt.Sprintf("session-%d", i), id.New())
 	}
 	if got := len(reporter.slots); got != wakeReportsInFlight {
 		t.Fatalf("%d reports are in flight after %d were raised, want every slot taken", got, wakeReportsInFlight)
 	}
-	reportAgentWake(reporter, logger, "one-too-many")
+	reportAgentWake(reporter, logger, "one-too-many", id.New())
 	if got := len(reporter.slots); got != wakeReportsInFlight {
 		t.Fatalf("a report past the cap left %d in flight, want it dropped at %d", got, wakeReportsInFlight)
 	}
