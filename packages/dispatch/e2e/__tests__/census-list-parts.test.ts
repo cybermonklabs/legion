@@ -1081,6 +1081,13 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "status transfer through an Object.defineProperty getter fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box: {text?: string} = {}; Object.defineProperty(box, "text", {get: () => statusLabel(status)}); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status transfer through a method of a nested object field fails",
     file: "features/consumer/Consumer.tsx",
     source:
