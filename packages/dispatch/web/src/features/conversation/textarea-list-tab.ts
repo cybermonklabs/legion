@@ -494,12 +494,43 @@ export function listTabEdit(
   return moved === undefined ? undefined : joinEdits(text, start, moved.end, edits);
 }
 
-/** Whether the selection holds part of the words of one of the item's own paragraphs, not of its
- *  nested lists, as the Proof editor's `touchesParagraph` reads it. A paragraph's words start at
- *  its first word, which for a task comes after its box, so a selection that holds only the
- *  item's marker, its box or the line break before it does not touch the item. An item that
- *  opens with no words has one place, where the caret stands after its marker and box: the
- *  selection touches it when it starts at or before that place and ends at or after it. */
+/** CommonMark without GFM reads a task's box as words. GFM's words start after the box and its
+ *  following space or tab, or on the next line when the box ends its own line. */
+function afterTaskBox(text: string, words: number): number {
+  const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t])/y;
+  box.lastIndex = words;
+  return box.test(text) ? box.lastIndex : words;
+}
+
+/** Maps a selection end before an item's words on its marker line to their start: the editor has
+ *  no selectable place in the indent, quote prefix, marker, padding or task box before them.
+ *  An empty item has one place, after its marker and box. */
+function toItemWords(text: string, offset: number): number {
+  const start = offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+  let head = markerLine(text, start);
+  if (head === undefined) return offset;
+  let words = head.at + head.token.length + head.padding.length;
+  // Markers that share a line have the innermost item's words.
+  while (!head.empty) {
+    const inner = markerLine(text, words, 0);
+    if (inner?.at !== words) break;
+    head = inner;
+    words = head.at + head.token.length + head.padding.length;
+  }
+  if (head.empty) return Math.max(offset, head.end);
+  const boxEnd = afterTaskBox(text, words);
+  if (boxEnd !== words) {
+    words = boxEnd;
+    while (text[words] === " " || text[words] === "\t") words++;
+  }
+  return Math.max(offset, words);
+}
+
+/** Whether the selection, after its ends map to item words, holds part of the words of one of
+ *  the item's own paragraphs, not of its nested lists, as the Proof editor's `touchesParagraph`
+ *  reads it. A task's words start after its box. An item that opens with no words has one place,
+ *  after its marker and box: the selection touches it when it reaches that place, including
+ *  when its original end stood at the item's line start. */
 function touchesItem(
   text: string,
   item: Item,
@@ -524,15 +555,7 @@ function touchesItem(
     if (childStart === undefined || childEnd === undefined || from >= original(childEnd)) {
       return false;
     }
-    let words = original(childStart);
-    if (index === 0) {
-      // CommonMark without GFM reads a task's box as the first of its words. GFM's words start
-      // after the box and the space or tab after it, or on the next line when the box ends its
-      // own line.
-      const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t])/y;
-      box.lastIndex = words;
-      if (box.test(text)) words = box.lastIndex;
-    }
+    const words = index === 0 ? afterTaskBox(text, original(childStart)) : original(childStart);
     return words < to;
   });
 }
@@ -656,16 +679,21 @@ function sinkItem(
   return true;
 }
 
-/** Plans selected sibling runs from one tree, then re-indents each moved subtree once.
- *  Descendants of moved items are never revisited. Lifts adopt following siblings under the
- *  last lifted item. The disjoint source edits share one replacement and position map, so the
- *  browser owns a single insertText and Undo. A caret retains `listTabEdit`'s behavior. */
+/** Maps selection ends in marker lines to item words, then plans selected sibling runs from one
+ *  tree and re-indents each moved subtree once. A marker-only selection becomes a caret at the
+ *  words and moves that item. Descendants of moved items are never revisited. Lifts adopt
+ *  following siblings under the last lifted item. The disjoint source edits share one
+ *  replacement and position map, so the browser owns a single insertText and Undo. A caret
+ *  retains `listTabEdit`'s behavior. */
 export function listSelectionTabEdit(
   text: string,
   from: number,
   to: number,
   outdent: boolean
 ): ListTabEdit | undefined {
+  if (from === to) return listTabEdit(text, from, outdent);
+  from = toItemWords(text, from);
+  to = toItemWords(text, to);
   if (from === to) return listTabEdit(text, from, outdent);
   const { bare, original, tree } = selectionTree(text, from, to);
   const edits: SourceEdit[] = [];

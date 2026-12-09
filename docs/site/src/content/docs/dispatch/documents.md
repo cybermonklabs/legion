@@ -52,8 +52,10 @@ In a heading, quoted paragraph, code block or other paragraph outside a list ite
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
 With a selection, each item the selection touches moves as it does in a document.
-A selection touches an item only when it holds part of the item's words: its marker, a task's box or the line break before it does not count.
-An item with no words counts when the selection reaches the place after its marker, or after a task's box.
+A selection touches an item when it holds part of the item's words.
+An end of a selection in an item's marker, task box, quote prefix or indent before its marker counts as the start of that item's words.
+A selection of only a marker moves that item as the caret there does.
+An item with no words counts when the selection reaches the place after its marker and task box, including from the start of its line.
 An item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
 When the first of those children has nothing after its marker and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item.

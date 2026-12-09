@@ -653,6 +653,86 @@ for (const { after, box, outdent, stops, text } of [
   }
 }
 
+// The editor has no selectable marker: both ends of a marker-only selection stand at the
+// item's words, where the caret moves that item. The source selection stays on the moved line.
+for (const { box, flat, nested } of [
+  {
+    box: "",
+    flat: "- One\n- Two\n- Three",
+    nested: "- One\n  - Two\n- Three",
+  },
+  {
+    box: "[ ] ",
+    flat: "- [ ] One\n- [ ] Two\n- [ ] Three",
+    nested: "- [ ] One\n  - [ ] Two\n- [ ] Three",
+  },
+  {
+    box: "",
+    flat: "> - One\n> - Two\n> - Three",
+    nested: "> - One\n>   - Two\n> - Three",
+  },
+] as const) {
+  for (const [outdent, before, after] of [
+    [false, flat, nested],
+    [true, nested, flat],
+  ] as const) {
+    test(`a marker-only selection moves Two with ${outdent ? "Shift+Tab" : "Tab"}: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf("\n") + 1;
+      const to = before.indexOf("Two");
+      const edit = listSelectionTabEdit(before, from, to, outdent);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(markdownItems(moved)).toEqual([
+        [`${box}One`, null],
+        [`${box}Two`, outdent ? null : `${box}One`],
+        [`${box}Three`, null],
+      ]);
+      expect(moved.lastIndexOf("\n", edit.map(from) - 1)).toBe(
+        moved.lastIndexOf("\n", moved.indexOf("Two") - 1)
+      );
+      expect(edit.map(to)).toBe(moved.indexOf("Two"));
+    });
+  }
+}
+
+// An end in the next item's marker maps to its word start, which holds none of its words.
+for (const [before, outdent, after, items] of [
+  [
+    "- Zero\n- One\n- Two\n- Three",
+    false,
+    "- Zero\n  - One\n- Two\n- Three",
+    [
+      ["Zero", null],
+      ["One", "Zero"],
+      ["Two", null],
+      ["Three", null],
+    ],
+  ],
+  [
+    "- Zero\n  - One\n  - Two",
+    true,
+    "- Zero\n- One\n  - Two",
+    [
+      ["Zero", null],
+      ["One", null],
+      ["Two", "One"],
+    ],
+  ],
+] satisfies readonly (readonly [string, boolean, string, MarkdownItems])[]) {
+  test(`a selection from One's words to the next item's marker moves One alone: ${JSON.stringify(before)}`, () => {
+    const from = before.indexOf("One") + 1;
+    const to = before.indexOf("- Two") + 1;
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(markdownItems(moved)).toEqual(items);
+    expect(edit.map(from)).toBe(moved.indexOf("One") + 1);
+    expect(edit.map(to)).toBe(moved.indexOf("- Two") + 1);
+  });
+}
+
 /** A box's text whose lines are `rows`, each after `prefix`, the quotes its list stands in. */
 function quotedLines(prefix: string, ...rows: string[]): string {
   return rows.map((row) => prefix + row).join("\n");
@@ -789,11 +869,10 @@ for (const [levels, child, quotes, moves] of [
 }
 
 // An empty item holds one place, after its marker, as an empty paragraph does in the Proof
-// editor. A selection that ends at the item's line start holds only the line break before it and
-// leaves the item; one that ends at that place touches it. Tab moves First alone under Zero, or
-// First and the empty item.
+// editor. An end at the item's line start maps to that place, so both it and an end after the
+// marker touch the empty item. Tab moves First and the empty item under Zero.
 for (const prefix of ["", "> "]) {
-  test(`a selection ending at an empty item's line start leaves it, and one ending after its marker includes it: ${JSON.stringify(prefix)}`, () => {
+  test(`a selection ending at an empty item's line start or after its marker includes it: ${JSON.stringify(prefix)}`, () => {
     const before = quotedLines(prefix, "- Parent", "  - Zero", "  - First", "  - ", "  - Tail");
     const from = before.indexOf("First");
     const tab = (to: number) => {
@@ -803,18 +882,18 @@ for (const prefix of ["", "> "]) {
       expect(edit.map(from)).toBe(after.indexOf("First"));
       return { after, to: edit.map(to) };
     };
-    const leaves = tab(before.indexOf(`\n${prefix}  - \n`) + 1);
-    expect(leaves.after).toBe(
-      quotedLines(prefix, "- Parent", "  - Zero", "    - First", "  - ", "  - Tail")
+    const atLineStart = tab(before.indexOf(`\n${prefix}  - \n`) + 1);
+    expect(atLineStart.after).toBe(
+      quotedLines(prefix, "- Parent", "  - Zero", "    - First", "    - ", "  - Tail")
     );
-    expect(markdownItems(leaves.after)).toEqual([
+    expect(markdownItems(atLineStart.after)).toEqual([
       ["Parent", null],
       ["Zero", "Parent"],
       ["First", "Zero"],
-      ["", "Parent"],
+      ["", "Zero"],
       ["Tail", "Parent"],
     ]);
-    expect(leaves.to).toBe(leaves.after.indexOf(`\n${prefix}  - \n`) + 1);
+    expect(atLineStart.to).toBe(atLineStart.after.indexOf(`\n${prefix}    - \n`) + 1);
     const takes = tab(before.indexOf(`\n${prefix}  - Tail`));
     expect(takes.after).toBe(
       quotedLines(prefix, "- Parent", "  - Zero", "    - First", "    - ", "  - Tail")
