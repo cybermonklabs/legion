@@ -3,13 +3,13 @@
 # "As for the rest:" — each list in the guide's own order, the paths alone and none of the prose
 # that argues for them.
 #
-# The guide still answers for the runtime, in two halves. This package's reclaim_doc_test.go
+# The guide answers for the runtime, in two halves. This package's reclaim_doc_test.go
 # holds every directory the renderer puts on the issue's volume to these two lists;
 # packages/daemon/internal/textcheck's TestTheReclaimExtractIsTheGuidesReclaimParagraph holds
 # these two lists to the guide's own, and checks there what only the lists can say: that no
-# delete-list path swallows a path the same paragraph exempts. Splitting it that way is what lets
-# an edit to the guide alone start the text-check run rather than every Go lane: the product test
-# no longer reads the guide at all.
+# delete-list path swallows a path the same paragraph exempts. Splitting it that way keeps the
+# guide out of the product test's Bazel data, so an edit to the guide alone reruns
+# textcheck_test, whose data holds the guide and this copy, and not the product test's target.
 #
 # So this file is changed only when that paragraph's lists change, in the same commit as the
 # guide. A path added here and not there, or there and not here, fails the text-check half; a
