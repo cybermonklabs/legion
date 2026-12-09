@@ -47,6 +47,7 @@ go_test(
         "passes_test.go",
         "replicas_test.go",
         "skips_test.go",
+        "start_test.go",
         "summary_test.go",
         "verdict_suite_test.go",
         "verify_test.go",
