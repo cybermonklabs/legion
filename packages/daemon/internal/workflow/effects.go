@@ -1112,7 +1112,7 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 //
 // R9 holds this start as it holds other starts of planning through accepting. It returns held
 // when the issue moved to awaiting_children without launching a worker or raising an entry.
-// carriedSlot is k12's exemption whole (holdPromotedStart): a root that came to the promotion in
+// carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
 // implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
 	readmission *record.Readmission) (held bool, err error) {
@@ -1120,7 +1120,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return false, err
 	}
-	if held, err := e.holdPromotedStart(ctx, tx, s, role, task, carriedSlot, readmission); err != nil || held {
+	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
 	waits, err := e.waitForAgent(ctx, tx, &s, role)

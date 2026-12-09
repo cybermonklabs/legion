@@ -24,8 +24,8 @@ import (
 // it. This file holds the one move every door takes — the transition's guard (Engine.transition),
 // the release of a hold (retryPhase), the restart of a stopped task (startAtFirstStep), the first
 // step of a task that comes due while the run is under way (startReady, holdFirstStep) and the
-// admission pass (StopForChildren) — what the move says, and the return the admission pass makes
-// once no open child is left (ReturnFromChildren).
+// admission pass (StopForChildren, HoldPromotedStart) — what the move says, and the return the
+// admission pass makes once no open child is left (ReturnFromChildren).
 
 // AwaitingChildrenNoticeKind is the kind of the notice a parent's architect is told when the
 // parent enters awaiting_children (awaitingChildrenNotice). It replaces the phase-finished notice
@@ -99,7 +99,7 @@ type childrenHold struct {
 	// names (ReturnFromChildren, start), nil for none: a held root's
 	// release names its todo (retryPhase, startAtFirstStep, and a move of a review round the release
 	// settled, holdForChildren, each reading withReadmission), a re-admitted tree's member brought
-	// back names the tree's (holdPromotedStart), a task's first step names what its start would
+	// back names the tree's (HoldPromotedStart), a task's first step names what its start would
 	// have (holdFirstStep), and the admission pass's stop names the one its queued start named
 	// (StopForChildren, queuedReadmission).
 	Readmission *record.Readmission
@@ -178,9 +178,10 @@ type childrenHold struct {
 // the wait takes the place of; the issue is written where its tasks put it, in awaiting_children
 // over that start unless another task runs (putScopeAt, which reads the wait set on s's issue).
 //
-// The admission pass (internal/admit) reaches it through StopForChildren, which moves a parent in
-// accepting, one whose start is written and not delivered, and one whose worker is in the middle
-// of a phase through this same function.
+// The admission pass (internal/admit) reaches it through StopForChildren for a parent in
+// accepting, an undelivered start or a worker in the middle of a phase, and through
+// HoldPromotedStart for a re-admitted member or a handed-over root whose worker has not started.
+// A root still waiting for promotion keeps todo: only promotion writes it in_progress.
 func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from phase.Phase, hold childrenHold) error {
 	issue, w := s.issue, s.walk
 	if from == phase.AwaitingChildren {
@@ -211,7 +212,16 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 		return err
 	}
 	waits := at == phase.AwaitingChildren
-	if status := PhaseStatus(at); status != "" {
+	writeStatus := true
+	if issue.Status == "todo" && issue.HandedOver && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		// A wait does not open a queued root's tree or take it out of the admission line.
+		// Use the same promotion rule that prevents a run from opening before promotion.
+		writeStatus, err = e.generationStarted(ctx, tx, issue, nil)
+		if err != nil {
+			return err
+		}
+	}
+	if status := PhaseStatus(at); status != "" && writeStatus {
 		if err := e.endsAcceptedBases(ctx, tx, issue, status); err != nil {
 			return err
 		}
@@ -220,7 +230,13 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 		}
 		s.issue.Status = status
 	}
-	if _, err := e.putScopeAt(ctx, tx, &s, at, heldAt, stored); err != nil {
+	if writeStatus {
+		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored)
+	} else {
+		// putScopeAt would write the new phase's status too; this root's promotion owns it.
+		s.issue, err = e.putStanding(ctx, tx, s.issue, at, heldAt)
+	}
+	if err != nil {
 		return err
 	}
 	issue = s.issue
@@ -399,7 +415,7 @@ func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s Task
 
 // childrenHoldingSamePhaseStart is R9's guard on a start of the phase this task stands in, which a
 // retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
-// (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
+// (HoldPromotedStart) each make: the open Dispatch children of the issue that hold it
 // (childrenHoldingTaskStart), none where the role of that step stands on an entry R9 exempts
 // (samePhaseExempt). The pull request is that of s's task, read whole, which it answers too: the
 // retry composes its task from it, reads its review round on it and hands it to the move a settled
@@ -738,13 +754,14 @@ func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return readmission, nil
 }
 
-// holdPromotedStart is R9's guard on a phase worker's start at promotion or the first pass that
-// finds its re-admitted tree running. It returns true when the issue moves to awaiting_children
-// holding the resume task, without a launch, a new entry or a phase-ended message. Besides the
-// merged pull request and accepted-entry exemptions (childrenHoldingSamePhaseStart), carriedSlot
+// HoldPromotedStart is R9's guard on a phase worker's start at promotion, the first pass that
+// finds its re-admitted tree running, or the hand-over of a parent whose old wait ended with its
+// generation. It returns true when it holds task without a launch, a new entry, a retirement or a
+// phase-ended message. Besides the merged pull request and accepted-entry exemptions
+// (childrenHoldingSamePhaseStart), carriedSlot
 // exempts the start: it is k12's exemption of "a root handed over from another tree carrying its
 // slot in `implementing` (`record.QueuedRoot`)".
-func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, carriedSlot bool,
+func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, carriedSlot bool,
 	readmission *record.Readmission) (bool, error) {
 	if carriedSlot {
 		return false, nil

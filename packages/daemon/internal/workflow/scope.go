@@ -893,7 +893,8 @@ func (s TaskScope) pullRequestTask() string {
 // plan's task that merges. A run with no plan rows is its issue. The promotion of a re-admitted
 // tree (admit's startMidPhaseMembers) does not read it: it starts each open step's worker on that
 // step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps of one role
-// each start on their own task. Tests read it for the scope of a role's step.
+// each start on their own task. A hand-over reads it for the carried phase's scope before
+// holding its start; tests read it for the scope of a role's step.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {

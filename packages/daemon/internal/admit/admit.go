@@ -2080,7 +2080,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// where it stood, so no task of the new generation takes that wait. A carried parent that
 	// waited meets the same admission guard again at the hand-over, after its new plan and tree
 	// are written: any new wait belongs to its carried task at the new generation.
-	rewaitChildren := orphan && stored.WaitsOnChildren()
+	carriedWait := stored.ChildrenWait
 	stored.SetChildrenWait(nil)
 	if !orphan {
 		// A new generation starts at admitted with nothing held, as the hold and the wait on a
@@ -2298,7 +2298,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: stored.Key, Generation: stored.Generation, GateCarried: len(gates) > 0}); err != nil {
 			return err
 		}
-		if rewaitChildren {
+		if carriedWait != nil {
 			carried, err := a.store.Issue(ctx, tx, stored.Key)
 			if err != nil {
 				return err
@@ -2306,7 +2306,13 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			if carried == nil {
 				return fmt.Errorf("hold the carried start of %s: its new generation is not recorded", stored.Key)
 			}
-			if _, err := a.engine.StopPromotedWorker(ctx, tx, *carried, nil); err != nil {
+			role := record.TodaysRole(carried.Phase)
+			scope, err := a.engine.PromotedScope(ctx, tx, *carried, role)
+			if err != nil {
+				return err
+			}
+			_, err = a.engine.HoldPromotedStart(ctx, tx, scope, role, carriedWait.Task, false, carried.Readmitted())
+			if err != nil {
 				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
 			}
 		}

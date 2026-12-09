@@ -40,10 +40,11 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	}
 	branches := map[string]string{}
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		mustTaskWrite(t, records.PutIssue(ctx, tx, record.Issue{
-			Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Phase: phase.Implementing, Generation: 1,
+		issue := record.Issue{
+			Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Generation: 1,
 			Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-		}))
+		}
+		mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-208", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: now}
 		tasks := []record.PlanTask{
@@ -107,7 +108,8 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 				mustTaskWrite(t, err)
 			}
 		}
-		return nil
+		_, err = recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

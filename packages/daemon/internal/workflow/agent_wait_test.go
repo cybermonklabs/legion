@@ -673,43 +673,42 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 	})
 }
 
-// An agent freed by a task is handed on while another task owns a wait on open children.
-// a's reviewer start is held while a is the plan's one task. A later owner plan adds b and c,
-// whose steps share k, and z, which needs all three. b runs freely, c waits for k, and the issue
-// stands in implementing beside a's unchanged wait.
+// This starts from the state the owner migration leaves; no register_plan reaches it.
+// a owns its held reviewer start, b runs on k, c waits for k, and z needs all three.
+// The issue stands in implementing beside a's wait. Each case seeds that migrated state
+// directly with seedTasks and cwOwnedWait rather than changing a running one-task plan.
 // b's pass frees k for c; if b's next step also needs k, b waits behind c. A settle while b
 // still holds k starts nothing. If a's held reviewer also uses k, it neither reserves k against
 // c nor takes c's turn when b frees it. No case starts a's held review.
 func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T) {
 	t.Parallel()
-	heldThenAdded := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, aReview string, bSteps []string) record.Issue {
-		t.Helper()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "a", steps: []string{"tester", aReview}, state: record.TaskWaiting})
-		firstStep(t, pool, engine, root.Key)
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
-		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
-			waiting.ChildrenWait.Owner.String() != "a" || waiting.ChildrenWait.Start != phase.Reviewing {
-			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children owning a's reviewing start",
-				root.Key, waiting.Phase, waiting.ChildrenWait)
-		}
-		addTasksBesideChildWait(t, pool, engine, root.Key,
-			keyed(t, "b", "Do b.", bSteps),
-			keyed(t, "c", "Do c.", []string{"implementer:k"}),
-			keyed(t, "z", "Do z.", []string{"reviewer"}, "a", "b", "c"))
-		tasks := tasksOf(t, pool, engine, root.Key)
-		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
-		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitAgent)
-		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
-		return issueOf(t, pool, engine, root.Key)
-	}
 	t.Run("b finishes and frees k", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, _ := waitEngine()
-		root := heldThenAdded(t, pool, engine, "reviewer", []string{"implementer:k"})
+		root := stepRoot(t, pool, phase.Implementing)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 
 		seedTaskPRs(t, pool, root.Key, "b")
 		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
@@ -723,7 +722,30 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 	t.Run("b's next step also uses k", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, _ := waitEngine()
-		root := heldThenAdded(t, pool, engine, "reviewer", []string{"implementer:k", "reviewer:k"})
+		root := stepRoot(t, pool, phase.Implementing)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k", "reviewer:k"}, agents: []claim.Agent{"k", "k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 
 		// Put a merged pull request on b's own branch so b's move onto its reviewer's step is not
 		// held by the open child (childrenHoldingStart), while a's move, on stepRoot's #42 on the
@@ -743,7 +765,30 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 	t.Run("k is still held by b", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := waitEngine()
-		root := heldThenAdded(t, pool, engine, "reviewer", []string{"implementer:k"})
+		root := stepRoot(t, pool, phase.Implementing)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 
 		// Touch the issue in a settled transaction while b still holds k: handOn must see b's
 		// running step on s.issue and leave c waiting, without logging a hand-on.
@@ -764,7 +809,30 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 	t.Run("a's held start shares k", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, _ := waitEngine()
-		root := heldThenAdded(t, pool, engine, "reviewer:k", []string{"implementer:k"})
+		root := stepRoot(t, pool, phase.Implementing)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester", "reviewer:k"}, agents: []claim.Agent{"tester", "k"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		for _, task := range []string{"b", "c"} {
+			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+		}
+		since := stepClock.Add(-time.Hour)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "c", record.StepWaitAgent, &since)
+		})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+		seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "k"), true)
+		seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
+			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
+		root = storedIssue(t, pool, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 		before := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, before, "a", stepPlace(2), record.StepWaitNone)
 		if waiting := issueOf(t, pool, engine, root.Key); waiting.ChildrenWait.Start != phase.Reviewing {

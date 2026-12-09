@@ -805,6 +805,19 @@ func (e *Engine) mergeForwardAskedWorkerOf(ctx context.Context, tx pgx.Tx, s Tas
 	if err != nil {
 		return "", err
 	}
+	// Runs keeps only the latest run of each place. A new role at that place can hide
+	// the removed role's retained worker, whose own history still names the recipient.
+	if s.walk.Stored && !taskWorks(s.walk, role) && !slices.ContainsFunc(runs, func(run record.Run) bool {
+		return run.Ref.Task() == s.taskID && run.Role == role
+	}) {
+		last, found, err := e.store.LastRunOfRole(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, role)
+		if err != nil {
+			return "", err
+		}
+		if found {
+			return mergeForwardAskedWorker(s, role, []record.Run{last})
+		}
+	}
 	return mergeForwardAskedWorker(s, role, runs)
 }
 
@@ -838,7 +851,7 @@ func mergeForwardAskedWorker(s TaskScope, role claim.Role, runs []record.Run) (c
 		}
 		return "", fmt.Errorf("read the %s worker asked for task %s of %s: its stored run names no claim of project %s", role, s.walk.Task, s.issue.Key, project)
 	}
-	if _, placed := s.walk.runPlace(role); s.walk.Stored && !placed {
+	if s.walk.Stored && !taskWorks(s.walk, role) {
 		return "", fmt.Errorf("read the %s worker asked for task %s of %s: the plan removed its step and no stored run names its worker", role, s.walk.Task, s.issue.Key)
 	}
 	return entryWorker(s, role, record.Run{})

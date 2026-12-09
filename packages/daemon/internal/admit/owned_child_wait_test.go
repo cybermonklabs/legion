@@ -233,9 +233,26 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 				if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
 					t.Fatalf("task a of %s after c's stop = %+v, want it running at its held step 1", spParent, a)
 				}
-				if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 1 {
-					t.Fatalf("the implementer's starts of each task of %s after c's stop = %v, want b's and c's one each and none of a", spParent, starts)
+				// Admission finishes an undelivered start whose task stopped. The stored runs
+				// still prove that b and c each started once and a never started.
+				if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 0 {
+					t.Fatalf("the starts still queued after c's stop = %v, want b's alone and none of a or stopped c", starts)
 				}
+				inTx(t, pool, func(tx pgx.Tx) {
+					runs, err := record.NewStore().Runs(t.Context(), tx, []string{spParent})
+					if err != nil {
+						t.Fatal(err)
+					}
+					counts := map[string]int64{}
+					for _, run := range runs {
+						if run.Ref.Generation() == 1 && run.Role == claim.RoleImplementer {
+							counts[run.Ref.Task().String()] += run.Ref.Starts()
+						}
+					}
+					if counts["a"] != 0 || counts["b"] != 1 || counts["c"] != 1 {
+						t.Fatalf("the recorded implementer starts after c's stop = %v, want b's and c's one each and none of a", counts)
+					}
+				})
 				if held, want := owSlots(t, pool), keeps(phase.Implementing); held != want {
 					t.Fatalf("the slots %s holds after c's stop = %d, want %d, the rule's in implementing", spParent, held, want)
 				}

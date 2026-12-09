@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -18,6 +17,8 @@ import (
 // step. Restarting a at its new reviewer step must withdraw a's ask from its previous implementer,
 // even though b has the implementer's newer row. A child-held restart tells that same worker the
 // ask was dropped. The new line still cannot make a fresh ask.
+// The child-held case starts from the state the owner migration leaves, because no register_plan
+// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -30,25 +31,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			const key = "LEGION-208"
-			engine := returnEngine()
-			if !tc.child {
-				engine = twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
-			} else {
-				root := stepRoot(t, pool, phase.Implementing)
-				seedTasks(t, pool, key, 1, planTask{id: "a", steps: []string{"implementer", "tester", "reviewer"},
-					agents: []claim.Agent{"impl-a", "test-a", "rev-a"}, state: record.TaskRunning, place: stepPlace(1)})
-				seedTaskPRs(t, pool, key, "a")
-				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
-					agentClaim(t, key, "impl-a"), record.RunEntry{Entry: 2}, stepClock, true)
-				for i, branch := range []string{claim.IssueBranch(key), claim.TaskBranch(key, "b")} {
-					head, number, conflicting := ownTaskHeadA, 42, ownTaskHeadA
-					if i == 1 {
-						head, number, conflicting = ownTaskHeadB, 45, ""
-					}
-					seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.Repo, Number: number, Branch: branch,
-						Base: "main", HeadSHA: head, ConflictingHead: conflicting, State: record.PullRequestOpen})
-				}
-			}
+			engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 
 			onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
@@ -63,41 +46,43 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			if got := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantAsk}) {
 				t.Fatalf("a's merge-forward asks = %+v, want %+v", got, wantAsk)
 			}
-			if !tc.child {
-				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
-					agentClaim(t, key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(time.Minute), true)
-			}
-			var b record.PullRequest
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				pr, err := engine.store.PullRequestOnBranch(t.Context(), tx, key, claim.TaskBranch(key, "b"))
-				if err == nil && pr != nil {
-					b = *pr
-				}
-				return err
-			})
-			// The branch's bytes stay unchanged; the later version gives it its task identity.
-			b.Task = "b"
+			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(time.Minute), true)
+			b := ownTaskPullRequest(t, pool, "b")
 			applyRefusingNothing(t, pool, engine, ownersStop(t, storedIssue(t, pool, key), "a"))
 			before := ownTaskPullRequest(t, pool, "a")
 			if asked, open := record.OpenMergeForward(before); !open || asked.Withdrawn {
 				t.Fatalf("a's stopped pull request holds %+v, want its open, unwithdrawn ask", before.MergeForward)
 			}
 			if tc.child {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return engine.store.DeletePlan(t.Context(), tx, key, 1)
+				})
+				seedTasks(t, pool, key, 1,
+					planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
+					planTask{id: "b", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"impl-b", "test-b", "rev-b"}, state: record.TaskRunning, place: stepPlace(1)},
+					planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
-			}
-
-			next := []plan.Task{keyed(t, "a", "", []string{"reviewer"})}
-			if !tc.child {
-				next = append(next, keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
-					keyed(t, "c", "", []string{"implementer"}, "a", "b"))
-			}
-			applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2, next...))
-			if tc.child {
-				addTasksBesideChildWait(t, pool, engine, key,
-					keyed(t, "b", "Do b.", []string{"implementer", "tester", "reviewer"}),
-					keyed(t, "c", "Do c.", []string{"implementer"}, "a", "b"))
+				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+				// Apply the held-start entry's effects to the migrated owned wait. The old
+				// implementer's ended run still identifies the recipient of the dropped ask.
+				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					return engine.awaitChildren(ctx, tx, s, phase.Held, childrenHold{Start: phase.Reviewing,
+						Task: wait.Task, Cause: "the owner restarted the task", Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
+				})
+				migrated := issueOf(t, pool, engine, key)
+				if migrated.Phase != phase.Implementing || !sameOwnedWait(migrated.ChildrenWait, &wait) {
+					t.Fatalf("the held entry left %s in %s under %+v, want b's implementing phase beside a's unchanged wait %+v",
+						key, migrated.Phase, migrated.ChildrenWait, wait)
+				}
 				assertRuns(t, tasksOf(t, pool, engine, key), "b", stepPlace(1))
 				assertTask(t, tasksOf(t, pool, engine, key), "c", record.TaskWaiting, record.TaskPlace{})
+			} else {
+				applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
+					keyed(t, "a", "", []string{"reviewer"}),
+					keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
+					keyed(t, "c", "", []string{"implementer"}, "a", "b")))
 			}
 
 			tasks := tasksOf(t, pool, engine, key)

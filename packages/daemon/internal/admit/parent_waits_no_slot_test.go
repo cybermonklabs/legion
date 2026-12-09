@@ -1479,6 +1479,15 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if !written {
 			t.Fatalf("outbox effects = %+v, want %s written in_progress at its promotion", effects(t, pool), child)
 		}
+		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
+			t.Fatalf("status writes of %s = %+v, want exactly one in_progress over todo from its promotion", child, writes)
+		}
+		if retired := spRetired(t, pool, child); len(retired) != 0 {
+			t.Fatalf("task retirements of %s = %+v, want none: its worker was already stopped before the hand-over", child, retired)
+		}
+		if ended := pwPayloads[record.PhaseEnded](t, pool, child); len(ended) != 0 {
+			t.Fatalf("phase-ended messages of %s = %+v, want none: no worker took the phase at the hand-over", child, ended)
+		}
 		if starts := pwWorkerStarts(t, pool, child); len(starts) != 0 || architectStarts(t, pool, child) != 1 {
 			t.Fatalf("starts of %s = %+v, want its architect's alone", child, startsOf(t, pool, child))
 		}

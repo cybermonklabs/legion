@@ -19,12 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The wait these tests seed is the wait a released parent of one task held, its one task the
-// owner (record.ChildrenWait.Owner), kept when a later version of its plan gave it more tasks: a
-// plan of several tasks creates no wait on an unbound open child (unboundChildrenHold), so the
-// tests write the plan's rows first (seedTasks), each task where the test needs it, and then the
-// wait, for the owner the store names (recordtest.TaskOf), the issue standing where its tasks
-// then put it (seedAt, which holds the seed to derivedStanding).
+// The owner migration can leave a plan of several tasks with one provable owner of an existing
+// child wait and unrelated tasks still running. No register_plan now reaches that state from a
+// running plan of one task. These tests seed the migrated plan through seedTasks, then use the
+// stored task identity to seed its owned wait through cwOwnedWait and check its derived standing.
 
 // cwOwnedTask is the task text the seeded wait holds for its owner: the task its held start gives
 // the owner's worker, which no other task's text or block names.
