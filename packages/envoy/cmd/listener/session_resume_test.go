@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -258,7 +259,8 @@ func TestAResumeFromAnotherStreamIDIsAnsweredAsAGap(t *testing.T) {
 }
 
 // A resume point past the stream's end is answered a gap when create clamps its start to the
-// stream's first sequence. A resume point inside the stream starts after it and reads no gap.
+// stream's first sequence; the largest sequence, which has no successor, is past the end too. A
+// resume point inside the stream starts after it and reads no gap.
 func TestAResumeBeyondTheStreamsEndIsAnsweredAsAGap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -274,6 +276,7 @@ func TestAResumeBeyondTheStreamsEndIsAnsweredAsAGap(t *testing.T) {
 		wantGap           bool
 	}{
 		{"past the end", "ses_gap_beyond_end", lastSeq + pastTheEnd, first, true},
+		{"at the largest sequence", "ses_gap_max_seq", math.MaxUint64, first, true},
 		{"inside the stream", "ses_gap_inside_stream", lastSeq - 2, lastSeq - 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

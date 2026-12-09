@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -938,7 +939,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	epoch := delivery.Epoch
 	resume := delivery.Resume
 	if resume != nil && resume.Seq != nil && resume.StreamID == streamID {
-		startSeq = *resume.Seq + 1
+		// The sequence after the resume point. The largest sequence has none, so it asks for the
+		// largest start, which create judges past the stream's end, rather than wrapping to 0,
+		// which asks for no start at all.
+		startSeq = *resume.Seq
+		if startSeq < math.MaxUint64 {
+			startSeq++
+		}
 	}
 	unlock := m.locks.lock(body.SessionID)
 	ensure := m.consumers.Ensure
