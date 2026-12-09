@@ -534,6 +534,8 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-history     
 ```
 
 [`lib/live-conversation-codex.ts`](./lib/live-conversation-codex.md#liblive-conversation-codexts) says what the rollout holds and how its deliveries are made.
+Before it writes the rows that push the targets out of the replay, the driver waits until the host has published the hook's person's message: a frame naming its Dispatch id, which Dispatch relays to an agent view of the driver's own.
+The merge base's host places a message the hook took once it sees the hook take it, so without the wait the message could come after those rows, inside the replay; with it, the message is older than the replay window on every run.
 Each target must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads, under its sender with its exact words, above every row the replay drew, live and after a reload.
 The baseline builds the plugins and the web app from the merge base, [`f6e96953`](https://github.com/cybermonklabs/legion/commit/f6e969538d9747d457ad3cf40e39593b7e7e07c6), whose Codex host answers no history page: no press reads one, and every target is an omission (`omission witnessed`).
 A baseline of `--codex-history` with `--sender-origin` or `--send-order` names `--plugins-from`, since their baselines differ; on one head stack the three run in the order `--sender-origin`, `--send-order`, `--codex-history`, and write `head-sender-origin-send-order-codex-history-report.json` and its trace.

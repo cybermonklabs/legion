@@ -16,6 +16,7 @@ import {
   type TranscriptRow,
   text,
   waitFor,
+  within,
 } from "./live-conversation-runtime";
 import {
   earlierPresses,
@@ -512,6 +513,77 @@ export async function hookTurn(
   };
 }
 
+/** Bun's WebSocket, which also takes the headers of its upgrade request. */
+const BunWebSocket = WebSocket as unknown as new (
+  url: string,
+  options: { readonly headers: Record<string, string> }
+) => WebSocket;
+
+/**
+ * The first message frame of the Codex session for which `wanted` holds, as Dispatch relays the
+ * host's frames to an agent view the driver subscribes over the live socket as the rig's person,
+ * as the live view does: in the replay the host answers, or published after it. The driver's own
+ * socket leaves the page and its capture as they are. Dispatch refusing or ending the view, the
+ * socket closing, and `ms` passing each fail the wait.
+ */
+async function publishedFrame(
+  step: CodexStep,
+  what: string,
+  wanted: (message: Fields) => boolean,
+  ms: number
+): Promise<Fields> {
+  const url = new URL("/ws/live", step.rig.url);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const headers = { "X-Dispatch-User": step.rig.person };
+  const sub = "published-frame";
+  return within(
+    what,
+    async ({ signal }) => {
+      const found = Promise.withResolvers<Fields>();
+      const stop = () => found.reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+      const socket = new BunWebSocket(url.href, { headers });
+      socket.addEventListener("open", () => {
+        const view = { kind: "agent", session_id: step.codex.id };
+        socket.send(JSON.stringify({ sub, type: "subscribe", view }));
+      });
+      socket.addEventListener("message", (event) => {
+        const relayed = readObject(String(event.data));
+        // A refusal names the subscription it refuses, or none for a frame Dispatch could not read.
+        if (relayed.type === "error" && (relayed.sub === undefined || relayed.sub === sub)) {
+          const { code, message } = relayed;
+          found.reject(
+            new Error(`Dispatch refused the agent view: ${text(code)}: ${text(message)}`)
+          );
+          return;
+        }
+        if (relayed.sub !== sub) return;
+        if (relayed.type === "ended") {
+          found.reject(new Error(`Dispatch ended the agent view (${text(relayed.reason)})`));
+          return;
+        }
+        // The view's other events are the host's replay and each frame it publishes after it.
+        if (relayed.type !== "agent" || relayed.event === "responder") return;
+        const data = fields(relayed.data);
+        for (const frame of relayed.event === "replay" ? blocks(data.frames) : [data]) {
+          if (frame.kind === "message" && wanted(fields(frame.message))) found.resolve(frame);
+        }
+      });
+      socket.addEventListener("close", (event) => {
+        found.reject(new Error(`the live socket closed (${event.code} ${event.reason})`));
+      });
+      try {
+        return await found.promise;
+      } finally {
+        signal.removeEventListener("abort", stop);
+        socket.close(1000);
+      }
+    },
+    ms,
+    step.signal
+  );
+}
+
 /** A case for an Envoy card the plugin delivered, drawn as a row under its sender with the card's
  *  message as its words. */
 export function cardCase(
@@ -592,10 +664,11 @@ async function fixtureEvents(): Promise<{ id: string; source: string; body: stri
  * plugin makes, are older than the replay window, opened only after them. The fixture's entries
  * are written as Codex writes them; each delivery is made through the plugin itself: an Envoy card
  * and a person's message by `codex queue`, and both inside one running turn, each by its own call
- * of the `PostToolUse` hook. More drawable rows than the replay keeps messages follow, then the
- * view opens, each row must be absent from the opening replay, and pressing "Load earlier turns"
- * must draw each once under its sender with its exact words, live and after a reload. A baseline
- * host answers no history, so each row is an omission there.
+ * of the `PostToolUse` hook. Once the host has published the frame of the hook's person's message,
+ * so that it is older than the replay window on every run, more drawable rows than the replay
+ * keeps messages follow, then the view opens, each row must be absent from the opening replay, and
+ * pressing "Load earlier turns" must draw each once under its sender with its exact words, live
+ * and after a reload. A baseline host answers no history, so each row is an omission there.
  */
 export async function codexHistoryScenario(
   view: ConversationPage,
@@ -679,6 +752,15 @@ export async function codexHistoryScenario(
     cases.push(
       cardCase("hook's Envoy card", hookOperation, `e:${taken.card.contextId}:0`, taken.card),
       personCase("hook's person's message", hookOperation, taken.stored, taken.person.line)
+    );
+    // The padding waits for the host's frame of the person's message the hook took. The merge
+    // base's host places such a message once it sees the hook take it, past every row it placed
+    // before, so one placed after it read the padding would stand below the padding, in the replay.
+    await publishedFrame(
+      step,
+      "the hook's person's message as a frame the Codex host published",
+      (message) => message.dispatchMessageId === taken.stored.id,
+      60000
     );
   });
   // One row more than the replay keeps messages, none of it a delivery or a model's turn.
