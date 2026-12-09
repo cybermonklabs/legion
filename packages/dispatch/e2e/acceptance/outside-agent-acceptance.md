@@ -20,8 +20,7 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `outside-path-reach.sh` | The TCP reach check that row P9 runs. |
 | `../__tests__/outside-agent-acceptance.test.ts` | Six credential-protection cases against stand-ins: workflow inputs on stdin in private or internal repositories, the full member's agent token and helper login revoked on the normal path, the helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session), and no probe id submitted when every grant names an operator or approver. |
-| `../__tests__/outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P10 and T5's agent part) hold against stand-ins. |
-| `../__tests__/outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, and read its TSV. |
+| `../__tests__/outside-agent-fixture.ts` | Helpers the credential-protection test and its stand-ins share: where the legs are, the rows each prints, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, and read its TSV. |
 | `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
 | `../__tests__/outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. The closed ports the tests name are `outside-path-reach-fixtures.ts`'s `closedPort`: each held bound and never listening by the test process, so no other process can take one. |
 
@@ -505,13 +504,7 @@ and listener on one machine, with `OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COM
   mint and 200 by the approve.
 - With the broker built without the enrollment refusal, T2 fails and T3 still passes.
 
-From `packages/dispatch`, `bun test e2e/__tests__/outside-agent-public.test.ts`
-runs the public leg against stand-ins of the plugin, the device login and the probe: P6, P7 and
-P10 pass on the edge's own refusals and fail on an accepted send or another refusal code, and T5's
-agent part passes on refused trades and a 4401 close, fails on a trade answered after the refusal,
-and reads UNKNOWN for a later trade with no readable answer, a removal before any socket opened
-and a 1006 close.
-
+From `packages/dispatch`,
 `bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs six credential-protection cases
 against stand-ins of the broker's helper, Dispatch, the deployment repository, the
 workflow, the sweep and the public leg. The workflow gets only the inputs its file declares,

@@ -1,6 +1,5 @@
 /** The blocks run the tailnet leg against stand-ins of what it drives, reading the rows it judges
- *  by its own controls PASS where those controls answer and not PASS where they do not. The public
- *  leg's own judgments are `outside-agent-public.test.ts`'s.
+ *  by its own controls PASS where those controls answer and not PASS where they do not.
  */
 
 import { describe, expect, test } from "bun:test";

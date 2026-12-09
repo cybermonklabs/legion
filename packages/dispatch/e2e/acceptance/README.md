@@ -667,19 +667,16 @@ origins, and the gate both legs make before a real person from outside is named 
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
 them, what each row reads, and the controls.
-`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts` runs six credential-protection cases and the public leg's P6, P7, P10 and T5's agent cases against stand-ins.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs six credential-protection cases against stand-ins.
 The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
 They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
 In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
 They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
 The mixed grants case keeps its aggregation assertions and controls beside the no-probe assertions.
 When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
-Both files give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
+That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
 It checks free space without reserving it.
-The public-leg file's need starts from the peak that its scratch reached in a sampled whole-file run.
-Up to eight concurrent runs may share the host, so the need is eight times that peak.
-The file rounds that product up to a power-of-two number of MiB.
 The credential-protection file keeps a 32 MiB free-space threshold.
 The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
 It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.
