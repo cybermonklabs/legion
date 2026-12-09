@@ -522,12 +522,8 @@ leaves the stack and the run's work directory up to look at a failure with, and
 
 Its negative control swaps the broker and drops the namespaces list (and `github.demo.app`) for
 it: `DEV_BROKER_BROKER_BIN`, which it passes
-to `dev-broker.sh`, names an executable broker binary that script copies in place of building.
-`DEV_BROKER_AGENT_SECRETS_BIN` does the same for the `agent-secrets` client, and refuses a
-path that is not an executable file. `store-forms-check.sh` passes that client setting through
-and prints the version and SHA-256 of the binary its rows use. Without either setting,
-the stack builds that binary from this checkout.
-A broker built before dotted names fails `p5`, `p6` and the two lines of `p1` that
+to `dev-broker.sh`, names a broker binary that script starts in place of the one it
+builds, and a broker built before dotted names fails `p5`, `p6` and the two lines of `p1` that
 want the namespace and the reason `github-app-by-name`. Such a broker reads no `namespaces` list,
 so the control sets `DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1` too, which `dev-broker.sh` takes to
 write the profiles file without the list and without `github.demo.app`:
@@ -915,75 +911,6 @@ variables unset; one naming no store; one naming a store with no live tests; and
 `onepassword` row's own: a run of both its contracts, which also reads that the stub `go` was
 given `-timeout 30m`, one of its read contract alone, one whose live tests skipped, and one with
 its three variables unset.
-
-## store-forms-check.sh
-
-Runs every secret form of `agent-secrets` against a running broker on one store, the surface
-check of the CLI and the broker reading the same store:
-
-```bash
-packages/envoy/scripts/store-forms-check.sh --store memory
-DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_KEY_NAME=<key name> \
-  packages/envoy/scripts/store-forms-check.sh --store gcp
-DEV_BROKER_ONEPASSWORD_VAULT=<vault id> DEV_BROKER_ONEPASSWORD_TOKEN_FILE=<token file> \
-  packages/envoy/scripts/store-forms-check.sh --store onepassword
-```
-
-It starts `dev-broker.sh` in that store's mode and waits for the stack to be ready.
-Readiness requires `dev-broker: ready.` and the complete banner exports the check needs:
-nonempty `AGENT_SECRETS_URL`, `DEV_BROKER_DIR`, `DEV_BROKER_SERVICE`, `DEV_BROKER_POD_UID` and `PATH`.
-The ready line may precede those exports, and they may arrive in stages.
-Only exports from the newly started stack count, not inherited session settings.
-The check polls every half second for up to 30 minutes and stops waiting when the stack exits.
-
-It applies the banner's exports once, expanding the literal `$PATH` suffix against the caller's path.
-It enrolls a pod session under the stack's registrar with `dev-airlock-stands enroll-pod`,
-as the banner's own example does.
-`AGENT_SECRETS_KEY_DIR` names the session's key directory.
-The stack's `agent-secrets` then runs these forms on a fresh name `STORE_CHECK_<hex>`:
-`secret create` (the value piped in), `show`, `list --json`, `set`, `retag --tier human`, `delete`
-and `restore`.
-
-Each write's reread is signed with
-that session, so the broker answers it with what it now serves, and a write's row needs that
-answer: `broker: serving ...` after create, set, retag and restore, `broker: ... is deleted in
-...` after delete. A reread the broker only accepted (HTTP 202, `broker: rereading ...`), its
-answer to an unsigned call, fails the row. The row also reads the write's effect back: `secret
-show --json` shows the tier retag set, the deletion delete scheduled and restore cleared (a
-restore only after a deletion is read), and the store itself, read without the CLI (the memory
-secrets file, Secret Manager through `gcloud`, or the vault through `op`), holds the value create
-and set wrote. `show` and `list --json` must name the secret. On 1Password, which has no call that
-restores an item, the `restore` row passes on the form's refusal naming the 1Password app's
-Archive. It prints `PASS <row>` (a write's with what it observed)
-or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
-only when all seven passed; a stack that printed no complete banner, or that the session could not
-be enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
-back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`;
-onepassword: `op item delete`, for good), and the run must then fail on `show`. The GCP run leaves
-its secret deleted in Secret Manager's own sense (an expire time 30 days out); `gcloud secrets
-delete` removes it outright, and the 1Password run leaves its item in the vault's Archive, where a
-person deletes it in the 1Password app. It needs bash, jq and setsid (the stack runs in a session
-of its own), what `dev-broker.sh` needs, and for `--store gcp` gcloud or for `--store onepassword`
-op; a missing one of jq, setsid, gcloud or op is refused by name, exit 2, before anything starts.
-On 1Password it also refuses, exit 2 and before anything starts, the vault named `Agent`, which
-holds the agents' website logins: given by its name, or by an id `op vault get` names `Agent`, in
-any case; and a vault `op` cannot name, since it cannot then see which vault it would write.
-`store-forms-check.test.sh` holds it to seventeen controls behind stand-ins for `dev-broker.sh`,
-`dev-airlock-stands`, `agent-secrets` and `op` on `PATH`, which `envoy-go-checks` runs as
-"Isolation test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a
-stack that exits after its ready line alone (so the check refuses it without waiting out the
-startup bound), the vanished control, writes that change nothing, writes that take effect while
-the broker only accepts each reread, a stack the session cannot be enrolled in, a machine without
-setsid, and on 1Password a full pass with `restore` refused, a `restore` that succeeds failing its
-row, the vault and token file unset (exit 2), the vanished control through `op`, and four refusals
-of the `Agent` vault: an id `op` names `Agent`, one it names `aGeNt` with a space before it, the
-name `Agent` itself, and a vault `op` cannot name.
-The seventeenth control coordinates staged publication with the consumer's polling through FIFOs:
-ready alone, connection exports, enrollment exports, then `PATH`. Each incomplete stage stays held
-until the consumer polls again, so the check must wait for publication rather than win a
-scheduling race. The run starts with inherited session settings and must still pass all seven
-forms using the new stack's exports. Failure diagnostics include the consumer's stderr as well as
-its stdout and exit status.
 
 ## aws-moto-check.sh
 

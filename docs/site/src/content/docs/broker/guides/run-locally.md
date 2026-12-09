@@ -56,7 +56,7 @@ $ DEV_BROKER_POSTGRES_URL='postgres://<user>@<host>:<port>/<database>' bash pack
 dev-broker: workdir /tmp/agent-secrets-dev.nkqDjj
 dev-broker: created isolated database dev_broker_nkqdjj
 dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay...
-dev-broker: built 6, copied 0 into /tmp/agent-secrets-dev.nkqDjj/bin
+dev-broker: built all six into /tmp/agent-secrets-dev.nkqDjj/bin
 dev-broker: starting dev-airlock-stands (its GitHub stand mints the github-app secrets)...
 dev-airlock-stands: stands listening records=http://127.0.0.1:42953
 dev-broker: starting dev-oidc-issuer...
@@ -238,9 +238,7 @@ The machine must then let this user bind port 443.
 Without it, the proxy refuses a call to `api.github.test`, since the name resolves nowhere.
 `DEV_BROKER_GITHUB_PERMISSIONS` (`<owner>=<permission>:<level>,...`, several separated by spaces)
 sets what each installation holds in place of the stand's own map. `DEV_BROKER_BROKER_BIN`
-and `DEV_BROKER_AGENT_SECRETS_BIN` name executable broker and `agent-secrets` binaries the
-script copies in place of building them. Without those settings, it builds from this checkout.
-`store-forms-check.sh` passes the client setting through and prints its version and SHA-256.
+names a broker binary the script starts in place of the one it builds.
 `packages/envoy/scripts/github-profile-check.sh` sets the address and permissions and checks the
 installation-token profiles, dotted access words and App token on a stack of its own.
 
@@ -407,9 +405,9 @@ The path is this run's `$DEV_BROKER_DIR/memory-secrets.json`. This create ran in
 the session registered above, so its reread was not signed by a session of the stack and the line
 says `rereading`; the line it printed after (`...`) says the broker's view was not checked, and
 why. Inside that session the reread is signed and the line says `serving`. Every form, in order,
-against a fresh stack of its own: `packages/envoy/scripts/store-forms-check.sh --store memory`;
-`--store gcp` and `--store onepassword` run the same forms on those stores, under the settings
-above ([scripts/README.md](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#store-forms-checksh)).
+runs against a real broker on the memory store, AWS's and 1Password's in `cmd/cipher`'s e2e tests:
+`go test -run '^TestSecretE2E' ./cmd/cipher/` from `packages/envoy`, with `BROKER_TEST_DATABASE_URL`
+naming a Postgres server.
 
 An edit of the file by hand is a write too. Add a secret of `ada@example.com`'s to it, here with
 `jq`:

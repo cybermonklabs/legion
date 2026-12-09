@@ -211,14 +211,6 @@ harness_test(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
-# store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack).
-harness_test(
-    name = "store_forms_check_test",
-    src = "store-forms-check.test.sh",
-    data = [":files"],
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
 # store-live-check.sh (a stub go; no live store and no network).
 harness_test(
     name = "store_live_check_test",

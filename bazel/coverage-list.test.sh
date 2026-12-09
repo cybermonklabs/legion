@@ -27,7 +27,9 @@
 #                           below names them *.log again, as --from-run reads them).
 #   daily/  the first scheduled run of ci.yaml, 47174138196: the records of the tests
 #         a run's artifacts alone leave out or mislabel:
-#         jobs-steps.json   as run/'s, five jobs' objects whole over two pages;
+#         jobs-steps.json   as run/'s, five jobs' objects whole over two pages, but for
+#                           envoy-go-checks' step 63, the harness of store-forms-check.sh, cut
+#                           when that script was deleted;
 #         go-test-events-144511173294/forced-order-XzdmfR.jsonl  envoy-go-race (leg 6)'s
 #                           forced-order.sh run (-tags odatrace -race), whole;
 #         bun-test-reports-144511173324/  envoy-client's reports test.xml (two of its files) and
