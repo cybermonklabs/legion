@@ -335,8 +335,8 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	if store.locking.Clock != nil || store.clk() != clock.Real() {
 		t.Errorf("the lock discipline of a Store Open returned runs on %T, from a Clock of %T, want clock.Real() from a nil Clock", store.clk(), store.locking.Clock)
 	}
-	if pgmigrate.LockTimeout != 5*time.Second || pgmigrate.LockTimeoutAttempts != 3 || pgmigrate.LockTimeoutRetryPause != 2*time.Second {
-		t.Errorf("the runner's discipline is LockTimeout %v, %d attempts and a first pause of %v that doubles, want production's 5s, 3 and 2s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeoutRetryPause)
+	if pgmigrate.LockTimeout != 6*time.Second || pgmigrate.LockTimeoutAttempts != 3 || pgmigrate.LockTimeoutRetryPause != 2*time.Second {
+		t.Errorf("the runner's discipline is LockTimeout %v, %d attempts and a first pause of %v that doubles, want production's 6s, 3 and 2s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeoutRetryPause)
 	}
 	set := fstest.MapFS{
 		"migrations/0001_seen.up.sql":     {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},
@@ -350,8 +350,8 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, "select lock_timeout from seen").Scan(&seen); err != nil {
 		t.Fatalf("read the lock_timeout 0001 ran under: %v", err)
 	}
-	if seen != "5s" {
-		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 5s", seen)
+	if seen != "6s" {
+		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 6s", seen)
 	}
 	report, err := census(ctx, store.Pool.Config().ConnString(), set, pgmigrate.CensusOptions{})
 	if err != nil {

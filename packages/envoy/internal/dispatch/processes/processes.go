@@ -60,7 +60,7 @@ import (
 // server's CI reconcile passes routes do (cireconcile.RecentPasses, cireconcile.Passes).
 var (
 	// HeartbeatInterval is how often a registered process stamps its row's heartbeat_at.
-	HeartbeatInterval = 5 * time.Second
+	HeartbeatInterval = 6 * time.Second
 	// LiveWindow is how recent a heartbeat must be, by the database's now(), for its process to
 	// count as live: three heartbeats, so one slow or lost update does not drop a process that
 	// still serves.

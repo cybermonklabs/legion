@@ -403,8 +403,8 @@ func TestTheBrokersMigrationsRunUnderProductionsLockTimeout(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, "select pinned from lock_timeout_probe").Scan(&pinned); err != nil {
 		t.Fatalf("read the probe: %v", err)
 	}
-	if pinned != "5s" {
-		t.Errorf("a migration of a Store that Open gave ran under lock_timeout %q; want 5s, pgmigrate.LockTimeout (%s)", pinned, pgmigrate.LockTimeout)
+	if pinned != "6s" {
+		t.Errorf("a migration of a Store that Open gave ran under lock_timeout %q; want 6s, pgmigrate.LockTimeout (%s)", pinned, pgmigrate.LockTimeout)
 	}
 	var versionTablePinned string
 	if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -415,8 +415,8 @@ func TestTheBrokersMigrationsRunUnderProductionsLockTimeout(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the lock_timeout lockAndPin pins: %v", err)
 	}
-	if versionTablePinned != "5s" {
-		t.Errorf("lockAndPin, which bounds the runner's own statements on its version table, pinned lock_timeout %q for the Locking of a Store that Open gave; want 5s, pgmigrate.LockTimeout (%s)", versionTablePinned, pgmigrate.LockTimeout)
+	if versionTablePinned != "6s" {
+		t.Errorf("lockAndPin, which bounds the runner's own statements on its version table, pinned lock_timeout %q for the Locking of a Store that Open gave; want 6s, pgmigrate.LockTimeout (%s)", versionTablePinned, pgmigrate.LockTimeout)
 	}
 }
 
