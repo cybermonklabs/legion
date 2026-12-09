@@ -865,8 +865,8 @@ var (
 	// REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS, CHECK_RUN_NOT_SHOWN, SPEC_FILES_REFUSED,
 	// CHECK_NOT_IN_FILES, CHECK_NOT_THIS_JOBS, WORKFLOW_NOT_SHOWN and the three 503s.
 	//
-	// ActionsTokenAudience refuses a GitHub Actions token minted for another audience than
-	// Dispatch's (DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL).
+	// ActionsTokenAudience refuses a GitHub Actions token minted for neither Dispatch's canonical
+	// URL nor one of its currently served origins. A former origin admits no token.
 	ActionsTokenAudience = v1Only("ACTIONS_TOKEN_AUDIENCE", http.StatusUnauthorized)
 	// ActionsTokenExpired refuses a GitHub Actions token whose exp has passed.
 	ActionsTokenExpired = v1Only("ACTIONS_TOKEN_EXPIRED", http.StatusUnauthorized)
@@ -923,13 +923,14 @@ var (
 	// runs name the newer one.
 	TestedHeadNotTheCheckRuns = v1Only("TESTED_HEAD_NOT_THE_CHECK_RUNS", http.StatusForbidden)
 	// CheckRunNoJob refuses a result written with a GitHub Actions token whose check run's name
-	// maps to no job of the workflow file the job ran (checkrunjob.JobOf, checkrunjob.JobOfCalled):
+	// maps to no job of the workflow file the job ran (checkrunjob.JobOf, after CalledName on pull_request_review):
 	// no job of the file can make it, the one that can has no job name, or, on a
 	// pull_request_review run, the name does not start with the name of the job of
 	// large-pr-lanes.yaml that calls ci.yaml.
 	CheckRunNoJob = v1Only("CHECK_RUN_NO_JOB", http.StatusConflict)
 	// CheckRunTwoJobs refuses that result where two or more jobs of the workflow file the job ran
-	// can make the check run's name (checkrunjob.TwoJobsError), so it does not say which ran.
+	// can make the check run's name, or where the name reads two ways, two of its candidates giving
+	// two outcomes (checkrunjob.TwoJobsError), so it does not say which ran.
 	CheckRunTwoJobs = v1Only("CHECK_RUN_TWO_JOBS", http.StatusConflict)
 	// CheckRunJobNameShared refuses that result where the job name the check run's name would map
 	// to is the job name of two jobs of that file, a matrix job one of them

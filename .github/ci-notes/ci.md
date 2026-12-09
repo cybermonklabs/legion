@@ -279,7 +279,7 @@ An output an event must force is written in `changes`' outputs, as every output'
 is (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and so is one an event must hold back, as a slow suite's pull-request case is
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
-The ci-filters job's `.github/scripts/check-workflow-files.sh` (rules 12 to 19 in
+The ci-filters job's `.github/scripts/check-workflow-files.sh` (rules 12 to 17 in
 `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` leaves it in none of ci-ok's
 classes, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file
 but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those
@@ -890,30 +890,27 @@ the same three scopes name as `*ci_job_permissions` rather than repeating them.
 
 ## Why each Go test job ends by reporting the results of its spec checks
 
-Each Go test job that writes go test -json events into `$RUNNER_TEMP/go-test-events/` runs
-.github/actions/dispatch-results as the step just before its ci-ok report, which rule 16 of
-check-workflow-files.sh holds last. The step writes to Dispatch the result of each check of
-.dispatch/spec whose test part names the job its check run maps to, from the job's go
-test -json files, with the job's own GitHub Actions token: a job reports what it ran itself, and
-Dispatch takes such a result only for the job the token's check run maps to and the commit that
-check run names, its head_sha. Its `if:` is `!cancelled()`, so a job whose tests failed still
-writes its failures and its passes.
-model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml), which
-upload no go test events, end with the same step, given `outcomes` in place of `report`: the lines
-that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
-Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
-selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, its outcome as GitHub
-gives it; the results step gives success a pass, failure a fail, and any other outcome, skipped
-and cancelled among them, could_not_run. The script fails the job, after it writes the lines,
-where a check step that ran has no check or a check of the job has no
-step. Each leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check
-step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write
-could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is
-passed over. The step hands the script the steps context in its env: as STEPS.
+Each Go test job with a results step runs .github/actions/dispatch-results as the step just before
+its ci-ok report, which rule 16 of check-workflow-files.sh holds last.
+The step writes to Dispatch the result of each check of .dispatch/spec whose test part names the job its check run maps to, from the job's go test -json files, with the job's own GitHub Actions token.
+A job reports what it ran itself, and Dispatch takes such a result only for the job the token's check run maps to and the commit that check run names, its head_sha.
+On every leg that runs Go test targets, .github/actions/bazel-test converts each target's test.log into `$RUNNER_TEMP/go-test-events/`, one `*.jsonl` per target, with the host go the job sets up.
+Native Go test steps keep their events there too.
+Where a job uploads the events, its results step runs after the upload.
+Its `if:` is `!cancelled()`, so a job whose tests failed still writes its failures and its passes.
+model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml) upload no go test events, and end with the same step, given `outcomes` in place of `report`: the lines that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, its outcome as GitHub gives it.
+The results step gives success a pass, failure a fail, and any other outcome, skipped and cancelled among them, could_not_run.
+The script fails the job, after it writes the lines, where a check step that ran has no check or a check of the job has no step.
+Each leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is passed over.
+The step hands the script the steps context in its env, as STEPS.
+envoy-go-race-forced-order has no results step: its targets are harnesses that run go test themselves and so are no Go test targets.
+Neither has step-models-chain, whose test runs with `-test.v` (its target's args), under which a test can print a line that reads as its own pass.
 
-It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
-secret that is not set shows as a red step on the run, and never fails the job or blocks a
-merge, since the job's verdict is its tests'. The calling jobs of ci.yaml grant `id-token: write`
+It is `continue-on-error: true`: a write Dispatch refuses or a secret that is not set shows as a
+red step on the run, and never fails the job or blocks a merge, since the job's verdict is its
+tests'. The Tailscale join is best effort: if it fails, the action prints a notice and still
+reports to the configured URL. The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
 inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
 `dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 20
@@ -1109,8 +1106,7 @@ the script's header counts the git merge-tree runs it makes for each.
 
 ## Priority checkout
 
-The priority-conflicts job reads only `.github`: `priority-conflicts.sh`, the scripts it runs and its report action.
-Its sparse checkout therefore names only that directory.
+The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the merge-group-entries.sh it runs on a merge group for the group's pull requests, with the edited-migrations-base.sh that one runs for main's commit under the group and its fetch helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the ci-ok-report action, so the .github cone is the whole checkout it needs.
 
 ## Priority fetch
 
@@ -3210,9 +3206,9 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
-TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
-Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+Of this lane's jobs, envoy-go-race-api installs Bun before its tests: the API's TestAReadingIsAChildNodeOfTheDecisionItReads and TestTheResultsActionWritesTheChecksOfItsCheckRunsJob both run this tree's dispatch command under it.
+The other jobs install it only if their results step has checks to report.
+The pmdoc Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
 browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
@@ -3409,6 +3405,7 @@ ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no 
 none: it runs no ceiling step.
 Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.
 The job installs host Go for `go tool test2json`, not for its test build.
+The results step also uses host Go to build spec-check and ci-report.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
@@ -3793,9 +3790,9 @@ and restart), recreate-live (both shapes) and refuse.
 Runs three workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
 (`.github/workflows/ci-job-ci-filters.yaml`):
 
-- `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
+- `.github/scripts/check-workflow-files.sh` (rules 1 to 17, including `.github/scripts/ci_workflow_rules.py`),
   holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group,
-  `ci-ok`, browser-binaries and CI-results rules; `.github/workflows/workflow-files.yaml` runs it
+  `ci-ok` and browser-binaries rules; `.github/workflows/workflow-files.yaml` runs it
   a second time in a file small enough to start when `ci.yaml` is too large to.
 - `actionlint` 1.7.12 (with `.github/actionlint.yaml` and ShellCheck at warning severity).
 - `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries

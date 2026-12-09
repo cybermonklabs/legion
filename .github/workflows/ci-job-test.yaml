@@ -194,8 +194,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
       - name: Test the merge queue's cancel acts and their report (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
-      - name: Test the check and the masks of the CI results secret (placeholder values)
-        run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
       - name: Test the main bypass check's decision
         run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
       - name: Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)

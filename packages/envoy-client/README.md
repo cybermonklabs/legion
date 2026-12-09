@@ -1527,7 +1527,7 @@ on the machine, as above. A deployment sets the variable on a session whose Disp
 must be traded at the broker. The controller that `legion controller start` launches under
 `dispatch_token_broker` is such a session. It runs in the operator's own HOME, where that
 person's envoy.json holds their `dispatch.token`. Any other value of the variable is refused,
-naming it: `DISPATCH_TOKEN_BROKER is "<value>" and takes 1 …`. The start also sets
+naming the setting and the accepted value without quoting the supplied value. The start also sets
 `PERSON_SIGNIN_TRADE=off` for the controller, so its broker route trades the machine and never
 the operator's sign-in (above).
 

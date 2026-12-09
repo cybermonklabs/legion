@@ -440,13 +440,9 @@ Who reads what. The test suites of envoy-go, dispatch-memory, dispatch-multiproc
 dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host
 go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that
 cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the
-`go vet` targets, `go list -export`, and the commands dev-stack.sh builds. Two jobs run a host
-`go test` of a package of the checkout that no overlay changes, and read that package's test
-binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs
-database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`,
-`./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks`
-job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec`
-check names (none is named today). Three Bazel tests build a counted test binary with the host
+`go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
+One job runs a host `go test` of a package of the checkout that no overlay changes, and reads that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`.
+Three Bazel tests build a counted test binary with the host
 go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of
 internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of
 internal/dispatch/pmdoc. The packages they cover have cache keys of their

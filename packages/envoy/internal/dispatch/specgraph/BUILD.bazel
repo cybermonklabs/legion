@@ -124,6 +124,16 @@ filegroup(
     ],
 )
 
+# The reporter's own-end-event case reads these two real go test reports.
+# keep
+exports_files(
+    [
+        "testdata/gotest/ownlines.jsonl",
+        "testdata/gotest/plainlines.jsonl",
+    ],
+    visibility = ["//packages/envoy/cmd/ci-report:__pkg__"],
+)
+
 # The spec node schema and the cases e2e/__tests__/spec-node-schema.test.ts of //packages/dispatch
 # compiles and reads.
 # keep

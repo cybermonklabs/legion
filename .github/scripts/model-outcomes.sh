@@ -32,9 +32,9 @@
 # what the job ran.
 #
 # Exit status: 0 when each taken step and each declaration of the leg is one above; 1 when one
-# fails, after the output is written; 2 for arguments it does not take, a STEPS that is no JSON
-# object of steps with an outcome each, a GITHUB_OUTPUT that is not set, or a spec-check that does
-# not build or does not list the job's checks, each before it writes anything.
+# fails, after the output is written; 2 for arguments it does not take, a STEPS that is not exactly
+# one JSON object of steps with an outcome string each, a GITHUB_OUTPUT that is not set, or a
+# spec-check that does not build or does not list the job's checks, each before it writes anything.
 #
 # Run from anywhere, with Go on PATH: it builds packages/envoy/cmd/spec-check of the tree it is in.
 # CI runs it in each job of .github/workflows/ci-job-models.yaml, and its tests in ci.yaml's test
@@ -83,7 +83,10 @@ if [[ -n ${STEPS_FILE-} && -f $STEPS_FILE ]]; then
   STEPS=$(cat -- "$STEPS_FILE") || refuse "cannot read native step outcomes"
 fi
 [ -n "${STEPS+set}" ] || refuse "STEPS is not set: the step passes the job's steps as env: STEPS: \${{ toJSON(steps) }}"
-jq -e 'type == "object" and all(.[]; type == "object" and (.outcome | type) == "string")' <<<"$STEPS" >/dev/null 2>&1 ||
+jq -es '
+  length == 1 and
+  (.[0] | type == "object" and all(.[]; type == "object" and (.outcome | type) == "string"))
+' <<<"$STEPS" >/dev/null 2>&1 ||
   refuse "STEPS is no JSON object of steps with an outcome each"
 [ -n "${GITHUB_OUTPUT:-}" ] || refuse "GITHUB_OUTPUT is not set"
 

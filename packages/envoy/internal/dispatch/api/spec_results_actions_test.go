@@ -22,9 +22,8 @@ import (
 )
 
 const (
-	// actionsAudience is the audience Dispatch takes a GitHub Actions token for in these tests
-	// (DISPATCH_RESULTS_OIDC_AUDIENCE).
-	actionsAudience = "dispatch-results-test"
+	// actionsAudience is a served Dispatch origin for the job's token in these tests.
+	actionsAudience = "https://dispatch.example.test"
 	// actionsProject is the project whose default repository is the probe run's.
 	actionsProject    = "LEGION"
 	actionsRepository = "cybermonklabs/legion"
@@ -558,7 +557,7 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 			predicate := statement.Predicate
 			selectors := map[string]string{actionsGoChecksCheck: "example.com/m/p TestP", actionsEnvoyGoCheck: "example.com/m/p TestE", actionsProbeCheck: "example.com/m/p TestR"}
 			want := model.SpecCheckPredicate{
-				Project: actionsProject, Check: row.check, ProcedureDigest: predicate.ProcedureDigest,
+				Project: actionsProject, Check: row.check, ProcedureDigest: specCheckDigest(t, actionsSpecFiles, row.check),
 				Test:    model.SpecCheckTest{Runner: "go", Selector: selectors[row.check], Job: row.job},
 				Verdict: "pass", Observed: "ok  \texample.com/m/p\t0.01s", Job: row.job, Leg: row.leg,
 				Run: model.SpecCheckRun{
@@ -869,5 +868,109 @@ func TestActionsTokenIsHeldToTheResultsRoute(t *testing.T) {
 	}
 	if written := rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead)); written.Code != http.StatusCreated {
 		t.Fatalf("the results route with the same token: status=%d body=%s, want 201", written.Code, written.Body.String())
+	}
+}
+
+// TestActionsTokenRejectsMalformedClaims: a GitHub Actions token whose issuer, signature, audience
+// and expiry Dispatch takes, but one claim of whose run is not in the form GitHub writes it
+// (actionsRunOf), is refused 401 ACTIONS_TOKEN_INVALID, naming the claim and never quoting its
+// value, and nothing is written. Each row is the token of the pull request's job of ci.yaml that
+// TestActionsTokenWritesTheResultOfItsCheckRun writes with, but for one claim: a commit that is not
+// 40 lowercase hex digits (sha, workflow_sha, job_workflow_sha); a run, an attempt or a check run
+// that is not a positive decimal number a signed 64-bit integer holds, with no sign and no leading
+// zero (run_id, run_attempt, check_run_id); and each claim of the run that must be a non-empty
+// string, left out of the token (repository, workflow_ref, job_workflow_ref, ref, event_name,
+// runner_environment).
+func TestActionsTokenRejectsMalformedClaims(t *testing.T) {
+	t.Parallel()
+	type malformed struct {
+		claim string
+		// value is the claim's value in the token; a row with no value leaves the claim out.
+		value string
+	}
+	rows := []malformed{
+		{claim: "sha", value: strings.ToUpper(actionsMergeCommit)},
+		{claim: "workflow_sha", value: actionsMergeCommit[:39]},
+		{claim: "job_workflow_sha", value: actionsMergeCommit + "0"},
+		{claim: "run_id", value: "047761148249"},
+		{claim: "run_attempt", value: "-1"},
+		{claim: "check_run_id", value: "9223372036854775808"},
+	}
+	for _, claim := range []string{"repository", "workflow_ref", "job_workflow_ref", "ref", "event_name", "runner_environment"} {
+		rows = append(rows, malformed{claim: claim})
+	}
+	rig := newActionsResultsRig(t)
+	for _, row := range rows {
+		name := "a token whose " + row.claim + " claim is " + row.value
+		if row.value == "" {
+			name = "a token with no " + row.claim + " claim"
+		}
+		t.Run(name, func(t *testing.T) {
+			token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
+				if row.value == "" {
+					delete(claims, row.claim)
+				} else {
+					claims[row.claim] = row.value
+				}
+			})
+			refusal := rig.refusedWith(t, rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead)),
+				http.StatusUnauthorized, "ACTIONS_TOKEN_INVALID")
+			if !strings.Contains(refusal.Error, row.claim) {
+				t.Errorf("the refusal %q does not identify the claim %q", refusal.Error, row.claim)
+			}
+			if row.value != "" && strings.Contains(refusal.Error, row.value) {
+				t.Errorf("the refusal %q quotes the claim's value %q", refusal.Error, row.value)
+			}
+		})
+	}
+}
+
+// TestActionsTokenRejectsAnUnpublishedSigningKey: a GitHub Actions token whose claims Dispatch
+// takes, signed by a key GitHub's issuer does not publish, is refused 401 ACTIONS_TOKEN_INVALID as
+// a signature fault, and nothing is written: a key under a key id the issuer publishes no key
+// under, and another key under the key id of the key it publishes. The same claims signed with the
+// published key then write the result, so the key alone was refused.
+func TestActionsTokenRejectsAnUnpublishedSigningKey(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	claims := rig.actionsClaims(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
+	body := actionsPassOf(actionsGoChecksCheck, actionsPullHead)
+	for _, row := range []struct{ name, kid string }{
+		{"a key under a key id the issuer publishes no key under", "a-key-github-never-published"},
+		{"another key under the key id of the key the issuer publishes", rig.signing.KeyID()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			token := rig.issuer.Mint(t, oidctest.NewKey(t, row.kid), claims)
+			refusal := rig.refusedWith(t, rig.postBearer(t, actionsProject, token, body), http.StatusUnauthorized, "ACTIONS_TOKEN_INVALID")
+			if want := "(signature)"; !strings.Contains(refusal.Error, want) {
+				t.Errorf("the refusal %q does not say %q", refusal.Error, want)
+			}
+		})
+	}
+	stored201(t, rig.postBearer(t, actionsProject, rig.issuer.Mint(t, rig.signing, claims), body))
+	rig.holds(t, 1)
+}
+
+// TestActionsTokenCannotBeVerifiedWhileIssuerUnavailable: while GitHub's issuer does not answer
+// the read of its discovery document, or of its key set, Dispatch cannot judge a GitHub Actions
+// token, so it answers 503 ACTIONS_ISSUER_UNAVAILABLE and not the 401 of a token it refused, and
+// writes nothing. The token is one the route takes from an issuer that answers
+// (TestActionsTokenWritesTheResultOfItsCheckRun).
+func TestActionsTokenCannotBeVerifiedWhileIssuerUnavailable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		fail func(*oidctest.Issuer)
+	}{
+		{"its discovery document", func(issuer *oidctest.Issuer) { issuer.FailDiscovery(http.StatusServiceUnavailable) }},
+		{"its key set", func(issuer *oidctest.Issuer) { issuer.FailKeys(http.StatusServiceUnavailable) }},
+	} {
+		t.Run("an issuer that does not answer the read of "+row.name, func(t *testing.T) {
+			rig := newActionsResultsRig(t)
+			row.fail(rig.issuer)
+			token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
+			rig.refusedWith(t, rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead)),
+				http.StatusServiceUnavailable, "ACTIONS_ISSUER_UNAVAILABLE")
+		})
 	}
 }

@@ -171,6 +171,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "acknowledged_edits_multiprocess_test.go",
+        "actions_origins_test.go",
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",

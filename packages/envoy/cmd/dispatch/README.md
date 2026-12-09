@@ -330,13 +330,16 @@ A verified caller acts as the `session` it names in the request body, and every 
 — set from the token, never from the body.
 A JWT the verifier rejects is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
 
-With an audience for it, `DISPATCH_RESULTS_OIDC_AUDIENCE`, or, where that is unset or blank, Dispatch's own URL as `DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl` holds it (never `DISPATCH_OIDC_AUDIENCE`), a CI job's own GitHub Actions OIDC token, the token a job with `permissions: id-token: write` asks GitHub for under that audience, is a bearer credential of the results route alone (`POST /api/v1/projects/{key}/results`, Routes below).
-A JWT-shaped bearer whose `iss`, read before anything is verified, is GitHub Actions' issuer `https://token.actions.githubusercontent.com` is sent to its verifier, before the service-account verifier above sees it, on every request but a `/api/v2` one; every other JWT-shaped bearer, and such a bearer under `/api/v2`, which serves no results route and answers none of the codes below, is answered as it was without the setting.
-The verifier is `internal/oidc`'s, the one that verifies a service-account token (`oidc.GitHubActionsIssuer`, `actionsTokenVerifier`): it reads GitHub's discovery document and keys on the first such token, nothing at boot, and checks the token's signature against those keys, its issuer, this audience and its expiry.
+A CI job's own GitHub Actions OIDC token is a bearer credential of the results route alone (`POST /api/v1/projects/{key}/results`, Routes below).
+Its audience must be Dispatch's resolved canonical URL (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or one of `DISPATCH_SERVED_ORIGINS`, never `DISPATCH_FORMER_ORIGINS`, `DISPATCH_PROOF_ORIGINS` alone or `DISPATCH_OIDC_AUDIENCE`.
+A job with `permissions: id-token: write` asks GitHub for its token under one of those audiences.
+A JWT-shaped bearer whose `iss`, read before anything is verified, is GitHub Actions' issuer `https://token.actions.githubusercontent.com` is sent to its verifier, before the service-account verifier above sees it, on every request but a `/api/v2` one; every other JWT-shaped bearer, and such a bearer under `/api/v2`, is answered as it was before.
+The verifier is `internal/oidc`'s (`oidc.GitHubActionsIssuer`, `actionsTokenVerifier`): it reads GitHub's discovery document and keys on the first such token, nothing at boot, and checks the token's signature once against those shared keys, its issuer, one configured audience and its expiry.
+The audience list comes only from the resolved configuration, never from a request's Host or a token.
 A token it takes is a results-only credential that names no person, no session and no project and carries the run its verified claims name (`model.Credential.Actions`): each claim set, `sha` and `job_workflow_sha` 40 lowercase hex digits, and `run_id`, `run_attempt` and `check_run_id` positive decimal numbers, read at any ref, `refs/pull/<n>/merge` as well as a branch.
 Every other route of the table, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN`, as it answers a broker's results token (below), and the access log names its caller `actions-token` `ci-run:<repository>#<check run>`.
 Each refusal of the token is its own code and none repeats it: `401 ACTIONS_TOKEN_AUDIENCE` (minted for another audience), `401 ACTIONS_TOKEN_EXPIRED`, `401 ACTIONS_TOKEN_INVALID` (any other fault, a signature GitHub's keys do not verify named by its class, or a claim of the run not in its form named by the claim) and `503 ACTIONS_ISSUER_UNAVAILABLE` (GitHub's keys could not be read, so the token was never judged).
-With neither the setting nor a server URL, Dispatch takes no such token, and the results route takes the secrets broker's results token alone.
+With no canonical URL or served origin, Dispatch takes no such token, and the results route takes the secrets broker's results token alone.
 
 The standalone `.github/workflows/formal-models-deep-jobs.yaml` has one narrow result capability.
 On `schedule` or `workflow_dispatch`, its own job on the repository's default branch may report a checked ancestor of its authenticated run.
@@ -516,7 +519,7 @@ Dispatch serves it on the routes whose declaration states `ResultsScope` (`route
 No `/api/v2` route states it: that route awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`).
 Every other route of the table, every `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
-A CI job's own GitHub Actions token (`DISPATCH_RESULTS_OIDC_AUDIENCE`, above) is results-only too, with its run in `model.Credential.Actions` in place of `model.Credential.CI`, and the same gate holds it to the same routes.
+A CI job's own GitHub Actions token (above) is results-only too, with its run in `model.Credential.Actions` in place of `model.Credential.CI`, and the same gate holds it to the same routes.
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
 Where the broker serves the approve capability, a box session trades its sign-in for a placeholder of that grant.
@@ -8530,7 +8533,7 @@ Each item below names a path with its method and identity, then its purpose.
   The results of the checks of the spec files at a commit of the project's default repository (`spec_check_results`, migration `20261116094741`, Database migrations, above), each an in-toto statement whose recorder (`attestation.predicate.recorder`) names who wrote it, and no person.
   Two writers write them:
 
-  - A CI job, through `POST`, with the results token the secrets broker minted for its run (Required configuration, above), or with its own GitHub Actions OIDC token as a bearer where Dispatch has an audience for it (`DISPATCH_RESULTS_OIDC_AUDIENCE`, else its own URL; above): the recorder is the run's `session` and `principal`, as the results token proved them, or, for a GitHub Actions token, those a results token of the job's workflow file writes under, `ci-results:<repository>/<path>` and `workflow-results:<repository>/<path>`; the route's description in `GET /api/v1` gives the body and every refusal the route answers.
+  - A CI job, through `POST`, with the results token the secrets broker minted for its run (Required configuration, above), or with its own GitHub Actions OIDC token as a bearer for the canonical URL or a currently served origin (above): the recorder is the run's `session` and `principal`, as the results token proved them, or, for a GitHub Actions token, those a results token of the job's workflow file writes under, `ci-results:<repository>/<path>` and `workflow-results:<repository>/<path>`; the route's description in `GET /api/v1` gives the body and every refusal the route answers.
 
     An ordinary CI result written with a GitHub Actions token is held to the token's run, in this order (`recordActionsTokenResult`), each refusal its own code:
 
@@ -8560,9 +8563,12 @@ Each item below names a path with its method and identity, then its purpose.
     - `409 CHECK_RUN_JOB_NAME_SHARED`, `409 CHECK_RUN_TWO_JOBS` or `409 CHECK_RUN_NO_JOB`:
       the check run's name maps to no job of the workflow file its `job_workflow_ref` names, read at its `job_workflow_sha` (`checkrunjob.JobOf`, whose reason the refusal carries;
       `409 WORKFLOW_NOT_SHOWN` or `503 WORKFLOW_UNREADABLE` where GitHub refuses or does not answer the read of that file).
-      On `pull_request_review` the name is first read after the name of the job of `large-pr-lanes.yaml` that calls `ci.yaml` and ` / `, read from that file at the token's `workflow_sha` (`checkrunjob.JobOfCalled`;
+      On `pull_request_review` the name is first read after the name of the job of `large-pr-lanes.yaml` that calls `ci.yaml` and ` / `, read from that file at the token's `workflow_sha` (`checkrunjob.CalledName`, whose name `checkrunjob.JobOf` then maps and `checkrunjob.LegOf` reads the leg from;
       `409 CHECK_RUN_NO_JOB` where the name does not start so), so `approval / envoy-go / envoy-go (leg 3)` maps as `envoy-go / envoy-go (leg 3)` does.
       Each job of the file has a job name, its name for a job with no matrix whose name holds no expression, `<P>` for a matrix job named `<P>` or `<P> (` a text with an expression `)`, and none for any other job: a job with no matrix whose name holds an expression, or a matrix job named by an expression of another shape;
+      a matrix value and a job's name can hold ` / `, so the name of the check run in its file is the text after one ` / ` of the name, or the whole name, each of them one candidate;
+      each candidate that a job of the file can make is read as the name in the rule below, to a job or a refusal, and where they all read the same, the same jobs of the file making each, that reading stands;
+      where two read differently, the name is `CHECK_RUN_TWO_JOBS`, whether one job or two make them, since it does not say which job a check names, and the refusal gives each reading; where no job can make any candidate, `CHECK_RUN_NO_JOB`;
       the name maps to the job name of the one job that can make it, where no other job of the file has that job name, in this order of refusals otherwise:
       `CHECK_RUN_JOB_NAME_SHARED` where the job name it would map to is the job name of two jobs of the file, a matrix job one of them;
       else `CHECK_RUN_TWO_JOBS` where two or more jobs can make it; else `CHECK_RUN_NO_JOB`, where no job can, or the one that can has no job name.
@@ -8592,7 +8598,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `CALL_NOT_MAINS`: a push run's referenced workflows name no call of its own repository's `ci-results.yaml` at `refs/heads/main` at a commit, the commit Dispatch reads the run's jobs at.
 
-  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 19 (p) of `check-workflow-files.sh` holds main's own caller to that shape with no `with:`.
+  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape the legacy CI-results reader accepts (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`.
 
   - `SPEC_FILES_REFUSED`: the graph logic refuses the spec files at the run's commit.
 

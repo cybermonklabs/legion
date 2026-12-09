@@ -2,8 +2,8 @@
 12 to 17 (its header numbers and says each): what no condition in ci.yaml may say, what every
 job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
 restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
-jobs that ci-ok's accounting reads, and what ci-caches.yaml's browser-binaries fill must run.
-None reads which files a change touched.
+jobs that ci-ok's accounting reads, and what ci-caches.yaml's browser-binaries fill must run. None
+of them reads which files a change touched.
 
 check() runs them all over the tree at the working directory, the repository root: the rules that
 hold the router (ROUTER_RULES) over ci.yaml and every workflow its jobs call, where ci.yaml holds
@@ -403,9 +403,11 @@ def _read_directory_workflows() -> dict:
 
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The push-condition rule (through ci_only_documents), the cache rule and the
-    merge-group rule read this one answer. When check() is given pre-parsed documents from
-    check-workflow-files.sh, those are reused directly without re-parsing from disk."""
+    in path order. The three rules that walk the directory - the push-condition rule (through
+    ci_only_documents), the cache rule and the merge-group rule - read this one answer: parsing
+    each file for each of them is a second read of every workflow in the repository. When check()
+    is given pre-parsed documents from check-workflow-files.sh, those are reused directly without
+    re-parsing from disk."""
     if _PRELOADED_WORKFLOWS is not None:
         return _PRELOADED_WORKFLOWS
     return _read_directory_workflows()
@@ -1892,25 +1894,23 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 
 
 # ------------------------------------------------- what check-workflow-files.sh runs
-def check(documents: dict | None = None) -> tuple:
-    """Every rule of this module over the tree at the working directory, as (the refusals, the
-    report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
-    ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
-    other rule (15) reads the workflow directory, and runs on every tree. A workflow that
-    cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
-    and every rule here passes over a tree that holds one: what it would read of that file is
-    unknown, and a second refusal of the same fault would say nothing more. When `documents` is
-    given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
-    reuse those already-parsed mappings instead of re-reading and re-parsing every workflow."""
+def check(documents: dict | None = None) -> list:
+    """Every rule of this module over the tree at the working directory, as the refusals. The
+    rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read ci.yaml and every
+    workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the other, 15, reads the
+    workflow directory, and runs on every tree. A workflow that cannot be read, or holds a key
+    twice, is refused by check-workflow-files.sh's rules 3 and 4, and every rule here passes over a
+    tree that holds one: what it would read of that file is unknown, and a second refusal of the
+    same fault would say nothing more. When `documents` is given ({repo-relative-path: parsed_doc}
+    for every clean workflow in WORKFLOW_DIR), the rules reuse those already-parsed mappings
+    instead of re-reading and re-parsing every workflow."""
     global _PRELOADED_WORKFLOWS
     problems: list = []
-    report: list = []
     previous = _PRELOADED_WORKFLOWS
     if documents is not None:
         _PRELOADED_WORKFLOWS = {path: normalize_workflow(doc) for path, doc in documents.items()}
     try:
-        workflows = directory_workflows()
-        router = workflows.get(WORKFLOW)
+        router = directory_workflows().get(WORKFLOW)
         if isinstance(router, dict) and ROUTER_JOB in (router.get("jobs") or {}):
             router_docs = workflow_documents(problems)
             for rule in ROUTER_RULES:
@@ -1918,11 +1918,11 @@ def check(documents: dict | None = None) -> tuple:
         check_one_merge_group_workflow(problems)
     except RepositoryInputError as refusal:
         if refusal.path.startswith(f"{WORKFLOW_DIR}/") or refusal.path.startswith(f"{ACTIONS_DIR}/"):
-            return [], report
-        return [refusal.annotation()], report
+            return []
+        return [refusal.annotation()]
     finally:
         _PRELOADED_WORKFLOWS = previous
-    return list(dict.fromkeys(problems)), report
+    return list(dict.fromkeys(problems))
 
 ROUTER_RULES = (
     check_push_conditions,

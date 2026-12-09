@@ -1743,15 +1743,15 @@ test:
   job: model-merge-window / model-merge-window
 claim: The five-request tied-top regression passes in this leg
 procedure_text:
-  - The program runs the merge_window_five_test module in merge_window_test.qnt through the shared native executor.
+  - The program runs the five-request module's directed tests through the shared native executor.
   - The directed run must reach two tied tops with different run ranks and different holders.
-  - At that state, holdersHigher and safety must hold.
+  - At that state, the holder-rank and safety properties must hold.
   - The old outer-forall predicate must fail for holder 2 on both members.
   - It must run 2000 samples of each test within 600 seconds, at the fixed seed 6540.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
-  - A change from the outer exists to forall in holderHigherIn makes tiedTopsWithDifferentRunRanksTest fail.
+  - Requiring each conflict holder to rank above every tied top member, instead of at least one, makes the regression fail.
 ---
 type: check
 id: merge-window-ci-test-merge-window-fast-test-qnt-id066e7cdb-tests
@@ -3085,16 +3085,16 @@ test:
   job: formal-models-deep / formal-models-deep
 claim: The five-request tied-top regression passes in this leg
 procedure_text:
-  - The program runs the merge_window_five_test module in merge_window_test.qnt through the shared native executor.
+  - The program runs the five-request module's directed tests through the shared native executor.
   - The directed run must reach two tied tops with different run ranks and different holders.
-  - At that state, holdersHigher and safety must hold.
+  - At that state, the holder-rank and safety properties must hold.
   - The old outer-forall predicate must fail for holder 2 on both members.
   - It must run 50000 samples of each test within 600 seconds.
   - The run uses a new seed that the log prints.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 15 minutes and never holds a merge.
 failing_example:
-  - A change from the outer exists to forall in holderHigherIn makes tiedTopsWithDifferentRunRanksTest fail.
+  - Requiring each conflict holder to rank above every tied top member, instead of at least one, makes the regression fail.
 ---
 type: check
 id: merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb-tests

@@ -156,9 +156,9 @@
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
-# actions' cache steps too. Any other file of those
-# directories is passed over. Files are discovered by listing the directories, not by asking git,
-# so an unsnapshotted change cannot read green locally.
+# actions' cache steps too. Any other file of those directories is passed over. Files are
+# discovered by listing the directories, not by asking git, so an unsnapshotted change cannot read
+# green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
 # CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml, and its tests
@@ -886,7 +886,7 @@ preloaded = (
     and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
     else None
 )
-router_problems, router_report = ci_workflow_rules.check(documents=preloaded)
+router_problems = ci_workflow_rules.check(documents=preloaded)
 for annotation in router_problems:
     location = f" file={escape_property(annotation.file)}" if annotation.file else ""
     problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
@@ -928,7 +928,6 @@ print(
     f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
     f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
     f"paths, keep the job shapes ci-ok's accounting reads and run the browser-binaries fill's "
-    f"texts; no other workflow runs on a merge group"
-    + ("; " + "; ".join(router_report) if router_report else "")
+    f"texts; and no other workflow runs on a merge group"
 )
 PY

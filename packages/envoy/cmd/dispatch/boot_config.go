@@ -246,10 +246,6 @@ type bootConfig struct {
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
 	OIDCAudience string
-	// ResultsOIDCAudience is DISPATCH_RESULTS_OIDC_AUDIENCE, the audience of the GitHub Actions
-	// OIDC token a CI job writes its results with (actionsTokenVerifier); empty means Dispatch's
-	// own URL is that audience (resultsAudience).
-	ResultsOIDCAudience string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
