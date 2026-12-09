@@ -1598,7 +1598,6 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // (relayHandOverLines). pull is the run's current pull (relayNATS) or the one that itself ended
 // (relayRun.lost).
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
-	// Let a test observe the hand-over's reason before it waits.
 	if m.handOverBegins != nil {
 		m.handOverBegins(run.sessionID, reason)
 	}
@@ -1620,6 +1619,11 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	returned, err := m.release(run)
 	fromPull, pullErr := pull.Release(m.handOverCtx)
 	returned += fromPull
+	// What the line says depends on the reason, because a session with no record is delivered
+	// these messages only when it registers again, and not at all where the delete that took the
+	// record took its consumer: the line for every other reason promises the delivery of a next
+	// pull that neither case makes (relayHandOverLines).
+	whole, failed := relayHandOverLines(reason)
 	// The run writes its hand-over line itself rather than the loop that cancels it: only once
 	// the run's goroutine has given the messages back is it true that this listener relays the
 	// session no more, so a reader, and a test waiting for the hand-over, can order on it. One
@@ -1631,11 +1635,6 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// The logger stamps every line with the machine id of the process it runs in; the
 	// relay_machine_id field is the relay set's own, which a test rig names apart from its logger,
 	// and a second machine_id key in one record would leave a reader to guess which won.
-	// What the line says depends on the reason, because a session with no record is delivered
-	// these messages only when it registers again, and not at all where the delete that took the
-	// record took its consumer: the line for every other reason promises the delivery of a next
-	// pull that neither case makes (relayHandOverLines).
-	whole, failed := relayHandOverLines(reason)
 	if err := errors.Join(err, pullErr); err != nil {
 		m.logger.Warn(failed,
 			slog.String("session_id", run.sessionID),

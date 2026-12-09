@@ -502,12 +502,14 @@ type countedPublisher struct {
 // subject: no stream on the test's server captures a subject under it.
 const offStreamPrefix = "offstream."
 
-func (p *countedPublisher) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+func (p *countedPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	if p.off.Load() {
-		subject = offStreamPrefix + subject
+		out := *msg
+		out.Subject = offStreamPrefix + msg.Subject
+		msg = &out
 	}
 	before := p.conn.Stats().OutMsgs
-	ack, err := p.JetStreamContext.Publish(subject, data, opts...)
+	ack, err := p.JetStreamContext.PublishMsg(msg, opts...)
 	p.mu.Lock()
 	p.sent = append(p.sent, p.conn.Stats().OutMsgs-before)
 	n := len(p.sent)
@@ -696,7 +698,7 @@ type closingPublisher struct {
 	calls  atomic.Int32
 }
 
-func (p *closingPublisher) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+func (p *closingPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	if p.calls.Add(1) == 1 {
 		p.client.mu.Lock()
 		conn := p.client.Conn
@@ -704,7 +706,7 @@ func (p *closingPublisher) Publish(subject string, data []byte, opts ...nats.Pub
 		conn.SetClosedHandler(nil)
 		conn.Close()
 	}
-	return p.JetStreamContext.Publish(subject, data, opts...)
+	return p.JetStreamContext.PublishMsg(msg, opts...)
 }
 
 // afterReconnectDeadline is a context that has not ended and whose deadline is an hour away while
@@ -752,7 +754,7 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	client.js = publisher
 	client.mu.Unlock()
 	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
-	ack, err := client.sendStored(ctx, offSubjectEnvelope.Topic, []byte(`{}`), nats.Context(ctx))
+	ack, err := client.sendStored(ctx, &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`)}, nats.Context(ctx))
 	client.mu.Lock()
 	replaced := client.Conn != first
 	client.mu.Unlock()
