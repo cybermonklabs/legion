@@ -6,7 +6,7 @@
 #   bash scripts/e2e/stalled-work.sh --part one --control <tell-once|cap-multiples|notice-at-two|conflict-counts>
 #
 # Part one feeds one issue scripted review events through a whole daemon from the head, in a
-# scratch project under `role_profile: rebuilt` with review_round_cap at its default: four requests
+# scratch project with review_round_cap at its default: four requests
 # for changes by the review App, with one conflict round between the second and the third, and
 # reads the notices the daemon sends the architect after each round. Its driver is
 # TestTheArchitectIsToldOfStalledWorkFromTheCapLive
