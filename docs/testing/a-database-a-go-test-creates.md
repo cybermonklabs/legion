@@ -49,8 +49,14 @@ A pool writes its refusals, and `Transact`'s lines about a commit over that `*Po
 `internal/daemon`'s tests boot daemons, which migrate the database they are given:
 each test's daemons write in a clone of the package's template (`testDSN`, or a clone the test takes itself and hands to `testConfigWithDSN`, `workflowConfigWithDSN` or `kubernetesConfigWithDSN`, so its configuration clones no second database), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
 So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
-Each scratch Dispatch an `internal/daemon` test starts (`startScratchDispatchOn`) runs on a clone of a second template, the Dispatch template `packages/daemon/internal/testbuild` keeps on the server (`testbuild.DispatchDatabase`), rather than on an empty database its first start migrates;
-`TestScratchDispatchTemplateMatchesFreshMigration` holds a clone to a database migrated fresh.
+
+A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone` in `scratch_dispatch_template_test.go`).
+A boot on an empty database runs every one of Dispatch's migrations before it serves.
+The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
+A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
+A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
+The package's `TestMain` drops the template (`scratchDispatchTemplateMain`), and a drop that fails makes the run fail.
+A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_test_<hex>` databases behind: drop each with `drop database <name> with (force)` when no run is going.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
 Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
@@ -147,16 +153,6 @@ Envoy's `internal/testpg` imports testcontainers.
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
-The Dispatch template stays on the server, as the broker's does: `daemon_dispatch_template_<16 hex digits of the migrations' digest>_<login key>`, a prefix apart from the `dispatch_template_` of Envoy's `storetest`.
-The digest is the SHA-256 of Dispatch's migration files (`packages/envoy/internal/dispatch/store/migrations`), read from disk the way the broker's `store.MigrationsDigest` reads its own, and the login key is 12 hex digits of the SHA-256 of the login's name.
-The migration files alone fix what it holds: `cmd/dispatch backfill-block-ids` migrates it, and also reads the store's block schema into memory, which writes nothing.
-The first `testbuild.DispatchDatabase` of a process that finds no template of its migrations and login builds it under the session advisory lock `hashtext('legion testbuild template daemon_dispatch_template')` in the server's `postgres` database.
-Under the lock it looks again, drops the builds a dead process of its login left (`daemon_dispatch_template_build_<login key>_<hex>`), builds the template under a name of its own, migrates it, closes it to connections and renames it, so a database of the template's name is always a whole one.
-The wait for the lock and every statement end with the test's bound (`testwait.Context`), so a holder that never lets go fails the test, naming the lock, before go test's alarm.
-No process drops a template, since none could while another copies it:
-CI's Postgres service ends with its job, and a server that outlives runs, as a pod's does, keeps one template for each migration set and login, which `legion-testpg reset` removes.
-A clone whose template is gone, as after a reset, builds it again once and copies it once more.
-Each test drops its own clone in its own cleanup and waits for that drop, so no package needs a `TestMain` for the Dispatch template.
 `cmd/dispatch` and `cmd/listener` build on first use, as every other command does.
 
 A test that needs the Envoy listener production runs, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:

@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "multiple": {
+      "type": "boolean"
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": "array"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "body"
+  ],
+  "type": "object"
+}

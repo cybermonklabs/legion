@@ -189,9 +189,6 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 // it to, which also says what that rule does not follow. The rule is there because a task named a
 // changes request that the person's approval had superseded: a function asked about one kept
 // decision, or about the kept approval, and rendered the rest of the list unasked.
-// TestDecisionSendersSeeEveryLoopThatReadsAKeptDecision and
-// TestDecisionSendersSeeEveryKeptListWrittenWhole plant each shape that rule must read, and
-// TestDecisionSendersAllowAnUnaskedKeptLoopOnlyByItsOwnRow the rows of keptLoopReaders.
 //
 // A task a phase entry stored when it was raised is held to more as well: a function that reads
 // record.PhaseRow.EntryTask can send a text rendered at the raise, and no call it makes at the send
@@ -531,8 +528,7 @@ func (w *decisionWalk) recordSwitchKinds(t *testing.T, name string) []string {
 
 // checkedPackage is one package's non-test source, type-checked (testtypes.CheckPackage), with
 // its files in the order of their names, so the walk reads them, and logs what it finds, in the
-// same order on every run; or the planted source, type-checked by the same check
-// (testtypes.CheckFiles, plantedDecisionSource.walk).
+// same order on every run.
 type checkedPackage struct {
 	name  string
 	files []*ast.File
@@ -575,7 +571,7 @@ func readDecisionWalk(t *testing.T) *decisionWalk {
 // the build that runs this test has written them into its cache, so the walk reads those rather
 // than type-checking the dependency tree from its source. This package imports the other two
 // sender packages and record, so the one listing of its dependencies serves the four packages the
-// walk checks and the planted source alike (plantedDecisionSource).
+// walk checks.
 func compiledImports(t *testing.T) (*token.FileSet, types.Importer) {
 	t.Helper()
 	compiled, err := testtypes.CompiledDependencies(senderModule + "daemon")
@@ -587,10 +583,9 @@ func compiledImports(t *testing.T) (*token.FileSet, types.Importer) {
 }
 
 // newDecisionWalk reads every function declaration of pkgs (readDecisionFunc), then what each
-// asks the predicate of and writes into text through the functions it calls (resolve). It is the
-// one reader of a package's declarations, for the three sender packages (readDecisionWalk) and
-// the planted source (plantedDecisionSource.walk) alike. recordPackage is the record package the
-// walk reads the kinds of a person's decision from (recordSwitchKinds), nil for planted source.
+// asks the predicate of and writes into text through the functions it calls (resolve), for the
+// three sender packages (readDecisionWalk). recordPackage is the record package the walk reads
+// the kinds of a person's decision from (recordSwitchKinds).
 func newDecisionWalk(recordPackage *checkedPackage, pkgs ...*checkedPackage) *decisionWalk {
 	w := &decisionWalk{byName: map[string]*decisionFunc{}, record: recordPackage}
 	for _, pkg := range pkgs {

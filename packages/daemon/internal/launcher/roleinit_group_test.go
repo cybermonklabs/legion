@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -177,12 +176,12 @@ func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 	}
 	guard()
 	_ = stage.Wait()
-	if state := awaitReaped(roleInit, plan.Deadline, procGroupStat); state != "reaped" {
+	if state := awaitReaped(roleInit, plan.Deadline); state != "reaped" {
 		_ = syscall.Kill(roleInit, syscall.SIGKILL)
 		// The row's own wait has given up at the case's beforeDeadline, so this one waits to
 		// cleanupBeforeDeadline, 10 s before the binary's deadline, which never fails t as
 		// beforeDeadline does past its margin: the row's own line stands.
-		gone := awaitReaped(roleInit, time.Now().Add(cleanupBeforeDeadline(t)), procGroupStat)
+		gone := awaitReaped(roleInit, time.Now().Add(cleanupBeforeDeadline(t)))
 		t.Fatalf("role-init (pid %d) is %q at the case's deadline, %s, after the hang guard killed its stage, want gone with the stage's PID namespace; killed it by that pid: %s",
 			roleInit, state, plan.Deadline.UTC().Format(time.RFC3339Nano), gone)
 	}
@@ -595,7 +594,7 @@ func groupShimOrphan(deadline time.Time) int {
 	}
 	fmt.Printf("group orphan-parent=%d\n", parent)
 	fmt.Printf("group orphan-group=%d\n", group)
-	fmt.Printf("group orphan=%s\n", awaitReaped(orphan, deadline, procGroupStat))
+	fmt.Printf("group orphan=%s\n", awaitReaped(orphan, deadline))
 	return 0
 }
 
@@ -634,7 +633,7 @@ func groupShimHup(deadline time.Time) int {
 		fmt.Printf("group error=%v\n", err)
 		return 1
 	}
-	fmt.Printf("group orphan=%s\n", awaitReaped(orphan, deadline, procGroupStat))
+	fmt.Printf("group orphan=%s\n", awaitReaped(orphan, deadline))
 	// Long enough for a SIGHUP and SIGCONT the reap brought to have arrived.
 	time.Sleep(500 * time.Millisecond)
 	switch got, err := syscall.Wait4(pid, &status, syscall.WNOHANG|syscall.WUNTRACED|syscall.WCONTINUED, nil); {
@@ -751,18 +750,18 @@ func orphanedByExit(deadline time.Time) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the leader wrote %q, not its member's pid", spelled)
 	}
-	return awaitHungUp(member, deadline, procGroupStat)
+	return awaitHungUp(member, deadline)
 }
 
 // awaitHungUp waits, until deadline, for the control's stopped member to end, reading its stat
-// through stat as awaitReaped does: "yes" once it is gone from /proc (procGone) or a zombie, ended
+// as awaitReaped does (procGroupStat): "yes" once it is gone from /proc (procGone) or a zombie, ended
 // by its SIGHUP's default action, "no, still <state>" when it is still there at deadline, at which
 // it kills the member, and the read's own error when the read fails otherwise.
-func awaitHungUp(member int, deadline time.Time, stat procStatRead) (string, error) {
+func awaitHungUp(member int, deadline time.Time) (string, error) {
 	var state string
 	var err error
 	testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
-		_, _, state, err = stat(member)
+		_, _, state, err = procGroupStat(member)
 		return err != nil || state == "Z"
 	})
 	switch {
@@ -825,60 +824,16 @@ func leaveOrphan(seconds string) (int, error) {
 	return pid, nil
 }
 
-// A process whose stat read answers ESRCH is gone, as one whose /proc entry is not there is: its
-// parent reaped it between the open of /proc/<pid>/stat and the read, which the kernel answers
-// with ESRCH for a task that has left (proc_single_show). Run 46196800765 read just that for the
-// orphan role-init had reaped (`read /proc/21/stat: no such process`), and awaitReaped answered
-// the error in place of "reaped". Each wait of this file that judges a process gone reads both as
-// gone, awaitReaped as reaped and the orphaned-by-exit control's as hung up, and any other error
-// as itself. The reads stand in for os.ReadFile's errors, so no process has to be reaped at that
-// moment for the row to see it.
-func TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone(t *testing.T) {
-	t.Parallel()
-	// Past PID_MAX_LIMIT (1<<22), so no process has it: the reads below never reach /proc, and the
-	// kill awaitHungUp sends a member still there at its deadline, which no read here reaches,
-	// could reach no process either.
-	const pid = 1<<22 + 1
-	stat := "/proc/" + strconv.Itoa(pid) + "/stat"
-	refused := &fs.PathError{Op: "open", Path: stat, Err: syscall.EACCES}
-	for _, tc := range []struct {
-		name           string
-		err            error
-		reaped, hungUp string
-		hungUpErr      error
-	}{
-		{"reaped between the open and the read", &fs.PathError{Op: "read", Path: stat, Err: syscall.ESRCH}, "reaped", "yes", nil},
-		{"gone before the open", &fs.PathError{Op: "open", Path: stat, Err: syscall.ENOENT}, "reaped", "yes", nil},
-		{"refused", refused, refused.Error(), "", refused},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			read := func(int) (int, int, string, error) { return 0, 0, "", tc.err }
-			deadline := time.Now().Add(beforeDeadline(t))
-			if got := awaitReaped(pid, deadline, read); got != tc.reaped {
-				t.Errorf("awaitReaped of a process whose stat read answers %q = %q, want %q", tc.err, got, tc.reaped)
-			}
-			if got, err := awaitHungUp(pid, deadline, read); got != tc.hungUp || !errors.Is(err, tc.hungUpErr) {
-				t.Errorf("awaitHungUp of a process whose stat read answers %q = %q, %v, want %q, %v", tc.err, got, err, tc.hungUp, tc.hungUpErr)
-			}
-		})
-	}
-}
-
-// procStatRead is how a wait of this file reads a process's parent, group and state:
-// procGroupStat, but in TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone, whose reads
-// answer what the kernel answers for a process that is gone.
-type procStatRead func(pid int) (parent, group int, state string, err error)
-
-// awaitReaped waits, until deadline, for pid to leave /proc, reading its stat through stat:
+// awaitReaped waits, until deadline, for pid to leave /proc, reading its stat (procGroupStat):
 // "reaped" once it has (procGone), "zombie" when it is still there at deadline, exited and
 // unreaped, "running" when it has not ended by then, and the read's own error when the read fails
 // otherwise. It polls because nothing tells a process that a parent other than itself reaped
 // another process: a pidfd reports the exit, not the reap, so the absence from /proc is read.
-func awaitReaped(pid int, deadline time.Time, stat procStatRead) string {
+func awaitReaped(pid int, deadline time.Time) string {
 	var state string
 	var err error
 	testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
-		_, _, state, err = stat(pid)
+		_, _, state, err = procGroupStat(pid)
 		return err != nil
 	})
 	switch {

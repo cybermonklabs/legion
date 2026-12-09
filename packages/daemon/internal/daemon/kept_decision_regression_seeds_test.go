@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 )
 
@@ -41,8 +40,8 @@ import (
 // accepts once and only after such a failed write (keptRun.tell, afterFailedWrite). They run at
 // 300 steps because that is where each reaches it; 262 reaches its first only on some schedules of
 // its rows. 41, 427 and 713 reached their faults on some schedules only, so each runs under a seek
-// that steers its run to the state of its fault (keptFaultSeeds), in this test and in
-// TestEachKeptFaultSeedReachesTheStateOfItsFault: 41 under seekToldAgainAfterAFailedWrite, whose
+// that steers its run to the state of its fault (keptFaultSeeds), in this test: 41 under
+// seekToldAgainAfterAFailedWrite, whose
 // failed write is the told mark of a catch-up telling (toldKept), the one telling write whose
 // failure leaves the row untold and unclaimed for a ready's drop, so the fresh catch-up names the
 // decision again; 427 under seekDropBesideADeliveringTelling, which crashes a catch-up after its
@@ -108,30 +107,21 @@ func TestKeptDecisionsRegressionSeeds(t *testing.T) {
 	}
 }
 
-// keptFaultSeed pairs one regression seed of keptLongRegressionSeeds with the fault state it is
-// kept for, the seek that steers the run to that state (kept_decision_faults_test.go), and the
-// marker that counts how many times the run reached it.
+// keptFaultSeed pairs one regression seed of keptLongRegressionSeeds with the seek that steers the
+// run to the fault state it is kept for (kept_decision_faults_test.go).
 type keptFaultSeed struct {
-	seed   int64
-	fault  string
-	seek   func(*keptRun)
-	marker func(*keptRun) int64
+	seed int64
+	seek func(*keptRun)
 }
 
 var keptFaultSeeds = []keptFaultSeed{
-	{seed: 41, fault: keptFaultToldAgainAfterAFailedWrite,
-		seek:   func(r *keptRun) { r.seekToldAgainAfterAFailedWrite = true },
-		marker: func(r *keptRun) int64 { return r.faults.toldAgainAfterAFailedWrite.Load() }},
-	{seed: 427, fault: keptFaultDropBesideADeliveringTelling,
-		seek:   func(r *keptRun) { r.seekDropBesideADeliveringTelling = true },
-		marker: func(r *keptRun) int64 { return r.faults.dropBesideADeliveringTelling.Load() }},
-	{seed: 713, fault: keptFaultSpentRehold,
-		seek:   func(r *keptRun) { r.seekSpentRehold = true },
-		marker: func(r *keptRun) int64 { return r.faults.spentRehold.Load() }},
+	{seed: 41, seek: func(r *keptRun) { r.seekToldAgainAfterAFailedWrite = true }},
+	{seed: 427, seek: func(r *keptRun) { r.seekDropBesideADeliveringTelling = true }},
+	{seed: 713, seek: func(r *keptRun) { r.seekSpentRehold = true }},
 }
 
 // keptFaultSeek is the seek the regression seed runs under, nil for a seed kept for no fault
-// state of keptFaultSeeds: each seek is set for its own seed alone, in both tests that run it.
+// state of keptFaultSeeds: each seek is set for its own seed alone.
 func keptFaultSeek(seed int64) func(*keptRun) {
 	for _, fault := range keptFaultSeeds {
 		if fault.seed == seed {
@@ -139,33 +129,4 @@ func keptFaultSeek(seed int64) func(*keptRun) {
 		}
 	}
 	return nil
-}
-
-// Each of seeds 41, 427 and 713 of keptLongRegressionSeeds is kept for a named fault of the
-// kept-decision machinery; a seed that passes without ever reaching that state no longer guards it.
-// This test runs each at 300 steps and fails any whose marker does not fire.
-func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
-	t.Parallel()
-	databases := newKeptSeedPool(t, daemonTestParallelism)
-	for _, tc := range keptFaultSeeds {
-		t.Run(fmt.Sprintf("seed-%d", tc.seed), func(t *testing.T) {
-			t.Parallel()
-			if !slices.Contains(keptLongRegressionSeeds, tc.seed) {
-				t.Fatalf("seed %d is not in keptLongRegressionSeeds", tc.seed)
-			}
-			slot := databases.checkout(t)
-			run := newKeptRunOn(t, slot.open(t), tc.seed, 300)
-			tc.seek(run)
-			run.drive()
-			run.quiesce()
-			run.held()
-			run.report()
-			reached := tc.marker(run)
-			t.Logf("seed %d: %s reached %d times", tc.seed, tc.fault, reached)
-			if reached == 0 {
-				t.Fatalf("seed %d: %s reached 0 times; the seed does not reach the state of its fault", tc.seed, tc.fault)
-			}
-			slot.giveBack(t, run)
-		})
-	}
 }

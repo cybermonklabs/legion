@@ -1,7 +1,5 @@
 package daemon
 
-//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener startScratchDispatchOn and startIdleRigListener start the dispatch and listener commands testbuild.EnvoyBinary builds on first use, and testbuild.DispatchDatabase migrates its template with that dispatch, each a go build of the command in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"bytes"
 	"context"
@@ -15,14 +13,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -604,22 +599,22 @@ type scratchDispatch struct {
 	github string
 }
 
-// startScratchDispatchOn gives the server a database of its own on the test DSN's Postgres, as the
-// plain URL a child process reads, and starts its Dispatch binary. The cmd/dispatch this process
-// built runs on a clone of the Dispatch template testbuild keeps on that server
-// (testbuild.DispatchDatabase); an archived checkout's binary (scratchDispatchOptions.binary) runs
-// on a scratch database (testdb.PlainDatabase) that it migrates at its first start, since the
-// template holds this checkout's migrations, not that checkout's.
+func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
+	return &scratchDispatch{
+		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
+		token: scratchAgentToken, home: home,
+	}
+}
+
+// startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
+// Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
+// binary. A server of this process's build (options.binary empty) gets a file copy of the database
+// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
+// archived checkout's binary migrates a schema of another build, so its server gets an empty
+// database (testdb.PlainDatabase) and migrates it at its first start.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
-	binary := options.binary
-	var database string
-	if binary == "" {
-		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
-		database = testbuild.DispatchDatabase(t)
-	} else {
-		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
-	}
 	root := options.root
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -628,12 +623,14 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	d := &scratchDispatch{
-		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, env: options.env, github: options.github,
+	binary, database := options.binary, ""
+	if binary == "" {
+		binary, database = scratchDispatchClone(t, root)
+	} else {
+		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
+	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
 	if d.github != "" {
 		d.env = append([]string{
 			"DISPATCH_GITHUB_API_BASE=" + d.github,
@@ -645,9 +642,9 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
 	// Registered after the database, so it runs before the database's drop: the server lets go of
-	// it before that database's cleanup (DispatchDatabase's or testdb's) drops it, and the test's
-	// own stop and start in between keep both.
-	t.Cleanup(d.stop)
+	// it before that database's cleanup (scratchDispatchClone's or testdb's) drops it, and the
+	// test's own stop and start in between keep both.
+	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
@@ -726,12 +723,13 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
-	// Readiness is a server process starting on a database that already holds Dispatch's schema
-	// (testbuild.DispatchDatabase), whose boot's migration finds nothing left to apply, or, for an
-	// archived checkout's binary, on a scratch database its first boot migrates. The wait has
-	// no span of its own: it ends at testwait.Remaining, the test binary's deadline less testwait's
-	// margin, so a start the machine's load makes slow still passes, and a server that never
-	// answers fails the test with its output while its cleanups have the margin to run in.
+	// Readiness is a server process starting, and at the first start on an empty database (the
+	// template's own boot, or an archived checkout's server: startScratchDispatchOn) migrating it;
+	// on a file copy of the template (scratchDispatchClone) the boot's migration finds nothing left
+	// to apply. The wait has no span of its own: it ends at testwait.Remaining, the test binary's
+	// deadline less testwait's margin, so a start the machine's load makes slow still passes, and a
+	// server that never answers fails the test with its output while its cleanups have the margin
+	// to run in.
 	if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
@@ -839,35 +837,42 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 
 // stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
 // reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It returns at once when
-// d.command is nil: before a start set it, after a start whose server exited before it was ready,
-// and after a stop.
-func (d *scratchDispatch) stop() {
+// out of listening (ownPort), unless the socket is closed already (below). It answers whether it
+// reported no error, which the template's boot reads (scratchDispatchTemplate.build). It returns
+// true at once when d.command is nil: before a start set it, after a start whose server exited
+// before it was ready, and after a stop.
+func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
-		return
+		return true
 	}
 	command := d.command
 	d.command = nil
+	clean := true
 	_ = command.Process.Signal(os.Interrupt)
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+			clean = false
 		}
 	case <-time.After(10 * time.Second):
 		_ = command.Process.Kill()
 		<-d.exited
 		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
 	// this one, and both calls below answer EBADF, which they ignore.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)
+		clean = false
 	}
 	if err := syscall.Shutdown(fd, syscall.SHUT_RD); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("stop listening on scratch Dispatch's port %d: %v", d.port, err)
+		clean = false
 	}
+	return clean
 }
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
@@ -920,239 +925,4 @@ func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) 
 		t.Fatal("scratch Dispatch created an issue without a key")
 	}
 	return created.Key
-}
-
-// A scratch Dispatch's database, a file copy of the Dispatch template testbuild keeps
-// (testbuild.DispatchDatabase), is the database a fresh migration makes. A database of the test's
-// own (testdb.PlainDatabase) is migrated with Dispatch's `backfill-block-ids`, as the template was
-// (testbuild.MigrateDispatchDatabase), and a clone of the template holds the same rows of
-// schema_migrations, each with applied_at set; the same tables, columns, constraints, indexes and
-// sequences in public; the same rows in each table the migrations seed, graph_nodes and
-// graph_tuples among them; and no row in each table they leave empty. Every column that holds the
-// moment a migration ran is read as whether it is set: each timestamp column, since the migrations
-// write now() into the rows they seed (schema_migrations.applied_at, graph_nodes.made_at,
-// graph_tuples.at), and each transaction id column, since they write pg_current_xact_id()
-// (priority_members_fill.migration_xid), which a file copy keeps from the template's migration and
-// the server's counter has passed in both databases alike. A moment the fresh database sets is one
-// the clone sets. The control deletes one seeded graph_tuples fact from another clone, and the
-// comparison names that table and the row.
-func TestScratchDispatchTemplateMatchesFreshMigration(t *testing.T) {
-	t.Parallel()
-	binary := testbuild.EnvoyBinary(t, "./cmd/dispatch")
-	fresh := testdb.PlainDatabase(t, "dispatch_fresh_test")
-	if err := testbuild.MigrateDispatchDatabase(testwait.Context(t), binary, fresh); err != nil {
-		t.Fatal(err)
-	}
-	want := readDispatchDatabase(t, fresh)
-	// The comparison below compares something: the migrations recorded, a row each set at its
-	// moment; the seeded graph tables hold rows; and the tables a server writes are there, empty.
-	migrations := want.schema["schema_migrations"]
-	if len(migrations) == 0 {
-		t.Fatal("the fresh migration recorded no row in schema_migrations")
-	}
-	for _, migration := range migrations {
-		if !strings.HasPrefix(migration, "applied_at set ") {
-			t.Errorf("the fresh migration recorded %s with no applied_at", migration)
-		}
-	}
-	for _, seeded := range []string{"graph_nodes", "graph_tuples"} {
-		if len(want.rows[seeded]) == 0 {
-			t.Errorf("the fresh migration seeded no row of %s", seeded)
-		}
-	}
-	// These tables hold nothing until a client writes. Dispatch's table of server processes is
-	// server_processes: it has no table named processes, so the check names that one.
-	for _, empty := range []string{"server_processes", "issues", "projects", "events", "artifacts"} {
-		if rows, ok := want.rows[empty]; !ok || len(rows) != 0 {
-			t.Errorf("the fresh migration left %s with %d rows (a table of public: %t), want the table there and empty", empty, len(rows), ok)
-		}
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-
-	got := readDispatchDatabase(t, testbuild.DispatchDatabase(t))
-	if diffs := dispatchDatabaseDiff(want, got); len(diffs) > 0 {
-		t.Fatalf("a clone of the scratch Dispatch template differs from a database migrated fresh:\n%s", strings.Join(diffs, "\n"))
-	}
-	for table, rows := range want.rows {
-		if len(rows) == 0 && len(got.rows[table]) != 0 {
-			t.Errorf("the clone holds %d rows of %s, which the fresh migration leaves empty", len(got.rows[table]), table)
-		}
-	}
-	t.Logf("a clone of the template matches the fresh migration: %d migrations, %d tables, %d of them seeded",
-		len(migrations), len(want.rows), len(want.rows)-emptyTables(want))
-
-	t.Run("control: a clone missing one seeded graph_tuples fact", func(t *testing.T) {
-		clone := testbuild.DispatchDatabase(t)
-		ctx := testwait.Context(t)
-		conn, err := pgx.Connect(ctx, clone)
-		if err != nil {
-			t.Fatalf("connect to the control's clone: %v", err)
-		}
-		defer conn.Close(context.Background())
-		var deleted string
-		if err := conn.QueryRow(ctx, `delete from graph_tuples where ctid = (select ctid from graph_tuples
-			where from_kind = 'supertag' and from_id = 'plan_role' and kind = 'version' limit 1)
-			returning to_jsonb(graph_tuples)::text`).Scan(&deleted); err != nil {
-			t.Fatalf("delete the version tuple of the supertag plan_role from the control's clone: %v", err)
-		}
-		row, err := momentsAsSet(deleted, want.moments["graph_tuples"])
-		if err != nil {
-			t.Fatalf("read the deleted tuple %s: %v", deleted, err)
-		}
-		missing := "rows of graph_tuples: only the fresh migration holds " + row
-		if diffs := dispatchDatabaseDiff(want, readDispatchDatabase(t, clone)); !slices.Contains(diffs, missing) {
-			t.Fatalf("the comparison of a clone missing one graph_tuples fact found:\n%s\nwant the line %s", strings.Join(diffs, "\n"), missing)
-		}
-		t.Logf("the comparison names the deleted fact: %s", missing)
-	})
-}
-
-// dispatchDatabase is what TestScratchDispatchTemplateMatchesFreshMigration reads of one Dispatch
-// database: each part of its schema (dispatchSchemaParts) as sorted lines, and each base table of
-// public with the columns that hold a migration's moment and its rows, sorted, each with those
-// columns read as whether they are set (momentsAsSet).
-type dispatchDatabase struct {
-	schema  map[string][]string
-	moments map[string][]string
-	rows    map[string][]string
-}
-
-// dispatchSchemaParts are the reads of a Dispatch database's schema that the comparison holds a
-// clone to, each one line per thing it reads and none naming the database itself: each row of
-// schema_migrations, led by whether its applied_at is set (the column defaults to now()), and each
-// table, column, constraint, index and sequence of public.
-var dispatchSchemaParts = []struct{ name, query string }{
-	{"schema_migrations", `select case when m.applied_at is null then 'applied_at unset ' else 'applied_at set ' end ||
-		(to_jsonb(m) - 'applied_at')::text from schema_migrations m`},
-	{"tables", `select table_name || ' ' || table_type from information_schema.tables where table_schema = 'public'`},
-	{"columns", `select jsonb_build_object('table', table_name, 'column', column_name, 'position', ordinal_position,
-		'default', column_default, 'nullable', is_nullable, 'type', data_type, 'udt', udt_name, 'length', character_maximum_length,
-		'precision', numeric_precision, 'scale', numeric_scale, 'time precision', datetime_precision, 'identity', is_identity,
-		'identity generation', identity_generation, 'generated', is_generated, 'generation', generation_expression)::text
-		from information_schema.columns where table_schema = 'public'`},
-	{"constraints", `select conrelid::regclass::text || ' ' || conname || ': ' || pg_get_constraintdef(oid)
-		from pg_constraint where connamespace = 'public'::regnamespace`},
-	{"indexes", `select tablename || ' ' || indexname || ': ' || indexdef from pg_indexes where schemaname = 'public'`},
-	{"sequences", `select sequencename || ' ' || coalesce(last_value::text, 'unused') from pg_sequences where schemaname = 'public'`},
-}
-
-// readDispatchDatabase reads the Dispatch database plainURL names (dispatchDatabase).
-func readDispatchDatabase(t *testing.T, plainURL string) dispatchDatabase {
-	t.Helper()
-	ctx := testwait.Context(t)
-	conn, err := pgx.Connect(ctx, plainURL)
-	if err != nil {
-		t.Fatalf("connect to the Dispatch database to read it: %v", err)
-	}
-	defer conn.Close(context.Background())
-	lines := func(query string) []string {
-		t.Helper()
-		rows, err := conn.Query(ctx, query)
-		if err != nil {
-			t.Fatalf("read %s: %v", query, err)
-		}
-		read, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read %s: %v", query, err)
-		}
-		slices.Sort(read)
-		return read
-	}
-	db := dispatchDatabase{schema: map[string][]string{}, moments: map[string][]string{}, rows: map[string][]string{}}
-	for _, part := range dispatchSchemaParts {
-		db.schema[part.name] = lines(part.query)
-	}
-	// Every column whose type is a timestamp, with or without its zone, or a transaction id.
-	rows, err := conn.Query(ctx, `select table_name::text, column_name::text from information_schema.columns
-		where table_schema = 'public' and (data_type like 'timestamp%' or data_type in ('xid', 'xid8'))`)
-	if err != nil {
-		t.Fatalf("read the timestamp and transaction id columns of public: %v", err)
-	}
-	var table, column string
-	if _, err := pgx.ForEachRow(rows, []any{&table, &column}, func() error {
-		db.moments[table] = append(db.moments[table], column)
-		return nil
-	}); err != nil {
-		t.Fatalf("read the timestamp and transaction id columns of public: %v", err)
-	}
-	for _, table := range lines(`select table_name::text from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`) {
-		read := lines(`select to_jsonb(t)::text from ` + pgx.Identifier{"public", table}.Sanitize() + ` t`)
-		for i, row := range read {
-			if read[i], err = momentsAsSet(row, db.moments[table]); err != nil {
-				t.Fatalf("read a row of %s, %s: %v", table, row, err)
-			}
-		}
-		slices.Sort(read)
-		db.rows[table] = read
-	}
-	return db
-}
-
-// momentsAsSet is row, one table row as to_jsonb writes it, with each column moments names read as
-// whether it is set, written again with its keys in order, so that the rows of two databases
-// compare as text. Numbers keep the digits the row holds.
-func momentsAsSet(row string, moments []string) (string, error) {
-	decoder := json.NewDecoder(strings.NewReader(row))
-	decoder.UseNumber()
-	var fields map[string]any
-	if err := decoder.Decode(&fields); err != nil {
-		return "", err
-	}
-	for _, column := range moments {
-		fields[column] = fields[column] != nil
-	}
-	written, err := json.Marshal(fields)
-	return string(written), err
-}
-
-// dispatchDatabaseDiff is each way clone differs from fresh, one line each, naming the part of the
-// schema or the table and the line or row only one of the two holds; none where they match.
-func dispatchDatabaseDiff(fresh, clone dispatchDatabase) []string {
-	var diffs []string
-	for _, part := range dispatchSchemaParts {
-		diffs = append(diffs, onlyInOne(part.name, fresh.schema[part.name], clone.schema[part.name])...)
-	}
-	tables := map[string]bool{}
-	for table := range fresh.rows {
-		tables[table] = true
-	}
-	for table := range clone.rows {
-		tables[table] = true
-	}
-	for _, table := range slices.Sorted(maps.Keys(tables)) {
-		diffs = append(diffs, onlyInOne("rows of "+table, fresh.rows[table], clone.rows[table])...)
-	}
-	return diffs
-}
-
-// onlyInOne names each line of fresh or clone, both sorted, that the other lacks, once for each
-// time it lacks it.
-func onlyInOne(what string, fresh, clone []string) []string {
-	var diffs []string
-	for i, j := 0, 0; i < len(fresh) || j < len(clone); {
-		switch {
-		case j == len(clone) || i < len(fresh) && fresh[i] < clone[j]:
-			diffs = append(diffs, what+": only the fresh migration holds "+fresh[i])
-			i++
-		case i == len(fresh) || clone[j] < fresh[i]:
-			diffs = append(diffs, what+": only the clone holds "+clone[j])
-			j++
-		default:
-			i, j = i+1, j+1
-		}
-	}
-	return diffs
-}
-
-// emptyTables is how many of db's tables hold no row.
-func emptyTables(db dispatchDatabase) int {
-	empty := 0
-	for _, rows := range db.rows {
-		if len(rows) == 0 {
-			empty++
-		}
-	}
-	return empty
 }

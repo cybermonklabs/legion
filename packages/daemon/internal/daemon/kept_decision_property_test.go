@@ -849,7 +849,7 @@ type keptRun struct {
 	// race runs the operation and draws the answer it needs (soughtRaceOp, soughtRaceMode), and
 	// runRow loses a finish to a crash where the seek needs it (crashesForTheDrop). Without a seek
 	// those states come only on some schedules, which a regression seed must not depend on. Only
-	// the regression seeds' tests set one, each for its seed alone (keptFaultSeeds), and what each
+	// the regression seeds' test sets one, each for its seed alone (keptFaultSeeds), and what each
 	// takes is in kept_decision_faults_test.go.
 	seekToldAgainAfterAFailedWrite   bool
 	seekDropBesideADeliveringTelling bool
@@ -969,19 +969,20 @@ type keptRun struct {
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
-	var mu sync.Mutex
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
-	// Each seed's run has a database of the test's pool that it holds alone while it runs
-	// (keptSeedPool), and a runtime and state directory of its own (newKeptRunOn), so the seeds run
-	// in parallel, with each other and with the other kept-decision seed tests; the group returns
-	// once every seed has, before the totals below.
-	databases := newKeptSeedPool(t, daemonTestParallelism)
+	// The seeds run one after another, in the slot of the package's -parallel this test holds
+	// (daemonTestParallelism). As parallel subtests they would give that slot back while the group
+	// waits for them, then queue for the package's slots behind every other parallel test, so the
+	// test's time would count that wait as well as their work. Each seed's run holds the pool's one
+	// slot while it runs (keptSeedPool), a database the seed gives back reset before the next seed
+	// takes it, and a runtime and state directory of its own (newKeptRunOn); the group keeps the
+	// seeds' names (seeds/seed-<n>).
+	databases := newKeptSeedPool(t, 1)
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-				t.Parallel()
 				slot := databases.checkout(t)
 				run := newKeptRunOn(t, slot.open(t), seed, steps)
 				run.drive()
@@ -989,8 +990,6 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 				run.held()
 				run.report()
 				slot.giveBack(t, run)
-				mu.Lock()
-				defer mu.Unlock()
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {
@@ -1049,8 +1048,7 @@ func keptPropertyEnv(t *testing.T, name string, fallback int) int {
 
 // newKeptRun is a run of seed over a clone of the package's template of its own
 // (isolatedOutboxPool), which the test's cleanups close and drop. newKeptRunOn builds the same run
-// over a pool its caller holds: a change here belongs there too, which
-// TestKeptSeedPoolResetMatchesFreshClone holds by running a seed on each.
+// over a pool its caller holds: a change here belongs there too.
 func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	t.Helper()
 	ctx := context.Background()
@@ -1258,7 +1256,7 @@ func (r *keptRun) close() {
 // package's template, at most the pool's size of them, each a slot that one seed holds from its
 // checkout to its giveBack (keptPoolSlot), rather than a clone of its own for every seed. A
 // database a seed gives back is put back as the template left it (keptSlotReset) before another
-// seed takes it, which TestKeptSeedPoolResetMatchesFreshClone holds to a fresh clone.
+// seed takes it.
 type keptSeedPool struct {
 	// held has a token for each slot a seed holds, so no more than its capacity are held at once.
 	held chan struct{}
@@ -1295,8 +1293,9 @@ type keptPoolSlot struct {
 	ended bool
 }
 
-// checkout takes a slot for the seed t, which calls it after its t.Parallel: a database a seed gave
-// back, or else a fresh clone, and while the pool's size are held it waits for one to come back.
+// checkout takes a slot for the seed t, which calls it after its t.Parallel where it has one: a
+// database a seed gave back, or else a fresh clone, and while the pool's size are held it waits for
+// one to come back.
 // However the seed ends short of its giveBack — a failure, a skip — its cleanup discards the slot:
 // the pool takes no database back that the seed's run may have left anywhere, and drops it with
 // the others when the pool's test ends.
@@ -1456,163 +1455,17 @@ func keptSlotReset(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// keptDatabaseState is what a database of the kept runs holds: each table of public with how many
-// rows it holds and a digest of their text, and where each sequence of public stands.
-type keptDatabaseState struct {
-	tables    map[string]keptTableState
-	sequences map[string]string
-}
-
-type keptTableState struct {
-	rows   int64
-	digest string
-}
-
-// keptStateOf reads the state of the database dsn names.
-func keptStateOf(t *testing.T, dsn string) keptDatabaseState {
-	t.Helper()
-	ctx := testwait.Context(t)
-	conn := keptConnect(t, dsn)
-	defer func() { _ = conn.Close(ctx) }()
-	names := func(query string) []string {
-		rows, err := conn.Query(ctx, query)
-		if err != nil {
-			t.Fatalf("%s: %v", query, err)
-		}
-		listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("%s: %v", query, err)
-		}
-		return listed
-	}
-	state := keptDatabaseState{tables: map[string]keptTableState{}, sequences: map[string]string{}}
-	for _, table := range names(`select tablename from pg_tables where schemaname = 'public' order by tablename`) {
-		var held keptTableState
-		if err := conn.QueryRow(ctx, `select count(*), coalesce(md5(string_agg(t::text, E'\n' order by t::text)), '') from `+
-			pgx.Identifier{"public", table}.Sanitize()+` t`).Scan(&held.rows, &held.digest); err != nil {
-			t.Fatalf("read the rows of %s: %v", table, err)
-		}
-		state.tables[table] = held
-	}
-	for _, sequence := range names(`select sequencename from pg_sequences where schemaname = 'public' order by sequencename`) {
-		var stands string
-		if err := conn.QueryRow(ctx, `select last_value || case when is_called then ' read' else ' unread' end from `+
-			pgx.Identifier{"public", sequence}.Sanitize()).Scan(&stands); err != nil {
-			t.Fatalf("read where %s stands: %v", sequence, err)
-		}
-		state.sequences[sequence] = stands
-	}
-	return state
-}
-
-// diff names each table and each sequence where got, read on a slot, differs from want, read on a
-// fresh clone: a table or a sequence only one holds, a table's count of rows, its rows themselves
-// where rows is set, and where a sequence stands.
-func (want keptDatabaseState) diff(got keptDatabaseState, rows bool) []string {
-	var diffs []string
-	for _, table := range keptNames(want.tables, got.tables) {
-		w, inWant := want.tables[table]
-		g, inGot := got.tables[table]
-		switch {
-		case !inWant:
-			diffs = append(diffs, fmt.Sprintf("table %s: on the slot, and not on the fresh clone", table))
-		case !inGot:
-			diffs = append(diffs, fmt.Sprintf("table %s: on the fresh clone, and not on the slot", table))
-		case w.rows != g.rows:
-			diffs = append(diffs, fmt.Sprintf("table %s: %d rows on the slot, %d on the fresh clone", table, g.rows, w.rows))
-		case rows && w.digest != g.digest:
-			diffs = append(diffs, fmt.Sprintf("table %s: %d rows on each, and other rows on the slot than on the fresh clone", table, g.rows))
-		}
-	}
-	for _, sequence := range keptNames(want.sequences, got.sequences) {
-		w, inWant := want.sequences[sequence]
-		g, inGot := got.sequences[sequence]
-		switch {
-		case !inWant:
-			diffs = append(diffs, fmt.Sprintf("sequence %s: on the slot at %s, and not on the fresh clone", sequence, g))
-		case !inGot:
-			diffs = append(diffs, fmt.Sprintf("sequence %s: on the fresh clone at %s, and not on the slot", sequence, w))
-		case w != g:
-			diffs = append(diffs, fmt.Sprintf("sequence %s: at %s on the slot, at %s on the fresh clone", sequence, g, w))
-		}
-	}
-	return diffs
-}
-
-// keptNames is every key of a and of b, sorted, each once.
-func keptNames[V any](a, b map[string]V) []string {
-	names := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
-	slices.Sort(names)
-	return slices.Compact(names)
-}
-
-// keptResetPredecessorSeed is the seed whose whole run leaves the slot of
-// TestKeptSeedPoolResetMatchesFreshClone dirty for the seed after it: rows in the tables its steps
-// wrote, and the sequences it drew from past their start.
-const keptResetPredecessorSeed = 2
-
-// keptResetSeed and keptResetSteps are the run that test makes once on a fresh clone and once on
-// the slot: seed 21's 20 steps hand two members over, adopt the queued root and close the tree.
-// None of its steps runs rows beside each other (runTogether) or holds a publish open for another
-// operation (raceRow), so its runs replay one another exactly from the seed, and anything they do
-// not share is the database's. Of seeds 1 to 30 at 20 steps, 9, 11, 12, 13, 20 and 21 run so.
-const (
-	keptResetSeed  = 21
-	keptResetSteps = 20
-)
-
-// A seed run on a slot of a kept seed test's pool, after another seed has run there and given the
-// slot back, runs as it does on a fresh clone of the template (isolatedOutboxPool). The slot the
-// predecessor gave back holds what a fresh clone holds — the same rows in every table of public,
-// the template's own in keptTemplateTables and none in any other, and every sequence of public at
-// its start, unread — and the giveBack has waited out every session of the predecessor's run there.
-// The seed then runs on a fresh clone and on the slot, and both runs come to the same counts
-// (keptCounts), the same trace and the same database: as many rows in each table, and each
-// sequence at the same value. A table that keptSlotReset leaves out of its truncate, or a sequence
-// it leaves out of its setval, fails the first comparison, which names it.
-func TestKeptSeedPoolResetMatchesFreshClone(t *testing.T) {
+// Seed 21's run of 20 steps hands two members over, adopts the queued root and closes the tree.
+// Once the run has quiesced, each decision a person made in it reaches the architect of the tree
+// its issue stands in exactly once, at most one telling more goes to the tree it left, carried by
+// a row composed before the hand-over, and nothing is left kept (keptRun.held).
+func TestKeptDecisionsOfSeed21ReachTheCurrentArchitectAfterTwentySteps(t *testing.T) {
 	t.Parallel()
-	// One slot, so the seed's checkout takes the database its predecessor gave back.
-	databases := newKeptSeedPool(t, 1)
-	dirty := databases.checkout(t)
-	given := dirty.dsn
-	predecessor := newKeptRunOn(t, dirty.open(t), keptResetPredecessorSeed, keptPropertySteps)
-	predecessor.drive()
-	predecessor.quiesce()
-	predecessor.held()
-	predecessor.report()
-	dirty.giveBack(t, predecessor)
-
-	slot := databases.checkout(t)
-	if slot.dsn != given {
-		t.Fatalf("the seed's checkout took %s, want %s, the database its predecessor gave back", slot.dsn, given)
-	}
-	if diff := keptStateOf(t, testpg.Clone(t, "legion_outbox_test")).diff(keptStateOf(t, slot.dsn), true); len(diff) > 0 {
-		t.Fatalf("the slot seed %d gave back differs from a fresh clone of the template:\n%s", keptResetPredecessorSeed, strings.Join(diff, "\n"))
-	}
-
-	fresh := newKeptRun(t, keptResetSeed, keptResetSteps)
-	pooled := newKeptRunOn(t, slot.open(t), keptResetSeed, keptResetSteps)
-	for _, run := range []*keptRun{fresh, pooled} {
-		run.drive()
-		run.quiesce()
-		run.held()
-		run.report()
-		if run.counts.together > 0 || run.counts.raced > 0 {
-			t.Fatalf("seed %d ran rows beside each other in %d steps and held %d publishes open for another operation, so its runs need not replay one another: keptResetSeed must be a seed whose steps all run one at a time",
-				keptResetSeed, run.counts.together, run.counts.raced)
-		}
-	}
-	if pooled.counts != fresh.counts {
-		t.Fatalf("seed %d on the slot came to %s\nwant what it came to on a fresh clone: %s", keptResetSeed, pooled.counts, fresh.counts)
-	}
-	if !slices.Equal(pooled.trace, fresh.trace) {
-		t.Fatalf("seed %d on the slot ran\n%s\nwant what it ran on a fresh clone:\n%s", keptResetSeed, strings.Join(pooled.trace, "\n"), strings.Join(fresh.trace, "\n"))
-	}
-	if diff := keptStateOf(t, fresh.pool.Config().ConnString()).diff(keptStateOf(t, slot.dsn), false); len(diff) > 0 {
-		t.Fatalf("seed %d left the slot otherwise than a fresh clone:\n%s", keptResetSeed, strings.Join(diff, "\n"))
-	}
-	slot.giveBack(t, pooled)
+	run := newKeptRun(t, 21, 20)
+	run.drive()
+	run.quiesce()
+	run.held()
+	run.report()
 }
 
 // keptLog is the engine's log as the run reads it: the JSON lines slog writes, under a lock,

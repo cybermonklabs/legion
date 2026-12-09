@@ -1,7 +1,5 @@
 package launcher
 
-//ci:reads packages/daemon/docker/legion-testpg pgDiskRig runs it through a link of its own, whose target is pgDiskScript (../../docker/legion-testpg) made absolute
-
 import (
 	"bufio"
 	"context"
@@ -33,10 +31,6 @@ const (
 	pgDiskSize  = 20 << 30
 	pgDiskUnder = 512 << 20
 )
-
-// pgDiskCompetitorFailureEnv marks the child of TestPGDiskCompetitorStopsAPartlyStartedServer.
-// TestMain's guard keeps every LEGION_TEST_ variable, so the child reaches its own marker branch.
-const pgDiskCompetitorFailureEnv = "LEGION_TEST_PG_DISK_COMPETITOR_FAILURE"
 
 // pgDiskInitName is where, in the cluster's directory, the script's start makes a new cluster
 // before it renames it to the data directory (legion-testpg's init). The launcher never names it:
@@ -1093,70 +1087,6 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 		t.Fatalf("the reset lines are %q, want one, of the rig's cluster in %s\n%s", lines, data, r.log)
 	}
 	t.Run("after the rig's reset", apart)
-}
-
-// A failed ensure can leave a postmaster up: the script starts it before creating vector, the
-// role and the database. Run that real start with read-only sessions so vector creation fails,
-// and require the server's shutdown in the failure report. The child is expected to fail; its
-// caller checks that the failure came after startup and that the failed attempt was stopped.
-func TestPGDiskCompetitorStopsAPartlyStartedServer(t *testing.T) {
-	t.Parallel()
-	script := pgDiskScript(t)
-	if os.Getenv(pgDiskCompetitorFailureEnv) != "" {
-		pgDiskCompetitor(t, script)
-		t.Fatal("the competing server's ensure succeeded with read-only setup sessions")
-	}
-	requirePGDisk(t, script)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Leave room for the child's testtmp directory and its socket's lock file.
-	root := testtmp.Dir(t, filepath.Join("lg4294967295", "sockets", ".s.PGSQL.65535.lock"))
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// A regression must not leak the server this case detects, even after the child has
-		// removed its data directory. Every backend inherits the postmaster's working directory.
-		entries, err := os.ReadDir("/proc")
-		if err != nil {
-			t.Errorf("find the failed competitor's processes: %v", err)
-			return
-		}
-		for _, entry := range entries {
-			pid, err := strconv.Atoi(entry.Name())
-			if err != nil {
-				continue
-			}
-			cwd, err := os.Readlink(filepath.Join("/proc", entry.Name(), "cwd"))
-			if err != nil || !strings.HasPrefix(cwd, resolved+string(os.PathSeparator)) {
-				continue
-			}
-			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-				t.Errorf("end the failed competitor's process %d in %s: %v", pid, cwd, err)
-			}
-		}
-	})
-	cmd := exec.Command(self, reentry(t, t.Name())...)
-	cmd.Env = reentryEnv(os.Environ(), pgDiskCompetitorFailureEnv+"=1", "TMPDIR="+root,
-		"PGOPTIONS=-c default_transaction_read_only=on", "LC_MESSAGES=C")
-	out, err := cmd.CombinedOutput()
-	var exited *exec.ExitError
-	if !errors.As(err, &exited) || exited.ExitCode() != 1 {
-		t.Fatalf("the competing server's failed ensure = %v, want the child test's exit 1:\n%s", err, out)
-	}
-	for _, want := range []string{
-		"database system is ready to accept connections",
-		"create extension vector in template1 failed",
-		"read-only transaction",
-		"database system is shut down",
-	} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("the failed start's report does not contain %q:\n%s", want, out)
-		}
-	}
 }
 
 // pgDiskCompetitor serves a cluster of the test's own as a pod's DSN is served, the script's

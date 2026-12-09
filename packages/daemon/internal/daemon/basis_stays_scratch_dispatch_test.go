@@ -1464,20 +1464,14 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	held.hold(window.root.Key, record.OutboxKindPendingBasisSeed)
 	reached, release := pause.arm(t, window.root.Key)
 	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(window.grant(), window.root, window.rootVersion, window.parent.PrimaryArtifactID, window.basisVersion, basisReason))
-	select {
-	case <-reached:
-	case answer := <-answered:
-		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
-	case <-testwait.Context(t).Done():
-		t.Fatal("the registration was never held after its Dispatch reads")
-	}
+	heldAfterReads(t, reached, answered)
 	windowApproval := r.approve(window.parent.PrimaryArtifactID)
 	r.applied(r.newestEvent(window.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == windowApproval.Version }))
 	if gates := r.gates(window.root.Key); len(gates) != 0 {
 		t.Fatalf("while the registration is held, %s holds the gates %+v, want none", window.root.Key, gates)
 	}
 	release()
-	if answer := testwait.Receive(t, "the released registration of "+window.root.Key+" to answer", answered); answer.err != nil || answer.status != http.StatusOK {
+	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
 		t.Fatalf("the held registration of %s = %d %s (%v), want 200", window.root.Key, answer.status, answer.body, answer.err)
 	}
 	r.pendingRegistered(window.basisRun, window.ask, true, phase.Admitted)
@@ -1509,13 +1503,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
 	reached, release = pause.arm(t, inside.root.Key)
 	answered = sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
-	select {
-	case <-reached:
-	case answer := <-answered:
-		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
-	case <-testwait.Context(t).Done():
-		t.Fatal("the registration was never held after its Dispatch reads")
-	}
+	heldAfterReads(t, reached, answered)
 	asked := r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
 	r.applied(r.newestEvent(inside.parent.Key, "artifact.changes_requested", nil))
 	if told := r.notices(inside.root.Key, "basis-changes-requested"); len(told) != 0 || len(r.gates(inside.root.Key)) != 0 {
@@ -1523,7 +1511,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 			inside.root.Key, r.gates(inside.root.Key), told)
 	}
 	release()
-	if answer := testwait.Receive(t, "the released registration of "+inside.root.Key+" to answer", answered); answer.err != nil || answer.status != http.StatusOK {
+	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
 		t.Fatalf("the held registration of %s = %d %s (%v), want 200", inside.root.Key, answer.status, answer.body, answer.err)
 	}
 	r.openedOnBasis(inside.root, inside.parent, 1, inside.basisVersion)

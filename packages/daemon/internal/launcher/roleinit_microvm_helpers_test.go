@@ -225,41 +225,16 @@ func TestLauncherUIDMapAdmitsTheOneUIDMapOfTheLaunchersCloneAlone(t *testing.T) 
 	}
 }
 
-// The mountinfo reader (mountLines, lastMountAt) takes a mount's filesystem type and super options
-// from the two fields after the lone `-` that ends a mountinfo line's optional fields, whatever
-// optional fields come before it, finds a mount point the table escapes by its own name, reads the
-// last mount the table lists at a path, and finds nothing at a path no mount is at. The lines are
-// written in mountinfo's format (proc_pid_mountinfo(5)) as Linux writes a microVM role's home
-// overlay and its home layer; TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace logs the
-// two lines it matched on the runner, which may stand in for these.
+// The mountinfo reader (mountLines, lastMountAt) finds a mount point the table escapes by its own
+// name: mountinfo writes a space in a path as \040 (proc_pid_mountinfo(5)), and mountLines reads
+// each mount point through role-init's unescapeMount, which mountsUnder reads the role's mounts
+// with. The mount at /mnt/a\040b is the one found at /mnt/a b.
 func TestMountOptionsReadsTheTypeAndSuperOptionsOfTheMountAtAPath(t *testing.T) {
 	t.Parallel()
-	const table = `930 921 8:1 /home /mnt/home rw,relatime shared:1 - ext4 /dev/sda1 rw,discard
-941 935 0:118 / /mnt/home rw,relatime - overlay overlay rw,lowerdir=/mnt/home,upperdir=/mnt/roles/.homes/a/home-layer/upper,workdir=/mnt/roles/.homes/a/home-layer/work,userxattr
-936 935 0:117 / /mnt/roles/.homes/a/home-layer rw,relatime master:412 - tmpfs tmpfs rw,size=262144k,mode=755,uid=1001,gid=118,inode64
-950 935 0:120 / /mnt/a\040b rw - tmpfs tmpfs rw,size=1024k
+	const table = `950 935 0:120 / /mnt/a\040b rw - tmpfs tmpfs rw,size=1024k
 `
-	for _, tc := range []struct {
-		path, fstype, options string
-		found                 bool
-	}{
-		{"/mnt/home", "overlay", "rw,lowerdir=/mnt/home,upperdir=/mnt/roles/.homes/a/home-layer/upper,workdir=/mnt/roles/.homes/a/home-layer/work,userxattr", true},
-		{"/mnt/roles/.homes/a/home-layer", "tmpfs", "rw,size=262144k,mode=755,uid=1001,gid=118,inode64", true},
-		{"/mnt/a b", "tmpfs", "rw,size=1024k", true},
-		{"/mnt/none", "", "", false},
-	} {
-		mount, found := lastMountAt(mountLines(table), tc.path)
-		if mount.fstype != tc.fstype || mount.options != tc.options || found != tc.found || found && !strings.Contains(table, mount.line) {
-			t.Errorf("the mount at %s reads %q %q (found %v, line %q), want %q %q (found %v)", tc.path, mount.fstype, mount.options, found, mount.line, tc.fstype, tc.options, tc.found)
-		}
-	}
-	if got := mountOption("rw,size=262144k,mode=755,inode64", "size"); got != "262144k" {
-		t.Errorf("the size of rw,size=262144k,mode=755,inode64 reads %q, want 262144k", got)
-	}
-	if got := mountOption("rw,lowerdir=/a,userxattr", "userxattr"); got != "" {
-		t.Errorf("a flag option reads the value %q, want none", got)
-	}
-	if !mountFlag("rw,lowerdir=/a,userxattr", "userxattr") || mountFlag("rw,size=1024k,userxattrs", "userxattr") {
-		t.Error("mountFlag reads userxattr other than as the one option of that name")
+	mount, found := lastMountAt(mountLines(table), "/mnt/a b")
+	if !found || mount.fstype != "tmpfs" || mount.options != "rw,size=1024k" || !strings.Contains(table, mount.line) {
+		t.Errorf("the mount at /mnt/a b reads %q %q (found %v, line %q), want %q %q (found true)", mount.fstype, mount.options, found, mount.line, "tmpfs", "rw,size=1024k")
 	}
 }

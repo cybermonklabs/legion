@@ -1034,7 +1034,7 @@ func leaveRoleState(plan microVMAgentPlan, say func(key, value string)) error {
 		}
 		say("orphan-parent", strconv.Itoa(parent))
 		say("role-init", strconv.Itoa(os.Getppid()))
-		say("orphan", awaitReaped(orphan, plan.Deadline, procGroupStat))
+		say("orphan", awaitReaped(orphan, plan.Deadline))
 		return nil
 	case "hang":
 		for range terms {

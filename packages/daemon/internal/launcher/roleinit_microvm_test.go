@@ -270,8 +270,7 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 		t.Errorf("the home overlay's upper directory is under %q and its work directory under %q, want both on the memory filesystem at %q\n%s",
 			report["agent home-upper-layer"], report["agent home-work-layer"], layer, output)
 	}
-	// The lines the readings came from, which the mountinfo fixture of
-	// TestMountOptionsReadsTheTypeAndSuperOptionsOfTheMountAtAPath stands for.
+	// The lines the readings came from.
 	t.Logf("the home overlay's mountinfo line: %s", report["agent home-line"])
 	t.Logf("the home layer's mountinfo line: %s", report["agent layer-line"])
 	if report["stage mqueue"] == "present" {

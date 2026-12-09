@@ -5,21 +5,22 @@
 
 prints on its standard output, one line each and nothing else, what the leg's `go test` is to be
 given: the packages .github/go-legs.yaml lists for leg <leg> of job <job> under <module> (a
-directory of the repository, `packages/daemon`), each as `./<directory>/`, in the file's order,
+directory of the repository, `packages/envoy`), each as `./<directory>/`, in the file's order,
 which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
 that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
 runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
 which a split package's tests are listed, so the listing is the build the run then reuses. A leg's
 go test step pipes what this prints to xargs:
 
-    python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
+    python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
 
-The rules the legs and the groups keep, and what is refused as an error and what passes with a
-warning, are in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs and
-#why-internaldaemons-tests-run-in-three-legs. In short: every package of the module in exactly one
-place of the file, every top-level test of a split package in exactly one group or in the groups
-file's `elsewhere`, which names each test another job runs and no leg of the split runs, and a leg
-that runs a group runs that package alone. A module's `twice` names, each with why, the packages two
+The native package-placement rules, errors and warnings are in
+.github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated.
+The split-test rules are in
+.github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated.
+In short: every package of the module is in exactly one place of the file.
+Every top-level test of a split package is in exactly one group, and a leg that runs a group runs that package alone.
+A module's `twice` names, each with why, the packages two
 jobs each run once in a mode of its own, a plain leg and a race leg: such a package is in the legs
 of exactly two jobs, once in each (in one leg, or split by groups across legs of that job), and is
 refused anywhere else (.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs). Every module's
@@ -28,8 +29,8 @@ no place of the file names: a new package then runs in exactly one leg, with a w
 anyone lists it, as a test no group names runs in the group `placed` gives it. A problem that would
 run a test twice, or nothing at all, is an error and the leg prints nothing; a list that has
 merely gone stale against the source — a package no place names, a test no group names, a group
-or `elsewhere` name the package no longer declares — is a warning, and the leg places that package
-or test itself, by the same rule in every leg.
+name the package no longer declares — is a warning, and the leg places that package or test
+itself, by the same rule in every leg.
 
 `go list ./...` decides what a package is, as it decides what `go test ./...` would run: a
 directory whose every .go file a build constraint excludes is none, and one with only _test.go
@@ -63,9 +64,7 @@ TWICE = "twice"
 UNLISTED = "unlisted"
 # The module keys that are no job: each other key of a module's entry is a job whose legs it lists.
 NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED)
-# Where a split package's groups are: GROUPS/<module>/<package>.yaml. Beside the group numbers the
-# file may hold `elsewhere`, each test another job runs to that job: no group holds it and no leg
-# runs it, so the legs leave it out by their -run rather than by a -skip (read_groups says why).
+# Where a split package's groups are: GROUPS/<module>/<package>.yaml.
 GROUPS = ".github/go-legs"
 # A name `go test -run` matches at the top level: what `go test -list .` prints for each test,
 # fuzz test and example, less the benchmarks, which no -run without -bench runs. After the prefix
@@ -130,33 +129,18 @@ def groups_path(module: str, package: str) -> str:
     return f"{GROUPS}/{module}/{package}.yaml"
 
 
-def read_groups(module: str, package: str) -> tuple:
-    """The groups file's groups, each group number to the names of the tests its leg runs, and its
-    `elsewhere`, each test another job runs to that job, which no leg of the split runs.
-
-    A leg leaves such a test out of its -run rather than passing go test a -skip: the testing
-    package's matcher asks a name of the -run pattern and then of the -skip pattern, and
-    testing/internal/testdeps compiles a pattern again whenever it is asked a different one from
-    the last, so with both set every test and subtest compiles the group's -run, tens of KB, again
-    under the matcher's process-wide lock. That was 53-63 s of each internal/daemon group's wall
-    (dispatch://INFRA-7828). With the -run alone, the pattern is compiled once."""
+def read_groups(module: str, package: str) -> dict:
     path = groups_path(module, package)
     try:
         document = yaml.safe_load((ROOT / path).read_text())
     except FileNotFoundError:
         raise LookupError(f"{path}, which holds the groups of {module}/{package}'s tests that its legs run, is "
                           f"not there: write it, each group number to the names of the tests that group runs")
-    if not isinstance(document, dict):
+    if not isinstance(document, dict) or not all(
+            isinstance(group, int) and isinstance(names, list) and all(isinstance(name, str) for name in names)
+            for group, names in document.items()):
         raise LookupError(f"{path} is not a map of each group number to a list of test names")
-    elsewhere = document.get(ELSEWHERE) or {}
-    groups = {group: names for group, names in document.items() if group != ELSEWHERE}
-    if not all(isinstance(group, int) and isinstance(names, list) and all(isinstance(name, str) for name in names)
-               for group, names in groups.items()):
-        raise LookupError(f"{path} is not a map of each group number to a list of test names")
-    if not isinstance(elsewhere, dict) or not all(isinstance(name, str) and isinstance(job, str)
-                                                  for name, job in elsewhere.items()):
-        raise LookupError(f"{path}'s {ELSEWHERE} is not a map of each test another job runs to that job")
-    return groups, elsewhere
+    return document
 
 
 def places(entry: dict) -> tuple:
@@ -347,35 +331,28 @@ def placed(name: str, groups: list) -> int:
     return sorted(groups)[zlib.crc32(name.encode()) % len(groups)]
 
 
-def group_problems(module: str, package: str, groups: dict, tests: list, elsewhere: dict) -> tuple:
+def group_problems(module: str, package: str, groups: dict, tests: list) -> tuple:
     """The groups each of `tests` (the package's top-level tests) runs in, with what is wrong:
     (running, errors, warnings).
 
     `running` is each group number to the names its leg runs, the tests no group names placed by
-    `placed`, and no test `elsewhere` names (the tests another job runs, each to that job). An
-    error is a reading under which a test would run twice or a leg would run nothing: a test in two
-    groups, or in a group and in `elsewhere`, an empty group, a pattern too long to hand go test. A
-    warning is a list that has gone stale against the source, which changes nothing about what
-    runs: a test neither a group nor `elsewhere` names, placed here, and a group or `elsewhere` name
-    the package no longer declares, which matches nothing."""
+    `placed`. An error is a reading under which a test would run twice or a leg would run nothing:
+    a test in two groups, an empty group, a pattern too long to hand go test. A warning is a list
+    that has gone stale against the source, which changes nothing about what runs: a test no group
+    names, placed here, and a group name the package no longer declares, which matches nothing."""
     path = groups_path(module, package)
     errors, warnings = [], []
     where = {}
     for group, names in groups.items():
         for name in names:
             where.setdefault(name, []).append(group)
+    missing, twice, unknown = once(tests, where)
     listed = set(tests)
-    missing, twice, _ = once([name for name in tests if name not in elsewhere], where)
-    unknown = [name for name in where if name not in listed]
-    both = [name for name in where if name in elsewhere and name in listed]
-    running = {group: [name for name in names if name in listed and name not in elsewhere]
-               for group, names in groups.items()}
+    running = {group: [name for name in names if name in listed] for group, names in groups.items()}
     for name in missing:
         running[placed(name, list(groups))].append(name)
     errors += [f"{name} is in groups {', '.join(map(str, where[name]))} of {path}, so it would run in each: "
                f"keep it in one" for name in twice]
-    errors += [f"{name} is in group {', '.join(map(str, where[name]))} of {path} and in its {ELSEWHERE} "
-               f"({elsewhere[name]}), so it would run in each: keep it in one" for name in both]
     # A group runs nothing when the file gives it no test, and equally when every name it gives has
     # gone from the package and no placement fell to it: its leg would run `-run=^()$`, which
     # matches nothing, and pass. The test is therefore on what the leg would really run.
@@ -384,14 +361,11 @@ def group_problems(module: str, package: str, groups: dict, tests: list, elsewhe
                for group, names in sorted(running.items()) if not names]
     warnings += [f"{name} is a test of {module}/{package} (`go test -list .`) that no group of {path} names, so "
                  f"group {placed(name, list(groups))} runs it, in this leg and in every other: add it to a group "
-                 f"to choose where, or rebalance the file with .github/scripts/go_legs_groups.py"
+                 f"to choose where, or rebalance the file with go_legs_groups.py, beside this script"
                  for name in missing]
     warnings += [f"group {', '.join(map(str, where[name]))} of {path} names {name}, which `go test -list .` does "
                  f"not print as a test of {module}/{package}, so it runs nothing: take it out, or follow the test "
                  f"where it went" for name in unknown]
-    warnings += [f"{path}'s {ELSEWHERE} names {name}, which `go test -list .` does not print as a test of "
-                 f"{module}/{package}, so it leaves nothing out: take it out, or follow the test where it went"
-                 for name in elsewhere if name not in listed]
     for group, names in sorted(running.items()):
         if names and len(pattern(names)) > PATTERN_LIMIT:
             errors.append(f"group {group} of {path} makes a -run pattern of {len(pattern(names)):,} bytes, over "
@@ -427,7 +401,7 @@ def say(problems: list, kind: str, path: str) -> None:
 def run_group(module: str, job: str, leg: str, package: str, group: int, by_legs: list, flags: list) -> int:
     path = groups_path(module, package)
     try:
-        groups, elsewhere = read_groups(module, package)
+        groups = read_groups(module, package)
         tests = go_tests(module, package, flags)
     except (LookupError, RuntimeError) as failed:
         print(f"go_legs.py: {failed}", file=sys.stderr)
@@ -440,18 +414,15 @@ def run_group(module: str, job: str, leg: str, package: str, group: int, by_legs
         print(f"go_legs.py: 1 problem(s) above; leg {leg} of {job} runs nothing until the legs and {path} name "
               f"the same groups", file=sys.stderr)
         return 1
-    running, errors, warnings = group_problems(module, package, groups, tests, elsewhere)
+    running, errors, warnings = group_problems(module, package, groups, tests)
     say(warnings, "warning", path)
     if errors:
         say(errors, "error", path)
         print(f"go_legs.py: {len(errors)} problem(s) above; leg {leg} of {job} runs nothing until each test of "
-              f"{module}/{package} is in one group of {path}, or in its {ELSEWHERE}", file=sys.stderr)
+              f"{module}/{package} is in one group of {path}", file=sys.stderr)
         return 1
-    away = sum(name in elsewhere for name in tests)
     print(f"go_legs.py: leg {leg} of {job} runs group {group} of {module}/{package}'s tests, "
-          f"{len(running[group])} of its {len(tests)}"
-          + (f", less the {away} its {ELSEWHERE} leaves to another job" if away else "") + f" ({path})",
-          file=sys.stderr)
+          f"{len(running[group])} of its {len(tests)} ({path})", file=sys.stderr)
     print(f"-run={pattern(running[group])}")
     print(package_argument(package))
     return 0
