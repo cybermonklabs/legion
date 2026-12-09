@@ -399,7 +399,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const commentInput: CreateCommentInput = {
     body,
     ...(anchored === undefined ? {} : { anchor: anchored }),
-    // PLANTED FAULT R1: `dispatch comment --reply-to` sends no reply_to, so the reply is posted as a new top-level comment.
+    ...(replyTo === undefined ? {} : { reply_to: replyTo.id }),
     ...(replyToBlock === undefined ? {} : { reply_to_block: replyToBlock }),
     ...(replyToAsk === undefined ? {} : { ask_id: replyToAsk }),
     ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),
