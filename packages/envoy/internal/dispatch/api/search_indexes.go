@@ -21,14 +21,14 @@ const SearchIndexBuildRetry = time.Minute
 
 // RunSearchIndexBuild builds the search indexes in the background (store.BuildSearchIndexes) until
 // they are all built (store.SearchIndexesReady), whichever process builds them, or ctx ends. The
-// boot starts it among the background loops, so the process serves while it builds, where
-// search_items was too large to build them before serving
-// (cmd/dispatch/startup_search_indexes.go). A try that another session held off is logged
-// at INFO and one that failed at ERROR, and each is tried again retry later, a fixed interval, once
-// one read of the catalog says no other process built them meanwhile; a search of the present
-// refuses until they are built (searchIndexesReady). ctx ending is no failure: it is how the server
-// stops the task, and a bm25 build it cut short leaves its backend building until its scan ends,
-// and then an INVALID index the next try, this process's or another's, drops and builds again.
+// boot starts it among the background loops, so the process serves while it builds, where the boot
+// did not build them before serving (cmd/dispatch/startup_search_indexes.go). A try that another
+// session held off is logged at INFO and one that failed at ERROR, and each is tried again retry
+// later, a fixed interval, once one read of the catalog says no other process built them meanwhile;
+// a search of the present refuses until they are built (searchIndexesReady). ctx ending is no
+// failure: it is how the server stops the task, and a bm25 build it cut short leaves its backend
+// building until its scan ends, and then an INVALID index the next try, this process's or
+// another's, drops and builds again.
 func RunSearchIndexBuild(ctx context.Context, database *store.Store, retry time.Duration) {
 	runSearchIndexBuildOn(ctx, clock.Real(), database, retry)
 }

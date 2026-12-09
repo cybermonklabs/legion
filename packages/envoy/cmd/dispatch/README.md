@@ -3181,7 +3181,7 @@ A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass siz
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
 
-**The search index build** (`api.RunSearchIndexBuild`, Database migrations below) runs only where the boot found `search_items` past 64 MiB with a search index missing, and has none of the three shapes above.
+**The search index build** (`api.RunSearchIndexBuild`, Database migrations below) runs where the boot did not build the search indexes before serving, and has none of the three shapes above.
 It takes no lease: each try takes the build's own session advisory lock on the connection its builds run on, and builds nothing where another session holds it.
 It tries again every minute until every index is valid, by this process or another, and then stops for good.
 
