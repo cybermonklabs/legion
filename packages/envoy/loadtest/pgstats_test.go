@@ -475,7 +475,7 @@ func TestPGStatementsRefusalsAreTyped(t *testing.T) {
 
 // TestPGStatementsExitStatuses: the loadgen binary, run as a process, exits 2 for a usage error,
 // 3 for a database in which no pg_stat_statements extension was created, printing the refusal,
-// and 1 when no server answers, and writes no file in any of them.
+// and 1 when no server answers or a -pg value sets a password, and writes no file in any of them.
 func TestPGStatementsExitStatuses(t *testing.T) {
 	_, dsn := openSamplerTestDB(t)
 	loadgen := cmdtest.Build(t, "loadgen")
@@ -498,6 +498,7 @@ func TestPGStatementsExitStatuses(t *testing.T) {
 		{"a database with no pg_stat_statements", []string{"-step", dir, "-pg-file", credentialFileAt(t, "pg-url", dsn+"\n")}, 3,
 			"has no pg_stat_statements extension"},
 		{"no server", []string{"-step", dir, "-pg", fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", closed)}, 1, ""},
+		{"a password on the command line", []string{"-step", dir, "-pg", fmt.Sprintf("postgres://postgres:pw@127.0.0.1:%d/dispatch", closed)}, 1, "-pg-file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output, err := exec.Command(loadgen, append([]string{"pg-statements"}, tc.args...)...).CombinedOutput()

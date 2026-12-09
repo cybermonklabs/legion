@@ -818,8 +818,11 @@ func runPGStatements(args []string) error {
 		fmt.Fprintln(fs.Output(), pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.")
 		fs.PrintDefaults()
 	}
+	// parseArgs returns only the refusal of a password on the command line (pgPasswordError), which
+	// exits 1 as every command's refusal of a secret does; the flag package exits 2 itself for a
+	// flag it refuses.
 	if err := parseArgs(fs, args); err != nil {
-		return usageError{err}
+		return err
 	}
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {
 		return err

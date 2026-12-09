@@ -87,6 +87,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/store/kepttriggers",
+		reason: "The contract step's drop script, which tests and the load test's comparison run and no server build runs.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
