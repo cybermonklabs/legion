@@ -538,8 +538,13 @@ func TestAKnownSessionWithMoreThanOneDependencyBatchIsHeldWholeFromTheLeader(t *
 	const sessionID = "ses_known_multiple_dependency_batches"
 	known, other, kv, logs := knownLeaderStores(t)
 	defer kvwatchtest.RequireNoEviction(t, logs, "the multi-batch known-session read")
+	// The watcher's waits are armed on a fake the test never moves: its wait past the held
+	// barrier, bounded by the scan idle timeout, cannot end the read while the record is written.
+	clock := clocktest.New(time.Now())
 	window := kvwatchtest.NewBarrierWindowWatch(kv.WatchHandle())
-	known.watchOptions = append(known.watchOptions, kvwatch.WithKeys(sessionID))
+	known.watchOptions = append(known.watchOptions, kvwatch.WithKeys(sessionID),
+		kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return clock.AfterFunc(d, f) }))
 	known.startWatch(bus.NewKeyValue(kv.Legacy(), window, kv.Streams()))
 	t.Cleanup(window.LetThrough)
 	window.Release()
