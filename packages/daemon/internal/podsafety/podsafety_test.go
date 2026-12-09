@@ -500,7 +500,15 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("omp models list: %v\n%s", err, out)
 			}
-			if logs, err := filepath.Glob(filepath.Join(want, "logs", "omp.*.log")); err != nil || len(logs) == 0 {
+			entries, err := os.ReadDir(filepath.Join(want, "logs"))
+			var logs []string
+			for _, entry := range entries {
+				name := entry.Name()
+				if !entry.IsDir() && strings.HasPrefix(name, "omp.") && strings.HasSuffix(name, ".log") && len(name) >= len("omp..log") {
+					logs = append(logs, filepath.Join(want, "logs", name))
+				}
+			}
+			if err != nil || len(logs) == 0 {
 				t.Errorf("logs under %s: %v, %v, want Oh My Pi's log there", want, logs, err)
 			}
 			for _, other := range others {
