@@ -851,3 +851,319 @@ func TestFirstDayNeverStartedKeepsWholeWindowCountAvailability(t *testing.T) {
 		}
 	})
 }
+
+func TestUnknownHistoryDoneWithoutWorkUsesCardSpan(t *testing.T) {
+	t.Parallel()
+	from := at(t, "08:00")
+	cut := from.Add(24 * time.Hour)
+	end := from.Add(48 * time.Hour)
+
+	for _, row := range []struct {
+		name           string
+		doneAt         time.Time
+		wantFirstDay   bool
+		wantDayOneDone int
+	}{
+		{
+			name:           "done on day 2 keeps first-day doneWithoutWork available",
+			doneAt:         from.Add(30 * time.Hour),
+			wantFirstDay:   true,
+			wantDayOneDone: 1,
+		},
+		{
+			name:           "done on day 1 without established flight withholds first-day doneWithoutWork",
+			doneAt:         from.Add(6 * time.Hour),
+			wantFirstDay:   false,
+			wantDayOneDone: 2,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			unknown := fixtureIssue(t, "ACME-1", "09:00")
+			unknown.Status = append(unknown.Status, window.StatusAt{At: row.doneAt, Status: "done"})
+			unknown.Timeline.Entries = entered(t, unknown.Key, "09:00")
+			unknown.Timeline.Workflow = []window.WorkflowSpan{{
+				From: from.Add(2 * time.Hour), To: from.Add(4 * time.Hour), Generation: 1,
+				State: window.WorkflowUnknown, Field: "lifecycle.OpenUnderWorkflow", Phase: string(phase.Admitted),
+			}}
+			// A valid peer settles independent done, workLeft and slot-hour readings on both spans.
+			valid := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "12:00"))
+			valid.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "12:00")}}
+			w := fixtureWindow(t, 2, unknown, valid)
+			w.From, w.To = from, end
+
+			report, err := RunSeeds(w, Options{
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seeds: []uint64{1, 2},
+			})
+			if err != nil {
+				t.Fatalf("RunSeeds: %v", err)
+			}
+			if len(report.Scorecards) != 2 {
+				t.Fatalf("RunSeeds returned %d scorecards; want 2", len(report.Scorecards))
+			}
+			wantFirstDayJSON := "null"
+			if row.wantFirstDay {
+				wantFirstDayJSON = "0"
+			}
+			wantDayOneDoneJSON := fmt.Sprintf("%d", row.wantDayOneDone)
+
+			cards := append([]Scorecard{Score(w)}, report.Scorecards...)
+			for _, card := range cards {
+				if card.FirstDay == nil {
+					t.Fatalf("%s has no first-day scorecard", card.Source)
+				}
+				if len(card.Incomplete) == 0 || len(card.FirstDay.Incomplete) == 0 {
+					t.Fatalf("%s produced a complete scorecard for unknown workflow history: full=%+v firstDay=%+v",
+						card.Source, card.Incomplete, card.FirstDay.Incomplete)
+				}
+
+				parentMeasured := map[string]float64{}
+				for _, value := range MeasuresOf(card) {
+					parentMeasured[value.Name] = value.Value
+				}
+				if got, ok := parentMeasured["doneWithoutWork"]; ok {
+					t.Errorf("%s parent emitted unavailable doneWithoutWork=%g", card.Source, got)
+				}
+				if got, ok := parentMeasured["firstDay.doneWithoutWork"]; ok != row.wantFirstDay || (ok && got != 0) {
+					t.Errorf("%s parent firstDay.doneWithoutWork: ok=%v got=%g; want ok=%v value=0",
+						card.Source, ok, got, row.wantFirstDay)
+				}
+				for _, want := range []Measured{
+					{Name: "done", Value: 2},
+					{Name: "workLeft", Value: 0},
+					{Name: "slotHours.noTurn", Value: 2},
+					{Name: "firstDay.done", Value: float64(row.wantDayOneDone)},
+					{Name: "firstDay.workLeft", Value: 0},
+					{Name: "firstDay.slotHours.noTurn", Value: 2},
+				} {
+					if got, ok := parentMeasured[want.Name]; !ok || got != want.Value {
+						t.Errorf("%s parent lost settled %s: ok=%v got=%g want=%g",
+							card.Source, want.Name, ok, got, want.Value)
+					}
+				}
+
+				nestedMeasured := map[string]float64{}
+				for _, value := range MeasuresOf(*card.FirstDay) {
+					nestedMeasured[value.Name] = value.Value
+				}
+				if got, ok := nestedMeasured["doneWithoutWork"]; ok != row.wantFirstDay || (ok && got != 0) {
+					t.Errorf("%s direct firstDay doneWithoutWork: ok=%v got=%g; want ok=%v value=0",
+						card.Source, ok, got, row.wantFirstDay)
+				}
+				for _, want := range []Measured{
+					{Name: "done", Value: float64(row.wantDayOneDone)},
+					{Name: "workLeft", Value: 0},
+					{Name: "slotHours.noTurn", Value: 2},
+				} {
+					if got, ok := nestedMeasured[want.Name]; !ok || got != want.Value {
+						t.Errorf("%s direct firstDay lost settled %s: ok=%v got=%g want=%g",
+							card.Source, want.Name, ok, got, want.Value)
+					}
+				}
+
+				parentBytes, err := json.Marshal(card)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var parentJSON struct {
+					Done            json.RawMessage `json:"done"`
+					DoneWithoutWork json.RawMessage `json:"doneWithoutWork"`
+					WorkLeft        json.RawMessage `json:"workLeft"`
+					SlotHoursNoTurn json.RawMessage `json:"slotHoursNoTurn"`
+					FirstDay        struct {
+						Done            json.RawMessage `json:"done"`
+						DoneWithoutWork json.RawMessage `json:"doneWithoutWork"`
+						WorkLeft        json.RawMessage `json:"workLeft"`
+						SlotHoursNoTurn json.RawMessage `json:"slotHoursNoTurn"`
+					} `json:"firstDay"`
+				}
+				if err := json.Unmarshal(parentBytes, &parentJSON); err != nil {
+					t.Fatal(err)
+				}
+				if string(parentJSON.DoneWithoutWork) != "null" ||
+					string(parentJSON.Done) != "2" ||
+					string(parentJSON.WorkLeft) != "0" ||
+					string(parentJSON.SlotHoursNoTurn) != "2" {
+					t.Errorf("%s parent JSON doneWithoutWork=%s done=%s workLeft=%s slotHoursNoTurn=%s; want null, 2, 0, 2",
+						card.Source, parentJSON.DoneWithoutWork, parentJSON.Done, parentJSON.WorkLeft, parentJSON.SlotHoursNoTurn)
+				}
+				if string(parentJSON.FirstDay.DoneWithoutWork) != wantFirstDayJSON ||
+					string(parentJSON.FirstDay.Done) != wantDayOneDoneJSON ||
+					string(parentJSON.FirstDay.WorkLeft) != "0" ||
+					string(parentJSON.FirstDay.SlotHoursNoTurn) != "2" {
+					t.Errorf("%s parent JSON firstDay doneWithoutWork=%s done=%s workLeft=%s slotHoursNoTurn=%s; want %s, %s, 0, 2",
+						card.Source, parentJSON.FirstDay.DoneWithoutWork, parentJSON.FirstDay.Done,
+						parentJSON.FirstDay.WorkLeft, parentJSON.FirstDay.SlotHoursNoTurn,
+						wantFirstDayJSON, wantDayOneDoneJSON)
+				}
+
+				nestedBytes, err := json.Marshal(*card.FirstDay)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var nestedJSON map[string]json.RawMessage
+				if err := json.Unmarshal(nestedBytes, &nestedJSON); err != nil {
+					t.Fatal(err)
+				}
+				if string(nestedJSON["doneWithoutWork"]) != wantFirstDayJSON ||
+					string(nestedJSON["done"]) != wantDayOneDoneJSON ||
+					string(nestedJSON["workLeft"]) != "0" ||
+					string(nestedJSON["slotHoursNoTurn"]) != "2" {
+					t.Errorf("%s direct firstDay JSON doneWithoutWork=%s done=%s workLeft=%s slotHoursNoTurn=%s; want %s, %s, 0, 2",
+						card.Source, nestedJSON["doneWithoutWork"], nestedJSON["done"],
+						nestedJSON["workLeft"], nestedJSON["slotHoursNoTurn"],
+						wantFirstDayJSON, wantDayOneDoneJSON)
+				}
+			}
+
+			completeDay := Scorecard{
+				From: from, To: cut, Done: row.wantDayOneDone, DoneWithoutWork: 1, SlotHoursNoTurn: 2,
+			}
+			complete := Scorecard{
+				From: from, To: end, FirstDay: &completeDay,
+				Done: 2, DoneWithoutWork: 1, SlotHoursNoTurn: 2,
+			}
+			for _, summaries := range []struct {
+				label            string
+				list             []Summary
+				wantFirstDayMean float64
+			}{
+				{label: "run report", list: report.Measures, wantFirstDayMean: 0},
+				{label: "mixed seeds", list: summarise([]Scorecard{complete, report.Scorecard}), wantFirstDayMean: 0.5},
+			} {
+				byName := map[string]Summary{}
+				for _, summary := range summaries.list {
+					byName[summary.Measure] = summary
+				}
+				if got, ok := byName["doneWithoutWork"]; ok {
+					t.Errorf("%s emitted unavailable doneWithoutWork summary %+v", summaries.label, got)
+				}
+				if got, ok := byName["firstDay.doneWithoutWork"]; ok != row.wantFirstDay || (ok && got.Mean != summaries.wantFirstDayMean) {
+					t.Errorf("%s firstDay.doneWithoutWork summary: ok=%v got=%+v; want ok=%v mean=%g",
+						summaries.label, ok, got, row.wantFirstDay, summaries.wantFirstDayMean)
+				}
+				for _, want := range []struct {
+					name string
+					mean float64
+				}{
+					{name: "done", mean: 2},
+					{name: "workLeft", mean: 0},
+					{name: "slotHours.noTurn", mean: 2},
+					{name: "firstDay.done", mean: float64(row.wantDayOneDone)},
+					{name: "firstDay.workLeft", mean: 0},
+					{name: "firstDay.slotHours.noTurn", mean: 2},
+				} {
+					if got, ok := byName[want.name]; !ok || got.Mean != want.mean {
+						t.Errorf("%s lost settled %s summary: ok=%v got=%+v; want mean=%g",
+							summaries.label, want.name, ok, got, want.mean)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownHistoryParentLinksAloneWithholdWaits(t *testing.T) {
+	t.Parallel()
+	root := fixtureIssue(t, "ACME-1", "09:00")
+	root.Timeline.Entries = entered(t, root.Key, "09:00")
+	root.Timeline.Workflow = []window.WorkflowSpan{{
+		From: at(t, "10:00"), To: at(t, "12:00"), Generation: 1,
+		State: window.WorkflowUnknown, Field: "lifecycle.OpenUnderWorkflow", Phase: string(phase.Admitted),
+	}}
+	// A closed gate settles capacity-only waiting while parent-link waits remain unestablished.
+	root.Gates = []window.GateEvent{{At: at(t, "09:00"), Kind: "registered", Step: "spec", Artifact: "design", Version: 1}}
+
+	// ACME-3 names ACME-1 only through Parents; ACME-1 holds no Children filing, BlockedBy link, or Timeline.Waits.
+	child := waitFactIssue(t, "ACME-3", "11:00")
+	child.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "10:00")}}
+
+	valid := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "10:30"))
+	valid.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "10:30")}}
+	w := fixtureWindow(t, 2, root, valid, child)
+	w.To = at(t, "12:00")
+
+	if len(root.Children) != 0 || len(root.BlockedBy) != 0 || len(root.Timeline.Waits) != 0 {
+		t.Fatalf("fixture must lack old wait triggers: children=%+v blockedBy=%+v waits=%+v",
+			root.Children, root.BlockedBy, root.Timeline.Waits)
+	}
+
+	report, err := RunSeeds(w, Options{
+		Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seeds: []uint64{1, 2},
+	})
+	if err != nil {
+		t.Fatalf("RunSeeds: %v", err)
+	}
+	if len(report.Scorecards) != 2 {
+		t.Fatalf("RunSeeds returned %d scorecards; want 2", len(report.Scorecards))
+	}
+
+	cards := append([]Scorecard{Score(w)}, report.Scorecards...)
+	for _, card := range cards {
+		if len(card.Incomplete) == 0 {
+			t.Fatalf("%s produced a complete scorecard for parent-link unknown waits", card.Source)
+		}
+		encoded, err := json.Marshal(card)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["waits"]) != "null" || string(fields["done"]) != "1" || string(fields["slotHoursNoTurn"]) != "0.5" {
+			t.Errorf("%s JSON waits=%s done=%s slotHoursNoTurn=%s; want null, 1, 0.5",
+				card.Source, fields["waits"], fields["done"], fields["slotHoursNoTurn"])
+		}
+		measured := map[string]float64{}
+		for _, value := range MeasuresOf(card) {
+			if strings.HasPrefix(value.Name, "waits[") {
+				t.Errorf("%s emitted numeric wait measure %s=%g", card.Source, value.Name, value.Value)
+			}
+			measured[value.Name] = value.Value
+		}
+		for _, want := range []Measured{
+			{Name: "done", Value: 1},
+			{Name: "slotHours.noTurn", Value: 0.5},
+			{Name: "waitOnlyForSlot.hours", Value: 0},
+		} {
+			if got, ok := measured[want.Name]; !ok || got != want.Value {
+				t.Errorf("%s lost independently established %s: ok=%v got=%g want=%g",
+					card.Source, want.Name, ok, got, want.Value)
+			}
+		}
+	}
+
+	complete := Scorecard{
+		From: w.From, To: w.To, Done: 1, SlotHoursNoTurn: 0.5,
+		Waits: map[string]WaitHours{EndedByChildrenClosed: {Count: 1, Hours: 1}},
+	}
+	for _, summaries := range []struct {
+		label string
+		list  []Summary
+	}{
+		{label: "run report", list: report.Measures},
+		{label: "mixed seeds", list: summarise([]Scorecard{complete, report.Scorecard})},
+	} {
+		byName := map[string]Summary{}
+		for _, summary := range summaries.list {
+			if strings.HasPrefix(summary.Measure, "waits[") {
+				t.Errorf("%s emitted unavailable wait summary %+v", summaries.label, summary)
+			}
+			byName[summary.Measure] = summary
+		}
+		for _, want := range []struct {
+			name string
+			mean float64
+		}{
+			{name: "done", mean: 1},
+			{name: "slotHours.noTurn", mean: 0.5},
+			{name: "waitOnlyForSlot.hours", mean: 0},
+		} {
+			if got, ok := byName[want.name]; !ok || got.Mean != want.mean {
+				t.Errorf("%s lost settled %s summary: ok=%v got=%+v; want mean=%g",
+					summaries.label, want.name, ok, got, want.mean)
+			}
+		}
+	}
+}
