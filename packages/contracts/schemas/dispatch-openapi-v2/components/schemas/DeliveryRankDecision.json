@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bands": {
+      "items": {
+        "$ref": "#/components/schemas/BandEntries"
+      },
+      "type": "array"
+    },
+    "first": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "hidden_inputs": {
+      "type": "boolean"
+    },
+    "holders": {
+      "items": {
+        "$ref": "#/components/schemas/Holder"
+      },
+      "type": "array"
+    },
+    "project": {
+      "type": "string"
+    },
+    "rank_order": {
+      "enum": [
+        "priority_first",
+        "board_rank_alone"
+      ],
+      "type": "string"
+    },
+    "read_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "read_set": {
+      "$ref": "#/components/schemas/ReadSet"
+    }
+  },
+  "required": [
+    "project",
+    "rank_order",
+    "bands",
+    "first",
+    "holders",
+    "read_set",
+    "hidden_inputs",
+    "read_at"
+  ],
+  "type": "object"
+}
