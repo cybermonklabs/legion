@@ -4,8 +4,12 @@ name: CI job envoy-smoke
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -31,6 +35,7 @@ env:
 
 jobs:
   envoy-smoke:
+    name: envoy-smoke-share
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -38,11 +43,21 @@ jobs:
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      # The listener image the smoke test runs, built by its own step below.
+      # The listener image the smoke test runs, built by //packages/envoy:smoke_image below.
       ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
-      # The image envoy-infra's live tests run, built on top of ENVOY_SMOKE_IMAGE by its own step
-      # below.
+      # The image envoy-infra's live tests run, built on top of ENVOY_SMOKE_IMAGE by
+      # //packages/envoy/infra/host/heldportwrapper:heldport_image below.
       ENVOY_SMOKE_HELD_PORT_IMAGE: legion-envoy-smoke-heldport:${{ github.sha }}
+      BAZEL_UNIT: envoy-smoke/smoke-image
+      BAZEL_TARGETS: >-
+        //packages/envoy:smoke_image
+        //.github/ci/jobs:envoy-smoke_steps
+      BAZEL_UNIT_2: envoy-smoke/smoke
+      BAZEL_TARGETS_2: //packages/envoy/internal/smoke:smoke_test
+      BAZEL_UNIT_3: envoy-smoke/heldport-image
+      BAZEL_TARGETS_3: //packages/envoy/infra/host/heldportwrapper:heldport_image
+      BAZEL_UNIT_4: envoy-smoke/pulumi-host
+      BAZEL_TARGETS_4: //packages/envoy/infra/host:host_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,13 +69,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
-      # go-envoy-smoke holds what this job's three go commands compile: the smoke test in
-      # packages/envoy's own workspace, and envoy-infra's host live tests and plugin in the infra
-      # module's go.work, whose dependencies (the Pulumi SDKs among them) took 182 s of the live
-      # step to compile from nothing. .github/workflows/ci-caches.yaml fills it again on every push
-      # to main.
+      # go-envoy-smoke holds what this job's host go builds in the root go.work workspace: the
+      # static systemroots probe (rdsbundle_test.go) and envoy-infra's provider plugin
+      # (pulumitest.Plugin and the schema check step). smoke_test and host_test themselves are
+      # rules_go targets, which Bazel's disk cache holds.
+      # .github/workflows/ci-caches.yaml fills it again on every push to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -92,54 +105,26 @@ jobs:
         with:
           consts: packages/envoy/internal/testnats/nats.go HubImage
           images: ${{ steps.base-images.outputs.images }}
-      # The image build is a step of its own: what TestSmoke asserts is the container's
-      # behaviour, so a slow build must fail nothing. Inside the test it spent 256.60–289.47 s
-      # of `go test -timeout 5m` across ten Release Envoy Listener runs while the five
-      # assertions measured 0.00 s each (LEGION-361;
-      # docs/solutions/testing/a-container-build-inside-go-test-spends-the-tests-deadline.md).
-      # The test refuses to run without ENVOY_SMOKE_IMAGE rather than building one, so dropping
-      # or renaming this step turns the lane red instead of restoring that budget silently.
-      # `load: true` is Docker's documented test-before-push shape, and the only build form
-      # .github/scripts/check-image-trigger-paths.sh can read. No LEGION_COMMIT: this job
-      # publishes no image to match. The pull step above put the base images in the daemon's
-      # store, which the default `docker` driver reads.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-smoke
+          export-go-env: 'true'
+      # Build the smoke image first: both the smoke test and the held-port image read
+      # ENVOY_SMOKE_IMAGE from Docker. When smoke-image itself was reached, run it through
+      # bazel-test; otherwise build it so the reached downstream tests find the image on this
+      # fresh runner.
       - name: Build the listener image the smoke test runs against
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          # This build never pushes, and its Metadata log is confirmed empty of both an
-          # attestation and this job's pull_request payload today (no docker/setup-buildx-action
-          # here means no docker-container builder, so buildx never captures the CI event into the
-          # provenance predicate in the first place). Hardened anyway, so a future change that adds
-          # one (for cache, say) can't reopen either leak; worker-image.yaml's identical block is
-          # the confirmed-necessary case.
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] != null
+        uses: ./.github/actions/bazel-test
         with:
-          context: .
-          file: packages/envoy/docker/Dockerfile
-          load: true
-          provenance: false
-          tags: ${{ env.ENVOY_SMOKE_IMAGE }}
-      # The image envoy-infra's live tests run (pulumitest.HeldPortImage): the smoke image above with
-      # packages/envoy/infra/host/heldportwrapper as its envoy-listener, which takes the listening
-      # socket the test holds for the container's port over an abstract unix socket and executes the
-      # real listener on it, so the port stays held from the test's bind until the listener serves.
-      # Its Dockerfile builds the wrapper from the tree, on the Go image the smoke image's build
-      # pulled, so this build reads only files the envoy_smoke filter names. The smoke test keeps
-      # running the smoke image itself.
-      - name: Build the held-port listener image the envoy-infra live tests run
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          # As the smoke image's build above.
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
-        with:
-          context: .
-          file: packages/envoy/infra/host/heldportwrapper/Dockerfile
-          build-args: BASE=${{ env.ENVOY_SMOKE_IMAGE }}
-          load: true
-          provenance: false
-          tags: ${{ env.ENVOY_SMOKE_HELD_PORT_IMAGE }}
+          job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: smoke-image
+          flags: --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE
+      - name: Build the listener image for downstream reached tests
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
+        run: bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
       # be determined, and the listing shows the image ships both files. The grep prints the
       # section of the notices that holds ce-noslop's MIT license, which ships because
@@ -153,13 +138,28 @@ jobs:
           docker run --rm --entrypoint grep "$ENVOY_SMOKE_IMAGE" -F -A 4 'ce-noslop' \
             /usr/share/doc/legion/THIRD_PARTY_NOTICES
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
-      # own 60 s health wait, and assert. This job has measured 1.82 s, 3.16 s and 1.88 s (the
-      # last in run 36508580490), and 2.2–20.7 s across four runs on a devbox at load average
-      # 80, so the bound is deliberate headroom, not a build budget.
+      # own 60 s health wait, and assert.
       - name: Container smoke test (testcontainers)
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/container-smoke.jsonl" --format standard-verbose --raw-command -- go test -json -tags smoke -v -timeout 5m ./internal/smoke/
-        working-directory: packages/envoy
-      # The envoy-infra plugin's live tests (packages/envoy/infra/host/live_test.go) apply Pulumi
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: smoke
+          flags: --config=smoke --test_arg=-test.v --test_timeout=300 --test_env=ENVOY_SMOKE_IMAGE --test_env=TESTCONTAINERS_RYUK_DISABLED
+      # Build the held-port image when heldport-image or pulumi-host is reached (it layers on top
+      # of ENVOY_SMOKE_IMAGE above).
+      - name: Build the held-port listener image the envoy-infra live tests run
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: heldport-image
+          flags: --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE
+      - name: Build the held-port listener image for reached pulumi-host tests
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] == null && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        run: bazel test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
       # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this
       # runner's Docker, on the held-port image built above and on the docker provider the plugin's
       # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
@@ -171,11 +171,12 @@ jobs:
       # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live
       # programs pin the plugin at. The step hands the tarball's path to the live tests as its
       # `tarball` output, set in their step's env as ENVOY_INFRA_DOCKER_PLUGIN (not written to
-      # $GITHUB_ENV, which every later step would inherit and check-ci-filters.sh treats as
-      # reaching the job's go commands). The live tests install the verified tarball into a
+      # $GITHUB_ENV, which every later step would inherit). The live tests install the verified
+      # tarball into a
       # PULUMI_HOME of their own, so the CLI downloads none.
       - name: Download the docker provider plugin the live tests install
         id: docker-plugin
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         uses: ./.github/actions/install-docker-plugin
       # The live tests build container images on this runner's disk, and a job that runs out of
       # space says only that it did. The pair around the step measures it, and measures the two
@@ -187,28 +188,27 @@ jobs:
       # half of what it started with (dispatch://INFRA-1085, dispatch://INFRA-2605). The report
       # prints and never fails the job: this is the measurement, not a new gate. The two steps
       # share their state through a file under $RUNNER_TEMP rather than $GITHUB_ENV, which every
-      # later step of the job would inherit and check-ci-filters.sh treats as reaching the job's
-      # go commands.
+      # later step of the job would inherit.
       - name: Start the machine watch over the live tests
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/disk_watch.py start --path /tmp --state "$RUNNER_TEMP/disk-watch.json"
       - name: Live tests of envoy-infra's host:Listener
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/pulumi-host-listener.jsonl" --format standard-verbose --raw-command -- go test -json -tags pulumilive -v -timeout 15m ./host/
-        working-directory: packages/envoy/infra
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         env:
           ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: pulumi-host
+          flags: --config=pulumilive --test_arg=-test.v --test_timeout=900 --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE --test_env=ENVOY_INFRA_DOCKER_PLUGIN --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Report what the live tests ran on
-        if: always()
+        if: always() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"
       # The schema carries both of the things the release build stamps into the plugin: the
       # version, and the download URL .github/scripts/repo-paths.sh derives from the repository
       # the run is in (release-envoy-infra.yaml's "Derive the plugin's download URL" and its
-      # build step). That workflow runs on main alone, so this build is what proves the stamp
-      # before a merge, and it proves it under the name the transfer gives the repository rather
-      # than today's: a provider.go that pinned the address instead of taking the -X would still
-      # serve cybermonklabs/legion here and fail. ${VERSION} is Pulumi's own placeholder, filled in at
-      # install, so the URL is compared literally. The step runs in the module, so the script is
-      # reached by its path from the repository root, and the binary goes under $RUNNER_TEMP as
-      # the docker provider's tarball above does.
+      # build step).
       - name: The envoy-infra plugin's schema carries the version and the download URL it was built with
         run: |
           url=$(GITHUB_REPOSITORY=cybermonklabs/legion ../../../.github/scripts/repo-paths.sh plugin_download_url)
@@ -216,15 +216,6 @@ jobs:
           # shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion
           pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'
         working-directory: packages/envoy/infra
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
-
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
