@@ -69,16 +69,13 @@ export function expandedState(what: string, control: Locator): Promise<"open" | 
 }
 
 const preflightWindowMs = 1_000;
-// Before its click a page can still be running its own first render, so the probe made while
-// the trial click waits gets 5 s, not the 1 s of a probe made after the click.
-const preflightProbeTimeoutMs = 5_000;
-// A click gets 1 s, which distinguishes a stalled input handler, with 250 ms for
-// each client/server timeout to report before its watchdog, and a 1 s probe after it.
-const clickActionTimeoutMs = 1_000;
-const clickCompletionTimeoutMs = 1_250;
-const rendererProbeTimeoutMs = 1_000;
+// A busy renderer is not a stopped renderer. Every probe and the real click get the suite's
+// expect timeout; the watchdog leaves Playwright 250 ms to report its own click timeout.
+const clickActionTimeoutMs = expectTimeout;
+const clickCompletionTimeoutMs = clickActionTimeoutMs + 250;
+const rendererProbeTimeoutMs = expectTimeout;
 const landingTimeoutMs = 1_000;
-const landingCompletionTimeoutMs = 1_250;
+const landingCompletionTimeoutMs = landingTimeoutMs + 250;
 
 type Bounded<Value> =
   | { readonly state: "finished"; readonly value: Value }
@@ -107,10 +104,10 @@ async function settlesWithin<Value>(
   }
 }
 
-async function rendererProbe(page: Page, timeoutMs: number): Promise<Bounded<void>> {
+async function rendererProbe(page: Page): Promise<Bounded<void>> {
   return settlesWithin(
     page.evaluate(() => 1 + 1).then(() => undefined),
-    timeoutMs
+    rendererProbeTimeoutMs
   );
 }
 
@@ -125,11 +122,11 @@ async function waitBeforeClick<Value>(
 ): Promise<Value> {
   let settled = await settlesWithin(action, preflightWindowMs);
   while (settled.state === "timed-out") {
-    const probe = await rendererProbe(page, preflightProbeTimeoutMs);
+    const probe = await rendererProbe(page);
     if (probe.state === "timed-out") {
       throw new Error(
         `${what}: the renderer stopped answering before its click; page.evaluate(() => 1 + 1) ` +
-          `did not answer within ${preflightProbeTimeoutMs} ms`
+          `did not answer within ${rendererProbeTimeoutMs} ms`
       );
     }
     // A probe that fails, as when a navigation destroys its context, leaves the action to decide.
@@ -155,7 +152,7 @@ function endedBeforeDispatch(click: Bounded<void>): boolean {
 
 async function boundedClick(what: string, control: Locator): Promise<Bounded<void>> {
   const page = control.page();
-  // Do the normal actionability wait before the short input bound: a page still drawing its
+  // Do the normal actionability wait before the input bound: a page still drawing its
   // control is not a renderer that stopped handling a click. A page that stops answering during
   // that wait fails here, not at the suite's action timeout.
   await waitBeforeClick(what, page, control.click({ trial: true }));
@@ -172,7 +169,7 @@ async function boundedClick(what: string, control: Locator): Promise<Bounded<voi
     throw click.error;
   }
 
-  const probe = await rendererProbe(page, rendererProbeTimeoutMs);
+  const probe = await rendererProbe(page);
   if (probe.state === "timed-out") {
     throw new Error(
       `${what}: the renderer stopped answering after its click did not finish within ` +
@@ -189,7 +186,7 @@ async function boundedClick(what: string, control: Locator): Promise<Bounded<voi
   return click;
 }
 
-/** Clicks a control with a short bound that identifies whether a renderer stopped answering.
+/** Clicks a control within the expect timeout and diagnoses a renderer that stops answering.
  *  It clicks once more only when Playwright ended the first click before it sent its input. */
 export async function clickWithRendererDiagnosis(what: string, control: Locator): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -239,7 +236,7 @@ export async function clickExpandedControl(
 
       // A completed click (or an earlier successful probe) does not prove the renderer is still
       // answering after the state check: a handler can schedule work that wedges it afterwards.
-      const probe = await rendererProbe(control.page(), rendererProbeTimeoutMs);
+      const probe = await rendererProbe(control.page());
       if (probe.state === "timed-out") {
         throw new Error(
           `${what}: the renderer stopped answering while checking ` +

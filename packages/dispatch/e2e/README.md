@@ -59,7 +59,7 @@ loopback database: `e2e/seed.ts` empties it before every row and never selects a
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
 never checked. The harness ports `DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
-`FAKE_GITHUB_PORT`, `PLAIN_HTTP_PORT` and `FAKE_BROKER_PORT` are its other
+`FAKE_GITHUB_PORT`, `FAKE_MODEL_PORT`, `PLAIN_HTTP_PORT` and `FAKE_BROKER_PORT` are its other
 inputs, resolved for the whole suite by `e2e/harness-ports.ts`. Unset, each
 server serves on a port the OS chooses and holds until it serves: the Dispatch
 server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
@@ -83,8 +83,10 @@ credential-request feature is on, and tests seed its pending requests with
 `setPendingCredentialRequests` from `e2e/fake-broker-helpers.ts`; an empty
 `DISPATCH_E2E_AGENT_SECRETS_URL` runs the suite with no broker instead, as a
 deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts` have the
-switch). It also starts
-`e2e/plain-http-proxy.ts` for the plain-HTTP project.
+switch).
+It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
+The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
+It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -167,6 +169,27 @@ recipe written as a script, for the container it runs Playwright in. A session
 of the stubbed layer alone needs no stack at all, since it addresses none:
 `--project=stub --ui` opens as it is.
 
+`bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
+menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+
+The ask card's 25 pictures (check e9277b51) are one row of
+`e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
+project: `bun run e2e -- --project=ask-card-pictures`. It seeds the demo's
+fixture text (`e2e/ask-card-fixtures.ts`) through the stack's server, with the
+stand-in model, and writes each picture under the row's output directory. With
+`DISPATCH_E2E_ASK_CARD_DEMO` naming a directory of the demo's pictures it lays
+each beside the demo's with its share of changed pixels
+(`bunx pixelmatch@5.3.0`), and
+`bun e2e/tools/ask-card-pictures-diff.ts <built> <demo> <out>` does the same for
+pictures taken elsewhere. The pictures are drawn in Inter, as the demo's were,
+and the app asks for the family `Inter`. On a machine that lacks it, point
+Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
+`InterVariable.ttf` (from `Inter-4.1.zip`, the release
+`web/src/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
+`Inter Variable`, the name that file gives itself; without that mapping
+Chromium draws every screen in a fallback, and each picture differs from the
+demo's in every line of text.
+
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
@@ -180,10 +203,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name; CI's visual, multiprocess and embedder jobs and the two-build job's
-browser half use it too, since they run on the runner. On a machine with a
-Postgres installation and no Docker, such as an issue pod or CI's shard and
-alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
+name. CI's visual, multiprocess, embedder and ask-card jobs and the two-build
+job's browser half also use it because they run on the runner. On a machine
+with a Postgres installation and no Docker, such as an issue pod or CI's shard
+and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
@@ -290,7 +313,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -368,25 +391,19 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the two timeout diagnostics that INFRA-3904's checks record.
-Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
-At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
-It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
-
 `e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
 While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
-A page that does not answer within 5 s fails the click as a renderer that stopped answering.
-The probe gets 5 s because a page can still be running its own first render before the click.
+A page must remain silent for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before a probe reports that the renderer stopped answering.
+The same silence bound applies before the click, during the first state read and after the click.
 
-When the real click stalls, a probe bounded to 1 s distinguishes an unresponsive renderer from an unfinished click.
+The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait.
+A click that finishes inside that bound passes even if its renderer was busy for several seconds.
 `clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
 It reads that state in windows of 1 s, and starts a new window while less than the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) has passed since the click.
 After each window that misses the state, it probes the renderer again, so the last window and its probe can end after 15 s.
 
 `setExpanded` clicks only when the control does not already show the requested state.
-Its first read of that state waits in the same 1 s windows with the same 5 s renderer probe as the trial click, so a renderer that stopped before that read fails as a renderer that stopped answering.
+Its first read of that state uses the same windows and silence bound as the trial click.
 Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
 `clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
 
@@ -402,7 +419,7 @@ bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+`e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
@@ -470,18 +487,22 @@ the Agents page paints six hundred sessions inside 100 milliseconds while holdin
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake.
+`e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
+threads: at most 1.25 times the median with 250, from eleven loads of each.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
-`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs
-read their own clocks and take the one worker from the command that runs them.
+`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs and
+`e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the command.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
 Use `--project=<name>` because the option takes multiple values and would read the file after
 a space as a second project name.
+The Dismissed focus and row-count proof reads no clock.
+Run it on Chromium with `bun run e2e -- --project=chromium e2e/inbox-dismissed-window.e2e.ts --workers=1` and a real Dispatch stack.
 `chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
 server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the
@@ -495,6 +516,8 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
+where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
 
 ## The Playwright configuration
@@ -860,6 +883,9 @@ one drag row, which drags a row of the priorities table by its grip and reads th
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
 retired-build row, whose socket Dispatch closes with 4002 as it opens.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`): `search`'s highlight-paint row checks that
 `dispatch-search` paints its light and dark background on text inside a document.
 The view chooser's rows in `issue-page-d`, each closing its menu with the focus on the control
@@ -998,6 +1024,9 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
 grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
 priorities table by its grip and reads the order back.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`), which Firefox does not inherit from `:root`
 to descendants: `search`'s highlight-paint row checks that `dispatch-search` paints its light
 and dark background on text inside a document.
@@ -1042,8 +1071,9 @@ What gives these rows the quiet machine is no longer the order they run in: it i
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
-only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`
-and `agent-workspace-budget.e2e.ts` read their own clocks rather than using that guard.
+only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
+`agent-workspace-budget.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather
+than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1066,6 +1096,8 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+`inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
+proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
 These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

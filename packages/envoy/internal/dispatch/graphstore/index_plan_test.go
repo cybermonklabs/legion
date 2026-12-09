@@ -488,11 +488,11 @@ type recordedStatement struct {
 	args []any
 }
 
-// recordedQueryer is the Queryer a read is given so the plan can be explained from the statement
+// recordedQueryer records a read's statement so the plan can be explained from the statement
 // the package itself sent. A test that kept its own copy of each statement would explain a copy,
 // and an edit to a read would be explained as the copy rather than refused.
 type recordedQueryer struct {
-	Queryer
+	store.Queryer
 	sent []recordedStatement
 }
 
@@ -955,7 +955,7 @@ func probeNode(value string, at time.Time, who model.Actor, event int64) Node {
 	return Node{
 		Kind: probeKind, ID: probeID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{probeAttribute: value},
+		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: event,
 	}
 }
@@ -983,7 +983,7 @@ func writeOneLongValue(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	node := Node{
 		Kind: longValueKind, ID: longValueID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{longValueAttribute: value},
+		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: 9100001,
 	}
 	tuple := Tuple{
@@ -1529,9 +1529,11 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // pgmigrate/nontransactional.go). graph_nodes_project is the read of one project's nodes by kind
 // (20261116015042 gave graph_nodes its project_key), graph_nodes_proposed the read of the
 // nodes at proposed under one issue (api/node_state.go, issueProposedQuery), which holds the few
-// rows at that state alone, and graph_nodes_interaction_live the sweep's read of the runs past the
+// rows at that state alone, graph_nodes_interaction_live the sweep's read of the runs past the
 // hour whose row is gone (api/going.go, goingRowlessRuns), which holds the interaction nodes of
-// the source going_requests not gone, about an hour of runs.
+// the source going_requests not gone, about an hour of runs, and graph_nodes_hidden the read of
+// the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
+// at a past time reads (20261207023303, api's searchAsOfHiddenNode).
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
@@ -1545,6 +1547,10 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_interaction_live", table: "graph_nodes",
 		keys:      "made_at",
 		predicate: "kind = 'interaction' and state <> 'gone' and attributes->>'source' = 'going_requests'",
+	},
+	{
+		name: "graph_nodes_hidden", table: "graph_nodes",
+		keys: "kind, id", predicate: "visibility <> 'project'",
 	},
 }
 

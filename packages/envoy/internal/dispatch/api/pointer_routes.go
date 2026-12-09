@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // --- POST /api/v1/issues/{key}/nodes/{id}/pointers ----------------------------------------------
@@ -73,7 +74,7 @@ type pointerWritten struct {
 // stands under the issue or, one of the catalogue, under none: it is read once through refs.Node
 // and placed by its IssueKey, and a constraint of another issue is no far end of this one,
 // answering FindNodeUnderIssue's 404 as one that does not exist.
-func pointerEnd(ctx context.Context, q refs.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, storedEnd, error) {
+func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, storedEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := lensKindNamed(ctx, q, who, address)
 		return node, storedEnd{kind: graphstore.KindLensKind, id: node.ID}, err

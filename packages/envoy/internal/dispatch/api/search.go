@@ -303,15 +303,30 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 // (updated_since), and /api/v2 its start and its end (from, to); the end is read under
 // searchUntil alone, so a statement that binds none is the text it was measured as.
 func searchRowFilters(status, author, written string, window searchWindow) string {
-	filters := `
-     and (q.status_filter = '' or ` + status + ` = q.status_filter)
-     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)
+	return searchStatusFilter(status) + searchAuthorFilter(author) + searchWrittenFilter(written, window)
+}
+
+// searchStatusFilter, searchAuthorFilter and searchWrittenFilter are searchRowFilters' three
+// filters; the status and author filters are also made alone. Each opens with its own test that
+// the search does not narrow by it, so with that value empty it reads none of its expressions.
+func searchStatusFilter(status string) string {
+	return `
+     and (q.status_filter = '' or ` + status + ` = q.status_filter)`
+}
+
+func searchAuthorFilter(author string) string {
+	return `
+     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)`
+}
+
+func searchWrittenFilter(written string, window searchWindow) string {
+	filter := `
      and (q.updated_since is null or ` + written + ` >= q.updated_since)`
 	if window == searchUntil {
-		filters += `
+		filter += `
      and (q.updated_to is null or ` + written + ` < q.updated_to)`
 	}
-	return filters
+	return filter
 }
 
 // searchDocumentKeywordLeg is searchKeywordLegs' document arm, written apart from the four arms
@@ -420,8 +435,13 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 // answering SQLSTATE 22P02 for the whole search.
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
-	windowItemUUID  = store.CanonicalUUID(`split_part(split_part(e.id, '#', 1), '/', 2)`)
+	windowItemUUID  = windowItemUUIDOf("e")
 )
+
+// windowItemUUIDOf renders the guarded post id for a window-row alias.
+func windowItemUUIDOf(alias string) string {
+	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
+}
 
 // searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
 // by searchQuery and searchQueryMeaning - the other half of the LEGION-549 round-5 dedup above:
@@ -517,7 +537,7 @@ const (
 // shown is empty for every statement of the present, and the page is the CTE `page`. At a cut it
 // is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
-// read for the page's own rows. An empty shown leaves the text as it was before the hook existed.
+// read for the page's own rows. An empty shown adds nothing to the text.
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
@@ -1015,15 +1035,15 @@ const searchTimeoutFallbackBudget = time.Second
 // (endSearchStatementsAt says why).
 var searchKeywordBudgetAtACut = 6 * time.Second
 
-// searchBoundsAtACut splits searchStatementBound, read at the call since tests shorten it, between
-// a search at a cut's meaning statement and the keyword statement its timeout falls back to: the
-// keyword statement keeps searchKeywordBudgetAtACut and the meaning statement has the rest, so a
-// search whose meaning statement runs out answers its keyword hits with its two statements
-// together within the bound. A bound no longer than the budget, which only a test sets, is split
-// in half, which keeps both statements inside it: the budget would give the keyword statement
-// more than the whole bound and leave the meaning statement none.
-func searchBoundsAtACut() (meaning, keyword time.Duration) {
-	bound := searchStatementBound
+// searchBoundsAtACut splits bound, which its caller passes (searchBounds), between a search at a
+// cut's meaning statement and the keyword statement its timeout falls back to: the keyword
+// statement keeps searchKeywordBudgetAtACut, read at the call since tests shorten it, and the
+// meaning statement has the rest, so a search whose meaning statement runs out answers its
+// keyword hits with its two statements together within the bound. A bound no longer than the
+// budget, which only a test sets, is split in half, which keeps both statements inside it: the
+// budget would give the keyword statement more than the whole bound and leave the meaning
+// statement none.
+func searchBoundsAtACut(bound time.Duration) (meaning, keyword time.Duration) {
 	keyword = searchKeywordBudgetAtACut
 	if keyword >= bound {
 		keyword = bound / 2
@@ -1033,11 +1053,12 @@ func searchBoundsAtACut() (meaning, keyword time.Duration) {
 
 // searchBounds is the bound of a search's meaning statement and the budget of the keyword
 // statement its timeout falls back to, both read at the call since tests shorten them: at a cut
-// the two shares of searchStatementBound (searchBoundsAtACut), and at the present the whole
-// bound and the server's fallback allowance (searchFallbackAllowance).
+// the two shares of searchStatementBound (searchBoundsAtACut), unless this test server overrides
+// the whole bound, and at the present the whole bound and the server's fallback allowance
+// (searchFallbackAllowance).
 func (s *server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return searchBoundsAtACut()
+		return searchBoundsAtACut(cmp.Or(s.cutStatementBound, searchStatementBound))
 	}
 	return searchStatementBound, s.searchFallbackAllowance()
 }
@@ -2328,6 +2349,8 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 // together. A meaning statement that answers before then runs no second statement, and one that
 // Postgres ended before then (an operator's pg_cancel_backend) starts the keyword read at once,
 // under what is left of the bound.
+// Only a test overrides the keyword deadline through searchFallbackBudget; zero keeps this
+// original statement deadline without changing the meaning statement's bound.
 //
 // The meaning answer wins whenever it comes: a meaning statement that answers, or that fails
 // otherwise than at its bound, is answered as it came, and the keyword read the hedge started has
@@ -2368,7 +2391,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return model.SearchResponse{}, err
 	}
 	started := time.Now()
-	deadline := started.Add(searchStatementBound)
+	deadline := started.Add(cmp.Or(s.searchFallbackBudget, searchStatementBound))
 	read := make(chan hedgedKeywordRead, 1)
 	// cancelKeyword is nil until a keyword read starts, and ends that read's context. It is
 	// written once, under start, and read only after a call of start.Do has returned, which orders
@@ -2715,8 +2738,11 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // candidate limit (searchMeaningCommentArm), where one author's nearer windows can fill that
 // limit. No arm at a cut does that: in both statements each walk's test applies the project and
 // the three filters to each window before the arm's limit counts it (searchAsOfWindows), and the
-// walk's project predicate leaves out only windows that test refuses. So the scoped statement
-// keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered search too.
+// walk's project predicate leaves out only windows that test refuses, but for one shape of ask
+// that cmd/dispatch-seed writes and no route does, which searchAsOfMeaningQuery keeps and the
+// scoped walk does not read (searchAsOfAskWindowProject). For every other window the scoped
+// statement keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered
+// search too.
 //
 // A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
 // search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
@@ -2873,8 +2899,12 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		}
 		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
 		if *ownerKind == "issue" {
-			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: *ownerTitle, Status: *ownerStatus}
-			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: *ownerTitle, Status: *ownerStatus}
+			// A hit at a cut can name an issue that the issues shadow does not hold then: a row
+			// with no whole-issue event whose updated_at is after the cut (asof.IssueUnchangedAfter),
+			// as cmd/dispatch-seed writes. The ask, comment and document arms keep such a hit with
+			// a null title and status, and the hit answers them empty.
+			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
+			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
 		} else {
 			result.Owner = model.SearchOwner{
 				Kind:       *ownerKind,

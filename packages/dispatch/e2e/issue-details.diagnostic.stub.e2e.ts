@@ -42,8 +42,9 @@ async function drawDetails(
     }, drawing);
 }
 
+// SLOW(>=2s): A busy click handler recovers after 3 s, inside the 15 s click bound.
 test("Details still opens when its click returns @pr", async ({ page }) => {
-  await drawDetails(page);
+  await drawDetails(page, { blockForMs: 3_000 });
 
   await expect(await openIssueDetails(page)).toBeVisible();
 });
@@ -52,16 +53,22 @@ test("Details still opens when its click returns @pr", async ({ page }) => {
 test("Details reports the renderer stopped answering when its click wedges the page @pr", async ({
   page,
 }) => {
-  await drawDetails(page, { blockForMs: 3_000 });
+  await drawDetails(page, { blockForMs: 50_000 });
 
   await expect(openIssueDetails(page)).rejects.toThrow("the renderer stopped answering");
 });
 
 // SLOW(>=2s): The click runs past its bound, then its unchanged state is read for the 15 s expect timeout.
 test("Details reports a responsive renderer when its click does not land @pr", async ({ page }) => {
-  await drawDetails(page, { blockForMs: 1_500, opens: false });
+  await drawDetails(page, { opens: false });
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const click = button.click.bind(button);
+  button.click = async (options) => {
+    await click(options);
+    if (!options?.trial) await new Promise(() => {});
+  };
 
-  await expect(openIssueDetails(page)).rejects.toThrow(
+  await expect(clickExpandedControl("Details", button, "open")).rejects.toThrow(
     "the renderer answers, but the click still did not land"
   );
 });
@@ -73,19 +80,20 @@ test("Details reports a completed click that leaves Details shut @pr", async ({ 
   await expect(openIssueDetails(page)).rejects.toThrow("the renderer answered the click");
 });
 
-// SLOW(>=2s): The click waits for a button that stays disabled for 3,000 ms.
+// SLOW(>=2s): A 35 s disabled control outlasts both bounded attempts if the trial wait is removed.
 test("Details keeps the normal actionability wait before bounding its click @pr", async ({
   page,
 }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
-  await button.evaluate((element) => {
-    element.setAttribute("disabled", "");
-    setTimeout(() => element.removeAttribute("disabled"), 3_000);
-  });
+  await button.evaluate(
+    (element, delay) => {
+      element.setAttribute("disabled", "");
+      setTimeout(() => element.removeAttribute("disabled"), delay);
+    },
+    expectTimeout * 2 + 5_000
+  );
 
-  // The generic helper's two bounded attempts end near 2.1 s, so only its actionability wait can
-  // outlast the delay.
   await clickWithRendererDiagnosis("Details", button);
   await expect(page.getByTestId("issue-details")).toBeVisible();
   await expect(button).toHaveAttribute("data-clicks", "1");
@@ -104,7 +112,7 @@ test("Details probes a renderer that stops while verifying a completed click @pr
     // Start the hold without awaiting it: the click above has already completed.
     void page
       .evaluate(() => {
-        const until = performance.now() + 3_000;
+        const until = performance.now() + 25_000;
         while (performance.now() < until) {
           // Deliberately block the subsequent state read and renderer probe.
         }
@@ -180,6 +188,7 @@ for (const scenario of [
   });
 }
 
+// SLOW(>=2s): The click promise stays pending for the helper's 15 s completion bound.
 test("Details bounds a click promise that ignores Playwright's deadline @pr", async ({ page }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
@@ -195,18 +204,24 @@ test("Details bounds a click promise that ignores Playwright's deadline @pr", as
   await expect(page.getByTestId("issue-details")).toBeVisible();
 });
 
-// SLOW(>=2s): The click handler holds the renderer for 1,500 ms before the last read can answer.
+// SLOW(>=2s): The real click stays pending past its 15 s bound before its JavaScript probe fails.
 test("Details reports a failed JavaScript probe without claiming the renderer answers @pr", async ({
   page,
 }) => {
-  await drawDetails(page, { blockForMs: 1_500, opens: false });
+  await drawDetails(page, { opens: false });
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const click = button.click.bind(button);
+  button.click = async (options) => {
+    await click(options);
+    if (!options?.trial) await new Promise(() => {});
+  };
   const evaluate = page.evaluate;
   page.evaluate = async () => {
     throw new Error("Execution context was destroyed");
   };
   try {
-    await expect(openIssueDetails(page)).rejects.toThrow(
-      "page JavaScript probe failed: Execution context was destroyed"
+    await expect(clickExpandedControl("Details", button, "open")).rejects.toThrow(
+      "the click did not finish and its page JavaScript probe failed: Execution context was destroyed"
     );
   } finally {
     page.evaluate = evaluate;
@@ -217,9 +232,15 @@ test("Details reports a failed JavaScript probe without claiming the renderer an
   );
 });
 
-// SLOW(>=2s): A wedged handler reaches the generic completion diagnostic after its click bound.
+// SLOW(>=2s): A 3 s handler must pass; a renderer held for 50 s must fail before the action timeout.
 test("the generic click helper reports a renderer that stops answering @pr", async ({ page }) => {
   await drawDetails(page, { blockForMs: 3_000 });
+  const recovering = page.getByRole("button", { exact: true, name: "Details" });
+  await clickWithRendererDiagnosis("Details", recovering);
+  await expect(recovering).toHaveAttribute("data-clicks", "1");
+  await expect(page.getByTestId("issue-details")).toBeVisible();
+
+  await drawDetails(page, { blockForMs: 50_000 });
   const button = page.getByRole("button", { exact: true, name: "Details" });
 
   await expect(clickWithRendererDiagnosis("Details", button)).rejects.toThrow(
@@ -323,7 +344,7 @@ test("the generic click helper never retries a dispatched click @pr", async ({ p
 });
 
 // SLOW(>=2s): The renderer stops answering before the opener reads Details' state and stays stopped.
-test("Details reports a renderer that stopped answering before its state is read, before the expect timeout @pr", async ({
+test("Details reports a renderer that stopped answering before its state is read, before the action timeout @pr", async ({
   page,
 }) => {
   await drawDetails(page);
@@ -340,5 +361,5 @@ test("Details reports a renderer that stopped answering before its state is read
   await expect(openIssueDetails(page)).rejects.toThrow(
     "the renderer stopped answering before its click"
   );
-  expect(Date.now() - started).toBeLessThan(expectTimeout);
+  expect(Date.now() - started).toBeLessThan(45_000);
 });

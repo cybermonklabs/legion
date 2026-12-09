@@ -69,14 +69,15 @@ export function selectedRow(page: Page): Locator {
  * leaves the focus on it; below it, it opens the row's reading view in place of the list, back
  * to the list first if another row's view is open.
  *
- * From the column's width the click waits for the column's own pick first. Once every row the
- * list will draw has arrived, the column selects one by itself (`pane-selection.ts`), opens its
- * pane and narrows the list. A click pressed before that pick can be released over the pane the
- * pick opened, and then it selects nothing.
+ * From the column's width the click waits for the column's own pick and its pane first. Once
+ * every row the list will draw has arrived, the column selects one by itself
+ * (`pane-selection.ts`), opens its pane and narrows the list. A click pressed before that pick
+ * can be released over the pane the pick opened, and then it selects nothing.
  */
 export async function selectRow(page: Page, askId: string): Promise<void> {
   const row = inboxRow(page, askId);
   if (hasReadingPane(page)) {
+    await expect(inboxPane(page)).toBeVisible();
     await expect(selectedRow(page)).toHaveCount(1);
     await row.locator("time").first().click();
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
