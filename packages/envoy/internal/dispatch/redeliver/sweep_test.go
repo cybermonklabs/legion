@@ -2,7 +2,11 @@ package redeliver_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -97,13 +101,37 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	t.Helper()
 	database := storetest.Open(t)
 	state := openState(t)
-	key, pemText := githubapptest.Key(t)
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	key, err := appKey()
+	if err != nil {
+		t.Fatalf("generate App key: %v", err)
+	}
+	webhook := githubapptest.NewWebhook(t, key.public, clientID, nil)
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	webhook.SetClock(fake.Now)
 	limits := ratelimit.New(database.Pool)
-	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
+	return &harness{t: t, webhook: webhook, pemText: key.pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
+
+// appKeyMaterial is what a harness takes of the App key: the public key its fake GitHub checks
+// each App JWT against, and the PEM its client signs those JWTs with.
+type appKeyMaterial struct {
+	public  *rsa.PublicKey
+	pemText string
+}
+
+// appKey supplies immutable signing material once per test binary, before the tests run
+// (TestMain), instead of generating it for every harness.
+// Each fake still verifies its client's JWTs against the public key. Each client parses the PEM
+// into its own private key, and every harness keeps its own mutable server, caches, database,
+// bucket and clock. A cached generation error fails each harness through its own test handle.
+var appKey = sync.OnceValues(func() (appKeyMaterial, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return appKeyMaterial{}, err
+	}
+	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return appKeyMaterial{public: &key.PublicKey, pemText: string(encoded)}, nil
+})
 
 // openState opens the sweep's state bucket on the package's shared NATS server, in a JetStream
 // account no other test holds (testnats.URL): the bucket's name is the production one for every
