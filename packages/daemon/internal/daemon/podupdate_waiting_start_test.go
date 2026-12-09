@@ -498,7 +498,7 @@ func TestEveryWaitThatDatesAPodsRoundIsNamedWithWhatThePodLacks(t *testing.T) {
 			start := tc.start
 			start.Since = since
 			waiting := []record.WaitingStart{start}
-			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
+			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
 			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
 			if !tc.want.Any() {
 				if !dated.IsZero() || len(named) != 0 {

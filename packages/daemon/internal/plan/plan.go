@@ -490,6 +490,9 @@ func DefaultSteps() []Step {
 	return slices.Clone(defaultSteps)
 }
 
+// OwnerAloneSteps defines the experiment's one owner implementation step.
+var OwnerAloneSteps = []Step{{Role: "implementer", Key: "owner"}}
+
 // StepsOf is the steps task t runs: its own when its block names any, the project's defaults
 // when it names neither steps nor a sub-owner, and none for the task of a sub-owner, whose
 // work is its parts. The answer is t's or defaults' own slice, which the caller does not change.
@@ -570,7 +573,6 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 				}
 			}
 		}
-		hasImplementer := slices.ContainsFunc(steps, func(step Step) bool { return step.Role == "implementer" })
 		for i, role := range roles {
 			if used[i] {
 				continue
@@ -579,13 +581,9 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 			if i == len(roles)-1 && !used[i-1] {
 				continue
 			}
-			// Appending steps cannot repair a pull-request reader before the implementer.
-			if readsPullRequest[role.Name] && !hasImplementer {
-				continue
-			}
 			step := Step{Role: role.Name}
 			if role.Name == "acceptance" {
-				step.Key = "owner" // Supported takes acceptance with this key alone
+				step.Key = "owner"
 			}
 			used[i] = true
 			choose(append(steps, step))

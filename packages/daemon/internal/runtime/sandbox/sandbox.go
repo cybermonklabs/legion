@@ -130,6 +130,7 @@ type Runtime struct {
 	tokens                  ProvisionTokens
 	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
+	actsAs                  runtime.ActsAs
 	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                   Store
 	conns                   runtime.Conns
@@ -566,6 +567,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
+		actsAs:     opts.ActsAs,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},

@@ -45,6 +45,7 @@ const (
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
 	DriftMergedHeads            DriftKind = "merged_heads"
+	DriftCredentialCheck        DriftKind = "credential_check"
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
@@ -92,6 +93,8 @@ var driftDeclarations = []DriftDeclaration{
 		"(taskBranchWaitsForItsPod). So the drift opens a round only where such a start, or a start or a claim " +
 		"of such a role, waits, or where the plan names such an agent, and that round, whose read keeps a pod " +
 		"that holds work, asks each role to push first."},
+	{Kind: DriftCredentialCheck, Drains: true, StartWaits: true, Reason: "An owner's act needs a live credential check. " +
+		"A launcher built before that protocol keeps its existing work, and the act waits for its ordinary pod update."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +

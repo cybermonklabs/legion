@@ -165,6 +165,13 @@ type outbox struct {
 	applyMergeability     func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
 	mergeStateWait        func() time.Duration
 	queueMergeStateFollow func(issue string, follow *record.PullRequest)
+	// roleApp is the App a role acts as for a claim of an issue, the workflow runtime's read over
+	// the boot's one reader of a claim's App (workflowRuntime.appOf, run's claimApps), which attach
+	// lends the outbox as it lends the pull request reads: an act told to an issue's owner waits
+	// until the owner's slot holds the App of the act's role (ownerSlotFor, slotHoldsApp), and the
+	// end of that act writes the slot back to the owner's own App (writeBack). A test that builds
+	// the outbox by hand and leaves it nil reads Legion's roles alone (appOf).
+	roleApp func(ctx context.Context, issue string, role claim.Role) (appauth.AppRole, error)
 	// deployment is the roles a step can name under the settings this daemon booted with
 	// (config.Config.Deployment), the deployment its workflow engine reads, set by attach after
 	// newOutbox. A merge forward's message reads it (mergeForwardMessage, workflow.MergeForwardAt):
@@ -351,6 +358,7 @@ type outboxTrees interface {
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
 	OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error)
 	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error
+	CancelPodBackstopsBut(ctx context.Context, project, issue string, keep claim.Role) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
 	ArmPodBackstop(ctx context.Context, backstop store.PodWakeBackstop) error
@@ -1077,6 +1085,10 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
 // and tell nobody, while every start of its issue's roles waits behind it.
 func permanentRefusal(row record.OutboxRow, err error) bool {
+	var slotDropped slotWriteBackDropped
+	if errors.As(err, &slotDropped) {
+		return true
+	}
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease:
 		_, permanent := dispatch.PermanentRefusal(err)
@@ -2554,7 +2566,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
 	// retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
-		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+		run, runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
 			return err
 		}
@@ -2563,9 +2575,23 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
+		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, run.Ref.Generation(), run.Ref.Generation(), payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
+		if err := r.ownerSlotHolds(ctx, row, run, architect); err != nil {
+			return err
+		}
+	}
+	var slotWritePending bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		slotWritePending, err = r.records.SlotWritePending(ctx, tx, architect, row.ID)
+		return err
+	}); err != nil {
+		return err
+	}
+	if slotWritePending {
+		return fmt.Errorf("%w: %s's slot write-back precedes this notice", errNoticeWaits, architect)
 	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
@@ -3582,6 +3608,9 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
+	}
+	if payload.Op == "slot_credential" {
+		return r.slotCredential(ctx, row, payload)
 	}
 	// A pause's stop is fenced on its pause alone (pauseStop): it stops every live role of the
 	// project whatever the issue's generation, phase or tree, as the pause asked it to.

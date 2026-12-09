@@ -216,11 +216,11 @@ func reviewsOnTask(project string, rows []PhaseRow, row PhaseRow, visit func(cla
 	return nil
 }
 
-// rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
-// steps are steps: its steps, and where merges is true the retro, the implementer's, and the
-// merge, the merger's (PlaceRole); its position from 1 for a step, 0 for the retro and the merge
-// (PhaseRow.StepPlace). ok is false, and the place the zero one, where the task gives the role no
-// place.
+// rolePlace is role's work place nearest at (nearest), in line order, among its places in a task:
+// its steps and, where merges is true, its retro (ReportRole) and merge. The work role, not the
+// worker's role, keys the row: an owner's implementer step and retro keep their reports on the
+// implementer's row while their runs name the architect. Its position is from 1 for a step and
+// 0 for the retro and merge. ok is false where the task gives the role no work.
 func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (TaskPlace, bool) {
 	near := nearest{rank: at.Rank()}
 	for _, step := range steps {
@@ -229,7 +229,7 @@ func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (Ta
 		}
 	}
 	if merges {
-		if role == PlaceRole(PlaceRetro, PlanStep{}) {
+		if role == ReportRole(steps, TaskPlace{Kind: PlaceRetro}) {
 			near.see(TaskPlace{Kind: PlaceRetro})
 		}
 		if role == PlaceRole(PlaceMerge, PlanStep{}) {

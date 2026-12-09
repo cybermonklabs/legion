@@ -144,7 +144,7 @@ type recomposedCatchUp struct {
 // (dispatch://INFRA-2819). A child's catch-up claims no kept decision, so it carries no Kept and
 // Decided stays empty. The reason it composes keeps the sentence of what the architect's last
 // process ended that the row was queued with (record.CatchUp.Relaunch,
-// workflow.CatchUpReason): that sentence is of what ended before the launch, which this read does
+// workflow.CatchUpOf): that sentence is of what ended before the launch, which this read does
 // not restate. It writes Decided again from the decisions the row claimed (Kept), each asked of the
 // gates this read holds (workflow.ReadKeptGates, workflow.KeptDecisionsTask), so a kept decision
 // that stopped being the person's word while the row waited (workflow.SupersedingApproval) drops
@@ -175,11 +175,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if payload.CatchUp == nil {
 			return nil
 		}
-		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
+		state, reason, err := workflow.CatchUpOf(ctx, tx, r.records, r.gatedSteps, issue, payload.CatchUp.Launch, payload.CatchUp.Relaunch)
 		if err != nil {
 			return err
 		}
-		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
+		recomposed = &recomposedCatchUp{tree: state, reason: reason,
 			decided: payload.CatchUp.Decided}
 		if kept := payload.CatchUp.Kept; kept != nil {
 			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
@@ -285,9 +285,9 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // by its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
 // suspended rather than ended. A root's catch-up gets no such check: besides the endings every
 // notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
-// the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
-// whether its claim runs or not, since the acceptance is that owner's and no architect above it
-// is told it: it waits for that claim, as a catch-up does. Every other notice
+// the owner of its issue (record.OwnerClaim), whether its claim runs or not.
+// Every owner-keyed step stays that owner's, and no architect above is told it.
+// It waits for that claim, as a catch-up does. Every other notice
 // goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
 // parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
 // publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)

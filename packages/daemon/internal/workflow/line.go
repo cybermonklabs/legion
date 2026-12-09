@@ -166,7 +166,7 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 // (record.PlaceOn, record.PhaseAt through record.LineSteps).
 func (w *Walk) walkLine(besideMerge bool) {
 	w.RetroBesideMerge = besideMerge
-	if w.Merges && besideMerge {
+	if w.Merges && besideMerge && w.Place.Kind != record.PlaceRetro {
 		w.Line = append(record.Line(w.Steps, false), phase.Merging)
 		return
 	}
@@ -207,16 +207,13 @@ func (w Walk) placeIn(p phase.Phase) (record.TaskPlace, bool) {
 	return w.Place, true
 }
 
-// endingRole is the role whose step a move of w's task out of from ends. For a run with plan rows
-// at step it is the role the step at the task's place names, as the plan's running steps read it
-// (record.StoredPlan.Running), so a step of the task is never read as another task's step at the
-// same phase, nor as the task's other step that runs as step; everywhere else it is the role that
-// works the first place of w's line that runs as from (record.PlaceRole over w's step there,
-// PlaceOf), which on a walk with no plan rows is today's step there (record.TodaysSteps): the
-// architect at admitted, which no step runs, and none where w's line holds no place of from.
+// endingRole reads the worker of the task's current place when that place runs as from
+// (placeIn). The place matters even for Legion roles: a later implementer:owner is not an
+// earlier implementer. A phase outside that place still reads its first place on the line;
+// admitted is the architect, and done, which no place runs as, names nobody.
 func (w Walk) endingRole(from phase.Phase) claim.Role {
-	if w.Stored && from == phase.Step && w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 && w.Place.Position <= len(w.Steps) {
-		return claim.Role(w.Steps[w.Place.Position-1].Role)
+	if place, ok := w.placeIn(from); ok {
+		return record.PlaceRoleAt(w.Steps, place)
 	}
 	if from == phase.Admitted {
 		return claim.RoleArchitect
@@ -269,13 +266,28 @@ func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 // head (tellChecks), each as the role of its step (implementationAgent). A walk with no plan
 // rows names its implementer's step. ok is false for a task with no step of that type.
 func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, bool) {
+	return w.workPlace(place, claim.RoleImplementer)
+}
+
+// workPlace selects the task's step that does work's type, at or before place, else its last
+// such step. Another Legion role of the same type does not stand for work: in particular the
+// acceptance is not the reviewer's work. Deployment and plan roles are selected by their type.
+func (w Walk) workPlace(place record.TaskPlace, work claim.Role) (record.TaskPlace, bool) {
+	def, known := record.BuiltinDeployment.Roles[string(work)]
+	if !known {
+		return record.TaskPlace{}, false
+	}
 	reached := len(w.Steps)
 	if place.Kind == record.PlaceStep && place.Position >= 1 && place.Position <= len(w.Steps) {
 		reached = place.Position
 	}
 	last := 0
 	for i := len(w.Steps) - 1; i >= 0; i-- {
-		if w.Steps[i].Type != plan.TypeImplementation {
+		step := w.Steps[i]
+		if step.Type != def.Type {
+			continue
+		}
+		if _, legion := record.BuiltinDeployment.Roles[step.Role]; legion && step.Role != def.Name {
 			continue
 		}
 		if i < reached {
@@ -313,7 +325,7 @@ func (w Walk) steps() []phase.Phase {
 // afterSteps is the phase the pass of the last step of w's task moves its issue into: merging on
 // the line of the retro beside the merge, and the retro on every other line.
 func (w Walk) afterSteps() phase.Phase {
-	if w.RetroBesideMerge {
+	if w.RetroBesideMerge && w.Place.Kind != record.PlaceRetro {
 		return phase.Merging
 	}
 	return phase.Retro
@@ -700,6 +712,9 @@ func returnsWork(trigger TriggerKind) bool {
 // failsIn says whether trigger is the return of a step that runs as p (stepRows): the one fail a
 // worker of p reports.
 func failsIn(p phase.Phase, trigger TriggerKind) bool {
+	if p == phase.Accepting && trigger == TriggerReviewRejected {
+		return true
+	}
 	for _, step := range stepRows {
 		if step.from == p && step.trigger == trigger && step.to != "" {
 			return true
@@ -715,15 +730,14 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 // its task's implementer, and a stored type that no plan gives may stand anywhere; each reaches
 // that answer.
 func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
-	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
+	if at.Kind != record.PlaceStep {
 		return record.TaskPlace{}, false
 	}
-	for i, step := range w.Steps[:at.Position-1] {
-		if step.Type == plan.TypeImplementation {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, true
-		}
+	position, found := record.ReturnTarget(w.Steps, at.Position)
+	if !found {
+		return record.TaskPlace{}, false
 	}
-	return record.TaskPlace{}, false
+	return record.TaskPlace{Kind: record.PlaceStep, Position: position}, true
 }
 
 // returnsUnnamed says whether trigger is the fail of the step of w's stored task that stands in

@@ -1344,16 +1344,22 @@ func (r *personHandoverRig) roleToken(key string, role claim.Role) claim.Token {
 	return token
 }
 
+func (r *personHandoverRig) architect(key string) rigArchitect {
+	r.t.Helper()
+	architect, ok := r.architects[key]
+	if !ok {
+		r.t.Fatalf("no architect of %s was launched and registered by admit", key)
+	}
+	return architect
+}
+
 // ready reports the architect of key, which admit launched and registered, ready, as its plugin
 // does once its agent has booted: the claim takes it and the daemon answers it with the catch-up
 // of the architect's tree (workflow's claimReady), which a relaunch's ready is answered with too.
 func (r *personHandoverRig) ready(key string) {
 	t := r.t
 	t.Helper()
-	architect, ok := r.architects[key]
-	if !ok {
-		t.Fatalf("no architect of %s was launched and registered by admit", key)
-	}
+	architect := r.architect(key)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: architect.launch.Claim, SessionID: architect.session, Secret: architect.secret, Generation: architect.launch.Generation,
 	}, false); status != http.StatusNoContent {

@@ -181,7 +181,7 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
   const runtime = {
     daemon: client,
     claim: () => implementer,
-    handoffReport: async () => ({ commit: "c0ffee" }),
+    handoffReport: async () => async () => ({ commit: "c0ffee" }),
     branchHead: async () => "",
   }
   const hook = {
@@ -347,7 +347,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
+      handoffReport: async () => async (issue: HandoffRecordFields, role: LegionStepRole) => {
         lookups.push(`${issue.phase} ${role}`)
         return {
           commit: "a".repeat(40),
@@ -390,7 +390,7 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
+      handoffReport: async () => async (issue: HandoffRecordFields, role: LegionStepRole) => {
         lookups.push(`${issue.phase} ${role}`)
         return { commit: standing }
       },
@@ -422,7 +422,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
     {
       daemon: client,
       claim: () => ({ ...implementer, role: "tester" }),
-      handoffReport: async () => ({ commit: tested }),
+      handoffReport: async () => async () => ({ commit: tested }),
       branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Red.", verdict: "fail", return_to: 1 },
@@ -457,8 +457,8 @@ test("a role of the deployment's handoff_complete sends its verdict and commit",
         role: "checker",
         claimToken: "legion-legion-legion-208-checker",
       }),
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
+      handoffReport: async () => async (issue: HandoffRecordFields, role: LegionStepRole) => {
+        lookups.push(`${issue.completionPhase ?? issue.phase} ${role}`)
         return { commit: standing }
       },
       branchHead: noBranchHead,
@@ -519,7 +519,7 @@ test("the MCP request's cancellation ends a handoff_complete waiting out a daemo
           fetch: refusing,
         }),
         claim: () => implementer,
-        handoffReport: async () => ({ commit: "a".repeat(40) }),
+        handoffReport: async () => async () => ({ commit: "a".repeat(40) }),
         branchHead: noBranchHead,
       },
       { op: "handoff_complete", summary: "Done." },

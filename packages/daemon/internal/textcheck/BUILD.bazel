@@ -43,6 +43,7 @@ go_test(
         "news_ledger_test.go",
         "operator_guides_pairs_test.go",
         "outbox_kinds_way_back_doc_test.go",
+        "owner_does_a_step_way_back_doc_test.go",
         "owner_steps_way_back_doc_test.go",
         "owner_told_way_back_doc_test.go",
         "phase_entry_migrations_doc_test.go",

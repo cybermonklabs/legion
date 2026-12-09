@@ -68,7 +68,7 @@ func RoleEntryRun(runs []Run, issue string, role claim.Role) (Run, bool) {
 	var now Run
 	found := false
 	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Role == role && (!found || run.Entry.Entry > now.Entry.Entry ||
+		if run.Ref.Issue() == issue && run.WorksRole(role) && (!found || run.Entry.Entry > now.Entry.Entry ||
 			run.Entry.Entry == now.Entry.Entry && (run.Ref.Task().String() > now.Ref.Task().String() ||
 				run.Ref.Task().String() == now.Ref.Task().String() && run.Ref.Position() > now.Ref.Position())) {
 			now, found = run, true
@@ -89,7 +89,7 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 	var at Run
 	raised := false
 	for _, run := range runs {
-		if run.Ref.Issue() != issue || run.Role != role || run.Ref.Generation() != generation {
+		if run.Ref.Issue() != issue || !run.WorksRole(role) || run.Ref.Generation() != generation {
 			continue
 		}
 		raised = true

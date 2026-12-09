@@ -212,6 +212,24 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return r.h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
 			}}}
 		}},
+		"POST /legion/v1/steps/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The owner's report of its own tester step ends the step whose run it is the agent of,
+			// naming the task and the run the fixture started, and the commit it tested: `tester:owner`
+			// holds no step of the type implementation, so the report carries its commit
+			// (stepReportRefusal's MISSING_FIELD otherwise).
+			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
+			seedOwnerPlan(t, r.h, "LEGION-208", "tester:owner", record.ReportedPlace(1))
+			owner := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
+			// SeedAt has already opened the stored run with its work role and entry. Read that
+			// run rather than assuming its start count or replacing it with an issue-wide start.
+			run := ownerRunAt(t, r.h, "LEGION-208", "a", 1)
+			written := owner.writeHandoff("test", 1)
+			return []agentRequest{{owner.token, func() *httptest.ResponseRecorder {
+				return completeStep(r.h, ownerReportBody(t, owner, run, map[string]any{
+					"summary": "tests pass", "verdict": "pass", "handoffId": written, "handoffVersion": 1, "commit": headSHA,
+				}))
+			}}}
+		}},
 		"POST /legion/v1/defects/report": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			// The implementer reports a defect in the retro it runs. The report ends no step, and
 			// it waits for the implementer's stream all the same, as every fact of an agent whose

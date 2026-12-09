@@ -31,12 +31,13 @@ var _ api.Supervisor = (*supervisor)(nil)
 // its grace — so one claim's stop must never hold another claim's hello.
 type supervisor struct {
 	// ctx is the machines' own work: their timers, their sends, and every event fed to them.
-	ctx      context.Context
-	deps     supervise.Deps
-	store    *store.Store
-	project  string
-	stateDir string
-	log      *slog.Logger
+	ctx        context.Context
+	deps       supervise.Deps
+	store      *store.Store
+	project    string
+	stateDir   string
+	log        *slog.Logger
+	slotChecks slotCheckWaits
 	// restored closes once every stored claim has its machine and the boot has replayed their
 	// terminal facts: a hello waits for it, so a shim reconnecting across a restart is admitted by a
 	// claim already supervised, and the boot settles with no hello's traffic beside it. Nothing that

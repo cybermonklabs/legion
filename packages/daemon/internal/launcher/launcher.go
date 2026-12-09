@@ -445,6 +445,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		CredentialCheck: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -504,7 +505,9 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
-	go commands.read(reader, m.frameDecoded)
+	go commands.read(reader, m.frameDecoded, func(command shimwire.LauncherCredentialCheck) {
+		m.answerGitHubCredential(writer, command)
+	})
 	// A stop the reader has already read is obeyed even where serve returns before its turn (an
 	// answer it cannot write, a frame it does not know): its sender asked for it, and the
 	// generation it names would otherwise run on into the next connection, which only reads the
@@ -597,14 +600,16 @@ func newCommandQueue() *commandQueue {
 	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
 }
 
-// read reads the connection's commands into the queue until a read fails, which it queues last,
-// and then closes ended. decoded, a test's seam (manager.frameDecoded), is told of each frame it
-// has decoded before it queues it.
-func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame)) {
+// read dispatches credential checks independently of queued starts and stops.
+func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame), check func(shimwire.LauncherCredentialCheck)) {
 	for {
 		frame, err := readFrame(reader)
 		if decoded != nil && err == nil {
 			decoded(frame)
+		}
+		if command, ok := frame.(shimwire.LauncherCredentialCheck); ok {
+			go check(command)
+			continue
 		}
 		next := readCommand{frame: frame, err: err}
 		q.mu.Lock()

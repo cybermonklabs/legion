@@ -120,6 +120,86 @@ func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
 	}
 }
 
+// The release of an issue's pod at the owner's own step arms the owner's backstop: the owner does
+// that step as a worker of its role would, and may wait on something no CI settlement reports, a
+// deploy say, so the backstop is what brings it back. On `implementer:owner tester` at step 1 the
+// released owner (record.OwnerClaim), matched by its token whatever run its claim served last,
+// gets the backstop, and the released implementer, which works no step there, gets none. The
+// owner's acceptance holds too: at `implementer acceptance:owner` at step 2 the release arms the
+// owner's backstop, and the released implementer gets none, since the general rule arms the owner
+// at every place of its own (workflow.BackstopTarget, record.Issue.OwnersPlace). The plan is
+// written with its task waiting, and the issue's seed (seedIssueAt) places it at the step of the
+// phase it stands in, as the test above seeds the checker's step.
+//
+// The control of the step is the release that armed the worker of the open phase alone, none at
+// the owner's place; the control of the acceptance is the release that armed the owner at a step
+// or a retro of its own and never at its acceptance.
+func TestTheReleaseOfAPodAtTheOwnersStepArmsTheOwnersBackstop(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		second record.PlanStep
+		at     int
+		stands phase.Phase
+	}{
+		{"the owner's implementer step", record.PlanStep{Role: "tester", Type: "testing"}, 1, phase.Implementing},
+		{"the owner's acceptance", record.PlanStep{Role: "acceptance", AgentKey: "owner", Type: "review"}, 2, phase.Accepting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			first := record.PlanStep{Role: "implementer", Type: "implementation"}
+			if tc.at == 1 {
+				first.AgentKey = "owner"
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				v := record.PlanVersion{Issue: key, Generation: 2, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+					GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				task := record.PlanTask{Issue: key, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+				var placed []record.PlanStep
+				for i, step := range []record.PlanStep{first, tc.second} {
+					step.Issue, step.Generation, step.Task, step.Position = key, 2, "a", i+1
+					placed = append(placed, step)
+				}
+				return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, placed))
+			}); err != nil {
+				t.Fatalf("seed the plan of %s: %v", key, err)
+			}
+			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: key, Title: "root", Phase: tc.stands, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			st := outboxTreeStore(t, pool, key)
+			for _, released := range []struct {
+				role    claim.Role
+				serving uint64
+			}{{claim.RoleImplementer, 2}, {claim.RoleArchitect, 0}} {
+				if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, key, released.role), Project: "legion", Tree: key,
+					Issue: key, Role: released.role, TreeEpoch: 1, Generation: 2, ServingGeneration: released.serving,
+					State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+					Session: "ses-" + string(released.role), SessionFile: "/tmp/" + string(released.role) + ".jsonl",
+					PluginContract: api.DaemonAPIVersion()}); err != nil {
+					t.Fatalf("seed the released %s: %v", released.role, err)
+				}
+			}
+			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
+				backstop: time.Hour, log: quietLogger(), now: time.Now}
+
+			issue, err := runner.issue(ctx, key)
+			if err != nil {
+				t.Fatalf("read %s as the teardown does: %v", key, err)
+			}
+			if err := runner.armBackstops(ctx, issue); err != nil {
+				t.Fatalf("arm the backstops of %s's release: %v", key, err)
+			}
+			if armed, want := openBackstops(t, pool, key), []string{string(claim.RoleArchitect)}; !slices.Equal(armed, want) {
+				t.Fatalf("the release of %s's pod at %s armed the backstops of %v, want %v", key, tc.name, armed, want)
+			}
+		})
+	}
+}
+
 // A pause's stop arms the backstop of the worker of the issue's open phase, and at step that
 // worker is the role of the running step, read with the issue (workflow.OpenWorkers), which the
 // phase alone does not name. With the task of `implementer checker` at the checker's step 2, the

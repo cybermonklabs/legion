@@ -1679,6 +1679,9 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, before round, by string, reviewerAnswered bool) (bool, error) {
 	issue, at := s.issue, s.at()
+	if ownerOfStep(s) {
+		return false, nil
+	}
 	r := e.reviewRound(at, row, pr)
 	switch r.outcome {
 	case roundRejected:
@@ -1940,6 +1943,9 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	}
 	if cause == causeMove {
 		return true, issue, nil
+	}
+	if ownerOfStep(s) {
+		return false, issue, nil
 	}
 	// The round's own answer matters only where the fact and the phase owe no read: every phase
 	// a round can wait on GitHub in already owes one on a head move or a base push. A round the

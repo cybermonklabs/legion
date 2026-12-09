@@ -838,6 +838,8 @@ type Issue struct {
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
 	// phase, whose role is Legion's own step's there (record.TodaysRole).
 	StepRole string `json:"stepRole,omitempty"`
+	// PlaceRole is the actual claim role of the running step or retro.
+	PlaceRole string `json:"placeRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
 	// record.Issue.DispatchStatus, which this state does not carry. The two differ while a status
@@ -1286,7 +1288,7 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // AssignmentView is one experiment's answer for an issue as the state shows it
 // (record.Assignment): the name the project declares the experiment under, the arm the draw gave
 // the unit, the mode in force at that draw, the instant of it, and the group the arm set (Plan,
-// `owner` or `default`), as the draw recorded it.
+// owner, default or owner-alone), as the draw recorded it.
 //
 // Variant and Mode ride the wire whatever they hold, the empty string included, and DrawnAt is
 // absent where the row holds none: a hand-over settles a child at no arm for an experiment the

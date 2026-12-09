@@ -115,7 +115,7 @@ func recordReview(issue record.Issue, row *record.PhaseRow, entry int64, head st
 // sentences, and the task of every other role and phase, read no type, so RoundTask reads the plan
 // in force only where this holds.
 func stepTypeNamesTheRound(role claim.Role, at phase.Phase) bool {
-	return at == phase.Step && claim.IsDeploymentRole(role)
+	return at == phase.Step && claim.IsDeploymentRole(role) || at == phase.Accepting && role == claim.RoleAcceptance
 }
 
 // stepTypeOf is the type stored, the plan in force of an issue's run, gives the step row runs
@@ -139,5 +139,5 @@ func stepTypeOf(stored *record.StoredPlan, row record.PhaseRow) plan.Type {
 // the queue names the others (queuedRow), and the daemon's start executor names such a start queued
 // for news alone (its newsForStart).
 func NamesTheRound(role claim.Role) bool {
-	return role == claim.RoleReviewer || claim.IsDeploymentRole(role)
+	return role == claim.RoleReviewer || role == claim.RoleAcceptance || claim.IsDeploymentRole(role)
 }

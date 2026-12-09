@@ -859,7 +859,7 @@ const legionWakeWaiting = z.object({
  * daemon adds must be read rather than refuse the whole state. The daemon always writes
  * `experiment`, `variant` and `mode`; the reader takes them as optional, since no plugin code reads
  * them (LEGION_ANSWER_READS). `plan` (contract 220) is the group the arm set at the draw, `owner`
- * or `default`, which the issue runs on for its whole life whatever the settings say later; it is
+ * default or owner-alone, which the issue runs on for its whole life whatever the settings say later; it is
  * absent where the arm named none, and a string rather than an enum, so a group a later daemon
  * carries out is read rather than refuse the state. */
 const legionAssignment = z.object({
@@ -1023,6 +1023,8 @@ const legionIssue = z.object({
    * Absent at every other phase, whose role the phase names, and from every issue of the body the
    * route serves a caller below that entry, which is served an issue at `step` as `implementing`. */
   stepRole: stepRole.optional(),
+  /** The actual worker role, architect while its owner does the step. */
+  placeRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
    * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`
@@ -1991,6 +1993,7 @@ const legionObservedIssue = z.object({
   key: nonEmptyString,
   phase: z.enum(LEGION_PHASES),
   stepRole: stepRole.optional(),
+  placeRole: stepRole.optional(),
   tree: issueKey.optional(),
   slot: z.object({ index: z.number().int().nonnegative() }).optional(),
   waitingOn: legionWaitingOn.optional(),
@@ -3136,6 +3139,28 @@ export const LegionHandoffCompleteRequest = z
     message: "lookId is carried only by a report naming checkOpenedAt",
   });
 
+/** An owner's report names the actual task, place and attempt in its notice. */
+export const legionReviewedCommit = z.string().regex(/^[0-9a-f]{40}$/);
+export const LegionCompleteStepRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: issueKey,
+  step: z.number().int().nonnegative(),
+  task: nonEmptyString,
+  run: z.number().int().nonnegative(),
+  summary: nonEmptyString,
+  verdict: z.enum(["pass", "fail"]).optional(),
+  commit: legionReviewedCommit.optional(),
+  handoffId: nonEmptyString.optional(),
+  handoffVersion: z.number().int().positive().optional(),
+  returnTo: z.number().int().positive().optional(),
+  planRating: legionPlanRatingScale(z.number()).optional(),
+  planReason: legionPlanReason.optional(),
+}).refine((request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined, {
+  message: "planRating and planReason appear together",
+}).refine((request) => request.returnTo === undefined || request.verdict === "fail", {
+  message: "returnTo is carried only by a failed step report",
+});
+
 /** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
  * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided
  * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED`, writing
@@ -3297,6 +3322,7 @@ export const LegionPhaseBackwardRequest = z.strictObject({
    * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
    * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
   task: nonEmptyString.optional(),
+  commit: legionReviewedCommit.optional(),
 });
 
 /** `api.PhaseRetryRequest`, the retry-or-escalate decision of the architect that owns a held issue.
@@ -3354,6 +3380,7 @@ export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   task: nonEmptyString.optional(),
+  commit: legionReviewedCommit.optional(),
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,

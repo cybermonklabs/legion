@@ -343,7 +343,8 @@ var stepRolePhasesSQL = func() string {
 // the queued plan-task name (an empty name keeps legacy starts claim-scoped).
 func StepStandsSQL(issue, generation, token, current, task string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
-		when 'step' then case ` + RunRoleSQL("r") + stepRolePhasesSQL + ` else null end`
+		when 'step' then case case when ` + RunRoleSQL("r") + ` = 'architect'
+			then coalesce(nullif(r.record->>'role', ''), 'architect') else ` + RunRoleSQL("r") + ` end` + stepRolePhasesSQL + ` else null end`
 	taskMatches := ""
 	if task != "" {
 		taskMatches = ` and (` + task + ` = '' or r.task = ` + task + `)`

@@ -97,6 +97,8 @@ type Options struct {
 	// way (appauth.AppRoleFor). Nil is a daemon with no GitHub Apps (Stage 2's, which configures no
 	// workflow): its panes are told no gh variable, hold no gh files, and the refresher does nothing.
 	GitHubBundles func() *appauth.Bundles
+	// ActsAs is shared by launch, refresh, explicit writes and slot proofs.
+	ActsAs runtime.ActsAs
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the pane's launch
 	// recorded (trackedProcess.ghDefault); a launch asks for none, taking the first owner, which
@@ -206,6 +208,7 @@ type Runtime struct {
 	dispatchURL      string
 	dispatchToken    string
 	newGitHubBundles func() *appauth.Bundles
+	actsAs           runtime.ActsAs
 	// controllerCredential is the controller pane's bundle by default owner
 	// (Options.ControllerCredential), set with newGitHubBundles and nil without it.
 	controllerCredential runtime.ControllerCredential
@@ -385,6 +388,7 @@ func New(opts Options) (*Runtime, error) {
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
 		newGitHubBundles:        opts.GitHubBundles,
+		actsAs:                  opts.ActsAs,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,

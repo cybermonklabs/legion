@@ -2656,6 +2656,15 @@ func deploymentApps(roles []config.Role) appauth.DeploymentApps {
 	return apps
 }
 
+// appOf is the App role acts as for a claim of issue (appauth.RoleApps.Of over roleApps, the
+// boot's one reader of a claim's App: Legion's roles, the deployment's, and a role of the issue's
+// plan by its type), read when it is asked, so the outbox it is lent to (attach) reads the one value
+// run set and never a copy of it: the hold of an act told to an issue's owner reads the App the
+// owner's slot must hold for it (outbox's ownerSlotFor).
+func (w *workflowRuntime) appOf(ctx context.Context, issue string, role claim.Role) (appauth.AppRole, error) {
+	return w.roleApps.Of(ctx, issue, role)
+}
+
 // identity is the bot a role's commits are authored by on issue: its App's (appauth.RoleApps.Of:
 // Legion's roles, the deployment's, and a role of the issue's plan by its type), as identityAs
 // mints it. A role that none of Legion, the deployment and the issue's plan defines is given no
@@ -2883,6 +2892,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
+	w.outbox.roleApp = w.appOf
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
@@ -2917,6 +2927,9 @@ func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[st
 			return err
 		}
 		for _, run := range runs {
+			if run.Role != claim.RoleArchitect {
+				continue
+			}
 			issue := run.Ref.Issue()
 			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
 				open[issue] = run

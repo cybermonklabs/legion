@@ -730,20 +730,20 @@ What each part is for:
   ([Running Legion on Kubernetes](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md),
   "Operator configuration").
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
-- **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
+- **An arm's `plan`** selects `owner`, `default` or `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` runs the project's `default_steps`.
-  Legion takes from its owner only a version that changes nothing but the text of its running
-  task `default`.
-  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
-  owner are answered `409 PLAN_NOT_TAKEN`.
+  An issue of `owner-alone` runs one task `default` on `implementer:owner`.
+  Its own architect writes, commits and pushes that step's code, then reports its retro.
+  Legion starts no phase worker for that task. Legion's merger handles its pull request, with the retro beside the merge.
+  Both no-plan groups accept only a version changing the text of their running task `default`.
+  Every other `register_plan` and every `stop_task` answers `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
   notice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
-  An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
-  most one experiment of a project sets it; `owner-alone`, the owner doing the whole issue itself
-  in one step, is refused, since this release does not carry it out.
+  An experiment naming `plan` in one arm must name it in every arm and use `unit: issue`.
+  At most one experiment of a project sets it.
 - **`projects.<KEY>.commit_issue_trailer_repos`** (optional) names the repositories whose commits
   carry their issue key:
 
@@ -1951,7 +1951,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `settings.projects.<KEY>.memory` for the block's experiment and
   `settings.projects.<KEY>.experiments` for the rest. An issue carries its tree's answer for a
   tree experiment and its own for an issue experiment, `drawnAt` is absent where no draw was
-  made, `plan` is the group the arm set at the draw (`owner` or `default`), which the issue keeps
+  made, `plan` is the group the arm set at the draw (`owner`, `default` or `owner-alone`), which the issue keeps
   whatever the file says later, and is absent where the arm set none, and the key itself is absent
   from an issue no experiment holds an answer for. The three
   fields the `memory` experiment fills — `memoryGroup` (`memory` or `none`), `memoryDrawMode`

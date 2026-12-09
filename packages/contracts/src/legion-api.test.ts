@@ -86,6 +86,9 @@ import {
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
+
+// The named Legion API check also runs the owner-step request inventory.
+import "./owner-steps.test";
 test("a look's report names its check and carries no step's record or commit", () => {
   const report = {
     grantId: "grant",
@@ -253,6 +256,9 @@ const schemas: Record<string, z.ZodType> = {
   "operator-claims.json": LegionOperatorClaimsResponse,
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
+  "step-complete.json": LegionEmptyResponse,
+  "step-complete-missing-task.json": LegionErrorResponse,
+  "step-complete-missing-run.json": LegionErrorResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,

@@ -1585,6 +1585,10 @@ type HandoffComplete struct {
 	// rows, whose completion is of the issue itself. The workflow reads the completion on the scope
 	// of that task (workflow's completionScope).
 	Task string
+	// OwnerRun is the actual stored run the owner's public report selected.
+	OwnerRun record.StepRef
+	// Opened is recorded only inside that completion's fact-locked transaction.
+	Opened *PullRequestOpened
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
 	// ends. A child taken back to todo can leave the prior run's worker live: its completion names
@@ -1683,7 +1687,10 @@ type BackwardMove struct {
 	// not Entry: Entry is the run of accepting the architect's route read, judged against the run
 	// that stands (record.Store.OpenStep), which a worker's turn behind its entry can match. 0 for
 	// the architect's move and for a claim that serves no entry, which nothing of an entry judges.
-	PhaseEntry int64
+	PhaseEntry     int64
+	Commit         string
+	CommitRequired bool
+	Direct         bool
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
@@ -1760,11 +1767,15 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
 // sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
 type SignOff struct {
-	Issue      string
-	By         claim.Token
-	Generation uint64
-	Entry      record.StepEntry
-	Task       string
+	Issue          string
+	By             claim.Token
+	Generation     uint64
+	Entry          record.StepEntry
+	Task           string
+	Commit         string
+	Summary        string
+	CommitRequired bool
+	Direct         bool
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -2517,6 +2528,8 @@ type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	// OwnerRun binds a public owner report to its actual retro attempt.
+	OwnerRun   record.StepRef
 	PlanRating record.PlanRating
 }
 
@@ -2712,18 +2725,16 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 		"the plan in force of %s is document %s; give a later version of that document.", issue, artifact)}
 }
 
-// GroupClause is the one text of a group: the sentence that names the variant of the experiment
-// issue was drawn into (group, the issue's row of the experiment that sets how it is done),
-// whose issues run the project's default steps, the one group of this release that sets how an
-// issue is done (workflow's takesNoPlan). The refusals of register_plan and stop_task
-// (PlanNotTaken, TaskNotStopped) and the plan-not-taken notice of the issue's first step each
-// call it, and no other text states a group.
+// GroupClause is the shared group sentence of refusals and plan-not-taken notices.
 func GroupClause(issue string, group record.Assignment) string {
+	if group.Plan == "owner-alone" {
+		return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose owner does the whole issue itself in one step.", issue, group.Variant, group.Experiment)
+	}
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
 }
 
 // PlanNotTaken is the 409 PLAN_NOT_TAKEN answer to a plan given for issue, whose group (its row
-// of the experiment that sets how it is done) names the arm's `plan` `default`: the experiment
+// of the experiment that sets how it is done) names default or owner-alone: the experiment
 // decides how the issue is done, so Legion takes no plan from its owner, and a plan it stored and
 // did not carry out would be dropped in silence. The one version it takes is one that changes
 // nothing but the text of the issue's running task default (workflow's versionRefusal), which
@@ -2739,7 +2750,7 @@ func PlanNotTaken(issue string, group record.Assignment) *Refusal {
 }
 
 // TaskNotStopped is the 409 PLAN_NOT_TAKEN refusal of stop_task for a task of issue, whose group
-// names the arm's `plan` `default`: the experiment decides how the issue is done, so Legion takes
+// names default or owner-alone: the experiment decides how the issue is done, so Legion takes
 // no stop of one of its tasks from its owner, and the code is the one register_plan answers for
 // the same issue.
 func TaskNotStopped(issue string, group record.Assignment) *Refusal {

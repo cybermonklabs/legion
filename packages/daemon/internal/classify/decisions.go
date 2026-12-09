@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -1275,6 +1276,9 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // issue's copy.
 func RoundWaitsOnMergeState(at phase.Phase, reviewer record.PhaseRow, pr *record.PullRequest) bool {
 	if at != phase.Reviewing || pr == nil || reviewer.Decision == nil {
+		return false
+	}
+	if _, agent, named := reviewer.Claim.Cut(); named && agent == claim.Agent(claim.RoleArchitect) {
 		return false
 	}
 	// The moment passed is the record's own read time, not a clock: only whether the round ends is

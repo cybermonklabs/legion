@@ -5,6 +5,7 @@ import {
   LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
+  LegionCompleteStepRequest,
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
   type LegionControllerRegistration,
@@ -194,6 +195,9 @@ export interface LegionDaemonClient {
   readonly handoffComplete: (
     input: z.input<typeof LegionHandoffCompleteRequest>
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
+  readonly completeStep: (
+    input: z.input<typeof LegionCompleteStepRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -361,9 +365,9 @@ export interface LegionDaemonClient {
    * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took;
    * a plan whose content it does not take is refused `PLAN_REFUSED`, every reason it names in the
    * sentence (the first reasons of each kind of cause and a count of the rest of that kind), and
-   * every other plan of an issue whose experiment's group runs the project's default steps
-   * `PLAN_NOT_TAKEN`: such an issue takes only a version that changes nothing but the text of its
-   * running task `default`. */
+   * every other plan of an issue assigned `default` or `owner-alone` is refused
+   * `PLAN_NOT_TAKEN`. Both groups accept only changes to their running task
+   * `default`'s text. The latter runs `implementer:owner` and the owner's retro. */
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
@@ -958,6 +962,8 @@ export function createLegionDaemonClient(
         LegionHandoffCompleteResponse,
         input
       ),
+    completeStep: (input) =>
+      post("/legion/v1/steps/complete", LegionCompleteStepRequest, LegionEmptyResponse, input),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
     freshSession: (input) =>

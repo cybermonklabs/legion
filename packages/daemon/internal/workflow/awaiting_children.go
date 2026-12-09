@@ -995,11 +995,8 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	// the same phase.
 	role := back.walk.endingRole(back.workPhase())
 	starts := role != "" && role != claim.RoleArchitect
-	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
-	// agent of the step would get, as a worker's start is given its own (start,
-	// tellOwnersAcceptance): the held task, which holdForChildren built for the place of the
-	// acceptance, with the children that merged during the wait.
-	tells := back.workPhase() == phase.Accepting
+	// An owner step gets the complete held task without a worker launch.
+	tells := role == claim.RoleArchitect
 	work := ""
 	if starts || tells {
 		at, err := e.standingPart(ctx, tx, back, nil)

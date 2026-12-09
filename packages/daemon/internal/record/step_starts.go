@@ -198,6 +198,12 @@ func RunWorker(project, issue string, role claim.Role, run Run, found bool) (cla
 	return claim.NewToken(project, issue, role)
 }
 
+// WorksRole keeps an owner's worker identity separate from its reported work.
+// The immutable start record supplies that work, never a later plan.
+func (r Run) WorksRole(role claim.Role) bool {
+	return r.Role == role || r.Role == claim.RoleArchitect && claim.Role(r.Kept.Role) == role
+}
+
 // RunOfRole is the first of runs that is of issue and that role works (Run.Role), in the order runs
 // come in, and true; the zero Run and false where role works none of them. runs is one read of the
 // issues' runs a caller made once for every role it asks of them (Store.OpenRuns, by task, kind and
@@ -205,7 +211,7 @@ func RunWorker(project, issue string, role claim.Role, run Run, found bool) (cla
 // works two open runs reads as the first in that order to every reader of a role's worker.
 func RunOfRole(runs []Run, issue string, role claim.Role) (Run, bool) {
 	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Role == role {
+		if run.Ref.Issue() == issue && run.WorksRole(role) {
 			return run, true
 		}
 	}
@@ -219,7 +225,7 @@ func RoleLastRun(runs []Run, generation uint64, role claim.Role) (Run, bool) {
 	var last Run
 	found := false
 	for _, run := range runs {
-		if run.Role != role || run.Ref.Generation() != generation {
+		if !run.WorksRole(role) || run.Ref.Generation() != generation {
 			continue
 		}
 		if run.Mark == RunOpen {
@@ -430,10 +436,15 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 	return run, found, nil
 }
 
-// RunOfNotice resolves an owner-step notice against the issue's current generation.
+// RunOfNotice resolves the current generation or the run's open owner retro.
 func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
-		where issue = $1 and generation = (select generation from issues where key = $1)
+		where issue = $1 and (generation = (select generation from issues where key = $1)
+			or kind = 'retro' and exists (
+				select 1 from run_retros retro where retro.issue = step_starts.issue
+					and retro.generation = step_starts.generation
+					and retro.opened_at is not null and retro.ended_at is null
+					and retro.agent = step_starts.claim))
 			and task = $2 and kind = $3 and place = $4 and starts = $5`,
 		issue, step.Task, step.Kind, step.Place, step.Starts))
 	if err != nil {
@@ -592,8 +603,14 @@ func (s *Postgres) RunPhase(ctx context.Context, tx pgx.Tx, issue string, genera
 	return at, ok, nil
 }
 
-// Phase is the phase of the run's stored role and place, independent of later plan changes.
-func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
+// Phase is the phase of the run's immutable work, independent of later plans.
+func (r Run) Phase() (phase.Phase, bool) {
+	role := r.Role
+	if role == claim.RoleArchitect && r.Kept.Role != "" {
+		role = claim.Role(r.Kept.Role)
+	}
+	return pods.RunPhase(r.Ref.kind, role)
+}
 
 // StepStands says whether token runs an open run of issue at generation whose place's phase is at
 // (pods.RunPhase, the phase RunPhase reads of a run, from the role it stores) and whose task is not
@@ -695,14 +712,15 @@ func (s *Postgres) UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project stri
 	return count, nil
 }
 
-// OwnerTold is whom the owner-step of a step's run reached (MarkOwnerStepTold): the session the
+// OwnerTold is whom the owner-step of a step's run reached (MarkOwnerStepTold), and whom a
+// merge-forward ask of the owner reached (MergeForward.Told, MarkMergeForwardTold): the session the
 // listener forwarded it to, and the launch generation of the owner's claim where that claim ran in
 // that session when the outbox read it, 0 where it did not (the daemon's ownerToldMark). The zero
 // OwnerTold reached nobody. Whether the owner's claim as it is ready now holds what the mark
 // reached is the workflow's toldThisSession.
 type OwnerTold struct {
-	Launch  uint64
-	Session string
+	Launch  uint64 `json:"launch,omitempty"`
+	Session string `json:"session,omitempty"`
 }
 
 // MarkOwnerStepTold records that the owner-step of the run step names reached told, for the

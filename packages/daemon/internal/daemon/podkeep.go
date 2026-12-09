@@ -210,23 +210,27 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 // two starts of one role on two task branches; a start and a claim of one role in its own slot,
 // on the issue's own branch, are one.
 type podWaitKey struct {
-	role   claim.Role
-	slot   claim.Agent
-	branch string
+	role       claim.Role
+	slot       claim.Agent
+	branch     string
+	credential bool
 }
 
 // podWaiter is one wait on an issue's pod for its update round (waitingRoles): the role of its
 // step, the slot its claim runs in, the task branch a start runs on, and what the pod lacks of
 // them (startPodLack), which the notice of the wait names (podMadeList).
 type podWaiter struct {
-	role   claim.Role
-	slot   claim.Agent
-	branch string
-	lack   startLack
+	role       claim.Role
+	slot       claim.Agent
+	branch     string
+	lack       startLack
+	credential bool
 }
 
 // key is how the walk marks w told (podWaitHeld).
-func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot, branch: w.branch} }
+func (w podWaiter) key() podWaitKey {
+	return podWaitKey{role: w.role, slot: w.slot, branch: w.branch, credential: w.credential}
+}
 
 // waitingRoles is each wait on pod, issue's pod, for its update round because the pod lacks its
 // claim's slot, its role or the task branch it runs on (startPodLack): each start of waiting, then
@@ -261,6 +265,13 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 	for _, a := range awaitingPodClaims(s.runtime, issue, pod, group) {
 		if !named(podWaitKey{role: a.claim.Role, slot: a.slot}) {
 			waiters = append(waiters, podWaiter{role: a.claim.Role, slot: a.slot, lack: a.lack})
+		}
+	}
+	for _, held := range s.ownerCheckWaits(issue, pod) {
+		slot, _ := held.owner.Slot()
+		key := podWaitKey{role: claim.RoleArchitect, slot: slot, credential: true}
+		if !named(key) {
+			waiters = append(waiters, podWaiter{role: claim.RoleArchitect, slot: slot, credential: true})
 		}
 	}
 	return waiters
@@ -385,6 +396,7 @@ func podMadeList(waiters []podWaiter) string {
 	var slotMissing, branches []string
 	var roleOnly []claim.Role
 	unread := false
+	credential := false
 	for _, w := range waiters {
 		switch {
 		case w.lack.Slot:
@@ -399,7 +411,8 @@ func podMadeList(waiters []podWaiter) string {
 		if w.lack.Branch && !slices.Contains(branches, w.branch) {
 			branches = append(branches, w.branch)
 		}
-		unread = unread || !w.lack.Any()
+		credential = credential || w.credential
+		unread = unread || !w.lack.Any() && !w.credential
 	}
 	var made []string
 	if len(slotMissing) > 0 {
@@ -412,6 +425,9 @@ func podMadeList(waiters []podWaiter) string {
 		made = append(made, "before it could run the task branch "+branches[0])
 	} else if len(branches) > 1 {
 		made = append(made, "before it could run the task branches "+strings.Join(branches, ", "))
+	}
+	if credential {
+		made = append(made, "before "+launchersAnsweredCredentialCheck)
 	}
 	if unread {
 		made = append(made, "without a slot, a role or a task branch this start needs")
@@ -479,7 +495,7 @@ func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string
 // by waitBegan; podWaitHeld.marks).
 func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, limit podUpdateLimit, number int, now time.Time) {
 	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
-		since: waitBegan(s.runtime, issue, pod, group, waiting, plans)}
+		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, s.ownerCheckWaits(issue, pod))}
 	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, plans),
 		func(roles []claim.Role, made string) string {
 			return podWaitLimitHeldWords(issue, pod, roles, made, limit, number)

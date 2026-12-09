@@ -165,7 +165,7 @@ function runtime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (issue, role) => {
+    handoffReport: async () => async (issue, role) => {
       lookups.push(
         issue.completionPhase === undefined
           ? `${issue.phase} ${role}`
@@ -591,7 +591,7 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
   await executePhaseOp(
     {
       ...ops,
-      handoffReport: (issue, role) => findHandoffReport({ ...issue, role, env, jj, latestHandoff }),
+      handoffReport: async () => async (issue, role) => findHandoffReport({ ...issue, role, env, jj, latestHandoff }),
     },
     { op: "handoff_complete", summary: "Done." }
   );
@@ -827,12 +827,13 @@ const checker: ClaimCapability = {
 test("a deployment role's completion sends its verdict and the commit it stands on, and no handoff record", async () => {
   const standing = "c".repeat(40);
   const looked: string[] = [];
-  const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
+  // The daemon's record of an issue at step names the role of its running step (stepRole).
+  const { ops, routes, posted } = runtime(checker, stateAtPhase("step", { stepRole: "checker" }));
   const pane: PhaseOpRuntime = {
     ...ops,
-    handoffReport: (phase, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
-        phase,
+        ...issue,
         role,
         env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
         jj: async () => standing,
@@ -1142,7 +1143,7 @@ test("a root architect's handoff_complete is refused as unavailable before its o
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, commit, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1165,7 +1166,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, commit, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -1233,8 +1234,8 @@ function closedRuntime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (issue, role) => {
-      throw new Error(`no handoff report expected for the ${role} at ${issue.phase}`);
+    handoffReport: async () => {
+      throw new Error("no handoff report expected");
     },
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
@@ -1695,7 +1696,7 @@ test("request_backward_move names the issue an architect returns from accepting,
     }),
     claim,
     build: BUILD,
-    handoffReport: async () => REPORT,
+    handoffReport: async () => async () => REPORT,
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
     },

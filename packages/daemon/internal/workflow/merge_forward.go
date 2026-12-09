@@ -81,23 +81,33 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	if at != phase.Merging {
 		asker, _ = implementationAgent(w, at)
 	}
-	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
-	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key}}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	var askedWorker claim.Token
+	if at != phase.Merging {
+		implementation, _ := w.implementationPlace(place)
+		step := w.Steps[implementation.Position-1]
+		latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, implementation.StepPlace(w.Task))
+		if err != nil {
+			return err
+		}
+		askedWorker, err = latestStepWorker(project, issue, asker, step, latest, ran)
+		if err != nil {
+			return err
+		}
+	}
+	sends := []mergeForwardSend{{step: record.MergeForwardAsk, to: roleRecipient{issue: issue.Key, role: asker, row: issue.Key, worker: askedWorker}}}
 	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return err
 	}
 	if worker, held := e.mergeForwardWorker(issue, runs, pr.Task, at, record.MergeForwardHold, w.deployment(e.cfg.Deployment)); held && !own && worker != asker {
-		steps[worker] = record.MergeForwardHold
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
+		sends = append(sends, mergeForwardSend{step: record.MergeForwardHold, to: roleRecipient{issue: issue.Key, role: worker, row: issue.Key}})
 	}
 	if before, withdrawn := withdrawnBy(*pr, asker); withdrawn {
-		steps[before] = record.MergeForwardWithdrawn
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: before, row: issue.Key})
-	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, runs)
-	if err != nil {
-		return err
+		sends = append(sends, mergeForwardSend{step: record.MergeForwardWithdrawn, to: roleRecipient{issue: issue.Key, role: before, row: issue.Key, worker: pr.MergeForward.Agent}})
 	}
 	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: asker, Phase: at, Own: own, Why: why, Checks: checks, AskedAt: e.now()}
 	if before := pr.MergeForward; before != nil {
@@ -108,12 +118,20 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 		}
 	}
 	pr.MergeForward = next
-	for _, to := range addressed {
-		message, err := mergeForwardMessageOf(issue, *pr, to.role, to.token, steps[to.role])
+	template := record.MergeForwardMessage{Head: next.Head, Base: next.Base, Phase: at, PullRequest: pr.Number, Why: why, Checks: checks}
+	messages, err := e.addressMergeForward(ctx, tx, issue.Project, template, sends, nil, runs)
+	if err != nil {
+		return err
+	}
+	for _, message := range messages {
+		if message.Step == record.MergeForwardAsk {
+			next.Agent = message.Claim
+		}
+		message.Claim, err = record.SuperviseClaimNamed(project, issue.Key, message.Role, message.Claim)
 		if err != nil {
 			return err
 		}
-		if err := e.enqueue(ctx, tx, to.issue, message); err != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, message); err != nil {
 			return err
 		}
 	}
@@ -528,6 +546,9 @@ func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		return false, err
 	}
 	ask.SentLaunch = launch
+	if ask.Covers, err = askAgainCover(ctx, store, tx, issue, pr, asked, token); err != nil {
+		return false, err
+	}
 	row, err := queuedRow(ctx, tx, store, issue.Key, ask, now)
 	if err != nil {
 		return false, err
@@ -950,9 +971,19 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	}
 	worker, told := e.mergeForwardWorker(issue, runs, pr.Task, at, record.MergeForwardLanded, s.walk.deployment(e.cfg.Deployment))
 	if told && record.MergeForwardOwedAt(*asked, issue, at) {
-		pushed, err := e.pushedMerge(ctx, tx, s, at, worker, runs)
-		if err != nil {
-			return err
+		var pushed bool
+		if asked.Agent != "" && asked.Asked() != claim.RoleMerger {
+			current, err := taskWorker(s, worker, runs)
+			if err != nil {
+				return err
+			}
+			pushed = current == asked.Agent
+		} else {
+			var err error
+			pushed, err = e.pushedMerge(ctx, tx, s, at, worker, runs)
+			if err != nil {
+				return err
+			}
 		}
 		if !pushed {
 			recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
@@ -1412,11 +1443,11 @@ func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role
 // mergedForwardRefusalOf is mergedForwardRefusal as the completion route judges it (handoff), with
 // the issue's open runs read in tx, which name the worker a hold reaches (heldWorker): where the
 // fence tells role to wait for the open merge of the head the pull request stands at
-// (mergedForwardFence.Wait), and the claim of role's worker is the claim of the worker on the asked
-// role's step, one agent on both steps (oneAgent), that merge is the completing agent's own to make,
-// and no hold told it to wait (holdStartedWorker holds no such worker): the fence tells it to make
-// the merge (mergedForwardFence.Own) in place of the wait. The runs are read only where the pull
-// request records a merge forward, the one case the fence reads them.
+// (mergedForwardFence.Wait), and the claim of role's worker is the claim the ask reached
+// (askedClaimWorks), that merge is the completing agent's own to make, and no hold told it to wait
+// (holdStartedWorker holds no such worker): the fence tells it to make the merge
+// (mergedForwardFence.Own) in place of the wait. The runs are read only where the pull request
+// records a merge forward, the one case the fence reads them.
 func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reported phase.Phase, commit string,
 	pr *record.PullRequest) (mergedForwardFence, bool, error) {
 	var runs []record.Run
@@ -1431,7 +1462,7 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue re
 		return fence, fenced, nil
 	}
 	asked := pr.MergeForward.Asked()
-	one, err := oneAgent(issue, runs, role, asked)
+	one, err := askedClaimWorks(issue, runs, role, *pr.MergeForward)
 	if err != nil {
 		return mergedForwardFence{}, false, err
 	}
@@ -1439,6 +1470,24 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue re
 		fence.Wait, fence.Own = false, asked
 	}
 	return fence, true, nil
+}
+
+// askedClaimWorks says whether the claim a merge forward asked reached works role's step of issue
+// now (RoleWorker over runs, the issue's open runs): the claim the record holds the ask reached
+// (record.MergeForward.Agent), so an ask of the owner, which the owner's claim works whatever the
+// role of the step it stands at, is the owner's own merge there; and, for an ask a release before
+// recorded with no agent, the worker on the asked role's step, one agent on both steps (oneAgent).
+// It is the rule the landing's pusher reads too (mergeForwardLanded).
+func askedClaimWorks(issue record.Issue, runs []record.Run, role claim.Role, asked record.MergeForward) (bool, error) {
+	if asked.Agent == "" {
+		return oneAgent(issue, runs, role, asked.Asked())
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return false, err
+	}
+	worker, err := RoleWorker(project, issue.Key, role, runs)
+	return err == nil && worker == asked.Agent, err
 }
 
 // mergedForwardFence is a refusal of mergedForwardRefusal as the values its sentence is composed

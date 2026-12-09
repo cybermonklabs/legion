@@ -163,7 +163,7 @@ Both Apps are public GitHub Apps, so any GitHub account can install them.
 What such an install gives depends on where the daemon gets its tokens.
 A daemon that gets its tokens from the secrets broker through `token_command`, as this runbook configures it, is bounded by the broker: the broker releases a token only for the accounts the profile names, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing.
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
-There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger, a role of the deployment whose `github_app` names it, and a role of an issue's plan of the type implementation), and an install of the review App gives every role that acts as the review App that App's token the same way and the controller its read-only one.
+There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that works as that App (each implementer and merger, a role a plan or the deployment gives that App, and the architect while it acts as a role of that App), and an install of the review App gives every role that works as the review App its token the same way and the controller its read-only one.
 The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
@@ -203,8 +203,17 @@ empty so nothing outranks the files, and rewrites each directory's `hosts.yml` i
 minute from its cached leases (the log lines `tmux runtime: github credential written` and `github
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
-daemon's own state, never one read from the pane's directory. Each of those tokens reaches every
-repository its own installation holds, which the account chose when it installed the App, and the
+daemon's own state, never one read from the pane's directory.
+While the architect acts as another role, its pane's directories hold that role's App instead: at a step of its own plan (one whose key is `owner`), the step's role; at its retro where the task's last implementation step is its own, that step's role, including the retro after its issue's close; and while a merge forward asked of it runs, the App of the role the ask names, whatever step it works then.
+The daemon tells the architect such a step or retro, or a merge-forward message that asks it to act (each but the hold, which only tells it to stop writing the workspace), only once the `hosts.yml` of the directory its pane's `GH_CONFIG_DIR` names holds that App's token.
+It waits while the files hold another token or no pane of the architect is tracked.
+For an adopted pane it reads the default owner directory from the recorded live process's environment, not a newer bundle's default; that directory selects no repository or App minting authority.
+Where the App is not the architect's own, the daemon first has the runtime write the pane's directories for the App the runtime judges it works as.
+Minting does not hold the launch lock; the write and its pane-identity check do, and a pane replaced during the mint is read again rather than written with its predecessor's credential.
+Each refresh writes the App the pane acts as then by the same rules.
+The end of each such act queues the architect's own App back, unless its next act of another App has already begun, and a notice to the architect queued after that write waits for it.
+All daemons sharing this database upgrade or roll back together; before pinning an earlier release, use [Rolling back the release whose owner does a step of any role](rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md), including its plan inventory and project-local queued-row cleanup.
+Each of those tokens reaches every repository its own installation holds, which the account chose when it installed the App, and the
 daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
@@ -1358,11 +1367,18 @@ provider_keys:
   does.
   `docs/kubernetes.md` ("Operator configuration") has what the block does under `runtime:
   kubernetes`, where an arm's newly declared overlay file replaces every live issue pod.
-- **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
+- **An arm's `plan`** says how the issues drawn into it are done, `owner`, `default` or
+  `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` runs the project's `default_steps`.
-  Legion takes from its owner only a version that changes nothing but the text of its running
-  task `default`.
+  An issue of `owner-alone` runs one task, `default`, of one step, `implementer:owner`: the
+  architect that owns the issue does the whole issue itself in that step, in its own session, and
+  does the issue's retro.
+  Legion starts no planner, implementer, tester or reviewer for its task; Legion's merger merges
+  its pull request, with its retro beside the merge on this release's line, and the production
+  check after the merge runs as for every issue.
+  From the owner of an issue of `default` or `owner-alone`, Legion takes only a version that
+  changes nothing but the text of its running task `default`.
   Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
   owner are answered `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
@@ -1371,10 +1387,20 @@ provider_keys:
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
   most one experiment of a project sets it.
-  The loader refuses a `plan` that is neither `owner` nor `default` (`owner-alone`, which this
-  release does not carry out, among them), an arm that names no `plan` beside one that does, an
-  experiment that sets `plan` at `unit: tree`, and a second experiment of one project that sets
-  `plan`; `legion config check` makes each of these refusals.
+  The loader refuses a `plan` that is none of the three words
+  (`projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")`),
+  an arm that names no `plan` beside one that does, an experiment that sets `plan` at `unit: tree`,
+  and a second experiment of one project that sets `plan`; `legion config check` makes each
+  refusal and starts nothing.
+  A release before the one that takes `owner-alone` refuses that word at load: before pinning it,
+  remove that arm or change its plan to `owner` or `default`, keeping `plan` in every other arm.
+  If removing an arm leaves one under a mode that needs several, change the mode too.
+  Do not clear assignments: each issue keeps its row and arm.
+  The earlier release reads a persisted `owner-alone` assignment but carries out no rule for
+  that word, so it takes later plans and stops as for `owner`; rolling forward does not undo
+  those plans or runs.
+  Follow the [owner-step rollback inventory and roll-forward procedure](rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md)
+  before pinning the earlier image, even where the configuration now loads.
 - **`projects.<KEY>.commit_issue_trailer_repos`**, the project's own list, names the repositories
   whose commits carry their issue key
   (`commit_issue_trailer_repos: [acme/widgets]`).

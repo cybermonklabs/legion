@@ -141,8 +141,8 @@ const (
 	AttributeTasks      = "tasks"
 )
 
-// The two sources of a plan: the owner's document, or the default steps of an issue whose owner
-// gave none, or whose experiment's group takes none from its owner.
+// A plan comes from the owner's document or Legion's choice of steps. That
+// choice is project defaults, or implementer:owner for the group owner-alone.
 const (
 	PlanSourceDefault = "default"
 	PlanSourceOwner   = "owner"

@@ -46,7 +46,10 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 		id := storedTaskID(t, tx, records, key, generation, task.Task)
 		run, err := records.StartRun(t.Context(), tx, id, task.Place, record.RunStart{Claim: token,
 			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: "a", Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
+				// The kept record names the step's work role and type, as every start writes it
+				// (stepWrite): an owner's claim works the step, and the record says which work.
+				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: "a", Step: place, Kind: record.PlaceStep,
+					Role: string(record.ReportRole(steps, task.Place)), Type: string(steps[place-1].Type), Agent: string(token), Generation: generation, StartedAt: &at}
 			}})
 		if err == nil && run.Kept.ID != StepID(key, generation, run.Ref.Place(), run.Ref.Starts()) {
 			t.Fatalf("the seeded run of %s at %+v keeps the record id %q, want the workflow's", key, run.Ref.Place(), run.Kept.ID)
@@ -66,9 +69,22 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		id := storedTaskID(t, tx, records, key, generation, task)
+		stored, err := records.Plan(t.Context(), tx, key, generation)
+		if err != nil {
+			return err
+		}
+		// The kept record names the step's work role and type, as every start writes it
+		// (stepWrite), so a run under the owner's claim says which step's work it does.
+		var steps []record.PlanStep
+		if stored != nil {
+			steps = stored.Steps[task]
+		}
+		placed := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+		step, _ := record.StepAt(steps, placed)
 		run, err := records.StartRun(t.Context(), tx, id, stepPlace(position), record.RunStart{Claim: token,
 			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
+				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: task, Step: position, Kind: record.PlaceStep,
+					Role: string(record.ReportRole(steps, placed)), Type: string(step.Type), Agent: string(token), Generation: generation, StartedAt: &at}
 			}})
 		if err == nil && run.Kept.ID != StepID(key, generation, run.Ref.Place(), run.Ref.Starts()) {
 			t.Fatalf("the seeded run of task %s of %s at %+v keeps the record id %q, want the workflow's", task, key, run.Ref.Place(), run.Kept.ID)

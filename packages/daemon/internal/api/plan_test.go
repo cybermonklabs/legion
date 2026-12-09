@@ -171,15 +171,9 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 }
 
 // register_plan judges a plan against the deployment the server is given (Options.Deployment):
-// with checker in it, `implementer checker` is taken; without it, the plan is refused naming
-// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
-// request before the implementer, whatever the deployment. A server given no deployment judges
-// against Legion's own roles alone, and answers as a server given them does: checker refused,
-// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
-// type implementation after the implementer is refused, since Legion's retro is done by the
-// implementer.
+// Registration accepts roles the deployment defines and steps in any order.
+// An undefined role remains refused, including with no deployment supplied.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
-	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
 	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
@@ -190,12 +184,11 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	}{
 		{"checker in the deployment", checker, "implementer checker", nil},
 		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"a review before the implementer", checker, "reviewer implementer", nil},
 		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", nil},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
-		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
-			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
+		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)
@@ -676,10 +669,9 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			perKind, plan.MostReasons + 1, []int{len(words) - plan.MostReasons}, ""},
 		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
 			perKind, plan.MostReasons + 1, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		// Four kinds: a key acceptance does not take at each step, the role acceptance at two
-		// steps, no implementer, and no implementer before each step.
+		// Each repeated acceptance role is refused. A key itself is supported.
 		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
-			4 * perKind, 2*(plan.MostReasons+1) + 2, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
+			perKind, plan.MostReasons + 1, []int{steps - plan.MostReasons - 1}, ""},
 		// Three kinds: the plan's tasks, the need of each task, and the one cycle.
 		{"a ring of 40,000 tasks", ring, 3 * perLongKind, 1 + plan.MostReasons + 1 + 1, []int{ringSize - plan.MostReasons}, ""},
 		// The id alone is refused; with steps that each name it, a whole id gave tens of MB.
@@ -1026,23 +1018,15 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 	return "implementer " + role + ":owner"
 }
 
-// Each plan this release does not carry out yet is refused through register_plan with 409
-// PLAN_REFUSED, each reason saying it does not carry it out yet, and no fact is recorded: one plan
-// for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
-// one row for each role plan.BuiltinRoles lists but acceptance, built from the roles themselves so
-// that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
-// another key, (c) no step implementer, (d) a review step before any implementer and (f) an
-// acceptance with no step before it. Family (a) has no row of a role of the deployment or of a
-// role a plan defines: register_plan judges a plan against Legion's own roles (plan.BuiltinRoles),
-// since no caller gives it a role of the deployment yet, and plan.Supported refuses every role
-// block, so no plan defines one.
-//
-// The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
-// each registration taken.
-func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
+// Registration takes each supported one-task shape. A repeated role remains
+// refused until its prerequisite is available, and records no plan fact.
+func TestEachPlanOfOneTaskTheOwnerWritesIsTaken(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	type family struct{ name, steps string }
+	type family struct {
+		name, steps string
+		taken       bool
+	}
 	roles := plan.BuiltinRoles()
 	names := make([]string, 0, len(roles))
 	for name := range roles {
@@ -1052,21 +1036,33 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	var families []family
 	for _, name := range names {
 		if name != "acceptance" {
-			families = append(families, family{name: "the key owner on " + name, steps: ownerKeyedSteps(name, roles[name].Type)})
+			families = append(families, family{name: "the key owner on " + name, steps: ownerKeyedSteps(name, roles[name].Type), taken: true})
 		}
 	}
 	families = append(families,
-		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
-		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
-		family{name: "no step implementer", steps: "tester"},
-		family{name: "a review step before any implementer", steps: "reviewer implementer"},
-		family{name: "an acceptance with no step before it", steps: "acceptance"},
+		family{name: "acceptance with no key", steps: "implementer reviewer acceptance", taken: true},
+		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x", taken: true},
+		family{name: "no step implementer", steps: "tester", taken: true},
+		family{name: "a review step before any implementer", steps: "reviewer implementer", taken: true},
+		family{name: "an acceptance with no step before it", steps: "acceptance", taken: true},
+		family{name: "a repeated role stays refused", steps: "reviewer implementer reviewer"},
 	)
+	latest := statuses.approvals[planDoc]
+	latest.LatestVersion = len(families)
+	statuses.approvals[planDoc] = latest
 	for i, family := range families {
 		statuses.givePlan(planDoc, i+1, taskBlock("a", family.steps))
 	}
+	taken := 0
 	for i, family := range families {
 		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, i+1)
+		if family.taken {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register %s (%s) = %d %s, want 200", family.name, family.steps, answer.Code, answer.Body)
+			}
+			taken++
+			continue
+		}
 		if answer.Code != http.StatusConflict {
 			t.Errorf("register %s (%s) = %d %s, want 409", family.name, family.steps, answer.Code, answer.Body)
 			continue
@@ -1079,8 +1075,8 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 			t.Errorf("register %s (%s) is refused with %+v, want a reason that this release does not carry it out yet", family.name, family.steps, refusal)
 		}
 	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	if got := facts.recorded(); len(got) != taken {
+		t.Fatalf("registrations recorded %#v, want %d accepted plans and no refused plan", got, taken)
 	}
 }
 

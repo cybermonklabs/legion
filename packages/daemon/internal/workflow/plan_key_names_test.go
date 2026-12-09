@@ -131,7 +131,7 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 		{"the record holds tester for key k", held, []claim.Agent{"tester-2", "reviewer"}},
 		{"the control: no record", nil, []claim.Agent{"tester", "reviewer"}},
 	} {
-		_, _, steps := engine.defaultRows(issue, nil, tc.held, nil)
+		_, _, steps := engine.defaultRows(issue, record.Assignment{}, nil, tc.held, nil)
 		var names []claim.Agent
 		for _, step := range steps {
 			names = append(names, step.Agent)
@@ -141,7 +141,7 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 		}
 	}
 	engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "tester", Key: "r"}, {Role: "reviewer", Key: "r"}}
-	_, _, steps := engine.defaultRows(issue, nil, nil, nil)
+	_, _, steps := engine.defaultRows(issue, record.Assignment{}, nil, nil, nil)
 	var names []claim.Agent
 	for _, step := range steps {
 		names = append(names, step.Agent)

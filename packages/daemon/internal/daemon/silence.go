@@ -82,8 +82,8 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // fact's run is the claim's ServingRun, the issue generation its task came from, and not its
 // Generation, which counts launches and goes into the id instead.
 //
-// An architect's claim is the owner of its issue's acceptance, and its silence is an owner's: it
-// is minted only over a run of its issue that started and has not ended (openRuns), once the
+// An architect's silence is an owner's when its issue has an open owner-keyed step:
+// it is minted only over a run of its issue that started and has not ended (openRuns), once the
 // owner's silence over that run is past the bound (workflow.OwnerSilentSince, OwnerSilentPast:
 // from its last step, the run's start or the end of the run's last owner-step, whichever is
 // latest), so the owner had the bound to answer the run's own notice (ownersSilent). For an owner
@@ -92,7 +92,7 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // no fact the handler would judge inside its bound. Its id is the run's too, and names the moment
 // the silence runs from (ownerSilentEventID): a run that starts, or a notice of the run that ends,
 // while the owner stays silent is a silence of its own. The handler tells the owner the step
-// again where the run is its acceptance (workflow's ownerSilent).
+// again where the run is its own step, of any role (workflow's ownerSilent).
 func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []supervise.Claim) {
 	if s.applySweepFacts == nil {
 		return

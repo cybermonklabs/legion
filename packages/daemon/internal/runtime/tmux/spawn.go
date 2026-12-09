@@ -658,11 +658,29 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	// The credential is minted before the launch lock, since a mint is a network call every other
 	// launch would wait out; only the writes into the claim's directories wait for the refusal.
-	credential, err := r.mintGitHubCredential(ctx, spec)
-	if err != nil {
-		return runtime.Locator{}, err
+	var credential launchGitHubCredential
+	for {
+		credential, err = r.mintGitHubCredential(ctx, spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		r.launchMu.Lock()
+		if credential.root != "" && spec.Role != claim.RoleController {
+			role, err := runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+			if err != nil {
+				r.launchMu.Unlock()
+				return runtime.Locator{}, err
+			}
+			if role != credential.role {
+				r.launchMu.Unlock()
+				if err := ctx.Err(); err != nil {
+					return runtime.Locator{}, err
+				}
+				continue
+			}
+		}
+		break
 	}
-	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
@@ -732,6 +750,7 @@ type launchGitHubCredential struct {
 	// (Options.GitHubBundles nil: a daemon with no GitHub Apps).
 	root   string
 	bundle ghconfig.Bundle
+	role   claim.Role
 	// noOwner is set for a controller whose project has no GitHub owner to mint for
 	// (runtime.ErrNoGitHubOwner): its gh acts as nobody, and bundle goes unwritten.
 	noOwner bool
@@ -756,16 +775,22 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	}
 	var bundle ghconfig.Bundle
 	var err error
+	role := spec.Role
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
 	} else {
-		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, spec.Role, spec.Repository)
+		var roleErr error
+		role, roleErr = runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+		if roleErr != nil {
+			return launchGitHubCredential{}, roleErr
+		}
+		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, role, spec.Repository)
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {
 		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
-	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, noOwner: noOwner}, nil
+	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, role: role, noOwner: noOwner}, nil
 }
 
 // writeGitHubCredential writes credential, which mintGitHubCredential minted for spec, into the

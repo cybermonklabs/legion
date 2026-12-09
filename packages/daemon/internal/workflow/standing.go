@@ -29,10 +29,15 @@ import (
 // continue line names (continueLine): the phase of its task's place, read from the walk
 // (Walk.workPhase) and never from the issue's copy, for an issue with plan rows. It has a type of
 // its own, so a caller of task passes the one writer's part and no other string in its place. A
-// package outside this one gets a value of it from WorkingCopy alone.
+// package outside this one gets a value of it from WorkingCopy alone. verdicts are the places,
+// from 1, of the earlier steps whose report its lines name by a verdict (reportsBefore): the report
+// handed to a task is named once, so a task names no verdict of a step its lines already name
+// (task, handedOnce).
 type Standing struct {
 	workingCopy, lines, owners string
 	phase                      phase.Phase
+	owner                      bool
+	verdicts                   []int
 }
 
 // String is the standing as one text, its working copy line, its lines, then its owners part: a
@@ -489,11 +494,12 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge), phase: works}, nil
 	case record.PlaceRetro:
 		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge), owners: ownersText(strings.TrimSpace(w.Text)),
-			phase: works}, nil
+			phase: works, owner: record.OwnerWorksPlace(w.Steps, place)}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words, w.RetroBesideMerge) + reportsBefore(rows, w, words, place.Position)
-	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text)), phase: works}, nil
+	reports, verdicts := reportsBefore(rows, w, words, place.Position)
+	lines += stepsLine(words, w.RetroBesideMerge) + reports
+	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text)), phase: works, verdicts: verdicts}, nil
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
@@ -513,28 +519,65 @@ func stepsLine(words []string, besideMerge bool) string {
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
-// reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's
-// task before the step at place whose row holds a handoff record: the record that role's
-// completion of that step named, which `dispatch handoff-read --phase <word> --version <v>` reads.
-// Each step is named as its plan writes it, its word of words (plan.Words). The run of each step
-// keeps a row of its own, its role's row of its task's step at its place (record.StepRowOf, which
-// reads a role's row of no step, one that ran before the plan's rows, as its step's until the
-// step's own row stands), and each step before a running one completed in the run that led to it:
-// a step that runs again after a return writes its new record on its row before the step after it
-// starts. A step whose role writes no handoff record has no line: the owner's acceptance, the
-// architect's, and a step of a role the deployment defines, which runs as step and writes no
-// handoff record (phase.Handoff).
-func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) string {
-	var text strings.Builder
-	for j := 1; j < place; j++ {
-		step := w.Steps[j-1]
-		role := record.PlaceRole(record.PlaceStep, step)
-		if _, _, writes := phase.Handoff(plan.RunsAs(step.Role)); !writes || role == claim.RoleArchitect {
-			continue
-		}
-		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {
+// reportsBefore is the report of each step of w's task before the step at place, in the order of
+// the steps, and the places, from 1, of those it names by a verdict. A step whose row holds a
+// handoff record is named by that record, ` Step <j> (<step>) reported: <word> version <v>.`,
+// which `dispatch handoff-read --phase <word> --version <v>` reads. A step whose row holds a
+// verdict and no record is named by that verdict and its summary (verdictReport): a step of a role
+// the deployment or the plan defines, which writes no handoff record, and a step of the type review
+// whose verdict ends it because no review on GitHub decides it — the owner's step through
+// complete_step (recordOwnersReview), the fresh agent of acceptance and the reviewer of a task with
+// no pull request. So a step that reads work in a task with no pull request reads the report of
+// each step before it (R5 of dispatch://INFRA-4382/spec). Each step is named as its plan writes
+// it, its word of words (plan.Words). The run of each step keeps a row of its own, the row of the
+// role its step names at its task's step at its place (record.StepRowOf, which reads a role's row of
+// no step, one that ran before the plan's rows, as its step's until the step's own row stands), and
+// each step before a running one completed in the run that led to it: a step that runs again after
+// a return writes its new report on its row before the step after it starts, and the start of a
+// step clears the report its row held (clearHandoff), as the owner's pass of its step writes its
+// own verdict and summary over the run's before it (recordOwnersReview). A step not yet reported
+// has no line.
+func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) (string, []int) {
+	var (
+		text     strings.Builder
+		verdicts []int
+	)
+	for j := 1; j < place && j <= len(w.Steps); j++ {
+		role := claim.Role(w.Steps[j-1].Role)
+		row, _ := record.StepRowOf(rows, role, w.Task, j)
+		switch {
+		case row.HandoffRecord != "":
 			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
+		case row.Verdict != "":
+			text.WriteString(verdictReport(j, words[j-1], row.Verdict, row.Summary))
+			verdicts = append(verdicts, j)
 		}
 	}
-	return text.String()
+	return text.String(), verdicts
+}
+
+// verdictReport is how a task names the report of step place (from 1), step its word, by its
+// verdict and summary: ` Step <place> (<step>) reported: <verdict>.`, with the summary after it as
+// a sentence where it holds one. The reports before a step (reportsBefore) and the report handed to
+// a step (startReport) both name a verdict so.
+func verdictReport(place int, step, verdict, summary string) string {
+	text := fmt.Sprintf(" Step %d (%s) %s: %s.", place, step, reportedLabel, verdict)
+	if summary := strings.TrimSpace(summary); summary != "" {
+		text += " " + sentence(summary)
+	}
+	return text
+}
+
+// handedOnce is handoff, the row of the step whose end starts the step at w's place, with its
+// verdict left out where the reports before that step name it already (reportsBefore): a row of an
+// earlier step of w's task that holds a verdict and no handoff record. So a step started by a
+// verdict of the step before it is told that verdict once, by the line of the reports before it,
+// while a return to an earlier step, the retro and the merge, whose lines name no report of a later
+// step, are told it by the report handed to them (startReport).
+func handedOnce(handoff record.PhaseRow, w Walk) record.PhaseRow {
+	if w.Stored && w.Place.Kind == record.PlaceStep && handoff.HandoffRecord == "" && handoff.StepTask == w.Task &&
+		handoff.StepPlace >= 1 && handoff.StepPlace < w.Place.Position {
+		handoff.Verdict = ""
+	}
+	return handoff
 }

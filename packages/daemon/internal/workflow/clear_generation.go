@@ -29,13 +29,43 @@ import (
 // request still queued, for the tree's architect while its pod is released or relaunching or for
 // the controller while no session holds its claim, as for a kept one: its delivery asks the gates
 // as they stand when it runs (the daemon's readNoticeTree and controllerNotice).
+//
+// The clear drops the merge forward of the issue's pull requests with the run, so it is a write of
+// each of them (ownerMergeWritten), which ends a merge forward asked of the owner while the
+// owner's architect may still run: each task's pull request row is read before the clear and after
+// it, and the owner's slot is written back to its own App where the clear ended such an ask. An
+// issue out of the workflow or held (record.Issue.ActiveInWorkflow) has no such ask open before the
+// clear or after it, nor a step of the owner's to tell again, so its pull requests are not read.
 func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
+	var before []record.PullRequest
+	if issue.ActiveInWorkflow() {
+		var err error
+		if before, err = e.store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+	}
 	emptied, err := e.store.ClearGeneration(ctx, tx, issue, e.forgetSuperseded)
 	if err != nil {
 		return err
 	}
 	if err := e.publishEmptied(ctx, tx, emptied, now); err != nil {
 		return fmt.Errorf("clear the generation of %s: %w", issue.Key, err)
+	}
+	for i := range before {
+		if before[i].MergeForward == nil {
+			continue
+		}
+		after, err := e.store.PullRequestRowByNumber(ctx, tx, before[i].Repo, before[i].Number)
+		if err != nil {
+			return err
+		}
+		if after == nil {
+			// The clear deleted a merged or closed pull request, which holds no open ask.
+			continue
+		}
+		if err := e.ownerMergeWritten(ctx, tx, &before[i], *after); err != nil {
+			return err
+		}
 	}
 	return nil
 }

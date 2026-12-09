@@ -653,10 +653,16 @@ const ownerToldMigration = 20261128211638
 // stands above the told migration, so the release before the told migration holds none of it.
 const stepRunsMigration = 20261207052831
 
+// ownerStepsMigration is the migration of the owner's steps, which fills step_starts from the
+// columns the step runs' migration adds (generation, branch), so a release before the step runs
+// holds none of it either.
+const ownerStepsMigration = 20261208192307
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // LEGION-208 at accepting on the default steps and LEGION-210 at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
-// told migration, and the step runs' migration, 20261207052831, which names each run's claim), and
+// told migration, the step runs' migration, 20261207052831, which names each run's claim, and the
+// owner steps' migration, 20261208192307, which reads the step runs' columns), and
 // each issue goes on: the silent pass queues LEGION-208's owner-step; the test then marks it told
 // on the new columns, as the outbox does at a publish (record.Store.MarkOwnerStepTold), and the root
 // architect's sign_off takes LEGION-208 to its retro; LEGION-210's implementer moves it back to
@@ -676,7 +682,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration
+		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration || migration.Version == ownerStepsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

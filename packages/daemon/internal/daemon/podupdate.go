@@ -827,7 +827,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		if drift.plans.err() != nil {
 			return nil
 		}
-		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans), clock.now)
+		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, s.ownerCheckWaits(issue, pod)), clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens over it this sweep for the starts and claims that wait on it",
@@ -4505,6 +4505,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	reasons = reasons.Union(slotReasons...)
+	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.plan.clock.Now())...)
 	plans := readPodPlanRoles(ctx, s.planRole, issue, waiting)
 	if err := plans.err(); err != nil && ctx.Err() == nil {
 		s.log.Warn("supervise: read whether this issue's plan defines the role of a start that waits on its pod; this sweep reads no reason of that start, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",
@@ -4704,7 +4705,7 @@ func readPodPlanRoles(ctx context.Context, read planRoleReader, issue string, wa
 // waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting,
 // the starts of the issue that wait (startsWaitingForPod), that waits on pod (one waitReasons
 // gives a reason, judged by plans), and each claim awaiting pod update for missing slot/role.
-func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles) time.Time {
+func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, owners []ownerCheckWait) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
 		if !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
@@ -4718,6 +4719,9 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 	}
 	for _, a := range awaitingPodClaims(rt, issue, pod, group) {
 		older(a.claim.AwaitsPodSince)
+	}
+	for _, owner := range owners {
+		older(owner.since)
 	}
 	return oldest
 }

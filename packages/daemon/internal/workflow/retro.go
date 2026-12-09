@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -86,12 +87,15 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 // the claim retroHoldsRole and stopIssueAfterRetro read of a role's worker and compare with the
 // agent the run's record names.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
-	role := record.TodaysRole(phase.Retro)
 	w := retroWalk(s.walk)
 	step, planned := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
-	if !w.Stored || !planned {
-		agent, err := issueRoleLastWorker(ctx, e.store, tx, s.issue, role)
+	role := record.PlaceRoleAt(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
+	if role == claim.RoleArchitect {
+		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
+	}
+	if !planned {
+		return role, "", fmt.Errorf("the retro of %s task %s has no implementation step", s.issue.Key, w.Task)
 	}
 	project, err := claim.ProjectToken(s.issue.Project)
 	if err != nil {
@@ -196,6 +200,12 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if ran && !latest.StartedAt.IsZero() {
 			plan.retroStart = latest.StartedAt
 		}
+		if role == claim.RoleArchitect && ran && latest.OwnerTold == (record.OwnerTold{}) {
+			// A queued or undelivered owner-step reached no turn. Tell the same retro run
+			// once with the closed issue's task instead of leaving the old notice queued.
+			plan.kind = retroCloseQueued
+			return plan, nil
+		}
 	}
 	run, err := e.store.RoleRun(ctx, tx, agent, issue, role)
 	if err != nil {
@@ -233,7 +243,11 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return err
 		}
 		if plan.kind == retroCloseOwed && !rs.walk.Stored {
-			if err := e.takeFirstPlan(ctx, tx, stood, nil, nil); err != nil {
+			group, err := e.groupOf(ctx, tx, stood.Key)
+			if err != nil {
+				return err
+			}
+			if err := e.takeFirstPlan(ctx, tx, stood, group, nil, nil); err != nil {
 				return err
 			}
 			if rs, err = e.retroScope(ctx, tx, stood); err != nil {
@@ -341,6 +355,9 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
+	if plan.role == claim.RoleArchitect {
+		at.owner = true
+	}
 	topic, err := rootArchitectTopic(issue)
 	if err != nil {
 		return err
@@ -364,6 +381,28 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		text = retroStackedMergeTask(stood, at, pr, topic)
 	default:
 		text = retroBesideMergeTask(stood, at, pr, topic)
+	}
+	if plan.role == claim.RoleArchitect {
+		step, ok := retroStep(rs.walk, stood)
+		if !ok {
+			return fmt.Errorf("the owner's retro of %s has no stored place", issue.Key)
+		}
+		run, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+		if err != nil {
+			return err
+		}
+		if !ran || run.Ref.Generation() != plan.run || run.Claim != plan.agent {
+			return fmt.Errorf("the owner's retro of %s has no matching stored run", issue.Key)
+		}
+		if err := e.store.DropOwnerSteps(ctx, tx, issue.Key, run.Ref.Notice()); err != nil {
+			return err
+		}
+		if err := e.tellOwner(ctx, tx, stood, step, run.Ref.Starts(), text); err != nil {
+			return err
+		}
+		// The owner's retro is told, never started as a substitute worker. A failed owner's
+		// claim is restarted by restartFailedOwner, which keeps this run's identity.
+		return nil
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent, Generation: issue.Generation, RetroRun: plan.run,
 		Task: text, Agent: retroAgentID(rs.walk)}
@@ -552,8 +591,12 @@ func retroTask(stood record.Issue, at Standing, pr *record.PullRequest, topic, s
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
-	text += stands + findingsClause(topic) +
-		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
+	text += stands + findingsClause(topic)
+	if at.owner {
+		text += ownersRetroReport
+	} else {
+		text += " Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
+	}
 	return text + at.owners
 }
 
@@ -625,6 +668,22 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 			name, fact.Issue, fact.Generation, run.Agent, fact.Claim))
 		result.Unspent = true
 		return result, nil
+	}
+	if fact.OwnerRun.Task().String() != "" {
+		owner, err := record.OwnerClaim(*issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		started, found, err := e.store.Run(ctx, tx, fact.OwnerRun)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !found || started.Mark != record.RunOpen || started.Ref.Kind() != record.PlaceRetro ||
+			started.Ref.Issue() != issue.Key || started.Ref.Generation() != run.Generation ||
+			started.Claim != owner || fact.Claim != owner {
+			return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: "OWNER_STEP_NOT_RUNNING",
+				Message: "the reported owner's retro run is no longer open; nothing was recorded"}, Unspent: true}, nil
+		}
 	}
 	if err := e.nameRetroEnd(ctx, tx, *issue, run.Generation, StepEnd{Result: ResultPassed}); err != nil {
 		return intake.Result{}, err
@@ -768,6 +827,14 @@ func (e *Engine) stopRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, r
 // nameRetroEnd names end as the end of the retro step row of issue's run (nameEnd), which the
 // fact's settle writes once the run's record no longer holds the row open (runOver).
 func (e *Engine) nameRetroEnd(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64, end StepEnd) error {
+	started, found, err := e.store.RetroStepRun(ctx, tx, issue.Key, run)
+	if err != nil {
+		return err
+	}
+	if found {
+		return e.nameEnd(ctx, retroStood(issue, run), standing{place: started.Ref.Place(), at: phase.Retro,
+			role: stepRole(started.Kept.Role), typ: plan.Type(started.Kept.Type)}, end)
+	}
 	stood := retroStood(issue, run)
 	rs, err := e.retroScope(ctx, tx, stood)
 	w := rs.walk

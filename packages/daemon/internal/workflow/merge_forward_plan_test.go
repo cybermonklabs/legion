@@ -138,7 +138,10 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 // with a reviewer step as on one with none, the landing in
 // merging tells the merger alone, and tells it to merge the new head once the checks the repository
 // requires pass, with no wait for an approval; and a merger that enters merging at the head a
-// merge forward left is told the same in its task.
+// merge forward left is told the same in its task. The owner's row: on a plan whose reviewer step
+// is the owner's, `implementer reviewer:owner`, the same holds, and no step of the owner's waits in
+// merging or retro, so the landing tells the owner no owner-step again (ownerMergeWritten tells
+// only a waiting owner's step, TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverItsRowNames).
 func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -149,6 +152,7 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	}{
 		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing},
 		{name: "a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing},
+		{name: "a plan whose owner reviews", steps: []string{"implementer", "reviewer:owner"}, last: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("the merger in merging", func(t *testing.T) {
@@ -171,6 +175,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after the merge landed the issue is in %s, want merging", got)
 				}
+				if told := ownerSteps(t, pool, "LEGION-208"); len(told) != 0 {
+					t.Fatalf("the landing in merging told the owner %+v, want no owner-step: no step of the owner's waits there", told)
+				}
 			})
 
 			// Where every step of the task has run a conflict waits for the merger
@@ -187,6 +194,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				landsMergeForward(t, pool)
 				if got := toldWho(mergeForwardMessages(t, pool)[asked:]); len(got) != 0 {
 					t.Fatalf("the landing in retro queued %v, want nothing", got)
+				}
+				if told := ownerSteps(t, pool, "LEGION-208"); len(told) != 0 {
+					t.Fatalf("the landing in retro told the owner %+v, want no owner-step: no step of the owner's waits there", told)
 				}
 
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",

@@ -717,6 +717,8 @@ type LineFacts struct {
 	// leaves out (Roots) — so that classification reads a gate for every tree a member of it
 	// stands in, whichever of the two readers built the facts (ReadLineFacts, HeldReasonOf).
 	Gates map[string]TreeGate
+	// FirstPhases predicts the actual first step using settlement's plan and draw.
+	FirstPhases map[string]phase.Phase
 	// Owed is the oldest pending start each issue owes its worker, by issue; an issue owing none
 	// has no entry. OwedRows is every one of those rows, oldest first, which the repair of a row
 	// that has outlived its fences walks (admit's finishFencedStarts).
@@ -819,6 +821,9 @@ type LineFacts struct {
 // (admit's slotFor), the wait judgement (blockers.waitsOf) and the held ladder (HeldReasonOf) ask,
 // so the three read one rule.
 func (f LineFacts) KeepsSlot(issue Issue) bool {
+	if at, starts := f.FirstPhases[issue.Key]; starts {
+		return InWorkflow(issue) && f.Rule.KeepsSlotAt(issue, at)
+	}
 	return f.Rule.KeepsSlot(issue)
 }
 
@@ -826,7 +831,7 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 // and it keeps a slot where it stands (KeepsSlot). The release (admit's releaseSlots) and the
 // line (Waiting) both ask it, so no pass offers a slot to an issue the release would free.
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return f.Rule.NeedsSlot(issue, root, live)
+	return live && !root.Lingers() && f.KeepsSlot(issue)
 }
 
 // InSlotlessPhase is the complement of KeepsSlot over the working phases
@@ -1349,12 +1354,19 @@ func later(a, b time.Time) time.Time {
 // the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
 // architect is writing the design; after that opening the root's own turns start no phase
-// worker, and its children do the work. Every other phase is a wait: a child at admitted,
-// accepting, held, awaiting_person, awaiting_children, done.
+// worker, and its children do the work. Acceptance is work only when a fresh agent does it;
+// the owner's acceptance remains its own turn. Held issues and the other waits take no work.
 func AtWork(issue Issue, gate TreeGate) bool {
 	switch issue.Phase {
 	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 		return true
+	case phase.Accepting:
+		for _, step := range issue.Running {
+			if step.Phase == phase.Accepting && issue.TakesWork(step) {
+				return true
+			}
+		}
+		return false
 	case phase.Merging:
 		// The merger works this phase, so an issue in it is at work. Its own merge is what ends
 		// it: there is no armed READY to wait for here any more.

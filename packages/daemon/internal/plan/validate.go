@@ -812,11 +812,10 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 }
 
 // Supported is what this release does not carry out yet: more than one task, more than one
-// task that no task needs or merges, and, for each task, needs, owner and parts; the key owner
-// outside acceptance, acceptance without owner, repeated roles, no implementer, a pull-request
-// reader before the implementer, and implementation work after it. Plan role blocks are taken.
-// The stored-run role readers cover every task, but this does not lift the task-count refusal.
-func Supported(p Plan, d Deployment) []Refusal {
+// task that no task needs or merges, and, for each task, needs, owner, parts and a role named at
+// two steps. Plan role blocks are taken, and so are a key on a step of any role, acceptance with no
+// key, a task with no implementer step and steps in any order.
+func Supported(p Plan, _ Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
 		found.yet(manyTasks, "", func() string {
@@ -837,16 +836,15 @@ func Supported(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
-	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
+		taskReasons(task, &found)
 	}
 	return found.refusals()
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
-// (stepReasons), each step's role as roles (RolesOf) answers it.
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+// (stepReasons).
+func taskReasons(t Task, found *reasons) {
 	if len(t.Needs) > 0 {
 		found.yet(taskNeeds, t.ID, func() string { return fmt.Sprintf("task %s needs %s.", t.ID, listed(t.Needs)) })
 	}
@@ -857,77 +855,29 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 		found.yet(taskPartOf, t.ID, func() string { return fmt.Sprintf("task %s is a part of task %s.", t.ID, t.PartOf) })
 	}
 	if t.NamesSteps() {
-		stepReasons(t, roles, found)
+		stepReasons(t, found)
 	}
 }
 
-// readsPullRequest is each role whose step reads the pull request the implementer's step opens:
-// the tester and the reviewer judge its head, and the owner's acceptance reads the evidence of it.
-// The implementer's move on waits for that pull request (the workflow's guard hasOpenOrMergedPR),
-// so such a step with no implementer step before it has no pull request to read, and this release
-// refuses it; a later release that gives such a step another pull request to read takes it. A
-// role of the deployment reports pass or fail and reads no pull request, so it needs no
-// implementer before it. The role decides, never the step's type.
-var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
-
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
-// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer; each step of a role
-// that reads a pull request with no implementer step before it, in step order, named by its word
-// as the plan writes it; and each step after the implementer's whose role defs (RolesOf) gives the
-// type implementation, a role of the deployment's or of the plan's alike, in step order. The owner
-// does the accepting step in this release, so a key on it but owner would name another agent.
-func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
+// stepReasons adds Supported's cause in the steps of t to found: each role named at two steps, at
+// its first two, in the order of its first step.
+func stepReasons(t Task, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
 	secondAt := map[string]int{}
-	implementerAt := 0 // the place of the first step of the implementer, 0 before it
 	for i, step := range t.Steps {
 		at := i + 1
-		switch {
-		case step.Role == "acceptance" && step.Key == "":
-			found.yet(acceptanceNoKey, t.ID, func() string {
-				return fmt.Sprintf("step %d of task %s names acceptance with no key, which asks for a fresh agent of the role acceptance.", at, t.ID)
-			})
-		// The key owner and the role acceptance go together: either one without the other is refused.
-		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
-			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
-		}
 		if _, seen := firstAt[step.Role]; !seen {
 			firstAt[step.Role] = at
 			roles = append(roles, step.Role)
 		} else if _, seen := secondAt[step.Role]; !seen {
 			secondAt[step.Role] = at
 		}
-		if implementerAt == 0 && step.Role == "implementer" {
-			implementerAt = at
-		}
 	}
 	for _, role := range roles {
 		if second, ok := secondAt[role]; ok {
 			found.yet(roleTwice, t.ID, func() string {
 				return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), firstAt[role], second)
-			})
-		}
-	}
-	if implementerAt == 0 {
-		found.yet(noImplementer, t.ID, func() string { return fmt.Sprintf("task %s has no step implementer.", t.ID) })
-	}
-	for i, step := range t.Steps {
-		at := i + 1
-		switch {
-		case implementerAt == 0 || at < implementerAt:
-			if readsPullRequest[step.Role] {
-				found.yet(readsBeforeImplementer, t.ID, func() string {
-					word := quoted(step.String())
-					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
-						at, t.ID, word, word)
-				})
-			}
-		case at > implementerAt && step.Role != "implementer" && defs[step.Role].Type == TypeImplementation:
-			found.yet(implementationAfter, t.ID, func() string {
-				return fmt.Sprintf("task %s names %s at step %d, a step of the type implementation after the step implementer at step %d, and Legion's retro is done by the implementer in this release.",
-					t.ID, quoted(step.Role), at, implementerAt)
 			})
 		}
 	}

@@ -81,15 +81,28 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 	return experiment.GroupOf(rows[issue]), nil
 }
 
-// takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
-// runs the project's default steps, and the issue takes from its owner no plan but a version that
-// changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped) —
-// and it holds only the word this release carries out: the loader refuses `owner-alone`
-// (config's readVariants), so no draw of this release writes it.
+// takesNoPlan is shared by admission, first-step settlement, registration and
+// task stops. Both groups accept only a running-default text update.
 func takesNoPlan(group record.Assignment) bool {
-	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
+	word := config.PlanGroup(group.Plan)
+	return word == config.PlanGroupDefault || word == config.PlanGroupOwnerAlone
+}
+
+func TakesNoPlan(assignments []record.Assignment) bool {
+	return takesNoPlan(experiment.GroupOf(assignments))
+}
+
+// stepsByDefault selects the persisted draw, never today's experiment settings.
+func (e *Engine) stepsByDefault(group record.Assignment) ([]plan.Step, string) {
+	if config.PlanGroup(group.Plan) == config.PlanGroupOwnerAlone {
+		return plan.OwnerAloneSteps, "The owner does the whole issue itself, in one step."
+	}
+	return e.cfg.DefaultSteps, "The project's default steps."
+}
+
+func (e *Engine) StepsByDefault(assignments []record.Assignment) []plan.Step {
+	steps, _ := e.stepsByDefault(experiment.GroupOf(assignments))
+	return steps
 }
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
@@ -118,7 +131,7 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	stored, err := record.ReadFirstPlan(ctx, e.store, tx, issue, takesNoPlan(group))
 	if err != nil {
 		return err
 	}
@@ -129,21 +142,12 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		// The group's one notice tells the earlier owners' versions with its owner's, so the plans of
 		// earlier owners go to tellNotTaken and none to tellPassedOver, whose text offers register_plan.
-		if err := e.takeFirstPlan(ctx, tx, issue, stored, nil); err != nil {
+		if err := e.takeFirstPlan(ctx, tx, issue, group, stored, nil); err != nil {
 			return err
 		}
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
 	}
-	// A next change runs the steps of the plan its owner gives for it, and never the last plan
-	// again by itself (D7, B09): the owner's newest plan of another generation is the plan of the
-	// work that merged, so a generation that is a next change (record.OnNextChange) takes it not,
-	// and with no plan of its own it runs the project's default steps.
-	if stored == nil && !record.OnNextChange(issue) {
-		if stored, err = record.OwnersNewestPlan(ctx, e.store, tx, issue); err != nil {
-			return err
-		}
-	}
-	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
+	return e.takeFirstPlan(ctx, tx, issue, group, stored, earlier)
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
@@ -152,7 +156,7 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 // carried), and the generation's own rows kept as they are. It gives no task its branch: each task
 // takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
 // (taskStopped) take the first plan through it.
-func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
+func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, group record.Assignment, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
 		earlierSteps, err := e.store.PlanStepsOf(ctx, tx, issue.Key)
@@ -167,7 +171,7 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		version, tasks, steps := e.defaultRows(issue, earlierSteps, held, claims)
+		version, tasks, steps := e.defaultRows(issue, group, earlierSteps, held, claims)
 		if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -207,9 +211,9 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
-// document and no giver, and one task, default, whose block names no steps and so runs the
-// project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
-// earlier, every plan_steps row of the issue, and held, the lasting record of the names its keys
+// document and no giver, and one task, default, waiting at no act. Its persisted
+// assignment selects the steps. Their names come from earlier plan_steps rows
+// and held, the lasting record of the names its keys
 // held (record.NameAgents), so a step keeps the name its place had and a name a key held stays
 // that key's, even after the rows of the key's plan went (an earlier owner's plan, or an owner's
 // plan the group passed over, at this first step, among them). The default steps cannot be refused
@@ -218,11 +222,12 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // step runs as (record.StepRunClaim), which the design news follows
 // (record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
 // step is named for its role.
-func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+func (e *Engine) defaultRows(issue record.Issue, group record.Assignment, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+	defaults, text := e.stepsByDefault(group)
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
-	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
+	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: text,
 		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
+	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, defaults))
 	return version, []record.PlanTask{task}, steps
 }
 
@@ -263,9 +268,8 @@ func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Iss
 		issue.Key, namedOnce(earlier), told)})
 }
 
-// tellNotTaken says what the first step of issue, whose group runs the project's default steps
-// (group), passed over: every plan of an earlier owner (passOverEarlierOwners) and of its owner
-// (passOverOwners), in that order. One log line for each copy it deleted, with its generation, and
+// tellNotTaken names every owner's plan the first step passed over because its
+// persisted group takes none. One log line names each deleted generation, and
 // one plan-not-taken notice to the issue's architect, which names each version once (namedOnce)
 // and the group, so the owner learns why no plan of its own is taken. Unlike the notice of an
 // earlier owner's plan alone (tellPassedOver), it offers no register_plan: no plan given for this
@@ -275,7 +279,7 @@ func (e *Engine) tellNotTaken(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return nil
 	}
 	for _, version := range passed {
-		e.logOnCommit(ctx, "workflow: a plan is not taken: the issue's group runs the project's default steps", "issue", issue.Key,
+		e.logOnCommit(ctx, "workflow: a plan is not taken: the issue's group takes no owner's plan", "issue", issue.Key,
 			"generation", version.Generation, "version", version.Version, "document", version.ArtifactID, "giver", giversOf(version),
 			"experiment", group.Experiment, "variant", group.Variant)
 	}
@@ -401,20 +405,24 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // retro's step comes from retroStep, through the stepAt every writer of a step's record takes, so
 // a record key that is no issue key writes nothing.
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {
-	issue, w := s.issue, s.walk
-	step, recorded := retroStep(w, issue)
-	if !recorded {
+	issue := s.issue
+	if !recordsSteps(issue) {
 		return nil
 	}
-	latest, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+	latest, found, err := e.store.RetroStepRun(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
+	}
+	if !found {
+		return fmt.Errorf("rate the retro of %s run %d: its stored step run is missing", issue.Key, issue.Generation)
 	}
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
+	write := latest.Kept
+	write.StartedAt, write.EndedAt, write.Result = nil, nil, nil
+	write.StepExperiment = drawn
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }

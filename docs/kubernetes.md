@@ -2655,6 +2655,10 @@ This section is a file of its own: [`docs/rollbacks/20261126163320_state_events.
 
 This section is a file of its own: [`docs/rollbacks/20261127193428_claim_left.md`](rollbacks/20261127193428_claim_left.md#rolling-back-the-release-that-releases-a-left-sessions-claim).
 
+#### Rolling back the release whose owner does a step of any role
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md`](rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md#rolling-back-the-release-whose-owner-does-a-step-of-any-role).
+
 #### Rolling back below the release whose owner does a step
 
 This section is a file of its own: [`docs/rollbacks/20261128211638_step_owner_told.md`](rollbacks/20261128211638_step_owner_told.md#rolling-back-below-the-release-whose-owner-does-a-step).

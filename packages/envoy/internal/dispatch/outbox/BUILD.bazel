@@ -115,6 +115,7 @@ go_test(
         "role_test.go",
         "role_undelivered_notes_test.go",
         "role_window_unchanged_test.go",
+        "rollback_unpublished_count_test.go",
         "route_change_test.go",
         "session_answers_test.go",
         "stalled_holder_latency_test.go",

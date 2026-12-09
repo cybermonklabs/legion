@@ -52,13 +52,25 @@ func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generat
 		roles[name] = plan.RoleDef{Name: name, Type: typ}
 		definedRows = append(definedRows, record.PlanRole{Issue: key, Generation: generation, Role: name, PlanVersion: 2, Type: typ})
 	}
+	seedPlanSteps(t, pool, key, generation, stepsOfWords(key, generation, roles, words), definedRows...)
+}
+
+// seedNamedStepsPlan is seedStepsPlan with each step's agent named as register_plan names it
+// (record.NameAgents), so two keys of one role run on two claims, the second numbered.
+func seedNamedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
+	t.Helper()
+	seedPlanSteps(t, pool, key, generation, record.NameAgents(nil, nil, nil, stepsOfWords(key, generation, plan.BuiltinRoles(), words)))
+}
+
+// stepsOfWords is task a's steps of words (`role` or `role:key`), each of its role's type in roles.
+func stepsOfWords(key string, generation uint64, roles map[string]plan.RoleDef, words []string) []record.PlanStep {
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
 		role, agentKey, _ := strings.Cut(word, ":")
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
 			AgentKey: agentKey, Type: roles[role].Type})
 	}
-	seedPlanSteps(t, pool, key, generation, steps, definedRows...)
+	return steps
 }
 
 // seedPlanSteps writes one task and its steps, optionally with plan role definitions.
@@ -297,15 +309,12 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	})
 
-	t.Run("a plan whose one step is the tester is refused: it has no implementer", func(t *testing.T) {
+	// Plan v90 rule 12 and Verification p8-taken lift the no-implementer refusal: this task's
+	// tester reports the commit it tests and its final pass starts the owner's retro.
+	t.Run("a plan whose one step is the tester needs no implementer", func(t *testing.T) {
 		given := plan.Plan{ArtifactID: "plan-artifact", Version: 2, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "tester"}}, Text: "Test it."}}}
-		refusals := plan.Refusals(given, record.BuiltinDeployment)
-		want := []plan.Refusal{
-			{Task: "a", Reason: "task a has no step implementer. This release of Legion does not carry it out yet."},
-			{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."},
-		}
-		if !reflect.DeepEqual(refusals, want) {
-			t.Fatalf("the plan `tester` is refused with %+v, want the two reasons %+v", refusals, want)
+		if refusals := plan.Refusals(given, record.BuiltinDeployment); len(refusals) != 0 {
+			t.Fatalf("the plan `tester` is refused with %+v, want it accepted without an implementer", refusals)
 		}
 	})
 

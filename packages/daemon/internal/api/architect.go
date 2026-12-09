@@ -130,6 +130,7 @@ type PhaseBackwardRequest struct {
 	Issue    string      `json:"issue,omitempty"`
 	ReturnTo *int        `json:"returnTo,omitempty"`
 	Task     string      `json:"task,omitempty"`
+	Commit   *string     `json:"commit,omitempty"`
 }
 
 // PhaseBackwardResponse confirms the phase-backward fact committed.
@@ -159,9 +160,10 @@ type PhaseRetryResponse struct{}
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
 // of the one task at accepting.
 type SignOffRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
-	Task    string `json:"task,omitempty"`
+	GrantID string  `json:"grantId"`
+	Issue   string  `json:"issue"`
+	Task    string  `json:"task,omitempty"`
+	Commit  *string `json:"commit,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -1586,6 +1588,10 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
+	commit, ok := s.namedCommit(w, r, req.Commit)
+	if !ok {
+		return
+	}
 	grant, ok := s.redeem(w, r, req.GrantID)
 	if !ok {
 		return
@@ -1604,7 +1610,8 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
 			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason, ReturnTo: returnTo,
-				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}, PhaseBackwardResponse{})
+				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task,
+				Commit: commit, Direct: true, CommitRequired: s.commitRequired(architect.Claim)}, PhaseBackwardResponse{})
 		return
 	}
 	grant, ok = s.phaseWorkerGrant(w, r, req.GrantID)
@@ -1641,7 +1648,8 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim,
+			PhaseEntry: entry, Task: task, Commit: commit, Direct: true, CommitRequired: s.commitRequired(grant.Claim)}, PhaseBackwardResponse{})
 }
 
 // taskOfAgent is the task of the plan of issue key whose step the claim token runs: the task of the
@@ -1719,6 +1727,10 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
+	commit, ok := s.namedCommit(w, r, req.Commit)
+	if !ok {
+		return
+	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
 	if !ok || !s.architectOwns(w, r, grant, recorded, "sign_off") {
 		return
@@ -1727,7 +1739,8 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
+	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task,
+		Commit: commit, Direct: true, CommitRequired: s.commitRequired(grant.Claim)}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {

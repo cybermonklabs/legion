@@ -46,7 +46,7 @@ type stepRole string
 func stepOfWalk(w Walk, place record.TaskPlace) (agent plan.AgentID, role stepRole, typ plan.Type, ok bool) {
 	switch place.Kind {
 	case record.PlaceRetro:
-		return retroAgentID(w), "implementer", "", true
+		return retroAgentID(w), stepRole(record.ReportRole(w.Steps, place)), "", true
 	case record.PlaceMerge:
 		return "", "merger", "", true
 	case record.PlaceStep:
@@ -390,7 +390,10 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if err := e.writeCounts(ctx, tx, ended, &write); err != nil {
 		return false, err
 	}
-	return true, e.enqueue(ctx, tx, ended.Ref.Issue(), write)
+	if err := e.enqueue(ctx, tx, ended.Ref.Issue(), write); err != nil {
+		return false, err
+	}
+	return true, e.restoreEndedOwner(ctx, tx, ended)
 }
 
 // reportEndedStep adds the completion's report to its own ended run. The reference was resolved
@@ -487,9 +490,10 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 // run of accepting no start counted (upgradedStart) read.
 func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, error) {
 	issue := s.issue
-	switch at {
-	case phase.Accepting:
+	if s.walk.endingRole(at) == claim.RoleArchitect {
 		return record.OwnerClaim(issue)
+	}
+	switch at {
 	case phase.Merging:
 		merged, err := phaseFinishedBy(ctx, e.store, tx, issue.Key, at)
 		if err != nil || merged != nil {
@@ -530,6 +534,29 @@ func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
 		return "", false
 	}
 	return claim.Role(w.Steps[step.Position-1].Role), true
+}
+
+// workAgent addresses work to the agent of the task's step that does it (workPlace), using
+// that step's latest stored run before deriving the claim a not-yet-started step will use.
+// The hook keeps its requested role as its label, but the claim is this work's actual agent.
+func workAgent(s TaskScope, at phase.Phase, work claim.Role, runs []record.Run) (roleRecipient, bool, error) {
+	here, _ := s.walk.placeIn(at)
+	place, found := s.walk.workPlace(here, work)
+	if !found {
+		return roleRecipient{}, false, nil
+	}
+	step := s.walk.Steps[place.Position-1]
+	to := roleRecipient{issue: s.issue.Key, row: s.issue.Key, role: claim.Role(step.Role)}
+	if !recordsSteps(s.issue) {
+		return to, true, nil
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return roleRecipient{}, false, err
+	}
+	run, ran := record.RunOfStep(runs, s.issue.Key, record.RunningStep{Task: s.walk.Task, Place: place})
+	to.worker, err = latestStepWorker(project, s.issue, to.role, step, run, ran)
+	return to, err == nil, err
 }
 
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what
@@ -604,7 +631,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		}
 		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran)
 	}
-	if step.at == phase.Accepting {
+	if s.walk.endingRole(step.at) == claim.RoleArchitect {
 		place := step.place.TaskPlace()
 		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), agent); err != nil {
 			return err
@@ -745,6 +772,12 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 	for _, s := range scopes {
 		step, ok := standingStep(s)
 		if !ok || s.run.Kind() != "" {
+			continue
+		}
+		if own, found := ownersStep(s); found && (own.at != phase.Accepting || s.walk.Version.Source == record.PlanSourceOwner) {
+			if err := e.startOwnersStep(ctx, tx, s, own, func(at Standing) string { return resumeText(s.issue, at) }, "", false); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := e.startNamedStep(ctx, tx, s, step); err != nil {

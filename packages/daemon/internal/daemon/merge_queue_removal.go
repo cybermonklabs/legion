@@ -178,7 +178,13 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // A nil end leaves the row's end to its settle.
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
-// Zero sets no minimum.
+// Zero sets no minimum. ownerWaits says that token is the issue's owner, whose own steps wait on
+// the message, so a claim of it that failed or retired holds the row until the owner is started
+// again, rather than ending it. claimLost, where set, is the row's end at a claim that failed or
+// retired, in place of end, handed the claim's state: the end that tells the architect the message
+// will not reach its agent (mergeForwardMessage). reached, where set, records whom a delivered
+// message reached before the row ends (told, the claim as it was read before the publish, and
+// recipient, the session the listener names): an ask to the owner (mergeForwardTold).
 type heldMessage struct {
 	issue               record.Issue
 	token               claim.Token
@@ -192,6 +198,10 @@ type heldMessage struct {
 	creditUnnamedHolder bool
 	sentLaunch          uint64
 	toldAlready         string
+	beforePublish       func(context.Context) error
+	ownerWaits          bool
+	claimLost           func(ctx context.Context, state supervise.ClaimState) error
+	reached             func(ctx context.Context, told supervise.Claim, recipient string) error
 }
 
 // deliverHeld publishes m's message to the Envoy topic of m's role, and to nothing else, and holds
@@ -208,8 +218,10 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A reviewer whose issue pod is below the contract floor receives nothing there
-// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement.
+// retired, through m.claimLost where m has one; a message to the issue's owner (m.ownerWaits)
+// waits instead for the owner's next start. A reviewer whose issue pod is below the contract floor
+// receives nothing there (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for
+// replacement.
 // A released reviewer goes through the design gate and wake before the row waits for replacement.
 // A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
@@ -246,7 +258,14 @@ type heldMessage struct {
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	held := r.supervisedClaim(m.token)
 	if supervise.FailedOrRetired(held.State) {
-		if err := r.endUndelivered(ctx, row, m.end); err != nil {
+		if m.ownerWaits {
+			return wait.Errorf("%s waits for its %s's claim, which has %s, to be started again", m.what, m.role, held.State)
+		}
+		end := m.end
+		if m.claimLost != nil {
+			end = func(ctx context.Context, _ bool, _ uint64) error { return m.claimLost(ctx, held.State) }
+		}
+		if err := r.endUndelivered(ctx, row, end); err != nil {
 			return err
 		}
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
@@ -311,6 +330,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
+	if m.beforePublish != nil {
+		if err := m.beforePublish(ctx); err != nil {
+			return err
+		}
+	}
 	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
@@ -318,6 +342,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			m.what, holder, launch.Session, m.role, launch.Generation)
 	case published == nil:
 		r.log.Info(m.delivered, m.attributes...)
+		if m.reached != nil {
+			if err := m.reached(ctx, launch.Claim, holder); err != nil {
+				return err
+			}
+		}
 		if m.end != nil {
 			var told uint64
 			if (holder == "" && m.creditUnnamedHolder) || (holder != "" && launch.HoldsSession(holder)) {

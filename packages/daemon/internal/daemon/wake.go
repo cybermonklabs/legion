@@ -704,8 +704,34 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if r.backstop <= 0 {
 		return nil
 	}
-	if issue.Phase == phase.Accepting {
-		return r.armOwnerBackstop(ctx, issue)
+	owner, err := record.OwnerClaim(issue)
+	if err != nil {
+		return err
+	}
+	owns := slices.Contains(issue.RolesAt(record.StandsAt(issue)), claim.RoleArchitect)
+	if !owns {
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			// Release callers can hold the pre-start copy of the issue. Judge its current
+			// running steps from the same store that records the owner's run.
+			current, err := r.records.Issue(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if current != nil && current.Hold == nil && slices.Contains(current.RolesAt(record.StandsAt(*current)), claim.RoleArchitect) {
+				owns = true
+				return nil
+			}
+			open, err := r.records.OpenRetroOfIssue(ctx, tx, issue.Key)
+			owns = open != nil && open.Agent == owner
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if owns {
+		if err := r.armOwnerBackstop(ctx, issue); err != nil {
+			return err
+		}
 	}
 	workers := workflow.OpenWorkers(issue)
 	if len(workers) == 0 {
@@ -995,8 +1021,19 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 // issue's work, which is the one event of every caller, so a change to the idle release here must
 // keep the delete of the disks' record. A linger and a park keep both, because their issue comes
 // back. A runner with no tree store does nothing, as takeOverRelease says.
+//
+// The work of an issue whose retro after its close is its owner's is not over for that owner, whose
+// claim the close kept for the retro: the architect's backstop stays, so the release of its pod
+// before or after the close still brings the owner back to the retro, and every other backstop of
+// the issue goes (keptRetroOwner, store.CancelPodBackstopsBut).
 func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {
-	r.takeOverRelease(ctx, issue, "")
+	if r.trees != nil && r.keptRetroOwner(ctx, issue) {
+		if err := r.trees.CancelPodBackstopsBut(ctx, r.project, issue, claim.RoleArchitect); err != nil {
+			r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "kept", claim.RoleArchitect, "error", err)
+		}
+	} else {
+		r.takeOverRelease(ctx, issue, "")
+	}
 	if r.trees == nil {
 		return
 	}
@@ -1006,4 +1043,32 @@ func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {
 	if err := r.trees.DeleteIssuePodDisks(ctx, issue); err != nil {
 		r.log.Warn("wake: could not delete the record of the disks of the pods of a finished issue", "issue", issue, "error", err)
 	}
+}
+
+// keptRetroOwner says whether the open retro after issue's close (record.Store.OpenRetroOfIssue)
+// is its owner's, the issue's own architect (record.OwnerClaim) as the retro's agent: the claim
+// whose backstop an issue's close keeps (forgetIdleRelease). A read that fails says no, and is
+// logged, so every backstop of the issue goes as for any finished issue.
+func (r *outbox) keptRetroOwner(ctx context.Context, issue string) bool {
+	if r.pool == nil || r.records == nil {
+		return false
+	}
+	var kept bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := r.records.Issue(ctx, tx, issue)
+		if err != nil || stored == nil {
+			return err
+		}
+		owner, err := record.OwnerClaim(*stored)
+		if err != nil {
+			return nil
+		}
+		retro, err := r.records.OpenRetroOfIssue(ctx, tx, issue)
+		kept = err == nil && retro != nil && retro.Agent == owner
+		return err
+	}); err != nil {
+		r.log.Warn("wake: could not read the owner of an open retro after a close; every backstop of the issue goes", "issue", issue, "error", err)
+		return false
+	}
+	return kept
 }

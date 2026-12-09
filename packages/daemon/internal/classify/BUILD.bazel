@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/classify",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
     ],
@@ -31,6 +32,7 @@ go_test(
         "merge_state_test.go",
         "merge_wait_test.go",
         "move_fuzz_test.go",
+        "owner_merge_wait_test.go",
         "repeat_test.go",
         "run_fuzz_test.go",
         "run_test.go",

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # The live proof that a project's declared experiment draws a group for each new issue, and that
-# the group sets how the issue is done: the experiment `planning` gives its arm `a` the plan
-# `owner`, where the issue's owner gives its plan as today, and its arm `b` the plan `default`,
-# where the issue runs the project's default steps. Legion takes from that issue's owner only a
-# version that changes nothing but the text of its running task `default`. The
+# the group sets how the issue is done: owner takes its owner's plan, default runs project
+# defaults, and owner-alone runs task default on implementer:owner. Its own architect does
+# that step and its rated retro. Legion starts no implementer worker for either.
 # driver (packages/daemon/internal/daemon/plan_experiment_live_test.go, which this script builds
 # with `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy
 # on a database of its own, with its events on the run's own broker, and boots the whole daemon
@@ -31,6 +30,10 @@
 #     planning: variant a.` there for the first, as each record of a step names the variant of its
 #     issue's draw; control, run by hand: with envoy-client's `dispatch steps` printing the line
 #     after the runs, this check fails, naming where the line stands.
+#   - owner-alone: a third boot selects arm c for a fourth issue. Repeated register_plan
+#     calls are refused. The real CLI writes the owner's handoff in its registered session.
+#     Public complete_step reports identify the actual task and run for implementation and
+#     rated retro. The merger and retro run beside each other, and earlier draws stay a/b.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as

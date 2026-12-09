@@ -137,8 +137,11 @@ admission to close. The architect:
 5. decides what to do when a phase gets stuck, a review round cap is reached, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
 
-The architect writes no code. A child issue runs the steps its own plan names, or the default
-steps, as its root does, with a pull request of its own, inside the same tree.
+The architect writes code for an owner-keyed implementation step and for a forward merge Legion asks it to make.
+In the experiment group `owner-alone`, its own architect does the issue's one implementation step and its retro.
+Legion's merger still handles the pull request.
+A child issue runs its own plan or the selected default steps inside the same tree.
+A task with no pull request completes after its retro, with no merge or production check for that task.
 
 Size pull requests to deliver the work most efficiently and reliably, with no preference on their number.
 Each round tests a large pull request whole again; one failure holds all the work, and the request merges late.

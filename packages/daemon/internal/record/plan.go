@@ -681,10 +681,9 @@ func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
 	return ""
 }
 
-// PlaceRoleAt is the role that works place on steps, including the retro, merge and key owner's
-// acceptance (PlaceRole). A place with no role returns "".
+// PlaceRoleAt is the worker role of a place, including the task's retro.
 func PlaceRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
-	step, _ := StepAt(steps, place)
+	step, _ := StepOfPlace(steps, place)
 	return PlaceRole(place.Kind, step)
 }
 
@@ -1242,11 +1241,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
-			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
+			conflict_rounds, backward_moves, cap_told, branch, join_conflicts, last_pass_generation, last_pass_place, last_pass_starts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
-			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
+			conflict_rounds, backward_moves, cap_told, branch, join_conflicts, last_pass_generation, last_pass_place, last_pass_starts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)

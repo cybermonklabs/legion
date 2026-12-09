@@ -695,6 +695,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.phaseRetry},
 		{"POST /legion/v1/signoff", s.signOff},
+		{"POST /legion/v1/steps/complete", s.completeStep},
 		{"POST /legion/v1/roots/close", s.closeRoot},
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},

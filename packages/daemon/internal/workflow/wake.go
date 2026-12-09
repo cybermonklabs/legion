@@ -668,7 +668,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		// pass took is already bringing the pod back with a task of its own, and a claim this
 		// settlement did not wake is told as any live role is (tellChecks).
 		detail := settlementDetail(fact)
-		if role == claim.RoleArchitect {
+		if role == claim.RoleArchitect && slices.ContainsFunc(steps, func(step record.RunningStep) bool { return !step.Held && step.Phase == phase.Accepting }) {
 			detail = acceptanceSettled(fact, pr.Number, issue.Key)
 		}
 		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
@@ -685,26 +685,30 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 // settlementWakeRoles names the issue's own roles to wake from the task-filtered running steps
 // settlementReach read, under that task's hold, or the whole issue's steps and hold where no task
 // was selected. Each worker whose step takes work is named once, in step order. An unheld
-// acceptance also wakes the issue's own architect, last, only while the issue is in the workflow.
+// acceptance, and an unheld step of the key owner (a running step the owner's claim works, the
+// owner's retro among them), also wake the issue's own architect, last, only while the issue is in
+// the workflow: the owner, issue's own architect by rule (record.OwnerClaim), does that step as a
+// worker of its role would.
 func settlementWakeRoles(issue record.Issue, hold *record.Hold, steps []record.RunningStep) []claim.Role {
 	if hold != nil {
 		return nil
 	}
 	var roles []claim.Role
-	accepting := false
+	architect := false
 	for _, step := range steps {
 		if step.Held {
 			continue
 		}
-		if step.Phase == phase.Accepting {
-			accepting = true
+		// An owner's acceptance is its own turn, not a phase worker's (Issue.TakesWork), and so is
+		// every other step the owner's claim works.
+		if step.Phase == phase.Accepting || step.Role == claim.RoleArchitect {
+			architect = true
 		}
-		// An owner's acceptance is its own turn, not a phase worker's (Issue.TakesWork).
 		if record.StepTakesWork(hold, step) && !slices.Contains(roles, step.Role) {
 			roles = append(roles, step.Role)
 		}
 	}
-	if accepting && record.InWorkflow(issue) {
+	if architect && record.InWorkflow(issue) {
 		roles = append(roles, claim.RoleArchitect)
 	}
 	return roles
@@ -1060,6 +1064,13 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
 	}
 	row.RetroRun, row.RetroWake = retroRun, retroWake
+	// The owner's claim kept for the retro after its issue's close is told that retro only as an
+	// owner-step (tellOwner), so its wake only launches it: the ready of the launch tells the
+	// owner-step to a session that was not told it (claimReady), and no task of the wake's own
+	// reaches the owner beside it.
+	if retroRun != 0 && released.Role == claim.RoleArchitect {
+		row.Task = ""
+	}
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 

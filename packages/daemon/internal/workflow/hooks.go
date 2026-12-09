@@ -108,10 +108,9 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !taskWorks(s.walk, role) || plan.Overrides(string(role), s.walk.planRole(string(role)) != nil) {
+		if plan.Overrides(string(role), s.walk.planRole(string(role)) != nil) {
 			continue
 		}
-		prompted = append(prompted, string(role))
 		if recordsSteps(s.issue) && !runsRead {
 			var err error
 			if runs, err = e.store.Runs(ctx, tx, []string{s.issue.Key}); err != nil {
@@ -120,7 +119,18 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			runsRead = true
 		}
 		var worker claim.Token
-		if recordsSteps(s.issue) {
+		if _, step := record.BuiltinDeployment.Roles[string(role)]; step && claim.IsBuiltin(role) {
+			recipient, found, err := workAgent(s, to, role, runs)
+			if err != nil {
+				return err
+			}
+			if !found {
+				continue
+			}
+			worker = recipient.worker
+		} else if !taskWorks(s.walk, role) {
+			continue
+		} else if recordsSteps(s.issue) {
 			var run record.Run
 			if place, placed := s.walk.runPlace(role); placed {
 				run, _ = record.RunOfStep(runs, s.issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
@@ -130,15 +140,8 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			if err != nil {
 				return err
 			}
-			project, err := claim.ProjectToken(s.issue.Project)
-			if err != nil {
-				return err
-			}
-			worker, err = record.SuperviseClaimNamed(project, s.issue.Key, role, worker)
-			if err != nil {
-				return err
-			}
 		}
+		prompted = append(prompted, string(role))
 		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {
 			return err
@@ -158,7 +161,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 
 // taskWorks reads the roles of the task's steps and its own retro and merge.
 func taskWorks(w Walk, role claim.Role) bool {
-	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return record.PlaceRole(record.PlaceStep, step) == role }) {
+	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return claim.Role(step.Role) == role }) {
 		return true
 	}
 	return w.Merges && (role == record.TodaysRole(phase.Retro) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))

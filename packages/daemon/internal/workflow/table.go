@@ -55,6 +55,7 @@ const (
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
+	HasPullRequest    bool
 	GateOpen          bool
 	CloseWaits        bool
 }
@@ -85,6 +86,9 @@ func allow(Snapshot) bool { return true }
 // hasOpenOrMergedPR is the guard of the implementer's move on: a completion moves an issue only on
 // a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
+
+func hasPullRequest(s Snapshot) bool { return s.HasPullRequest }
+func noPullRequest(s Snapshot) bool  { return !s.HasPullRequest }
 
 // closeWaits and closeWaitsNot are the guards of the merge's two rows: a merge whose close waits
 // for anything enters verifying, and only a merge whose close waits for nothing closes the issue.
@@ -165,6 +169,15 @@ func TableOf(line []phase.Phase) []Row {
 				}
 			}
 			to := line[next]
+			if from == phase.Retro && step.trigger == TriggerRetroCompleted {
+				here := placeAt(line, at)
+				rows = append(rows,
+					Row{From: from, Trigger: step.trigger, Guard: hasPullRequest, To: to, FromPlace: here,
+						ToPlace: placeAt(line, next), Effects: effectsInto(to)},
+					Row{From: from, Trigger: step.trigger, Guard: noPullRequest, To: phase.Done, FromPlace: here,
+						ToPlace: here, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+				continue
+			}
 			rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: to, FromPlace: placeAt(line, at),
 				ToPlace: placeAt(line, next), Effects: effectsInto(to)})
 		}
@@ -200,6 +213,18 @@ func TableOf(line []phase.Phase) []Row {
 // or its plan names (returnTarget, returnStep), the step before an implementer included.
 func StoredTableOf(line []phase.Phase) []Row {
 	table := TableOf(line)
+	for at, from := range line {
+		if from != phase.Accepting {
+			continue
+		}
+		here := placeAt(line, at)
+		table = append(table, Row{From: from, Trigger: TriggerReviewRejected, Guard: allow,
+			To: phase.Implementing, FromPlace: here, Effects: effectsInto(phase.Implementing)})
+		for back := range at {
+			table = append(table, Row{From: from, Trigger: TriggerReviewRejected, Guard: allow,
+				To: line[back], FromPlace: here, ToPlace: placeAt(line, back), Effects: effectsInto(line[back])})
+		}
+	}
 	type move struct {
 		from, to record.TaskPlace
 		trigger  TriggerKind

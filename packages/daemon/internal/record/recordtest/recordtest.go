@@ -555,9 +555,9 @@ func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, project string, task record.TaskID, steps []record.PlanStep,
 	place record.TaskPlace, started time.Time, latest *record.Run,
 ) (record.Run, error) {
-	step, _ := record.StepAt(steps, place)
+	step, planned := record.StepOfPlace(steps, place)
 	role := record.PlaceRole(place.Kind, step)
-	token, err := claim.NewToken(project, issue.Key, role)
+	token, err := record.StepRunClaim(project, issue.Key, role, step, planned)
 	if err != nil {
 		return record.Run{}, fmt.Errorf("the run of %s %s/%s/%d: %w", issue.Key, task, place.Kind, place.Position, err)
 	}
@@ -571,11 +571,12 @@ func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record
 	if err := endIfOpen(ctx, tx, records, *latest); err != nil {
 		return record.Run{}, err
 	}
-	kept := record.StepRecord{Task: task.String(), Step: place.Position, Kind: place.Kind,
-		Role: string(role), Type: string(step.Type), Agent: string(token)}
+	typ := ""
 	if place.Kind == record.PlaceStep {
-		kept.Role = step.Role
+		typ = string(step.Type)
 	}
+	kept := record.StepRecord{Task: task.String(), Step: place.Position, Kind: place.Kind,
+		Role: string(record.ReportRole(steps, place)), Type: typ, Agent: string(token)}
 	return startEntryRun(ctx, tx, records, task, place, token, kept, record.RunEntry{}, started)
 }
 

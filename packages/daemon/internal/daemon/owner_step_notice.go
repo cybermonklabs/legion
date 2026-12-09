@@ -14,26 +14,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
-const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
+const ownerStepStaleLine = "outbox owner-step finished undelivered: its step no longer runs"
 
-// ownerStepRuns says whether the notice's stored run of the current generation remains open
-// and the issue stands unheld. An ended run or a held issue makes the notice stale.
-func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
+// ownerStepRuns resolves the notice's actual run, including an open owner retro
+// at an earlier generation. Its identity also selects the task text at delivery.
+func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (record.Run, bool, error) {
+	var run record.Run
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || stored == nil || stored.Hold != nil {
 			return err
 		}
-		run, ran, err := r.records.RunOfNotice(ctx, tx, issue, step)
+		var ran bool
+		run, ran, err = r.records.RunOfNotice(ctx, tx, issue, step)
 		runs = err == nil && ran && run.Mark == record.RunOpen
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
+		return record.Run{}, false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
-	return runs, nil
+	return run, runs, nil
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached

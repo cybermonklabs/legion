@@ -550,7 +550,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 // the issue stands in, which no worker's start begins (startStandingStep): accepting's step, and
 // nothing for admitted, which runs none (stepAt). The start of the owner's acceptance tells its
 // owner, the issue's own architect, the step as one owner-step with the task told composes
-// (tellOwnersAcceptance), so accepting is told the whole task a worker's start is given.
+// (tellOwnersStep), so every owner step gets the whole task a worker receives.
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). This function is the one place in
@@ -595,10 +595,14 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return err
 	}
 	if role == claim.RoleArchitect {
+		if step, own := ownersStep(s); own && (step.at != phase.Accepting || s.walk.Version.Source == record.PlanSourceOwner) {
+			return e.startOwnersStep(ctx, tx, s, step, func(at Standing) string { return startTaskOf(begun, s.issue, at) },
+				begun.StepWaitFrom, begun.StartMovedBack)
+		}
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-		return e.tellOwnersAcceptance(ctx, tx, s, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+		return e.tellOwnersStep(ctx, tx, s, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
 	if begun.Readmission == nil {
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
@@ -892,8 +896,26 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // s is the scope of the held task the retry releases. The phases rows are read once, for the
 // standing's text (standingText, which a step's text reads them for).
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, told func(Standing) string, freshSession bool) error {
-	if role == "" || role == claim.RoleArchitect {
+	if role == "" {
 		return nil
+	}
+	if role == claim.RoleArchitect {
+		owed, own, err := e.owedOwnersStep(ctx, tx, s.issue)
+		if err != nil || !own {
+			return err
+		}
+		at, err := e.standingPart(ctx, tx, s, nil)
+		if err != nil {
+			return err
+		}
+		work, err := e.ownerReviewTask(ctx, tx, s, told(at))
+		if err != nil {
+			return err
+		}
+		if err := e.store.GiveRunTask(ctx, tx, owed.run.Ref, work); err != nil {
+			return err
+		}
+		return e.tellOwner(ctx, tx, s.issue, owed.step, owed.run.Ref.Starts(), work)
 	}
 	issue, w := s.issue, s.walk
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
@@ -1657,6 +1679,9 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		agent = agentOf(w, place)
 	}
 	token, err := record.StepRunClaim(issue.Project, issue.Key, role, planStep, planned)
+	if step.place.Kind == record.PlaceRetro && record.OwnerWorksPlace(w.Steps, place) {
+		token, err = record.OwnerClaim(issue)
+	}
 	if err != nil {
 		return 0, "", err
 	}
@@ -1821,13 +1846,17 @@ const (
 // later version names. A commit is named, as `Handoff commit:`, whenever the completion reported
 // one: the head the planner's, the implementer's, the tester's or the reviewer's record names, and
 // the commit retro and the merger stand on.
-// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
-// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
-// check report is no phase completion and starts nobody), so the line names the tester: the
-// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
-// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
-// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
+// The tester's verdict is named as the tester's, so the reviewer it starts on a pass reads it as
+// the tester's report, never as a field of its own completion. Every other role's verdict is named
+// by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its summary after it
+// (verdictReport): a role the deployment or the plan defines, which writes no handoff record, and
+// the steps of the type review whose verdict ends them because no review on GitHub decides them
+// (the fresh agent of acceptance, the reviewer of a task with no pull request, a review step the
+// owner does; api/handoff.go takes a verdict from those, the tester and a role of the deployment
+// or the plan, and refuses one from Legion's other roles, VERDICT_ROLE_FORBIDDEN). <i> is the place
+// of the step the row's entry was raised for (StepPlace). A verdict the standing's lines already
+// name, by the reports before the step (reportsBefore, Standing.verdicts), is not named twice: task
+// leaves it out, and so does the move that composes the report a start keeps (handedOnce).
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
 // this head is the one it merges once the checks the repository requires pass, with no new review.
@@ -1851,6 +1880,9 @@ const (
 // task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
 // none of them.
 func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.PullRequest, reason string) string {
+	if slices.Contains(at.verdicts, handoff.StepPlace) {
+		handoff.Verdict = ""
+	}
 	return taskReported(issue, at, startReport(issue, at.phase, handoff, pr), reason)
 }
 
@@ -1868,10 +1900,11 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 
 // startReport is what a start of a step of issue, whose worker works at, tells between where the
 // work stands and its reason (task): the report of the step before it that handoff is the row of
-// (Handoff:, Handoff commit:, the tester's verdict or the report of a step of the deployment's),
-// then pr, the task's pull request, with what a retro and a merge read of it, each sentence after a
-// space. It reads issue's key and at and no standing, so the start of a step that waits for its
-// agent keeps it as written (Engine.start), and the start after the wait tells it in its place.
+// (Handoff:, Handoff commit:, the tester's verdict or the report of another role's step by its
+// verdict), then pr, the task's pull request, with what a retro and a merge read of it, each
+// sentence after a space. It reads issue's key and at and no standing, so the start of a step that
+// waits for its agent keeps it as written (Engine.start), and the start after the wait tells it in
+// its place.
 func startReport(issue record.Issue, at phase.Phase, handoff record.PhaseRow, pr *record.PullRequest) string {
 	var text string
 	if handoff.HandoffRecord != "" {
@@ -1886,11 +1919,8 @@ func startReport(issue record.Issue, at phase.Phase, handoff record.PhaseRow, pr
 	}
 	switch {
 	case handoff.Verdict == "":
-	case claim.IsDeploymentRole(handoff.Role):
-		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
-		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
-			text += " " + sentence(summary)
-		}
+	case handoff.Role != "" && handoff.Role != claim.RoleTester:
+		text += verdictReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}
@@ -2043,7 +2073,7 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // identify the worker, but no owner supplied a task block. rows is the issue's phases rows where
 // the caller read them, nil for none (standingPart).
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
-	if s.walk.Version.Source == record.PlanSourceDefault {
+	if s.walk.Version.Source == record.PlanSourceDefault && !ownerOfStep(s) {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
 		if err != nil {
 			return "", err
@@ -2054,7 +2084,11 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if err != nil {
 		return "", err
 	}
-	return resumeText(s.issue, at), nil
+	work, err := e.ownerReviewTask(ctx, tx, s, resumeText(s.issue, at))
+	if err != nil {
+		return "", err
+	}
+	return e.ownerMergeResume(ctx, tx, s, work)
 }
 
 // baseMergeRun is the tester's rule for every round of a parent (dispatch://INFRA-3320 R12 and

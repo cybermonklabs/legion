@@ -311,6 +311,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Priority: &priority,
 			Workers:  map[claim.Role]api.PhaseView{},
 		}
+		for _, step := range issue.Running {
+			if step.Place.Kind != record.PlaceMerge {
+				view.PlaceRole = string(step.Role)
+				break
+			}
+		}
 		// Each waiting start by its role and the claim it acts on (record.SuperviseRequest.ClaimOf,
 		// api.StartWaitView), once for each role and claim: the starts of one claim on two task
 		// branches (record.WaitingStart.Branch) are one entry here.

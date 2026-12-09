@@ -85,6 +85,9 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	if err := e.ownerMergeWritten(ctx, tx, recorded, pr); err != nil {
+		return err
+	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
 	}
@@ -1126,11 +1129,11 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, num
 // no open pull request on its branch (intake.PullRequestMissing, the daemon's per-issue read of
 // GitHub): the issue waits in implementing for a pull request recorded open at the handoff commit
 // (heldImplementationReady), and nothing else tells anybody it is missing - the implementer's
-// completion was applied with GitHub unread, or the pull request it read was closed without
-// merging since. The notice names the issue, the repository, the branch and the handoff commit,
-// and the topic of the implementer to tell: the claim that works the implementer's step
-// (issueRoleWorker, the claim of the implementer's open run). It says what to do. It tells
-// nothing when the issue has left implementing, its implementer's handoff is another commit, or an
+// completion was applied with GitHub unread, or its pull request closed without merging.
+// The notice names the issue, repository, branch, handoff commit and actual worker.
+// When the owner works that step, the notice says that the owner opens the pull request.
+// Other workers receive an explicit message.
+// It tells nothing when the issue left implementing, its handoff changed, or an
 // open or merged pull request is recorded: the read asked GitHub before the record changed, or the
 // merge told the architect (merged) and a completion moves the issue on it. A pull request
 // recorded open at another head than the handoff commit is told where the workflow records it
@@ -1155,11 +1158,19 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil {
 		return intake.Result{}, err
 	}
+	var open string
+	if owner, ownerErr := record.OwnerClaim(issue); ownerErr == nil && worker == owner {
+		open = fmt.Sprintf("Its implementer's step is its owner's (`%s%s`): that architect opens the pull request from %s itself",
+			notify.RoleTopicPrefix, owner, fact.Branch)
+	} else {
+		open = fmt.Sprintf("Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s",
+			notify.RoleTopicPrefix, worker, fact.Branch)
+	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
+			"%s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, open, issue.Key, fact.HandoffCommit, issue.Key)})
 }
 
 // tellPullRequestAtAnotherHead tells issue's architect, under pullRequestMissing's kind, that the

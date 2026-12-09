@@ -131,6 +131,12 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
 	}},
+	// The review-commit entry's comparison is in the shared report helper on this head: an
+	// owner's sign-off or backward move that must name its reviewed commit does so from that
+	// entry on; older callers cannot send the field.
+	{row: "A commit is required", compares: []comparisonSite{
+		comparedIn("internal/api/step_report.go", "server.commitRequired", "machine.Claim().PluginContract >= entryNumber(reviewCommitContract)"),
+	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.
 	{row: "The roll edge", compares: []comparisonSite{

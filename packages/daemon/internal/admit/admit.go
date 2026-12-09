@@ -3641,7 +3641,11 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 // held words, the grant and the repair all answer under the one rule the engine runs, and none of
 // them reads the daemon's own in its place.
 func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
-	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
+	facts, err := record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
+	if err == nil {
+		facts.FirstPhases, err = record.ReadFirstPhases(ctx, tx, a.store, issues, facts.Gates, a.engine.StepsByDefault, workflow.TakesNoPlan)
+	}
+	return facts, err
 }
 
 // slotFor says whether promoting this candidate must take one of the cap's slots for it: it

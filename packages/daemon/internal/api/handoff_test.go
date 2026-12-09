@@ -94,6 +94,8 @@ type handoffGitHub struct {
 	bearers []string
 	// served is each path the stand-in was asked for, relative to the repository.
 	served []string
+	// whileListing commits a fixture fact between the route's read and its apply.
+	whileListing func()
 }
 
 func newHandoffGitHub(t *testing.T) *handoffGitHub {
@@ -125,6 +127,11 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
 		case path == "pulls":
+			if g.whileListing != nil {
+				hook := g.whileListing
+				g.whileListing = nil
+				hook()
+			}
 			owner, _, _ := strings.Cut(g.repo, "/")
 			var listed []string
 			if g.fork {

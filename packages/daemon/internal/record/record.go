@@ -1445,6 +1445,9 @@ func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned
 		return "", err
 	}
 	if planned {
+		if step.PlanAgent().Owner() {
+			return claim.NewToken(project, issue, claim.RoleArchitect)
+		}
 		if _, agent := PlaceAgents(step, planned, role); agent != "" {
 			return claim.AgentToken(project, issue, agent)
 		}
@@ -1516,14 +1519,18 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 	return roles
 }
 
-// PlaceRole is the role that works a task's place under the plan in force at its start.
-// A stored run keeps this role even when a later plan changes or removes its step.
+// PlaceRole is the role whose claim works a place under the plan at its start.
+// For a retro, step is the last implementation step, selected by StepOfPlace.
+// A stored run keeps this worker role when a later plan changes its place.
 func PlaceRole(kind string, step PlanStep) claim.Role {
 	switch kind {
 	case PlaceMerge:
 		return claim.RoleMerger
 	case PlaceRetro:
-		return claim.RoleImplementer
+		if step.Role == "" || step.PlanAgent().Owner() {
+			return claim.RoleArchitect
+		}
+		return claim.Role(step.Role)
 	case PlaceStep:
 		if step.PlanAgent().Owner() {
 			return claim.RoleArchitect
@@ -2321,13 +2328,18 @@ type ConflictRead struct {
 // jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
 // and Own, which migration 20261205150818 marks on each ask recorded in implementing.
 // It leaves each out while empty. scanPullRequest uses json.Unmarshal, so earlier releases ignore
-// keys they do not know.
+// keys they do not know. Told is whom the ask's message reached, by the one rule of told an
+// owner-step's run holds too (OwnerTold, the daemon's ownerToldMark, Store.MarkMergeForwardTold),
+// and the zero OwnerTold, which reached nobody, is left out of the jsonb (omitzero), so an ask told
+// nobody has one encoding whichever release wrote it.
 // Checks is the required checks that had no pass on the head when the ask was made, each once and
 // sorted (classify.RequiredWithNoPass), for ConflictCheckNotGreen and empty for every other why.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`
 	Role       claim.Role           `json:"role,omitempty"`
+	Agent      claim.Token          `json:"agent,omitempty"`
+	Told       OwnerTold            `json:"told,omitzero"`
 	Phase      phase.Phase          `json:"phase"`
 	Own        bool                 `json:"own,omitempty"`
 	Why        ConflictWhy          `json:"why"`
@@ -2348,6 +2360,18 @@ func (m MergeForward) Asked() claim.Role {
 		return claim.RoleImplementer
 	}
 	return m.Role
+}
+
+// MergeForwardOpen says whether pr holds an ask of a merge forward that has not ended by the pull
+// request's own state: pr is open and holds an ask (MergeForward) that has not landed and that its
+// agent was not told is no longer its work (MergeForward.Withdrawn). A withdrawn ask is owed to
+// nobody (MergeForwardOwedAt), so its agent makes no merge for it, and the record keeps it for its
+// completion fence and for the reads that find who withdrew it. It is the pull request's half of
+// whether a merge forward asked of the owner is open (OwnerActsForMerge), and the one rule of an
+// open ask that the owner's step waits on (workflow's ownerStepWaitRefusal, ownerMergeWritten and
+// ownerMergeResume).
+func (pr PullRequest) MergeForwardOpen() bool {
+	return pr.State == PullRequestOpen && pr.MergeForward != nil && pr.MergeForward.Landed == "" && !pr.MergeForward.Withdrawn
 }
 
 // LandedMergeForward is a merge forward that landed before the ask the record holds
@@ -4154,6 +4178,8 @@ type Store interface {
 	// Runs is the latest run of each place of each of issues, whatever its mark, in one read
 	// (Postgres.Runs).
 	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// RetroStepRun reads the actual retro task/run of one owing generation.
+	RetroStepRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (Run, bool, error)
 	// OpenRunOfRole is the open run of issue that role works, and true; false where none is open;
 	// refused, naming both, where role works two (Postgres.OpenRunOfRole).
 	OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error)
@@ -4191,6 +4217,26 @@ type Store interface {
 	// OwnerStepPending says whether issue's outbox still holds an unpublished owner-step of the
 	// run step names (Postgres.OwnerStepPending).
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
+	// DropOwnerSteps deletes the owner-steps of the run step names that issue's outbox holds and
+	// no runner leased (Postgres.DropOwnerSteps).
+	DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error
+	// SlotWritePending says whether the outbox still holds a supervise slot_credential row of the
+	// claim token queued before the row before (workflow's ownerSlotCredential and the end of a
+	// merge forward asked of the owner): the write of an owner's slot back to its own App, which a
+	// later notice to that claim waits for (the daemon's deliverNotice; Postgres.SlotWritePending).
+	SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error)
+	// MarkMergeForwardTold records told, whom a merge-forward ask of issue's head head to agent
+	// reached (OwnerTold), on the merge forward the record holds (MergeForward.Told), while the
+	// record's ask is still of that head and agent and has not landed (Postgres.MarkMergeForwardTold).
+	// It is the one record that a session holds the ask's message: a delivered row is deleted.
+	MarkMergeForwardTold(ctx context.Context, tx pgx.Tx, issue, head string, agent claim.Token, told OwnerTold) error
+	// MarkLastStepPassed records on the run ref names, at the pass of its task's last step, whether
+	// the task had a pull request then (Postgres.MarkLastStepPassed); LastStepPassed reads that
+	// decision back from the run that wrote it, and LastPassedRun is the run of task's place that
+	// carries it, the decision belonging to its immutable stored run.
+	MarkLastStepPassed(ctx context.Context, tx pgx.Tx, ref StepRef, pullRequest bool) error
+	LastStepPassed(ctx context.Context, tx pgx.Tx, ref StepRef) (*bool, error)
+	LastPassedRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (Run, bool, error)
 	// KeepStartTotals keeps what the start of the run ref names read of its agent, on that run's
 	// row, which the run's end reads with the run (Postgres.KeepStartTotals).
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error

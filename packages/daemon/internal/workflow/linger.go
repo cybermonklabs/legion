@@ -487,6 +487,14 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // plan opens no check. With neither a carrier nor a wait, it records nothing and logs the missing
 // path if pr is merged and the project checks production.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
+	scope, err := e.mergingScope(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	present, err := e.retroDecision(ctx, tx, scope, pr)
+	if err != nil || !present {
+		return err
+	}
 	if path.waitFor != "" && e.checkRole() != "" {
 		e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 			"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)

@@ -78,10 +78,10 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
 
 /** The handoff report of a tool that must never complete a phase. */
 const noHandoffReport = async (
-  issue: HandoffRecordFields,
-  role: LegionStepRole
+  role?: LegionStepRole,
+  issue?: HandoffRecordFields
 ): Promise<never> => {
-  throw new Error(`no handoff report expected for the ${role} at ${issue.phase}`);
+  throw new Error(`no handoff report expected for the ${role} at ${issue?.phase}`);
 };
 
 /** The branch-head lookup of a tool that must never read a branch head. */
@@ -282,6 +282,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "request_backward_move",
         "retry_or_escalate",
         "sign_off",
+        "complete_step",
         "report_defect",
         "withdraw_defect",
         "close_root",
@@ -312,11 +313,19 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     since: { type: "string" },
     artifactId: { type: "string" },
     version: { type: "number" },
-    step: { type: "string", enum: ["criteria", "spec"] },
+    // register_gate's design-gate step, or complete_step's place of a step in the task.
+    step: {
+      anyOf: [
+        { type: "string", enum: ["criteria", "spec"] },
+        { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      ],
+    },
     basis: { type: "string" },
     basisVersion: { type: "number" },
     issues: { type: "array", items: { type: "string" } },
     task: { type: "string" },
+    run: { type: "number" },
+    commit: { type: "string" },
     to: {
       type: "string",
       enum: [
@@ -367,10 +376,12 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
  * operations, fields, flags and values that description names. */
 const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   artifactId: ["register_gate", "register_plan", "--artifact"],
-  step: ["register_gate", "criteria", "spec"],
+  step: ["register_gate", "criteria", "spec", "complete_step"],
   basis: ["register_gate", "basisVersion", "reason"],
   basisVersion: ["register_gate"],
-  task: ["stop_task", "plan_task", "default"],
+  task: ["stop_task", "plan_task", "default", "complete_step"],
+  run: ["complete_step"],
+  commit: ["complete_step", "handoff_complete", "sign_off", "request_backward_move"],
   reason: [
     "close_root",
     "request_backward_move",
@@ -453,7 +464,7 @@ test("a root architect's handoff_complete is refused as unavailable before its a
     content: [
       {
         type: "text",
-        text: 'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; handoff_complete is not available to a root architect session, which runs no phase',
+        text: 'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, commit, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; handoff_complete is not available to a root architect session, which runs no phase',
       },
     ],
   });
@@ -806,7 +817,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task, commit',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -2027,7 +2038,7 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({ commit: TIP, handoffId: RECORD.id, handoffVersion: 2 }),
+    handoffReport: async () => async () => ({ commit: TIP, handoffId: RECORD.id, handoffVersion: 2 }),
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
@@ -2297,7 +2308,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issue, role) =>
+      handoffReport: async () => async (issue, role) =>
         findHandoffReport({ ...issue, role, env: paneEnv, jj, latestHandoff }),
       branchHead: noBranchHead,
       dispatch: noDispatch,
@@ -2469,7 +2480,7 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issue, claimRole) =>
+      handoffReport: async () => async (issue, claimRole) =>
         findHandoffReport({
           ...issue,
           role: claimRole,
@@ -2521,7 +2532,7 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (issue, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
         ...issue,
         role,
@@ -2580,7 +2591,7 @@ test("a completion once the issue moved on posts the role's own newest record of
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (record, claimRole) =>
+      handoffReport: async () => async (record, claimRole) =>
         findHandoffReport({
           ...record,
           role: claimRole,
@@ -2634,7 +2645,7 @@ test("an implementer whose issue is in testing posts its implement record, thoug
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (issue, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
         ...issue,
         role,
@@ -2687,7 +2698,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (issue, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
         ...issue,
         role,
@@ -3020,7 +3031,7 @@ test("a refused completion surfaces the daemon's code", async () => {
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (issue, role) =>
+    handoffReport: async () => async (issue, role) =>
       findHandoffReport({
         ...issue,
         role,
@@ -3537,7 +3548,7 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(31);
+  expect(declared).toHaveLength(32);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3557,6 +3568,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "request_backward_move",
       "retry_or_escalate",
       "sign_off",
+      "complete_step",
       "report_defect",
       "withdraw_defect",
       "close_root",

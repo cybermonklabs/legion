@@ -152,16 +152,18 @@ export type HandoffRecordFields = Pick<
   "phase" | "completionPhase" | "stepRole" | "pullRequest"
 >;
 
-/** What a completion by `role` reports beside its summary, read from `issue`, the daemon's record
- * of the issue for the claim (`findHandoffReport`), as each harness's `legion` tool asks it.
- * `issue.pullRequest` is the issue's pull request as the daemon's record holds it: where it is merged
- * at a head and `legion/<issue>` is not on origin at all, as once GitHub deleted it, a `@-` at
- * that head whose record names it is not refused as unpushed, one whose record names another head
- * is refused naming the rewrite at that head, and any other `@-` is refused naming that head. */
-export type HandoffReporter = (
+/** Resolves captured evidence using the daemon's authoritative completion phase. */
+export type HandoffReportResolver = (
   issue: HandoffRecordFields,
   role: LegionStepRole
 ) => Promise<HandoffReport>;
+
+/** Captures raw evidence before the first daemon read. A known role narrows
+ * possible writers, never the completion phase. A supplied record resolves at once. */
+export type HandoffReporter = (
+  role?: LegionStepRole,
+  record?: HandoffRecordFields
+) => Promise<HandoffReportResolver>;
 
 /** The handoff a file-backed phase ends with, by the phase's word, and the role that works it:
  * the daemon's `phase.Handoff` table (each phase's word and writer), mirrored. */
@@ -250,16 +252,12 @@ export function paneHandoffReport(
   session: string,
   userAgent: string
 ): HandoffReporter {
-  return (issue, role) =>
-    findHandoffReport({
-      phase: issue.phase,
-      completionPhase: issue.completionPhase,
-      stepRole: issue.stepRole,
-      pullRequest: issue.pullRequest,
+  return (role, record) =>
+    captureHandoffReport(
+      { env, latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent) },
       role,
-      env,
-      latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent),
-    });
+      record
+    );
 }
 
 /** A variable the pane's jj is run with, or an error naming what the caller cannot do without it
@@ -302,6 +300,83 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 
 /** The jj command that answers the commit the workspace stands on, `@-`. */
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
+
+type Captured<T> = { readonly value: T } | { readonly error: unknown };
+
+async function captureRead<T>(read: () => Promise<T>): Promise<Captured<T>> {
+  try {
+    return { value: await read() };
+  } catch (error) {
+    return { error };
+  }
+}
+
+function capturedValue<T>(read: Captured<T>): T {
+  if ("error" in read) throw read.error;
+  return read.value;
+}
+
+function carriedBranch(bookmark: string, stands: string): readonly string[] {
+  return ["log", "-r", `${pushedBranch(bookmark)} & ${stands}::`, "--no-graph", "-T", "commit_id"];
+}
+
+/** Captures every input a later authoritative phase may select. Unused read
+ * errors stay unused. A record supplied by a rated call keeps record-first behavior. */
+export async function captureHandoffReport(
+  input: Pick<HandoffReportInput, "env" | "latestHandoff" | "jj">,
+  role?: LegionStepRole,
+  record?: HandoffRecordFields
+): Promise<HandoffReportResolver> {
+  if (record !== undefined && role !== undefined) {
+    const report = await findHandoffReport({ ...input, ...record, role });
+    return async () => report;
+  }
+  const { LEGION_ISSUE, LEGION_WORKSPACE } = input.env;
+  const env = { LEGION_ISSUE, LEGION_WORKSPACE };
+  const jj = input.jj ?? pathJj;
+  const records = new Map<string, Captured<LatestHandoffRecord>>();
+  for (const handoff of Object.values(FILE_BACKED)) {
+    if (role !== undefined && handoff.role !== role) continue;
+    records.set(handoff.word, await captureRead(async () => {
+      const { issue } = issueBranch(env, FOR_HANDOFF);
+      const record = await input.latestHandoff(issue, handoff.word);
+      return { id: record.id, version: record.version, body: record.body };
+    }));
+  }
+  const workspaceReads = new Map<string, Captured<string>>();
+  const readJj = async (args: readonly string[]) => {
+    const read = await captureRead(() =>
+      jj(args, requiredVariable(env, "LEGION_WORKSPACE", FOR_HANDOFF))
+    );
+    workspaceReads.set(JSON.stringify(args), read);
+    return read;
+  };
+  const standing = await readJj(STANDING);
+  if ((role === undefined || role === FILE_BACKED.implementing?.role) && "value" in standing) {
+    const branch = await captureRead(async () => issueBranch(env, FOR_HANDOFF).bookmark);
+    if ("value" in branch) {
+      const carried = await readJj(carriedBranch(branch.value, standing.value));
+      if ("value" in carried && carried.value === "") {
+        await readJj(["log", "-r", pushedBranch(branch.value), "--no-graph", "-T", "commit_id"]);
+      }
+    }
+  }
+  return (issue, actedRole) => findHandoffReport({
+    ...issue,
+    role: actedRole,
+    env,
+    latestHandoff: async (_issue, word) => {
+      const read = records.get(word);
+      if (read === undefined) throw new Error(`handoff evidence was not captured for ${word}`);
+      return capturedValue(read);
+    },
+    jj: async (args) => {
+      const read = workspaceReads.get(JSON.stringify(args));
+      if (read === undefined) throw new Error(`workspace evidence was not captured for jj ${args.join(" ")}`);
+      return capturedValue(read);
+    },
+  });
+}
 
 /** A commit as a handoff record names it: 40 lower-case hexadecimal characters, the shape every
  * role's prompt asks for and the one the daemon compares a completion's head against. */
@@ -422,10 +497,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   // its push and wrote its record against the branch's tip at origin is refused here, and told of
   // its record too: once `@-` is pushed, a record naming that older tip names a commit the round's
   // work is not.
-  const tip = await jj(
-    ["log", "-r", `${pushedBranch(bookmark)} & ${stands}::`, "--no-graph", "-T", "commit_id"],
-    workspace
-  );
+  const tip = await jj(carriedBranch(bookmark, stands), workspace);
   if (tip === "") {
     // The module doc's deleted-branch exception.
     const merged =

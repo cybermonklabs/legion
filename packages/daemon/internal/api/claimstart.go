@@ -54,6 +54,24 @@ import (
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
 	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
+	if supervise.FailedOrRetired(c.State) && c.Role == claim.RoleArchitect {
+		// An architect is relaunched by its machine; the owner at a step of its own is then told that
+		// step again by the workflow's restart (restartWorkedPhase, ownersOwnPlace), whose refusal
+		// leaves the relaunch standing and is logged.
+		status, notRestarted, started, ok := s.machineRetry(w, r, m, token, fresh, forgot, by)
+		if !ok || !started {
+			return status, notRestarted, started, ok
+		}
+		told, refusal, _, restarted := s.restartWorkedPhase(r, token, c, fresh)
+		switch {
+		case !restarted:
+			return status, notRestarted, started, ok
+		case refusal != "":
+			s.log.Warn("api: a retry relaunched an architect, and the restart that tells an owner its step again was refused", "claim", token, "issue", c.Issue, "refusal", refusal)
+			return status, notRestarted, started, ok
+		}
+		return told, notRestarted, started, ok
+	}
 	if supervise.FailedOrRetired(c.State) {
 		if isPhaseWorker(c.Role) {
 			ctx, decided := s.decision(r, token)
@@ -129,16 +147,31 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // not happened. The line this logs says the start waits and for what.
 func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
 	waits *slotWait, restarted bool) {
-	if !isPhaseWorker(c.Role) || s.pool == nil {
+	// An architect's retry restarts a phase only where it is the owner at a step of its own
+	// (ownersOwnPlace), whose restart tells the owner that step again (workflow's restart); every
+	// other architect's retry is the machine's alone. A phase worker is refused during the daemon's
+	// stop before its issue is read, the owner once the read says it stands at its own step.
+	architect := c.Role == claim.RoleArchitect
+	if !isPhaseWorker(c.Role) && !architect || s.pool == nil {
 		return 0, "", nil, false
 	}
-	if stopping := s.stopRefusal("retry"); stopping != "" {
-		return http.StatusServiceUnavailable, stopping, nil, true
+	if !architect {
+		if stopping := s.stopRefusal("retry"); stopping != "" {
+			return http.StatusServiceUnavailable, stopping, nil, true
+		}
 	}
 	recorded, err := s.recordedIssue(r.Context(), c.Issue)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
+	}
+	if architect {
+		if recorded == nil || !ownersOwnPlace(*recorded, token) {
+			return 0, "", nil, false
+		}
+		if stopping := s.stopRefusal("retry"); stopping != "" {
+			return http.StatusServiceUnavailable, stopping, nil, true
+		}
 	}
 	held, heldOfRole, err := s.heldTaskOfClaim(r.Context(), recorded, c.Role, c.Token)
 	if err != nil {
@@ -196,6 +229,24 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	}
 	s.log.Info("api: a retry restarted a phase", "claim", token, "issue", c.Issue, "phase", working)
 	return http.StatusAccepted, "", nil, true
+}
+
+// ownersOwnPlace says whether token, an architect's claim, is the owner of issue by rule, the
+// issue's own architect (record.OwnerClaim), and a running step of issue where it stands
+// (record.StandsAt) is the owner's: a step of the key owner, its acceptance among them (the
+// default steps' acceptance:owner too), or the owner's retro, each of which the owner's claim works
+// (record.RunningStep.Role, the architect). There the workflow's restart tells the owner its step
+// again (workflow's restart). An architect anywhere else — a root at admitted, a sub-architect of
+// another issue, an issue whose standing step is a worker's — has no step a restart tells it.
+func ownersOwnPlace(issue record.Issue, token claim.Token) bool {
+	owner, err := record.OwnerClaim(issue)
+	if err != nil || owner != token {
+		return false
+	}
+	at := record.StandsAt(issue)
+	return slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+		return step.Phase == at && step.Role == claim.RoleArchitect
+	})
 }
 
 // worksPhase says whether role works a step of recorded at the phase it stands at

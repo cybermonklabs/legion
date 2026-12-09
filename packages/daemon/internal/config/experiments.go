@@ -54,9 +54,8 @@ var experimentUnits = []ExperimentUnit{ExperimentTree, ExperimentIssue}
 // the plan with register_plan, and an issue whose owner gives none runs the project's default
 // steps. PlanGroupDefault runs the project's default steps (Project.RunsByDefault), and Legion
 // takes from the issue's owner only a version that changes nothing but the text of its running
-// task default. PlanGroupOwnerAlone is the owner doing the whole issue
-// itself in one step, which this release refuses at load. The zero value is an arm that names no
-// plan, whose issues run as with no experiment.
+// task default. PlanGroupOwnerAlone runs implementer:owner and the owner's
+// rated retro. The zero value sets no plan group.
 type PlanGroup string
 
 const (
@@ -488,10 +487,9 @@ func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
 // arm names none), optional `config_files` read as `role_config_files`' lists are
 // (readOverlayFiles), an optional `instructions` path the daemon reads at boot, and an optional
 // `plan`, one of the words of PlanGroup. Neither file key is required: the arm that names no file
-// is the control the others are measured against. `plan: owner-alone` is refused: this release
-// does not carry it out. A name outside experimentNamePattern and a `plan` that is no word of
-// PlanGroup are named as written only where they have a key's shape (keyShape), as an
-// experiment's name is (readExperiments), and by their place otherwise; a name the pattern takes
+// is the control the others are measured against. Unknown plan words are quoted
+// only when nameShape permits it. Other values are refused by location.
+// An experiment's name follows readExperiments. A name the pattern takes
 // that holds a token's run (tokenShaped) is named by the variant's place (`variants[1]`,
 // Variant.place) in every refusal of it, a name given twice among them. A weight below 1 is
 // refused with its number only where the number's text holds no such run; where it holds one the
@@ -561,12 +559,10 @@ func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 		}
 		switch variant.Plan = PlanGroup(plan); {
 		case plan == "":
-		case !slices.Contains(planGroups, variant.Plan) && !keyShape(plan):
-			return nil, shapelessWord(lineOf(field+".plan", fields["plan"]), "owner or default")
+		case !slices.Contains(planGroups, variant.Plan) && !nameShape(plan):
+			return nil, shapelessWord(lineOf(field+".plan", fields["plan"]), "owner, default or owner-alone")
 		case !slices.Contains(planGroups, variant.Plan):
-			return nil, fmt.Errorf("%s.plan must be owner or default (got %q)", field, plan)
-		case variant.Plan == PlanGroupOwnerAlone:
-			return nil, fmt.Errorf("%s.plan is owner-alone: the owner doing the whole issue itself in one step. This release of Legion does not carry it out yet.", field)
+			return nil, fmt.Errorf("%s.plan must be owner, default or owner-alone (got %q)", field, plan)
 		}
 		variants = append(variants, variant)
 	}

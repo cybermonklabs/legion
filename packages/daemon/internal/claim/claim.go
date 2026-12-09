@@ -39,3 +39,6 @@ const RoleSubOwner Role = "sub-owner"
 // none of Roles, and NewToken never builds a token of it; its one token is ControllerToken. The
 // daemon holds such a claim only when it launches the controller itself (`controller: daemon`).
 const RoleController Role = "controller"
+
+// RoleAcceptance is a fresh step worker, distinct from owner acceptance.
+const RoleAcceptance Role = "acceptance"

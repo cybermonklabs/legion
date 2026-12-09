@@ -49,6 +49,7 @@ import {
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import pkg from "../package.json";
+import { completeOwnerStep } from "./complete-step";
 
 /** This plugin's own build, which `read_build` answers with: the manifest of the module this
  * process loaded, never a path on the image. A relaunch installs the plugin pair fresh under
@@ -112,6 +113,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "request_backward_move",
     "retry_or_escalate",
     "sign_off",
+    "complete_step",
     "report_defect",
     "withdraw_defect",
     "close_root",
@@ -156,7 +158,8 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
-  sign_off: ["issue", "task"],
+  sign_off: ["issue", "task", "commit"],
+  complete_step: ["issue", "step", "task", "run", "summary", "verdict", "commit", "return_to", "plan_rating", "plan_reason"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
@@ -610,14 +613,15 @@ function toolSchema(pi: PiApi): unknown {
       )
       .optional(),
     version: z.number().optional(),
-    // The steps are `DESIGN_GATE_STEPS`, the one tuple the contracts package holds them in, so
-    // this schema and the daemon's own (`LegionGateRegisterRequest.shape.step`) admit the same
+    // register_gate's steps are `DESIGN_GATE_STEPS`, the one tuple the contracts package holds them
+    // in, so this schema and the daemon's own (`LegionGateRegisterRequest.shape.step`) admit the same
     // words and a step added to the contract reaches both. The tuple is what crosses, not a zod
-    // schema: this schema is built with the host's own zod instance (`pi.zod`).
+    // schema: this schema is built with the host's own zod instance (`pi.zod`). complete_step's
+    // step is the place of a step in the issue's task, a whole number (`LegionCompleteStepRequest`).
     step: z
-      .enum(DESIGN_GATE_STEPS)
+      .union([z.enum(DESIGN_GATE_STEPS), zodSchemaApi(z).number({ int: true, min: 0 })])
       .describe(
-        "register_gate's design-gate step: criteria for the issue's Verification document, spec for its primary document. A deployment that gates one step takes a registration of that step's document without it"
+        "register_gate's design-gate step: criteria for the issue's Verification document, spec for its primary document. A deployment that gates one step takes a registration of that step's document without it. complete_step's step: the place in your issue's task of the step you report, 1 for its first, or 0 for your retro, whose report carries plan_rating and plan_reason, as its owner-step notice names it (ownerStep's place)"
       )
       .optional(),
     // A basis (dispatch://INFRA-3320, R1): the ancestor's document for the same step, which the
@@ -639,7 +643,19 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act. complete_step's task: the task of the run you report, as its owner-step notice names it (ownerStep's task); leave it out to take it from the newest owner-step of that step this session was shown"
+      )
+      .optional(),
+    run: z
+      .number()
+      .describe(
+        "complete_step's run: the run of the step you report, as its owner-step notice names it (ownerStep's starts, 0 for a run with no count); leave it out to take it from the newest owner-step of that step this session was shown"
+      )
+      .optional(),
+    commit: z
+      .string()
+      .describe(
+        "complete_step's commit, 40 lower-case hexadecimal characters: at a review step of yours (your reviewer step, your acceptance), the commit you reviewed, which it requires; the daemon records it as the commit that step's next run reads from. At a step of a role your deployment or the plan defines, the commit you name, or else the commit your workspace stands on. A report of any other step takes its commit from the workspace and its handoff record, as handoff_complete does, and takes none of yours. handoff_complete's commit: the fresh agent of acceptance names the commit it reviewed, which its completion requires; a production check's report takes none. sign_off's and request_backward_move's commit, which each sends only where you give one: the head you read, 40 lower-case hexadecimal characters. Name it where a merge forward landed while your step waited, the landed head the daemon told that step again: the daemon records it as the step's reviewed commit, and refuses there the head the merge replaced (HANDOFF_HEAD_MERGED_FORWARD) and a call that names none (OWNER_COMMIT_REQUIRED)"
       )
       .optional(),
     to: phaseOp.to,
@@ -928,19 +944,9 @@ export function createLegionTool(deps: {
   /** Told of each `ready_for_update` that succeeded: the session has answered the daemon's
    * update message on its pod, and the turn it answered in is to be continued by no reminder. */
   readonly onUpdateAnswered: (context: SessionContext) => void;
-  /** What a completion by `role` reports beside its summary, read from the daemon's record of the
-   * issue for the claim (`findHandoffReport`): for a file-backed phase the record names for the
-   * claim's completion (`completionPhase`; from a daemon before that key, the issue's phase where
-   * the role works it), the newest Dispatch handoff record of that phase and the head its body
-   * names under `head`, which for the implementer's round, while the issue stands in
-   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`
-   * (or the merged head of a branch GitHub deleted, `HandoffReporter`); otherwise, and for a left
-   * phase with no record or an implementer's left record naming no head, the commit the workspace
-   * stands on, alone. Throws naming the remedy when the issue's phase the claim's run stands in has
-   * no record, Dispatch does not answer, a daemon that names no phase leaves the role at a phase
-   * it does not work, or, in implementing, the implementer's record names no head, the commit its
-   * workspace stands on is not pushed (save at that merged head), or its record's head is not that
-   * commit. */
+  /** Captures raw evidence before the first daemon request. The returned resolver
+   * uses the daemon's authoritative completion phase. Owner step 0 and checks
+   * read no handoff or workspace. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
@@ -1044,9 +1050,10 @@ export function createLegionTool(deps: {
         "(ISSUE_ALREADY_RELEASED), a version that changes a task that is done (TASK_DONE), a plan given for a run of the issue " +
         "that ended before Legion applied it: give it again (PLAN_STALE_GENERATION), and every plan of a recorded issue whose tree " +
         "lingers after it left the workflow, the plan in force among them (TREE_LINGERING). " +
-        "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
-        "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
-        "the same plan given again gets the same answer. " +
+        "An issue assigned plan default or owner-alone takes no plan from its owner (PLAN_NOT_TAKEN). " +
+        "Both accept only a version changing the running task default's text. Every repeated refusal changes nothing. " +
+        "owner-alone runs one implementer:owner step in the issue's own architect session, then that owner's rated retro. " +
+        "Legion starts no phase worker for either. Its merger and production work remain Legion's. " +
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the issue is " +
         "held, `holdReason` task-stopped, until a later version of the plan, given with register_plan, changes or replaces that task, " +
         "or, on a root, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
@@ -1055,8 +1062,8 @@ export function createLegionTool(deps: {
         "issue whose first step has not run, the stop first settles the plan that step would walk, the newest plan you gave or the " +
         "project's default steps (task default), and then stops its task. The daemon refuses a task the plan does not hold " +
         "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
-        "workflow (TREE_LINGERING), every task of an issue whose experiment's group runs the project's default steps, since its owner " +
-        "stops none of its tasks (PLAN_NOT_TAKEN), a stop of a root that waits on a person before its first step " +
+        "workflow (TREE_LINGERING), every task of an issue assigned default or owner-alone, since its owner stops none of its tasks " +
+        "(PLAN_NOT_TAKEN), a stop of a root that waits on a person before its first step " +
         "(TASK_AWAITING_PERSON: change its task with a later version of the plan, or stop it once the person has answered) and a stop " +
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
@@ -1608,15 +1615,23 @@ export function createLegionTool(deps: {
             });
             return jsonSuccess({});
           }
+          case "complete_step":
+            return jsonSuccess(await completeOwnerStep(client, active, handoffReport, parameters,
+              context.sessionManager.getBranch?.() ?? context.sessionManager.getEntries(), restart));
           case "sign_off": {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
             // step, in merging, or in retro on a run that started before this release, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
+            const commit = parameters.commit;
+            if (commit !== undefined && (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit))) {
+              throw new Error("sign_off's commit is the full lower-case SHA you read");
+            }
             await retryWhileDaemonRestarts(
               "sign_off",
               async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
+                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task,
+                  ...(typeof commit === "string" ? { commit } : {}) }),
               restart
             );
             return jsonSuccess({});

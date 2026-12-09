@@ -83,10 +83,12 @@ func (s TaskScope) workPhase() phase.Phase {
 	return s.walk.workPhase(s.issue)
 }
 
-// stepIsOf says whether the step s's task stands at is role's to report on, where the phase alone
-// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
-// role of a running step there (RunsAt) works it. At every other phase it answers true.
+// stepIsOf holds a custom step or retro to its work role. The retro belongs to the task's last
+// implementation step, not always Legion's implementer; an owner report is fenced by its run.
 func (s TaskScope) stepIsOf(role claim.Role) bool {
+	if s.at() == phase.Retro {
+		return role == record.ReportRole(s.walk.Steps, record.TaskPlace{Kind: record.PlaceRetro})
+	}
 	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
 }
 
@@ -718,6 +720,15 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return noPlanScope(issue), nil, nil
 	}
 	if fact.Requester == claim.RoleArchitect {
+		if fact.Task != "" {
+			if s, ok := scopeOn(issue, stored, fact.Task); ok && ownerOfStep(s) {
+				return s, nil, nil
+			}
+		} else if s, err := standingScopeOn(issue, stored); err != nil {
+			return TaskScope{}, nil, err
+		} else if ownerOfStep(s) {
+			return s, nil, nil
+		}
 		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
 		if refusal != nil || ok {
 			return s, refusal, nil
@@ -966,11 +977,17 @@ func carriesRun(p phase.Phase) bool {
 // (WriteIssue). No caller hands it a phase of its own: each moves a task or sets the issue's own
 // states, and the function reads those.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) (record.Issue, error) {
+	written := issue
+	written.Phase, written.Hold = at, hold
+	// The issue's half of a merge forward asked of the owner is read against the record before
+	// this write (ownerMergeIssueWritten).
+	if err := e.ownerMergeIssueWritten(ctx, tx, written); err != nil {
+		return record.Issue{}, err
+	}
 	if err := e.store.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold}); err != nil {
 		return record.Issue{}, err
 	}
-	issue.Phase, issue.Hold = at, hold
-	return issue, nil
+	return written, nil
 }
 
 // tasksStanding is where the issue s was read for stands for its tasks and its own states as tx

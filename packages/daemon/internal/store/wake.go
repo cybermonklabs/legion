@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -313,6 +312,20 @@ func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string,
 	})
 }
 
+// CancelPodBackstopsBut cancels, in a transaction of its own, every open backstop of issue but the
+// one of the role keep: the close of an issue whose retro after its close is the owner's takes over
+// the released pod of every role of the issue but the architect's, the owner the close kept, whose
+// backstop is what brings it back to that retro (internal/daemon's forgetIdleRelease).
+func (s *Store) CancelPodBackstopsBut(ctx context.Context, project, issue string, keep claim.Role) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from pod_wake_backstops where project = $1 and issue = $2 and not fired and role <> $3`,
+			project, issue, string(keep)); err != nil {
+			return fmt.Errorf("cancel the backstops of %s but %s's: %w", issue, keep, err)
+		}
+		return nil
+	})
+}
+
 // openBackstopRoles is the role of each open backstop of issue (pod_wake_backstops, `not fired`):
 // the roles CancelPodBackstopsOf reads the worker of to find the one whose step its token works.
 func openBackstopRoles(ctx context.Context, tx pgx.Tx, project, issue string) ([]claim.Role, error) {
@@ -486,19 +499,15 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 	return out, rows.Err()
 }
 
-// ReleasedOwnersWithNoBackstop is each issue of project that stands in accepting whose own
-// architect's claim, the owner of its acceptance, an idle release released and that holds no
-// open backstop of that architect, in key order: an owner the release before this one released
-// with no backstop, since that release armed none for an architect. The first wake tick after the
-// boot arms one for each (internal/daemon's armMissedOwnerBackstops), so its fire tells the owner
-// its acceptance where it is silent (workflow's ownerBackstopFired).
+// ReleasedOwnersWithNoBackstop finds released own architects with open stored
+// owner work and no backstop. The first wake tick repairs that missing arm.
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select c.issue from claims c join issues i on i.key = c.issue
-			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
+			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4
+			and exists (select 1 from step_starts run where run.issue = i.key and run.claim = c.token and run.run = 'open')
 			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.role = $2 and not b.fired)
-			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
-			string(phase.Accepting))
+			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased))
 		if err != nil {
 			return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
 		}

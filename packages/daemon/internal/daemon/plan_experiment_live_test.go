@@ -68,11 +68,8 @@ type experimentIssue struct {
 	grant func() string
 }
 
-// TestExperimentLive drives the proof's steps against one Dispatch and the daemon booted twice on
-// one database: first with the experiment at mode on and the arm a, for two issues, then with the
-// arm b, for a third. Each issue keeps the arm of its draw whatever the settings say later, which
-// the operator's line after the second boot shows, and each record of a step names the variant of
-// its issue, which `dispatch steps` prints.
+// The three boots preserve the a/b assignments and add c/owner-alone on the fourth issue.
+// Its owner reports the implementation and rated retro through the public route.
 func TestExperimentLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -86,7 +83,7 @@ func TestExperimentLive(t *testing.T) {
 	if daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
-	r := newPersonHandoverRigOn(t, options, 3)
+	r := newPersonHandoverRigOn(t, options, 4)
 	if daemonLog != "" {
 		r.daemonLog = evidenceFile(t, daemonLog)
 	}
@@ -99,6 +96,7 @@ func TestExperimentLive(t *testing.T) {
 	l.step("owner-plan-taken", l.ownerPlanTaken)
 	l.step("default-not-taken", l.defaultNotTaken)
 	l.step("variant-on-steps", l.variantOnSteps)
+	l.step("owner-alone", l.ownerAlone)
 }
 
 // declare sets the daemon's project to declare the experiment planning at mode on, giving every
@@ -164,10 +162,7 @@ func (l *experimentLive) ownerPlanTaken() {
 // starts at planning, the project's default steps, on the plan of the source default. `legion
 // state` then counts the two issues of a beside the one of b: each keeps the arm of its draw.
 func (l *experimentLive) defaultNotTaken() {
-	l.r.d.stop()
-	rebindHeldPorts(l.t, &l.r.cfg)
-	l.declare("b")
-	l.r.boot()
+	l.reboot("b")
 	l.note("the daemon was stopped and booted again with the experiment planning at the arm b")
 	created := l.r.create(asSession, "Search ranks fresher pages", map[string]any{"labels": []string{"legion"}})
 	issue := experimentIssue{scratchIssue: created, grant: l.r.admit(created.Key)}

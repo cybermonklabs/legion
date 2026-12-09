@@ -1522,6 +1522,12 @@ func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
 	return issue, true
 }
 
+func withoutPlaceRole(issue Issue) (Issue, bool) {
+	had := issue.PlaceRole != ""
+	issue.PlaceRole = ""
+	return issue, had
+}
+
 // withoutUnadmittedPhases is the issue with every phase word restore's reader does not admit
 // served down: a word the declared table holds back from restore (the arrivals of each field's
 // row, answers.go's phases and workflowPhases with the values entries add to them;
