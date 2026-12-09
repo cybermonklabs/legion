@@ -516,7 +516,7 @@ async function askBack(text: string): Promise<void> {
   await user.click(await screen.findByLabelText("Your answer"));
   await user.paste(text);
   await user.click(screen.getByRole("button", { name: "More actions" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Ask back b" }));
   await user.click(screen.getByRole("button", { name: "Ask back" }));
 }
 
