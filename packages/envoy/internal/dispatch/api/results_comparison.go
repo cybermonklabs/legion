@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // results_comparison.go says what each check compares its results with and where each result's
@@ -953,7 +953,7 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 // states apart as the resolve states them, so an issue that resolves to none, a resolve that
 // failed and a repository each cost one resolve rather than one per result — and the failed
 // one is never read again as an issue that resolves to no repository.
-func (s *server) memoizedIssueRepository(ctx context.Context, q refs.Queryer, memo map[string]repositoryAnswer, issueKey string) (*string, bool) {
+func (s *server) memoizedIssueRepository(ctx context.Context, q store.Queryer, memo map[string]repositoryAnswer, issueKey string) (*string, bool) {
 	if memoized, held := memo[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}

@@ -123,6 +123,7 @@ jobs:
       - name: Race-test cmd/listener
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener
@@ -243,6 +244,7 @@ jobs:
           # why: docs/testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates
           DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: packages
@@ -346,6 +348,7 @@ jobs:
       - name: Race-test internal/dispatch/store
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: store
@@ -450,6 +453,7 @@ jobs:
       - name: Run the forced-order tests on the hooked nats-server
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order

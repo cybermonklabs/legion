@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -398,7 +397,7 @@ func freshRetentionIssues(ctx context.Context, pool *store.Pool, cursor *retenti
 }
 
 // readRetentionCandidates is the candidate results of the issues (retentionCandidates).
-func readRetentionCandidates(ctx context.Context, q refs.Queryer, issues []string) ([]retentionCandidate, error) {
+func readRetentionCandidates(ctx context.Context, q store.Queryer, issues []string) ([]retentionCandidate, error) {
 	rows, err := q.Query(ctx, retentionCandidates, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the candidate results of the check result retention: %w", err)
@@ -413,7 +412,7 @@ func readRetentionCandidates(ctx context.Context, q refs.Queryer, issues []strin
 // retentionPairOf returns the comparison key and the resolved repository name for GitHub.
 // The repository is the same one the results read takes the commit to be of (resultRepository).
 // repos memoizes resolution by check issue.
-func (s *server) retentionPairOf(ctx context.Context, q refs.Queryer, repos map[string]repositoryAnswer, candidate retentionCandidate) (retentionPair, string) {
+func (s *server) retentionPairOf(ctx context.Context, q store.Queryer, repos map[string]repositoryAnswer, candidate retentionCandidate) (retentionPair, string) {
 	repo := s.resultRepository(ctx, q, repos, candidate.checkIssue, candidate.commitRepo)
 	return retentionPair{repo: strings.ToLower(repo), commit: candidate.commit}, repo
 }
@@ -803,7 +802,7 @@ func endRetentionRun(ctx context.Context, tx pgx.Tx) (*retentionRunEnd, error) {
 // storedRetentionHeads is, for each commit of the candidates, whether a stored pull request has it
 // as its head and is merged ("merged") or open ("open"), in any repository and for any issue;
 // merged wins, since it cannot change. A commit no such row heads is absent.
-func storedRetentionHeads(ctx context.Context, q refs.Queryer, candidates []retentionCandidate) (map[string]string, error) {
+func storedRetentionHeads(ctx context.Context, q store.Queryer, candidates []retentionCandidate) (map[string]string, error) {
 	commits := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		commits = append(commits, candidate.commit)
