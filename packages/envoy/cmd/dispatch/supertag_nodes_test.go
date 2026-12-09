@@ -619,8 +619,9 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // alters either table, so the census reads both tables there as it does in
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema. The test takes the census
 // with every migration through 20261204124951 applied, 20261203111020 among them, over every
-// migration pending after 20261204124951 together with 20261205050631, and fails if the census
-// refuses one. TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema also runs
+// migration pending after 20261204124951 together with 20261205050631. It fails if the census
+// refuses a pending type migration or a concurrent index build.
+// TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema also runs
 // 20261205050631 after 20261201075933, 20261201081635 and 20261201193844 over a backfilled store
 // of the release before 20261201075933 (releaseBeforePlanRole).
 var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165024, 20261203165025, 20261204124951}
