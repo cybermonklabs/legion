@@ -2902,7 +2902,8 @@ In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` h
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps the served build R live while the failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 It checks that R and N read each other's writes and F's surviving issues, comments and documents.
 Broker B runs its real NATS auth callout: R/F/N connect with signed service tokens, while anonymous connections, an unlisted service and Dispatch without a dispatch grant are refused.
-After each phase's writes, the row waits for the outbox's `published_at` records before checking the NATS permission log.
+After each phase's writes, the row waits for the outbox's published count to advance from its pre-phase count and for no unpublished events to remain.
+After the repair phase's publication wait, it checks the NATS permission log for violations.
 
 Generations and holds protect from the release after the first one that carries them.
 The build before them compares stream and consumer settings with no generation, binds its delivery durable by lookup with no hold, and refuses a request member it does not declare.
@@ -11264,13 +11265,16 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
 Unset overrides keep R on `DISPATCH_PREVIOUS_BUILD` and build F/N/B from this checkout.
+Each Dispatch input with a `DIGEST` must report its `COMMIT` through `/healthz` once healthy.
 To extract an immutable image without running it, use crane (with jq) or Docker:
 
 ```sh
 bash scripts/extract-envoy-image.sh --image '<registry>/<image>@sha256:<64-hex-digest>' --out "$TMPDIR/dispatch-served"
 ```
 
-Repeat for F/N/B with their image digests and output directories, then run:
+Repeat for F/N/B with their image digests and output directories.
+Roles with the same digest may share one extracted directory.
+Then run:
 
 ```sh
 DISPATCH_SERVED_BUILD="$TMPDIR/dispatch-served" DISPATCH_FAILED_BUILD="$TMPDIR/dispatch-failed" \
@@ -11280,5 +11284,7 @@ DISPATCH_FORWARD_REPAIR_EVIDENCE="$TMPDIR/forward-repair.json" \
 ```
 
 Setting `DISPATCH_FORWARD_REPAIR_EVIDENCE` requires a nonempty SHA256 `DIGEST` for every input before any process starts; source-build CI leaves it unset.
-A successful transition writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and observed publication counts.
+Before validating the checkout or builds, the transition removes an existing regular evidence output and checks that its parent directory is usable.
+An empty path, an unusable parent or a nonregular output fails the test.
+A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.

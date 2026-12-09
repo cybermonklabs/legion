@@ -87,13 +87,11 @@ case "$tool" in
     commit=$(jq -er '.config.Labels["org.opencontainers.image.revision"] | select(type == "string")' "$scratch/config.json") ||
       fail 'The image has no OCI revision label.'
     [[ "$commit" =~ ^[[:xdigit:]]{40}$ ]] || fail 'The OCI revision label must be a 40-hex commit.'
-    crane export "$image" "$scratch/rootfs.tar"
     mkdir -- "$scratch/rootfs"
-    tar -xf "$scratch/rootfs.tar" -C "$scratch/rootfs" -- \
+    crane export "$image" - | tar -xf - -C "$scratch/rootfs" -- \
       usr/local/bin/envoy-dispatch usr/local/bin/envoy-broker srv/dispatch-web
-    cp -- "$scratch/rootfs/usr/local/bin/envoy-dispatch" "$stage/envoy-dispatch"
-    cp -- "$scratch/rootfs/usr/local/bin/envoy-broker" "$stage/envoy-broker"
-    cp -R -- "$scratch/rootfs/srv/dispatch-web" "$stage/web"
+    mv -- "$scratch/rootfs/usr/local/bin/envoy-dispatch" "$scratch/rootfs/usr/local/bin/envoy-broker" "$stage/"
+    mv -- "$scratch/rootfs/srv/dispatch-web" "$stage/web"
     ;;
   docker)
     # create, inspect and cp never start the container; no image entrypoint or command runs.
