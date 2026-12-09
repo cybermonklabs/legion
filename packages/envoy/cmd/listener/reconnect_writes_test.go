@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -428,7 +430,11 @@ func (w *heldPullInboxLog) Write(p []byte) (int, error) {
 // done, so the relay acks that message, and the listener loses its machine's durable binding, so
 // the relay hands the other back with a nak. The rows above cannot reach either send through the
 // routes. nats.go refuses both, since the client keeps no reconnect buffer, and each line names
-// the reconnect.
+// the reconnect. The hand-over first waits for its pull's inbox drain, which the row holds open by
+// holding the pull's inbox callback. That wait has no deadline of its own until the listener
+// stops: the row stops the relays, and the stop's hand-over deadline (bus.SessionPullDrainWait on
+// the relays' clock, sessionRelays.handOverWait) ends it. A second relay set, on a
+// session-consumer connection of its own, then takes the session again.
 //
 // The second outage stops the server and starts it again. A stopping server ends each pull
 // request it holds with "409 Server Shutdown" (nats-server v2.15.1 signalPullConsumers), so a
@@ -453,8 +459,8 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The client's own timers run on detachClock. Its connection events must go to the
-	// harness logger that waitConsumerConnectionEvent reads.
+	// The session-consumer connection's events must go to the harness logger that
+	// waitConsumerConnectionEvent reads.
 	harness := newListenerDeliveryHarnessOn(t, client)
 	inboxHeld, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -464,7 +470,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		Writer: harness.logs, entered: inboxHeld, released: release,
 	})
 	rig := newSessionConsumerRigOnHarness(t, pullHarness, proxy.URL(), proxy.URL(), nil,
-		[]bus.ConnectOption{bus.WithClock(detachClock), bus.WithPromptReconnect(), bus.WithLogger(harness.config.logger.Slog())})
+		[]bus.ConnectOption{bus.WithPromptReconnect(), bus.WithLogger(harness.config.logger.Slog())})
 	// The held consumer logger must not hold the relay's ack-failure or cutoff record too.
 	rig.harness.config.logger = harness.config.logger
 	rig.deps.delivery.logger = harness.config.logger
@@ -483,7 +489,39 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	t.Cleanup(func() { relays.stop(ctx) })
 	// This row takes the frames away by withdrawing ownership, not by a receipt timeout.
 	relays.receiptWait = math.MaxInt64
+	// The relays' timers run on detachClock, which only the cut row moves: to the deadline the
+	// listener's stop gives the hand-over the lost binding began (handOverBegins). The set pauses
+	// on no frame, since its receipt wait never ends, and the row requires that no retry of it is
+	// armed for that deadline's moment.
+	relays.clock = detachClock
+	handOverBegan := make(chan string, 1)
+	relays.handOverBegins = func(sessionID string, reason relayCancelReason) {
+		if reason == relayCancelBindingLost {
+			select {
+			case handOverBegan <- sessionID:
+			default:
+			}
+		}
+	}
 	relays.setOwned(true)
+	// The cut row stops relays itself and starts relaysAgain, a second set, to take the session
+	// again. A bus client keeps the reply subscription a set takes (SubscribeReplies) for its life,
+	// and a stop does not give it back (bus.ErrSubscriptionHeld), so relaysAgain takes the
+	// session-consumer connection of a rig of its own, opened as the row's rig opened its own
+	// (rigAgain). Its connection logs to a buffer of its own: it is named envoy-session-consumers
+	// too, so on the row's buffer its disconnect could stand for the row's connection's in
+	// waitConsumerConnectionEvent, and the row would answer a frame on a connection that has not
+	// yet seen the cut. The second set itself logs on the row's configuration, which the checks
+	// below read. Each set is stopped again when the test ends, which stop allows, and relaysAgain
+	// is stopped before rigAgain's connection closes; its stop does nothing while the row has not
+	// started it.
+	againHarness := harness
+	againHarness.logs = &cmdtest.LockedBuffer{}
+	againHarness.config.logger = logging.NewWithWriter("test", againHarness.logs)
+	rigAgain := newSessionConsumerRigOnHarness(t, againHarness, proxy.URL(), proxy.URL(), nil,
+		[]bus.ConnectOption{bus.WithPromptReconnect(), bus.WithLogger(againHarness.config.logger.Slog())})
+	var relaysAgain *sessionRelays
+	t.Cleanup(func() { relaysAgain.stop(ctx) })
 	sessionID := "ses_relay_reconnect_" + id.New()
 	standIn := startSessionStandIn(t, uri, sessionID, nil)
 	consumerName, ok := bus.SessionConsumerName(sessionID)
@@ -536,6 +574,11 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		if _, err := rig.deps.consumers.consumers.Info(ctx, sessionID); err != nil {
 			t.Fatalf("read the session consumer after reconnect: %v", err)
 		}
+		// rigAgain's session-consumer connection, which the second relay set takes, goes through
+		// the same outages, so it is read the same way.
+		if _, err := rigAgain.deps.consumers.consumers.Info(ctx, sessionID); err != nil {
+			t.Fatalf("read the session consumer on the second set's connection after reconnect: %v", err)
+		}
 	}
 
 	if !t.Run("an answer and a hand-over while the listener's connections are cut fail by name", func(t *testing.T) {
@@ -561,27 +604,50 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		// hands one on: with the listener's connections cut, no reply reaches it any other way.
 		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(relayReplyDone)})
 		relays.setOwned(false)
-		// The callback keeps the library drain pending even if its Flush fails. The module's
-		// one-second deadline, not a failed nak, must end Detach while the callback is held.
-		deadline := detachClock.Now().Add(time.Second)
-		detachClock.AwaitArmedAt(t, "the session pull's one-second detach failure deadline", deadline)
+		// The hand-over waits for its pull's drain under the relays' hand-over context, which has
+		// no deadline until the listener's stop arms one: bus.SessionPullDrainWait on the relays'
+		// clock (sessionRelays.stop). The held callback keeps nats.go's drain pending even if its
+		// flush fails, so that deadline, not a failed nak, must end the hand-over. The stop starts
+		// once the hand-over has begun. A relay retry's first wait (relayRetryFirst) would be armed
+		// for the same moment, so the row first requires that nothing is.
+		if got := testwait.Receive(t, "the hand-over the lost binding began", handOverBegan); got != sessionID {
+			t.Fatalf("the lost binding began the hand-over of session %s, want %s", got, sessionID)
+		}
+		deadline := detachClock.Now().Add(bus.SessionPullDrainWait)
+		if armed := detachClock.Armed(); slices.ContainsFunc(armed, deadline.Equal) {
+			t.Fatalf("a wait of the relays is armed for %s before their stop, the moment the stop's hand-over deadline is armed for: %v", deadline, armed)
+		}
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			relays.stop(ctx)
+		}()
+		detachClock.AwaitArmedAt(t, "the listener stop's one-second hand-over deadline", deadline)
 		detachClock.Set(deadline.Add(-time.Nanosecond))
 		if failed := linesIn(rig.harness.logs.String()[from:], handOverFailed, map[string]any{"session_id": sessionID}); len(failed) != 0 {
-			t.Fatalf("the hand-over returned before the pull's detach deadline with its inbox callback still held: %v", failed)
+			t.Fatalf("the hand-over returned before the stop's hand-over deadline with its pull's inbox callback still held: %v", failed)
 		}
 		detachClock.Set(deadline)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
 			return logs, strings.Contains(logs, handOverFailed)
 		})
-		cutoff := fmt.Sprintf("the inbox subscription of the pull of consumer %q did not drain within %s", consumerName, time.Second)
+		cutoff := fmt.Sprintf("the server had not confirmed the end of the inbox subscription of the pull of consumer %q when its caller stopped waiting (the listener's stop gave its relays' hand-overs %s)", consumerName, bus.SessionPullDrainWait)
 		if failed := linesIn(rig.harness.logs.String()[from:], handOverFailed, map[string]any{"session_id": sessionID}); len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), cutoff) {
-			t.Fatalf("the held pull's hand-over did not report its one-second drain cutoff; failed naks alone are no cutoff proof: %v", failed)
+			t.Fatalf("the held pull's hand-over did not report the stop's one-second hand-over deadline; failed naks alone are no cutoff proof: %v", failed)
 		}
+		testwait.Receive(t, "the relays' stop to return once the hand-over ended", stopped)
 		releaseInbox()
 		proxy.Restore()
 		reconnected(t, from)
-		relays.setOwned(true)
+		// The stopped set relays nothing more, so a second, started as the first was on rigAgain's
+		// connection, takes the session again.
+		relaysAgain, err = startSessionRelays(rigAgain.deps.consumers, rig.harness.config)
+		if err != nil {
+			t.Fatalf("start the second set of session relays: %v", err)
+		}
+		relaysAgain.receiptWait = math.MaxInt64
+		relaysAgain.setOwned(true)
 		// The refused ack did not reach the server: the ack floor is still below the first
 		// message, so the relay that takes the session again, which restarts at that floor,
 		// delivers both. The second comes back at the floor whether or not its nak reached the
@@ -598,12 +664,12 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		waitConsumerConnectionEvent(t, rig, pulledBefore, "envoy nats disconnected")
 		// The relay stops until the session's stand-in is back on the server, so no frame goes
 		// out before something reads it.
-		relays.setOwned(false)
+		relaysAgain.setOwned(false)
 		server.Start(t)
 		reconnected(t, pulledBefore)
 		// The stand-in's own connection ended with the server, so the session is back on another.
 		again := startSessionStandIn(t, uri, sessionID, nil)
-		relays.setOwned(true)
+		relaysAgain.setOwned(true)
 		requireFrames(t, collect(t, again), first, second)
 	}) {
 		return

@@ -489,6 +489,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		const session = "ses_scope_injected"
 		client, _ := registerScopeSession(t, rig, session)
 		publisher := testnats.Connect(t, rig.url)
+		t.Cleanup(publisher.Close)
 		other := publishScopeFrame(t, publisher, session, otherIssue)
 		own := publishScopeFrame(t, publisher, session, ownIssue)
 		marker := publishScopeFrame(t, publisher, session, ownIssue)
@@ -509,6 +510,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		const session = "ses_scope_relabelled"
 		client, _ := registerScopeSession(t, rig, session)
 		publisher := testnats.Connect(t, rig.url)
+		t.Cleanup(publisher.Close)
 		// The relay header names an issue of the token's project and the envelope is an event of
 		// another project: both are what a publisher on the relay subject writes.
 		relabelled := listenerTestEnvelope(otherIssue, "edge-scope-relabelled-"+id.New())
