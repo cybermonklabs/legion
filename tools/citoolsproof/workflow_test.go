@@ -256,7 +256,7 @@ func wfWriteJSON(path string, value any) error {
 // wfEvidence uses the shared writer and canary transforms; the grant path is never an artifact.
 func wfEvidence(t testing.TB, name string, data []byte) {
 	t.Helper()
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+	if !procEvidenceEnabled() {
 		return
 	}
 	var token []byte
@@ -272,7 +272,7 @@ func wfEvidence(t testing.TB, name string, data []byte) {
 
 func wfEvidenceJSON(t testing.TB, name string, value any) {
 	t.Helper()
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+	if !procEvidenceEnabled() {
 		return
 	}
 	data, err := json.MarshalIndent(value, "", "  ")
@@ -414,7 +414,7 @@ func (r *wfReading) finish() {
 	wfEvidenceJSON(t, "mark.finish.json", next)
 	wfEvidenceJSON(t, "origin.json", r.origin)
 	wfEvidenceJSON(t, "proxy.json", r.proxy)
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+	if procEvidenceEnabled() {
 		if data, err := os.ReadFile(filepath.Join(r.dir, "curl.log")); err == nil {
 			// Both carriers clear this stream, so retain it for each reading.
 			wfEvidence(t, "curl.log", data)
@@ -1087,7 +1087,7 @@ var wfVersionSequence int
 func wfVersionOf(t testing.TB, row, path string, args []string, extra ...string) procResult {
 	t.Helper()
 	label := ""
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+	if procEvidenceEnabled() {
 		wfVersionSequence++
 		label = fmt.Sprintf("version-%04d-%s", wfVersionSequence, row)
 	}
@@ -1209,6 +1209,7 @@ func wfBunReading(r *wfReading, bun string) error {
 		return err
 	}
 	pin := strings.TrimSpace(string(pinned))
+	row := wfBunRow(r.machine)
 	var problems []error
 	for _, name := range []string{"bun", "bunx"} {
 		path, err := exec.LookPath(name)
@@ -1216,7 +1217,7 @@ func wfBunReading(r *wfReading, bun string) error {
 			problems = append(problems, fmt.Errorf("no runnable %s on this job's PATH: %w", name, err))
 			continue
 		}
-		version := wfVersionOf(r.t, wfBunRow(r.machine), path, []string{"--version"})
+		version := wfVersionOf(r.t, row, path, []string{"--version"})
 		if version.Status != 0 || strings.TrimSpace(string(version.Stdout)) != pin {
 			problems = append(problems, fmt.Errorf("%s exited %d answering %q; .bun-version pins %s", path, version.Status, version.Stdout, pin))
 		}
@@ -1434,10 +1435,11 @@ func TestStagePayload(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	wfStageSubjects(t, &PayloadTree{Rows: rows}, machine, dir)
-	if err := wfWriteJSON(filepath.Join(dir, "mark.json"), wfMark{Test: "TestStagePayload", ID: "stage", At: now, Probed: -1}); err != nil {
+	mark := wfMark{Test: "TestStagePayload", ID: "stage", At: now, Probed: -1}
+	if err := wfWriteJSON(filepath.Join(dir, "mark.json"), mark); err != nil {
 		t.Fatal(err)
 	}
-	wfEvidenceJSON(t, "mark.finish.json", wfMark{Test: "TestStagePayload", ID: "stage", At: now, Probed: -1})
+	wfEvidenceJSON(t, "mark.finish.json", mark)
 	record := wfCaseRecord{Test: "TestStagePayload", Case: "stage", Architecture: machine, Window: ObservationWindow{ID: "stage", StartedAt: now, EndedAt: now}, Receipts: []SourceReceipt{}}
 	wfEvidenceJSON(t, "reading.json", record)
 	if err := wfAppendJSON(filepath.Join(dir, "cases.jsonl"), record); err != nil {

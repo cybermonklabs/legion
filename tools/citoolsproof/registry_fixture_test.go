@@ -440,6 +440,15 @@ func (fixture *regFixture) regSave(t *testing.T, name string, data []byte) {
 	procEvidence(t, name, sanitized)
 }
 
+func (fixture *regFixture) regSaveJSON(t *testing.T, name string, value any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.regSave(t, name, append(data, '\n'))
+}
+
 func (fixture *regFixture) regCopier(t *testing.T, rows []regTool) (int, string, []regRequest) {
 	t.Helper()
 	env := regEnv(fixture.regEnvironment, map[string]string{"CI_TOOLS_MANIFEST": fixture.regManifest(t, rows)})
@@ -471,16 +480,8 @@ func (fixture *regFixture) regCopier(t *testing.T, rows []regTool) (int, string,
 		t.Fatal(err)
 	}
 	fixture.regSave(t, fixture.regPhase+".copier.log", []byte(output))
-	status, err := json.Marshal(map[string]any{"phase": fixture.regPhase, "exit_code": code})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.regSave(t, fixture.regPhase+".copier.status.json", append(status, '\n'))
-	data, err := json.Marshal(records[len(before):])
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.regSave(t, fixture.regPhase+".requests.json", append(data, '\n'))
+	fixture.regSaveJSON(t, fixture.regPhase+".copier.status.json", map[string]any{"phase": fixture.regPhase, "exit_code": code})
+	fixture.regSaveJSON(t, fixture.regPhase+".requests.json", records[len(before):])
 	fixture.regAudit(t, false)
 	return code, regSanitize(output, fixture.regCanaries), records[len(before):]
 }
@@ -550,11 +551,7 @@ func (fixture *regFixture) regConsumerCommand(t *testing.T, label, source, body 
 	fixture.regSave(t, receipt+".input.json", append(input, '\n'))
 	fixture.regSave(t, receipt+".stdout", stdout.Bytes())
 	fixture.regSave(t, receipt+".stderr", stderr.Bytes())
-	status, err := json.Marshal(map[string]any{"phase": fixture.regPhase, "exit_code": code})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.regSave(t, receipt+".status.json", append(status, '\n'))
+	fixture.regSaveJSON(t, receipt+".status.json", map[string]any{"phase": fixture.regPhase, "exit_code": code})
 	return code, regSanitize(output, fixture.regCanaries)
 }
 
@@ -795,7 +792,7 @@ func (fixture *regFixture) regObserveProbe(t *testing.T, manifest string, row re
 	fixture.regCanaries = append(fixture.regCanaries, auth.Token)
 	registryURL := base + "/v2/" + repository
 	body := regPublicGET(t, fixture.regContext, client, registryURL+"/manifests/"+row.regTag(), auth.Token, regManifestMedia, fixtureHTTP)
-	fixture.regSave(t, "observer.published-manifest.json", body)
+	fixture.regSave(t, fixture.regPhase+".published-manifest.json", body)
 	var published struct {
 		MediaType string `json:"mediaType"`
 		Layers    []struct {
@@ -812,15 +809,11 @@ func (fixture *regFixture) regObserveProbe(t *testing.T, manifest string, row re
 	}
 	blob := regPublicGET(t, fixture.regContext, client, registryURL+"/blobs/"+layer.Digest, auth.Token, "blob", fixtureHTTP)
 	blobDigest := regSHA(blob)
-	layerReceipt, err := json.Marshal(map[string]any{
+	fixture.regSaveJSON(t, fixture.regPhase+".layer.json", map[string]any{
 		"registry": fixture.regRegistry, "tag": row.regTag(), "pinned_digest": "sha256:" + row.regString("digest"),
 		"descriptor_digest": layer.Digest, "descriptor_size": layer.Size,
 		"blob_digest": "sha256:" + blobDigest, "blob_size": len(blob),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.regSave(t, "observer.layer.json", append(layerReceipt, '\n'))
 	if blobDigest != row.regString("digest") || len(blob) != layer.Size {
 		t.Fatal("probe blob bytes differ from pinned digest or size")
 	}
@@ -831,15 +824,11 @@ func (fixture *regFixture) regObserveProbe(t *testing.T, manifest string, row re
 	primary := regPublicGET(t, fixture.regContext, client, primaryURL, "", "primary", fixtureHTTP)
 	primaryDigest := regSHA(primary)
 	primaryEqual := bytes.Equal(primary, blob)
-	primaryReceipt, err := json.Marshal(map[string]any{
+	fixture.regSaveJSON(t, fixture.regPhase+".primary-comparison.json", map[string]any{
 		"registry": fixture.regRegistry, "tag": row.regTag(), "pinned_digest": "sha256:" + row.regString("digest"),
 		"primary_url": row.regString("primary"), "primary_digest": "sha256:" + primaryDigest, "primary_size": len(primary),
 		"blob_digest": "sha256:" + blobDigest, "blob_size": len(blob), "bytes_equal": primaryEqual,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.regSave(t, "observer.primary-comparison.json", append(primaryReceipt, '\n'))
 	if primaryDigest != row.regString("digest") || !primaryEqual {
 		t.Fatal("probe blob differs from independently fetched primary bytes")
 	}

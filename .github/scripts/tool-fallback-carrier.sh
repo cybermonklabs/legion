@@ -51,19 +51,19 @@ carrier_start() {
 }
 
 carrier_end() {
-  local status=$? evidence_status=0
+  local status=$? failed=0
   trap - EXIT
-  carrier_export || evidence_status=$?
-  [ "$status" -ne 0 ] || status=$evidence_status
+  carrier_export || failed=1
   if [ -f "$work/cpuinfo-mounted" ]; then
-    sudo umount /proc/cpuinfo || { [ "$status" -ne 0 ] || status=1; }
-    rm -f "$work/cpuinfo-mounted" || { [ "$status" -ne 0 ] || status=1; }
+    sudo umount /proc/cpuinfo || failed=1
+    rm -f "$work/cpuinfo-mounted" || failed=1
   fi
   if [ -s "$work/hidden-oci-clients/moved" ]; then
     CASE=restore OUTCOME='' INSTALL_STATUS='' INSTALL_STARTED_AT='' INSTALL_FINISHED_AT='' \
       CI_TOOLS_TEST_EVIDENCE_DIR='' "$CI_TOOLS_WORKFLOW_TEST" -test.v -test.run '^TestOCIClientLifecycle$' \
-      || { [ "$status" -ne 0 ] || status=1; }
+      || failed=1
   fi
+  [ "$status" -ne 0 ] || status=$failed
   job_end "$status"
 }
 

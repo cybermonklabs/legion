@@ -169,6 +169,9 @@ func procCanaryEvidence(t testing.TB, name string, data []byte, credentials ...s
 
 var procUnsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
+// procEvidenceEnabled reports whether the run asks for evidence under CI_TOOLS_TEST_EVIDENCE_DIR.
+func procEvidenceEnabled() bool { return os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" }
+
 // procEvidence keeps raw sanitized bytes of a case under CI_TOOLS_TEST_EVIDENCE_DIR/<test>/<name>
 // when the run asks for evidence, and does nothing otherwise. It is the one place evidence leaves
 // a test; callers redact credentials first.

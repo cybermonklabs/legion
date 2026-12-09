@@ -216,7 +216,7 @@ func TestChangedInstalledBun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+	if procEvidenceEnabled() {
 		wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: bun, Digest: changed, At: time.Now().UTC()})
 	}
 	pinned, err := os.ReadFile(filepath.Join(r.root, ".bun-version"))
@@ -250,7 +250,7 @@ func x86SaveCached(t *testing.T, r *wfReading, path, digest string) {
 	if err := wfWriteJSON(filepath.Join(r.dir, "cached.json"), cached); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+	if !procEvidenceEnabled() {
 		return
 	}
 	data, err := os.ReadFile(filepath.Join(r.dir, "cached.json"))
@@ -301,7 +301,7 @@ func TestMiseSeedLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+	if procEvidenceEnabled() {
 		wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: seeded, Digest: changed, At: time.Now().UTC()})
 	}
 	entries, err := os.ReadDir(dir)
@@ -570,41 +570,34 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 	}
 }
 
-// x86PathEvidence reads paths while the refusal's objects still exist. Missing paths are
-// observations too; other errors stay separate rather than being reported as absence. An empty
+// x86PathEvidence reads a path while the refusal's object still exists. A missing path is an
+// observation too; other errors stay separate rather than being reported as absence. An empty
 // path from a failed lookup is kept as that lookup's diagnostic, never as a present or absent object.
-func x86PathEvidence(t testing.TB, label string, paths ...string) {
+func x86PathEvidence(t *testing.T, label, path string) {
 	t.Helper()
-	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+	if !procEvidenceEnabled() {
 		return
 	}
-	states := make([]InstalledState, 0, len(paths))
-	var problems []error
-	for _, path := range paths {
-		if path == "" {
-			problems = append(problems, fmt.Errorf("%s: the lookup supplied no path to read", label))
-			continue
-		}
-		state := InstalledState{Name: filepath.Base(path), Path: path}
-		info, err := os.Lstat(path)
+	if path == "" {
+		wfEvidenceJSON(t, label+".json", []InstalledState{})
+		wfEvidence(t, label+".errors.log", []byte(fmt.Sprintf("%s: the lookup supplied no path to read\n", label)))
+		return
+	}
+	state := InstalledState{Name: filepath.Base(path), Path: path}
+	info, err := os.Lstat(path)
+	if err == nil {
+		state.Present = true
+		info, err = os.Stat(path)
 		if err == nil {
-			state.Present = true
-			info, err = os.Stat(path)
-			if err == nil {
-				state.Mode = uint32(info.Mode().Perm())
-				if info.Mode().IsRegular() {
-					state.Digest, err = wfSHA256(path)
-				}
+			state.Mode = uint32(info.Mode().Perm())
+			if info.Mode().IsRegular() {
+				state.Digest, err = wfSHA256(path)
 			}
 		}
-		if err != nil && (state.Present || !errors.Is(err, os.ErrNotExist)) {
-			problems = append(problems, fmt.Errorf("%s: %w", path, err))
-		}
-		states = append(states, state)
 	}
-	wfEvidenceJSON(t, label+".json", states)
-	if err := errors.Join(problems...); err != nil {
-		wfEvidence(t, label+".errors.log", []byte(err.Error()+"\n"))
+	wfEvidenceJSON(t, label+".json", []InstalledState{state})
+	if err != nil && (state.Present || !errors.Is(err, os.ErrNotExist)) {
+		wfEvidence(t, label+".errors.log", []byte(fmt.Errorf("%s: %w", path, err).Error()+"\n"))
 	}
 }
 

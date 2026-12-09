@@ -119,11 +119,11 @@ The copier instead leaves an unavailable-upstream cold row green so unrelated co
 ## Consumer boundaries
 
 The uv, Pulumi CLI and Helm actions support x86-64 only.
-Their arm64 rows, and the arm64 pulumi-docker row, belong to native `MODULE.bazel` `ci_tool` consumers.
+Their arm64 rows, and the arm64 pulumi-docker row, belong to native `MODULE.bazel#ci_tool` consumers.
 The x86 carrier fetches pulumi-docker directly with `ci_tools_fetch pulumi-docker`; no plugin-install action is required.
 
 Both carriers keep `restore-cache=false` while exercising setup-bazel's bazelisk, Bazel and bazel-diff rows.
-The bazel-remote rows belong to native `MODULE.bazel` `ci_tool` consumers and setup-bazel's remote-cache read branch in remote-cache jobs, not these fallback runs.
+The bazel-remote rows belong to native `MODULE.bazel#ci_tool` consumers and setup-bazel's remote-cache read branch in remote-cache jobs, not these fallback runs.
 
 Oh My Pi is a two-source `omp` tools row, with GitHub release and GHCR mirror executions.
 Gitleaks is the sole `no_second_source` decline.

@@ -868,6 +868,12 @@ _TOOL_FALLBACK_ENV = {
     "GITHUB_REPOSITORY": "cybermonklabs/legion",
 }
 
+_TOOL_FALLBACK_PROGRAMS = [
+    "//tools/citoolsproof:citoolsproof_workflow_test",
+    "//tools/citoolsproof/cmd/origin",
+    "//tools/models/cmd/models",
+]
+
 # Real x86-64 actions plus standard Go install/refusal/model readings. The test fetches live
 # releases and changes host tools with sudo, so it runs alone, outside the sandbox, with network.
 harness_test(
@@ -888,11 +894,8 @@ harness_test(
         ":action_setup_bun",
         ":ci_tools_proof",
         "//.github/scripts:tool-fallback-package-blobs.sh",
-        "//tools/citoolsproof:citoolsproof_workflow_test",
-        "//tools/citoolsproof/cmd/origin",
         "//tools/cmd/ci-composite",
-        "//tools/models/cmd/models",
-    ],
+    ] + _TOOL_FALLBACK_PROGRAMS,
     env = _TOOL_FALLBACK_ENV,
     tags = [
         "exclusive",
@@ -920,11 +923,8 @@ harness_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":ci_tools_proof",
-        "//tools/citoolsproof:citoolsproof_workflow_test",
-        "//tools/citoolsproof/cmd/origin",
         "//tools/cmd/ci-composite",
-        "//tools/models/cmd/models",
-    ],
+    ] + _TOOL_FALLBACK_PROGRAMS,
     env = _TOOL_FALLBACK_ENV,
     tags = [
         "exclusive",
