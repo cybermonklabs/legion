@@ -910,10 +910,12 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // workerNamed). The role stays if it serves a retro or is needed by another check; if no look is
 // active, a role still needed for a check waits suspended. A new run keeps its own claims and pod.
 // A verifying issue stays in its pod and asks for a new read, and its close owes the
-// close-wait-no-result judgement (record.ProductionCheck.NoResultOwedAt) to the first usable read
-// that Dispatch answers after the close (closeNoResultAtRead): the newest stored read can be older
-// than a pass recorded just before the close. A tree past its linger can close after its last
-// blocking check ends.
+// close-wait-no-result judgement to the first usable read made after the close
+// (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
+// close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the
+// closes it owes, with the entry into verifying it was made in, so a further look that reopens
+// the check before that read leaves the judgement owed. A tree past its linger can close after its
+// last blocking check ends.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -951,7 +953,12 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		}
 	}
 	if issue.Phase == phase.Verifying {
-		check.NoResultOwedAt = check.ClosedAt
+		stored, err := storedWaitOf(issue)
+		if err != nil {
+			return err
+		}
+		check.OwedCloses = append(check.OwedCloses, record.OwedClose{ClosedAt: *check.ClosedAt, Outcome: check.Outcome,
+			Generation: check.Generation, MergeSHA: check.MergeSHA, Entered: stored.Entered})
 		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 			return err
 		}

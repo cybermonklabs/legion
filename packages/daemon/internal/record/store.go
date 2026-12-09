@@ -3465,12 +3465,11 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 }
 
 // productionCheckColumns reads the look id's three columns and opened_generation, which an older
-// binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0,
-// and no_result_owed_at, which an older binary never writes, as nil where it is null.
+// binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0.
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
 	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks,
 	coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at, coalesce(opened_generation, 0), relook_seq, generation, task,
-	no_result_owed_at`
+	owed_closes`
 
 func (s *Postgres) ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error) {
 	if openedAt.IsZero() {
@@ -3526,7 +3525,9 @@ func (s *Postgres) OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, i
 
 // PutProductionCheck writes the whole check. The look id's columns and opened_generation are
 // written null for their zero values, as an older binary, which names none of them, leaves them on
-// a check it inserts.
+// a check it inserts. owed_closes is not null and defaults to the empty array, which an older
+// binary's insert takes, so a check that owes no close is written as that same empty array, which
+// scanProductionCheck reads back as none.
 func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	if check.Generation > maxInt64 {
 		return fmt.Errorf("put production check of %s: generation %d does not fit a bigint", check.Issue, check.Generation)
@@ -3538,10 +3539,17 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 	if !check.LookIDOpenedAt.IsZero() {
 		lookIDOpenedAt = check.LookIDOpenedAt
 	}
+	owedCloses := []byte("[]")
+	if len(check.OwedCloses) > 0 {
+		var err error
+		if owedCloses, err = json.Marshal(check.OwedCloses); err != nil {
+			return fmt.Errorf("put production check of %s: encode the closes that owe a judgement: %w", check.Issue, err)
+		}
+	}
 	_, err := tx.Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at,
 		last, closed_at, outcome, failed_looks, look_id, look_id_look, look_id_opened_at, opened_generation, relook_seq, generation, task,
-		no_result_owed_at)
+		owed_closes)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20,
 		nullif($21::text, ''), nullif($22::integer, 0), $23, nullif($24::bigint, 0), $25, $26, $27, $28)
 		on conflict (issue, opened_at) do update set project = excluded.project, tree = excluded.tree, repo = excluded.repo,
@@ -3552,12 +3560,12 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 		failed_looks = excluded.failed_looks, look_id = excluded.look_id, look_id_look = excluded.look_id_look,
 		look_id_opened_at = excluded.look_id_opened_at, opened_generation = excluded.opened_generation,
 		relook_seq = excluded.relook_seq, generation = excluded.generation, task = excluded.task,
-		no_result_owed_at = excluded.no_result_owed_at`,
+		owed_closes = excluded.owed_closes`,
 		check.Issue, check.Project, check.Tree, check.Repo, check.Number, check.MergeSHA, check.OpenedAt, check.BoundAt,
 		string(check.Role), check.Looks, check.LookOpen, check.LookWakeAt, check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt,
 		check.WakeAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks,
 		check.LookID, check.LookIDLook, lookIDOpenedAt, int64(check.OpenedGeneration), check.RelookSeq, int64(check.Generation), check.Task,
-		check.NoResultOwedAt,
+		owedCloses,
 	)
 	if err != nil {
 		return fmt.Errorf("put production check of %s: %w", check.Issue, err)
@@ -3616,15 +3624,20 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 	var lookIDOpenedAt *time.Time
 	var openedGeneration int64
 	var generation int64
+	var owedCloses []byte
 	if err := row.Scan(&check.Issue, &check.Project, &check.Tree, &check.Repo, &check.Number, &check.MergeSHA, &check.OpenedAt, &check.BoundAt,
 		&role, &check.Looks, &check.LookOpen, &check.LookWakeAt, &check.LastWakeKind, &check.LastWakeDetail, &check.LastWakeAt,
 		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks,
 		&check.LookID, &check.LookIDLook, &lookIDOpenedAt, &openedGeneration, &check.RelookSeq, &generation, &check.Task,
-		&check.NoResultOwedAt); err != nil {
+		&owedCloses); err != nil {
 		return nil, err
 	}
-	if check.NoResultOwedAt != nil {
-		*check.NoResultOwedAt = check.NoResultOwedAt.UTC()
+	// The empty array is what nearly every check holds, so it reads as no owed close without a
+	// decode of its own.
+	if string(owedCloses) != "[]" {
+		if err := json.Unmarshal(owedCloses, &check.OwedCloses); err != nil {
+			return nil, fmt.Errorf("the production check of %s: decode the closes that owe a judgement: %w", check.Issue, err)
+		}
 	}
 	if generation < 0 {
 		return nil, fmt.Errorf("the production check of %s has negative generation %d", check.Issue, generation)
