@@ -34,9 +34,20 @@ It covers each daemon, Dispatch, broker and bus restart before a decision, after
 
 Cookies drive the issue page and API.
 Each personal or broker token drives the API, `dispatch force-start` and `legion issue force-start`, with or without the scope.
+The `broker-reader` case asks the real broker to narrow a registered role's trade to `read`.
+Its API identity must show `read` without `force-start`, and the API and both commands must refuse writes with `READ_ONLY_TOKEN`.
+The shared and direct pod credentials remain unscoped, with no read-only variant.
 The page driver tests both issue-page implementations and the outline page's Conversation route.
-It opens only the shell with a cookie for agent cases, then continues every real API request with the tested bearer or a fresh method-and-URL-bound DPoP proof.
-It uses the actual scope endpoint, never a synthetic API response or the browser suite's reset fixture.
+Every page order requires its own signed-in cookie identity and reads the actual `/auth/whoami` permission answer.
+No cookie stands in for a token, and no page request receives a bearer or DPoP credential.
+Granted cookies show the control, while ungranted cookies hide it.
+The revoked-grant rows first show the control, delete that person's stored grant, then refresh the page and require the control to disappear.
+The older-server rows remove only `force_start` from a real granted `/auth/whoami` response and require the control to stay hidden.
+This is the driver's only response change, and every operation request remains real.
+The failed-read rows first show the control, then abort permission reads after a stale-query focus refetch.
+The control must disappear while the signed-in shell retains the earlier cached answer.
+Each token credential instead proves `/auth/whoami` refusal without cookies and its own `/api/v1/whoami` scopes.
+The driver uses no browser-suite reset fixture.
 The signal source is the race-safe test-owned `forceStackSignals.read`, installed through the admission reader, not a production signal collector.
 The pages, the API and both commands are driven by `packages/dispatch/e2e/force-start-driver.ts`, which the Go test runs with `bun` inside the `@legion/dispatch-e2e` workspace, where `@playwright/test`, the broker client and the issue-page helpers resolve.
 A driver that fails to start or stops early puts its real error in `go-test.log`, with each token, cookie, sign-in code and private key it holds withheld.

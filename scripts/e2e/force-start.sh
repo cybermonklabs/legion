@@ -27,10 +27,10 @@
 # LEGION_E2E_FORCE_START_RUN may narrow that last -run for one independent fault.
 # The harness still requires the top-level test's own PASS line. A skip is no pass.
 #
-# Cookie API/page and personal-/broker-token API/dispatch/legion cases follow the
-# existing surfaces. The browser never resets the running database or supplies a
-# fake API answer. A shell cookie has no /api path for an agent page. Every real
-# agent API request carries the tested bearer or a fresh method/URL-bound DPoP proof.
+# Cookies drive the page and API. Pages observe real /auth/whoami permission answers
+# for granted, ungranted, revoked and failed-refresh identities. Only the older-server
+# case removes force_start from that real answer. Every operation request remains real.
+# Personal/broker/shared/pod tokens prove browser-identity refusal and their API authority.
 # The Go test drives the pages, the API and both commands through
 # packages/dispatch/e2e/force-start-driver.ts, run by bun inside the
 # @legion/dispatch-e2e workspace, where @playwright/test resolves. A driver that fails

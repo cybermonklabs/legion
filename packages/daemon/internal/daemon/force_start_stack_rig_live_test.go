@@ -663,7 +663,7 @@ func forceStackFields(t *testing.T, value map[string]json.RawMessage, fields ...
 
 var forceStackUnscopedCredentials = []string{
 	"nonholder", "nonholder-token", "ordinary", "p0", "defaults", "reader",
-	"broker-unscoped", "ordinary-broker", "shared", "pod",
+	"broker-unscoped", "ordinary-broker", "broker-reader", "shared", "pod",
 }
 
 func (r *forceStackRig) requireUnscopedCredential(as string) {
@@ -680,6 +680,9 @@ func (r *forceStackRig) requireUnscopedCredential(as string) {
 	}
 	if resolved.Status != 200 || slices.Contains(identity.Scopes, "force-start") {
 		r.t.Fatalf("absent-grant credential %s did not resolve without force-start: HTTP %d", as, resolved.Status)
+	}
+	if (as == "reader" || as == "broker-reader") && !slices.Contains(identity.Scopes, "read") {
+		r.t.Fatalf("read-only credential %s did not resolve with its read marker: HTTP %d", as, resolved.Status)
 	}
 	if as == "pod" && (identity.Kind != "agent" || identity.Owner != nil || identity.Service == nil || *identity.Service != ciphertest.DaemonAccount) {
 		r.t.Fatal("pod credential was not resolved as its verified ServiceAccount subject")

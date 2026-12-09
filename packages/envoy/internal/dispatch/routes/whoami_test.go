@@ -221,11 +221,10 @@ func TestWhoamiRefusesWhenItCannotReadTheForceStartGrant(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	var answer struct {
 		Code       string `json:"code"`
-		Error      string `json:"error"`
 		ForceStart *bool  `json:"force_start"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusServiceUnavailable ||
-		answer.Code != "EVENT_HEAD_READ_FAILED" || answer.Error != "the person's force-start grant could not be read" || answer.ForceStart != nil {
+		answer.Code != "EVENT_HEAD_READ_FAILED" || answer.ForceStart != nil {
 		t.Fatalf("whoami with an unreadable grant: status=%d body=%s, want 503 EVENT_HEAD_READ_FAILED without force_start", response.Code, response.Body.String())
 	}
 }

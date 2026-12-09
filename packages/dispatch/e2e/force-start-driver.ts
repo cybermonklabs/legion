@@ -19,7 +19,7 @@ import { setTimeout as later } from "node:timers";
 import { promisify } from "node:util";
 import { finishDeviceLogin, startDeviceLogin } from "@legion/cipher-client/device-login";
 import { dpopKeyOf, importDpopKey } from "@legion/cipher-client/dpop";
-import { type Browser, chromium, expect } from "@playwright/test";
+import { type Browser, chromium, expect, type Response } from "@playwright/test";
 import { z } from "zod";
 import { expectTimeout } from "./expect-timeout";
 import { issueDetailsButton, openIssueDetails } from "./issue-details";
@@ -104,9 +104,18 @@ const BrowserOrderSchema = z.object({
   visible: z.boolean(),
   newPage: z.boolean(),
   conversation: z.boolean().optional(),
+  permission: z.enum(["absent-field", "failed-read"]).optional(),
   click: z.boolean().optional(),
   state: z.string().optional(),
   code: z.string().optional(),
+});
+const BeginBrowserOrderSchema = z.object({
+  op: z.literal("begin-browser"),
+  name: z.string(),
+  as: z.string(),
+  issue: z.string(),
+  newPage: z.boolean(),
+  conversation: z.boolean().optional(),
 });
 const MintOrderSchema = z.object({
   op: z.literal("mint"),
@@ -124,6 +133,7 @@ const OrderSchema = z.discriminatedUnion("op", [
   RequestOrderSchema,
   CommandOrderSchema,
   BrowserOrderSchema,
+  BeginBrowserOrderSchema,
   MintOrderSchema,
   BrokerOrderSchema,
   ConsentOrderSchema,
@@ -225,6 +235,7 @@ await mkdir(config.private, { recursive: true, mode: 0o700 });
 const credentials = new Map<string, Credential>();
 const pending = new Map<string, Promise<unknown>>();
 const controllers = new Map<string, AbortController>();
+const browserRefreshes = new Map<string, () => void>();
 let browser: Browser | undefined;
 let serial = 0;
 let failure = "standalone driver response";
@@ -537,104 +548,159 @@ async function command(order: CommandOrder) {
   await evidence(`${++serial}-${order.op}-${order.as}-${order.issue}.json`, answer);
   return answer;
 }
-async function browserCase(order: BrowserOrder) {
+async function browserCase(
+  order: BrowserOrder,
+  refresh?: { ready: () => void; wait: Promise<void> }
+) {
+  const c = cookieCredential(order.as);
   // Playwright itself adds --no-sandbox (chromiumSandbox is unset) and --disable-dev-shm-usage,
   // which Chromium needs as a non-root user in the Job's gVisor container.
   browser ??= await chromium.launch({ executablePath: config.browser, headless: true });
-  const c = credential(order.as);
   const context = await browser.newContext({
     baseURL: config.url,
     viewport: { width: 1440, height: 1000 },
     serviceWorkers: "block",
   });
-  // Cookie paths isolate shell authentication from every /api request.
-  // Playwright cannot override Cookie with route.continue, so do not rely on that.
-  const shell = cookieCredential("owner");
-  const cookie = c.kind === "cookie" ? c.cookie : shell.cookie;
-  const value = cookie.slice(cookie.indexOf("=") + 1);
-  if (c.kind === "cookie") {
-    await context.addCookies([
-      { name: "dsession", value, url: config.url, httpOnly: true, sameSite: "Lax" },
-    ]);
-  } else {
-    await context.addCookies(
-      ["/issues", "/auth", "/ws"].map((path) => ({
-        name: "dsession",
-        value,
-        domain: new URL(config.url).hostname,
-        path,
-        httpOnly: true,
-        sameSite: "Lax" as const,
-      }))
-    );
-  }
-  if (order.newPage) await withIssuePage(context, c.kind === "cookie" ? c.owner : shell.owner);
+  const value = c.cookie.slice(c.cookie.indexOf("=") + 1);
+  await context.addCookies([
+    { name: "dsession", value, url: config.url, httpOnly: true, sameSite: "Lax" },
+  ]);
+  if (order.newPage) await withIssuePage(context, c.owner);
   const trace: unknown[] = [];
-  let scopeSeen = false;
-  await context.route("**/api/**", async (route) => {
-    const req = route.request();
-    const h = { ...req.headers() };
-    if (c.kind !== "cookie") {
-      if (req.headers().cookie !== undefined)
-        throw new Error("shell cookie reached an agent API request");
-      delete h.cookie;
-      delete h["dispatch-login"];
-      delete h.authorization;
-      delete h.dpop;
-      Object.assign(h, await headers(c, req.method(), req.url()));
+  let failPermissionReads = false;
+  let failedPermissionReads = 0;
+  await context.route("**/auth/whoami", async (route) => {
+    if (failPermissionReads) {
+      await route.abort("failed");
+    } else if (order.permission === "absent-field") {
+      const response = await route.fetch();
+      if (response.status() !== 200) {
+        await route.fulfill({ response });
+        return;
+      }
+      const body = object(await response.json());
+      expect(body.force_start, "older-server case begins with a real granted answer").toBe(true);
+      // Model an older server's answer shape: remove only force_start and change nothing else.
+      delete body.force_start;
+      await route.fulfill({ response, json: body });
+    } else await route.continue();
+  });
+  context.on("requestfailed", (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path === "/auth/whoami") {
+      failedPermissionReads++;
+      trace.push({ method: req.method(), path, failure: req.failure()?.errorText });
     }
-    // Continue the real request. Never fulfill a synthetic operation or scope answer.
-    await route.continue({ headers: h });
   });
   context.on("response", (response) => {
     const req = response.request();
     const path = new URL(req.url()).pathname;
-    if (path === "/api/v1/whoami" && response.status() === 200) scopeSeen = true;
-    if (path.startsWith("/api/"))
+    if (path.startsWith("/api/") || path === "/auth/whoami")
       trace.push({ method: req.method(), path, status: response.status() });
   });
   const page = await context.newPage();
   const prefix = `${++serial}-page-${order.as}-${order.issue}-${order.newPage ? "outline" : "classic"}${order.conversation ? "-conversation" : ""}`;
   try {
-    const scope = page
-      .waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/whoami", {
-        timeout: 60_000,
-      })
-      .catch(() => null);
-    await page.goto(`/issues/${order.issue}${order.conversation ? "/conversation" : ""}`);
-    const scopeResponse = await scope;
-    expect(scopeSeen && scopeResponse !== null, "actual scope endpoint answered").toBe(true);
-    if (scopeResponse === null) throw new Error("actual scope endpoint did not answer");
-    const scopes = z
-      .object({ scopes: z.array(z.string()) })
-      .parse(await scopeResponse.json()).scopes;
-    expect(
-      scopes.includes("force-start") && !scopes.includes("read"),
-      "actual credential scope endpoint"
-    ).toBe(order.visible);
-    await scopeResponse.finished();
-    if (order.newPage) {
-      await expectPage(page.getByTestId("issue-column")).toBeVisible();
-      await expectPage(page.locator("[data-issue-page]")).toHaveCount(1);
-      await page.keyboard.press("Shift+M");
-      await expectPage(page.getByTestId("desktop-margin-shell")).toBeVisible();
-    } else {
-      // The helper waits Playwright's default, so the header is awaited here first.
-      await expectPage(issueDetailsButton(page)).toBeVisible();
-      await openIssueDetails(page);
-      await expectPage(page.locator("[data-issue-page]")).toHaveCount(0);
-    }
-    failure = "browser scoped control visibility";
+    const readPermission = async (response: Response, visible: boolean) => {
+      const body = object(await response.json());
+      expect(body.login, "actual browser identity answered").toBe(c.owner);
+      if (order.permission === "absent-field")
+        expect(body, "older-server answer omits only the permission field").not.toHaveProperty(
+          "force_start"
+        );
+      else expect(body.force_start, "actual browser permission answer").toBe(visible);
+      trace.push({ path: "/auth/whoami", login: body.login, force_start: body.force_start });
+      await response.finished();
+    };
+    const openDetails = async () => {
+      if (order.newPage) {
+        await expectPage(page.getByTestId("issue-column")).toBeVisible();
+        await expectPage(page.locator("[data-issue-page]")).toHaveCount(1);
+        await page.keyboard.press("Shift+M");
+        await expectPage(page.getByTestId("desktop-margin-shell")).toBeVisible();
+      } else {
+        // The helper waits Playwright's default, so the header is awaited here first.
+        await expectPage(issueDetailsButton(page)).toBeVisible();
+        await openIssueDetails(page);
+        await expectPage(page.locator("[data-issue-page]")).toHaveCount(0);
+      }
+    };
     const control = page.getByRole("button", { name: `Force start ${order.issue}`, exact: true });
-    if (order.visible) await expectPage(control).toBeVisible();
-    else await expectPage(control).toHaveCount(0);
-    await page.screenshot({ path: join(config.out, `${prefix}-desktop.png`), fullPage: true });
-    await page.setViewportSize({ width: 390, height: 844 });
-    if (order.newPage)
-      await expectPage(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
-    if (order.visible) await expectPage(control).toBeVisible();
-    else await expectPage(control).toHaveCount(0);
-    await page.screenshot({ path: join(config.out, `${prefix}-phone.png`), fullPage: true });
+    const capture = async (suffix: string, visible: boolean) => {
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      if (visible) await expectPage(control).toBeVisible();
+      else await expectPage(control).toHaveCount(0);
+      await page.screenshot({
+        path: join(config.out, `${prefix}${suffix}-desktop.png`),
+        fullPage: true,
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      if (order.newPage)
+        await expectPage(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
+      if (visible) await expectPage(control).toBeVisible();
+      else await expectPage(control).toHaveCount(0);
+      await page.screenshot({
+        path: join(config.out, `${prefix}${suffix}-phone.png`),
+        fullPage: true,
+      });
+    };
+    if (order.permission === "failed-read") await page.clock.install();
+    const initial = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === "/auth/whoami" &&
+        response.status() === 200,
+      { timeout: 60_000 }
+    );
+    await page.goto(`/issues/${order.issue}${order.conversation ? "/conversation" : ""}`);
+    await readPermission(await initial, order.visible);
+    await openDetails();
+    failure = "browser scoped control visibility";
+    await capture("", order.visible);
+    if (refresh !== undefined) {
+      // The rig deletes this signed-in person's stored grant between these two orders.
+      refresh.ready();
+      await refresh.wait;
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      failure = "browser revoked grant refresh";
+      const refreshed = page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === "/auth/whoami" &&
+          response.status() === 200,
+        { timeout: 60_000 }
+      );
+      await page.reload();
+      await readPermission(await refreshed, false);
+      await openDetails();
+      await capture("-revoked", false);
+    }
+    if (order.permission === "failed-read") {
+      expect(order.visible, "failed refresh begins with granted browser authority").toBe(true);
+      failPermissionReads = true;
+      // Use the app's stale-query focus refetch, without reloading or replacing cached data.
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      });
+      await page.clock.fastForward(31_000);
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "visible",
+        });
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      });
+      await expectPage.poll(() => failedPermissionReads).toBeGreaterThan(0);
+      failure = "browser hides cached authority after failed permission refresh";
+      await capture("-failed-read", false);
+      // AuthGate keeps the signed-in shell only while its earlier whoami data remains cached.
+      if (order.newPage) await expectPage(page.getByTestId("issue-column")).toBeVisible();
+      else await expectPage(issueDetailsButton(page)).toBeVisible();
+    }
     let result: Record<string, unknown> = {},
       status: number | undefined;
     if (order.click) {
@@ -684,7 +750,7 @@ async function browserCase(order: BrowserOrder) {
     }
     if (order.click) await evidence(`${prefix}-result.json`, { status, body: publicValue(result) });
     await evidence(`${prefix}-http.json`, trace);
-    return { status, body: result, scopeSeen };
+    return { status, body: result };
   } finally {
     await evidence(`${prefix}-http.json`, trace);
     await context.close();
@@ -732,6 +798,19 @@ async function act(order: Order): Promise<unknown> {
       return command(order);
     case "browser":
       return browserCase(order);
+    case "begin-browser": {
+      const ready = Promise.withResolvers<void>();
+      const refresh = Promise.withResolvers<void>();
+      browserRefreshes.set(order.name, () => refresh.resolve());
+      const result = browserCase(
+        { ...order, op: "browser", visible: true },
+        { ready: () => ready.resolve(), wait: refresh.promise }
+      );
+      pending.set(order.name, result);
+      void result.then(() => ready.resolve(), ready.reject);
+      await ready.promise;
+      return { begun: true };
+    }
     case "begin": {
       const controller = new AbortController();
       controllers.set(order.name, controller);
@@ -747,6 +826,8 @@ async function act(order: Order): Promise<unknown> {
       return await begun(order.name);
     }
     case "end":
+      browserRefreshes.get(order.name)?.();
+      browserRefreshes.delete(order.name);
       return await begun(order.name);
     case "close":
       await browser?.close();
