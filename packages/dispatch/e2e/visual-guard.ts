@@ -149,11 +149,10 @@ export function followServer(frame: Uint8Array, shadow: Y.Doc): void {
 /** What a frame a page sent on a document socket would change, or `undefined` for one that
  *  changes nothing, read against `shadow`: the server's document as `followServer` keeps it, and
  *  the stamps this guard dropped as derived. Each Yjs update (sync subtype 2) and sync reply
- *  (subtype 1) is applied to a copy of the shadow and judged by what every transaction of that
- *  apply changed, not by its last one alone: after a remote change to text that holds a mark,
- *  Yjs runs a formatting cleanup in a transaction of its own, and a cleanup that cleans nothing
- *  has an empty change set, so the last transaction alone would count the edit as `"derived"`,
- *  not as a write. A transaction that changed nothing counts toward none of the cases below:
+ *  (subtype 1) is applied to a copy of the shadow and judged by what all the transactions of that
+ *  apply changed: after a remote change to text that holds a mark, Yjs runs a formatting cleanup
+ *  in a transaction of its own, whose change set is empty when it cleans nothing. A transaction
+ *  that changed nothing counts toward none of the cases below:
  *
  *  - nothing, a reply with no struct: the reply a page with no change of its own sends, whose
  *    delete set (every Yjs v1 update carries its document's whole one) deletes nothing the server

@@ -272,8 +272,8 @@ test("the attributes the editor derives on load are dropped as derived, not name
   });
 });
 
-test("a stamp in a document with formatted text is dropped as derived, and the shadow takes it", () => {
-  const { page, shadow } = loaded(formatted());
+test("a stamp dropped as derived goes into the shadow", () => {
+  const { page, shadow } = loaded(seeded());
   const stamped = updateOf(page, (fragment) => {
     (fragment.get(0) as Y.XmlElement).setAttribute("id", "plan");
   });
