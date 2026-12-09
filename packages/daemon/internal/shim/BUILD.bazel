@@ -51,7 +51,7 @@ go_test(
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
     embed = [":shim"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
