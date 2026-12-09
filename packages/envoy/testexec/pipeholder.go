@@ -6,8 +6,9 @@ import (
 )
 
 // PipeHolder is shell for a child that keeps its inherited output pipes open after its parent
-// command exits. Start it as `sh -c "$pipeHolder" sh DIR`: its first act writes DIR/holding, and
-// it waits until ReleasePipeHolder writes DIR/release or DIR is removed.
+// command exits. Run it as `sh -c <PipeHolder> sh DIR`, or inside single quotes in a script
+// (`setsid sh -c '<PipeHolder>' sh DIR &`); its text holds no single quote. Its first act writes
+// DIR/holding, and it waits until ReleasePipeHolder writes DIR/release or DIR is removed.
 //
 // The caller chooses setsid to put the child outside the command's process group, or plain sh
 // to keep it in that group. This helper changes neither ownership nor the caller's cleanup order.

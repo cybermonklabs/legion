@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testexec",
     srcs = [
+        "pipeholder.go",
         "startmark.go",
         "testexec.go",
         "unguarded.go",
@@ -15,8 +16,10 @@ go_library(
 go_test(
     name = "testexec_test",
     srcs = [
+        "pipeholder_test.go",
         "startmark_test.go",
         "testexec_test.go",
     ],
     embed = [":testexec"],
+    deps = ["//packages/envoy/internal/testwait"],
 )

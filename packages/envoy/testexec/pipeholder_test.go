@@ -1,7 +1,6 @@
 package testexec_test
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -20,15 +19,13 @@ func TestPipeHolderKeepsItsOutputOpenUntilReleased(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	t.Cleanup(func() { _ = testexec.ReleasePipeHolder(dir) })
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
 	stdout, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("make the holder's stdout pipe: %v", err)
 	}
 	defer stdout.Close()
 	defer writer.Close()
-	cmd := exec.CommandContext(ctx, "sh", "-c", testexec.PipeHolder, "sh", dir)
+	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", testexec.PipeHolder, "sh", dir)
 	cmd.Stdout = writer
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start the pipe holder: %v", err)

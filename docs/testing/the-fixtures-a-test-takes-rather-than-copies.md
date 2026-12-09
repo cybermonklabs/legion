@@ -50,10 +50,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The runner chooses no binary — `argv[0]` does, so a fixture that runs a pinned git or jj passes that path itself.
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
 
-- A child that holds a command's output pipes past its exit takes `packages/envoy/testexec`'s `PipeHolder`, shared across both modules.
+- A child that holds a command's output pipes past its exit until the test releases it takes `packages/envoy/testexec`'s `PipeHolder`, shared across both modules.
   It writes `PipeHolderMark(dir)` (`dir/holding`) and holds the pipes until `ReleasePipeHolder(dir)` writes an empty `dir/release` file with mode `0600`, or `dir` is removed.
-  The caller chooses `setsid sh` to put the child outside the command's process group or plain `sh` to keep it in that group.
-  Register `t.Cleanup(func() { _ = testexec.ReleasePipeHolder(dir) })` before starting the command, so cleanup never fails the test if the directory is already gone or the child already exited.
+  It does not choose the child's process group or replace a bare short-lived background sleep whose test checks no release handshake: the caller chooses `setsid sh` to put the child outside the command's process group or plain `sh` to keep it in that group.
+  Register `t.Cleanup(func() { _ = testexec.ReleasePipeHolder(dir) })` before starting the command so an early failure still releases the child, and ignore the cleanup error (`_ =`) so cleanup never fails if the directory is already gone or the child already exited.
 
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.
