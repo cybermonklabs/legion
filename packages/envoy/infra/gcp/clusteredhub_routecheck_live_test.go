@@ -322,9 +322,15 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		for _, s := range h.servers {
 			before, _, ok := strings.Cut(s.proc.Output.String(), "[INF] Reloaded: cluster\n")
 			require.True(t, ok, "%s's log has the authorization reload's line", s.name)
+			// The peer's route connections at the hub's servers are the ones they dialed at the
+			// address it advertises, and nats-server 2.15.3 ends such a line with that address
+			// (server/route.go:2110-2113); the peer's own dials come from 127.0.0.1 (startPeer).
 			for _, line := range strings.Split(before, "\n") {
-				if strings.Contains(line, "127.0.0.3:") && strings.HasSuffix(line, "- Route connection created") {
-					named++
+				if _, after, ok := strings.Cut(line, "] 127.0.0.3:"); ok {
+					port, _, _ := strings.Cut(after, " - rid:")
+					if strings.HasSuffix(after, " - Route connection created (127.0.0.3:"+port+")") {
+						named++
+					}
 				}
 			}
 		}
