@@ -3058,9 +3058,10 @@ packages/daemon, packages/envoy and tools, so every go command of ci-job-envoy-i
 at the one resolution of the repository, as Bazel does
 (.github/ci-notes/ci.md#the-gorillawebsocket-hold). Two jobs call that file
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-envoy-infra-build checks the module's format, vets it, the files behind the live-test tags
-(pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests
-under the race detector: builds, vets and fast tests, which a pull request runs (3.0 minutes).
+envoy-infra-build checks the module's format and runs its unit tests under the race detector.
+It vets the module, including the files behind the live-test tags (pulumilive, natslive), as linux and as darwin compile them.
+Its quoted-path proof runs one head sample under each TMPDIR forcing (a space, a single quote and a question mark).
+These builds, vets and fast tests run on a pull request (3.0 minutes).
 The unit tests start no container. envoy-infra-go runs the natslive files against real
 nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
 for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
