@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -318,12 +319,6 @@ func TestConfigCheckCollectsWritingAndPoolBudgetProblems(t *testing.T) {
 	}
 }
 
-// While DISPATCH_MODEL_DEPLOYMENT_QUOTAS or DISPATCH_REVIEWER_RULES is refused, config check and
-// migrate still weigh the answerer's own quota, which neither list changes: an Azure answerer
-// whose DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is not more than the least its calls are charged is
-// named in the same run as the refused list, so a fixed list does not leave a boot refused for a
-// setting the check never named. Each command names the two settings by their names alone, in the
-// printer's sorted order, and connects to nothing.
 func TestConfigCheckNamesTheAnswerersQuotaBesideRefusedQuotasOrRules(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -349,18 +344,123 @@ func TestConfigCheckNamesTheAnswerersQuotaBesideRefusedQuotasOrRules(t *testing.
 			for _, name := range row.want {
 				want += name + ": invalid\n"
 			}
-			for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
-				t.Run(strings.Join(args, " "), func(t *testing.T) {
-					code, out, errOut := runReleaseCommand(t, env, args...)
-					if code != 1 || out != "" || errOut != want {
-						t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
-					}
-				})
-			}
+			requireReleaseCommandRefusal(t, env, want)
 		})
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands with a refused list and an answerer's quota no call fits in made %d connections, want none", n)
+	}
+}
+
+func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want string) {
+	t.Helper()
+	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			code, out, errOut := runReleaseCommand(t, env, args...)
+			if code != 1 || out != "" || errOut != want {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
+			}
+		})
+	}
+}
+
+// Beside refused reviewer rules a group's least charge is unknown, so its ceiling is weighed
+// only beside a refused quota list.
+func TestConfigCheckWeighsGroupCeilingsOnlyWithKnownRules(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	host := strings.TrimPrefix(peer.URL, "https://")
+	for _, row := range []struct {
+		name, value, want string
+	}{
+		{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS", "not-a-quota", "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\nDISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: invalid\n"},
+		{"DISPATCH_REVIEWER_RULES", "not-a-rule", "DISPATCH_REVIEWER_RULES: invalid\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := anthropicGroup(rewriteDefineModel, map[string]string{
+				"DATABASE_URL":                           "postgres://" + host + "/dispatch",
+				rewriteDefineModel + "ENDPOINT":          peer.URL,
+				rewriteDefineModel + "TOKENS_PER_MINUTE": "100",
+				row.name:                                 row.value,
+			})
+			requireReleaseCommandRefusal(t, env, row.want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with a refused list and a model group's ceiling made %d connections, want none", n)
+	}
+}
+
+// A refused setting withholds only the checks its fix could change. The answerer's quota stands
+// in for a group only on a deployment read whole, its endpoint's host included, so it is never
+// weighed beside a refused endpoint, not even where both refused endpoints leave the two
+// deployments reading alike.
+func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing.T) {
+	t.Parallel()
+	// A quota of 100 is not more than the least a call of the answerer or of the group is charged,
+	// so each ceiling and quota of 100 below is refused. On the answerer's deployment the
+	// answerer's quota is least, the least a call of the group is charged: more than the least the
+	// answerer's own calls are charged, so it is refused only where the group is held to it.
+	least, _ := leastCharged(t)
+	if least <= answererLeastCharge {
+		t.Fatalf("the least a group's call is charged, %d, is not more than the least an answerer's call is, %d: no row below tells the two apart", least, answererLeastCharge)
+	}
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	host := strings.TrimPrefix(peer.URL, "https://")
+	database := "postgres://" + host + "/dispatch"
+	// refused is the peer over plain HTTP, which an azure answerer and an azure group each refuse.
+	refused := "http://" + host
+	answerer := func(overrides map[string]string) map[string]string {
+		return withOverrides(withOverrides(azureFederated, map[string]string{
+			"DATABASE_URL":                          database,
+			"DISPATCH_ANSWERER":                     "azure",
+			"DISPATCH_AZURE_CHAT_ENDPOINT":          peer.URL,
+			"DISPATCH_AZURE_CHAT_DEPLOYMENT":        "chat",
+			"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "100",
+		}), overrides)
+	}
+	group := func(overrides map[string]string) map[string]string {
+		return azureGroup(rewriteDefineModel, withOverrides(map[string]string{
+			"DATABASE_URL":                  database,
+			rewriteDefineModel + "ENDPOINT": refused,
+		}, overrides))
+	}
+	onAnswerer := func(endpoint string) map[string]string {
+		return withOverrides(answerer(map[string]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": strconv.Itoa(least)}),
+			group(map[string]string{rewriteDefineModel + "ENDPOINT": endpoint, rewriteDefineModel + "DEPLOYMENT": "chat"}))
+	}
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want []string // the lines config check prints, in its order
+	}{
+		{"the answerer's refused endpoint", answerer(map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": refused}),
+			[]string{"DISPATCH_AZURE_CHAT_ENDPOINT: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
+		{"an endpoint setting the azure answerer does not read", answerer(map[string]string{"DISPATCH_CHAT_ENDPOINT": peer.URL}),
+			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid", "DISPATCH_CHAT_ENDPOINT: conflict"}},
+		{"the group's refused endpoint beside its ceiling", group(map[string]string{rewriteDefineModel + "TOKENS_PER_MINUTE": "100"}),
+			[]string{rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "TOKENS_PER_MINUTE: invalid"}},
+		{"the group's refused endpoint beside its deployment's quota", group(map[string]string{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS": "grok-4.7=100"}),
+			[]string{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid", rewriteDefineModel + "ENDPOINT: invalid"}},
+		{"an unknown kind beside the group's ceiling", group(map[string]string{
+			rewriteDefineModel + "KIND": "openai", rewriteDefineModel + "ENDPOINT": peer.URL, rewriteDefineModel + "TOKENS_PER_MINUTE": "100",
+		}), []string{rewriteDefineModel + "KIND: invalid", rewriteDefineModel + "TOKENS_PER_MINUTE: invalid"}},
+		{"a group on the answerer's deployment", onAnswerer(peer.URL + "/openai/v1"),
+			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
+		{"a group whose refused endpoint is at the answerer's host", onAnswerer(refused + "/openai/v1"),
+			[]string{rewriteDefineModel + "ENDPOINT: invalid"}},
+		{"a group whose refused endpoint is beside the answerer's refused endpoint",
+			withOverrides(onAnswerer(refused+"/openai/v1"), map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": refused}),
+			[]string{"DISPATCH_AZURE_CHAT_ENDPOINT: invalid", rewriteDefineModel + "ENDPOINT: invalid"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with a refused setting made %d connections, want none", n)
 	}
 }
 

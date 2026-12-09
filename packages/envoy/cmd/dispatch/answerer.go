@@ -249,6 +249,15 @@ func (cfg answererConfig) deploymentSetting() string {
 	return "DISPATCH_AZURE_CHAT_DEPLOYMENT"
 }
 
+// endpointSetting is the setting that names the answerer's endpoint under its place: the azure
+// form's DISPATCH_AZURE_CHAT_ENDPOINT, the endpoint form's DISPATCH_CHAT_ENDPOINT.
+func (cfg answererConfig) endpointSetting() string {
+	if cfg.Place == placeAnswererEndpoint {
+		return "DISPATCH_CHAT_ENDPOINT"
+	}
+	return "DISPATCH_AZURE_CHAT_ENDPOINT"
+}
+
 // pacedDeployment is a caller's deployment as the pacer keys it: the caller's kind, the host of
 // its endpoint and the deployment's name or the model's id. The answerer and every model group
 // build their key here (answererConfig.share, modelGroup.share), so two callers share one
