@@ -19,8 +19,8 @@
  *   record is live.
  *
  * It prints one JSON report on stdout: for each send, its client, form, words, exit code and what
- * it printed; and the gated write's. It judges nothing: the step does. Every variable of each
- * process it starts names a directory of this run's own, except PATH and Dispatch's.
+ * it printed; and the gated write's. It judges nothing: the step does. Every home, state and
+ * configuration directory of each process it starts is its own.
  */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -119,13 +119,8 @@ function codexSend(form: string, args: readonly string[], raw: unknown): Send {
   }
 }
 
-function failedSend(
-  client: Send["client"],
-  form: string,
-  args: readonly string[],
-  why: string,
-): Send {
-  return { args, client, exit: null, failure: why, form, is_error: false, output: "" }
+function failedCodexSend(form: string, args: readonly string[], why: string): Send {
+  return { args, client: "codex", exit: null, failure: why, form, is_error: false, output: "" }
 }
 
 /** The three reads through the Codex plugin's `dispatch` tool. */
@@ -168,7 +163,7 @@ async function codexSends(root: string): Promise<Send[]> {
       await client.connect(transport, { timeout: CONNECT_MS })
     } catch (error) {
       const why = `the Codex server did not answer initialize: ${String(error)}; its stderr: ${stderr}`
-      return FORMS.map(({ form, args }) => failedSend("codex", form, args, why))
+      return FORMS.map(({ form, args }) => failedCodexSend(form, args, why))
     }
     const sends: Send[] = []
     for (const { form, args } of FORMS) {
@@ -181,7 +176,7 @@ async function codexSends(root: string): Promise<Send[]> {
         sends.push(codexSend(form, args, raw))
       } catch (error) {
         const why = `${String(error)}; the server's stderr: ${stderr}`
-        sends.push(failedSend("codex", form, args, why))
+        sends.push(failedCodexSend(form, args, why))
       }
     }
     return sends
@@ -214,24 +209,21 @@ async function sessionSend(
       XDG_STATE_HOME: join(home, "state"),
       ...NO_TRANSPILER_CACHE,
     },
+    killSignal: "SIGKILL",
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
+    timeout: COMMAND_MS,
   })
-  const timer = setTimeout(() => child.kill("SIGKILL"), COMMAND_MS)
-  try {
-    const [exit, output, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ])
-    const send: Send = { args, client: "askgate", exit, form, is_error: false, output, stderr }
-    return child.signalCode === "SIGKILL"
-      ? { ...send, failure: `killed after ${COMMAND_MS} ms` }
-      : send
-  } finally {
-    clearTimeout(timer)
-  }
+  const [exit, output, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  const send: Send = { args, client: "askgate", exit, form, is_error: false, output, stderr }
+  return child.signalCode === "SIGKILL"
+    ? { ...send, failure: `killed after ${COMMAND_MS} ms` }
+    : send
 }
 
 /** The three reads and the gated write in a session whose AskGate runs in block mode, with this
@@ -239,7 +231,6 @@ async function sessionSend(
  *  `dispatch-delivery-rank.test.ts` makes one. */
 async function askgateSends(root: string): Promise<{ sends: Send[]; probe: Send }> {
   const home = join(root, "askgate-session")
-  await mkdir(home, { recursive: true })
   writeAskgateRecord(join(home, "sessions", SESSION), selfOwner(home), "block")
   const sends: Send[] = []
   for (const { form, args } of FORMS) sends.push(await sessionSend(root, home, form, args))
@@ -253,10 +244,11 @@ async function askgateSends(root: string): Promise<{ sends: Send[]; probe: Send 
   return { probe, sends }
 }
 
-const root = await mkdtemp(join(tmpdir(), "delivery-rank-clients-"))
+// Absolute, so buildBundles' process.chdir, while the Codex sends build, moves none of the AskGate
+// session's paths: the two groups share nothing but Dispatch.
+const root = resolve(await mkdtemp(join(tmpdir(), "delivery-rank-clients-")))
 try {
-  const codex = await codexSends(root)
-  const session = await askgateSends(root)
+  const [codex, session] = await Promise.all([codexSends(root), askgateSends(root)])
   await Bun.write(
     Bun.stdout,
     `${JSON.stringify({ probe: session.probe, sends: [...codex, ...session.sends] })}\n`,

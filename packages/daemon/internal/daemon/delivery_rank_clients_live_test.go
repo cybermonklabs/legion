@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 // c-clients: the Codex plugin's dispatch tool and a session whose AskGate runs in block mode each
@@ -116,12 +118,8 @@ func rankClientOrder(form, output string) ([]string, error) {
 		return strings.Fields(output), nil
 	case "delivery-rank-project":
 		var decision struct {
-			Bands []struct {
-				Band     string   `json:"band"`
-				Returned []string `json:"returned"`
-				Starting []string `json:"starting"`
-			} `json:"bands"`
-			Unread *json.RawMessage `json:"unread"`
+			Bands  []dispatch.RankBand `json:"bands"`
+			Unread *json.RawMessage    `json:"unread"`
 		}
 		if err := json.Unmarshal([]byte(output), &decision); err != nil {
 			return nil, err
@@ -163,9 +161,12 @@ var rankBunCount = regexp.MustCompile(`(?m)^\s*(\d+) (pass|fail|skip|todo)$`)
 
 // codexToolTest runs the Codex dispatch tool's own test file, which holds DISPATCH_TOOL_COMMANDS
 // to every subcommand the bundled dispatch.js lists, with the package's own command for one file
-// (packages/claude-envoy/README.md, "Local checks"): its --timeout is the file's guard and its
-// preloads are the package's bunfig.toml's, where a bare `bun test` of the file gets Bun's 5 s.
-// Nothing of the proof's environment reaches it but PATH and TMPDIR.
+// (packages/claude-envoy/README.md, "Local checks"). Beside the preloads of the package's
+// bunfig.toml, which a bare `bun test` loads too, that command (package.json's `test` script) adds
+// --timeout=150000, the file's guard, and --preload @legion/test-fixtures/row-deadline, whose row
+// mark the file's settled waits end by: a bare `bun test` of the file gets Bun's 5 s and no row
+// mark. Nothing of the proof's environment reaches it but PATH and TMPDIR; the transpiler cache is
+// off by the constant the step gives the driver too.
 func (p *deliveryRankProof) codexToolTest() {
 	p.t.Helper()
 	dir := p.t.TempDir()
@@ -182,6 +183,7 @@ func (p *deliveryRankProof) codexToolTest() {
 		"XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
 		"XDG_STATE_HOME=" + filepath.Join(dir, "state"),
 		"XDG_CACHE_HOME=" + filepath.Join(dir, "cache"),
+		"BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
 	}
 	out, err := cmd.CombinedOutput()
 	counts := map[string]int{}
