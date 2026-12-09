@@ -41,7 +41,7 @@ type observedBound struct {
 
 func (b observedBound) String() string {
 	if !b.Began.Before(b.End) {
-		return fmt.Sprintf("testwait.%s gave an already-spent bound at %s", b.Function, clockOf(b.End))
+		return fmt.Sprintf("testwait.%s gave an already-spent bound at %s, whose end is %s", b.Function, b.site, clockOf(b.End))
 	}
 	return fmt.Sprintf("the bound of %s testwait.%s gave at %s at %s, which ends at %s",
 		b.End.Sub(b.Began).Round(time.Millisecond), b.Function, b.site, clockOf(b.Began), clockOf(b.End))
@@ -52,9 +52,9 @@ func (b observedBound) ownWait() string { return "a wait of its own until the en
 
 // watcher is one test's bounds. Its cleanup runs in the test goroutine, so a span's failure stack
 // is read during FailNow's cleanup before its wait's frames have unwound. name is its test's, for
-// a give-up of another test to name a bound of this one (endedBounds). afterBody says its cleanup
-// was registered after testing canceled the test's Context, before the test's cleanups or after
-// its end. Such a watcher asks no Failed and keeps no span: a cleanup and a goroutine left behind
+// a give-up of another test to name a bound of this one (endedBounds). afterBody says testing had
+// canceled the test's Context when Watch read it just after registering this watch's cleanup.
+// Watch asks no Failed for such a watcher and keeps no span: a cleanup and a goroutine left behind
 // see the same canceled Context, but only the cleanup may safely ask Failed. It still watches
 // deadline bounds; its cleanup runs only if testing reaches it. deadlineEnds holds the end of each
 // deadline bound in bounds. A later deadline bound with the same end is never chosen: latest keeps
@@ -75,8 +75,8 @@ var watchers sync.Map
 // Watch records a bound handed to a wait, and skips a deadline bound with the end of one it holds
 // (deadlineEnds). A passing test has no stack read: only its cleanup, when failed, selects the
 // latest bound that ended. A span taken after t.Error is skipped, so an earlier assertion cannot
-// label a later held negative check as the cause. A watcher first made after its test's body ended
-// keeps no span and asks no Failed; it still watches deadline bounds, but arms no timer for them.
+// label a later held negative check as the cause. Watch asks Failed only for a span whose lifetime
+// is not explicit. A watcher marked afterBody keeps no span and arms no deadline timer.
 // A deadline bound counts as completed for another test once its timer, armed here on the bound's
 // own clock, has run. The test's own cleanup compares its dates and records it whether it failed
 // or not. A bound handed to a watcher whose cleanup has run is dropped (finish).
@@ -109,10 +109,7 @@ func Watch(t testing.TB, bound Bound) {
 	if bound.Began.IsZero() {
 		bound.Began = time.Now()
 	}
-	startedFailed := false
-	if !w.afterBody {
-		startedFailed = t.Failed()
-	}
+	startedFailed := bound.Span && !w.explicit && t.Failed()
 	w.bounds = append(w.bounds, observedBound{Bound: bound, site: callerSite(bound.Caller), startedFailed: startedFailed})
 	if !bound.Span && !w.afterBody {
 		index := len(w.bounds) - 1
@@ -216,15 +213,14 @@ func (w *watcher) finish(t testing.TB, key any) {
 	ended := w.endedBound(func(b *observedBound) bool { return !now.Before(b.End) })
 	w.mu.Unlock()
 	record(ended)
-	// A loaded Watch holds w.mu and checks ended before asking Failed. A new watcher samples
-	// afterBody only after registering its cleanup, and asks no Failed once the body has ended.
-	// Neither can race testing's unlocked write of done after the cleanups.
-	failed := t.Failed()
+	// Watch asks Failed only for an eligible span, under w.mu and before this cleanup sets ended.
+	// A new watcher reads afterBody just after registering its cleanup and skips that sample if set.
+	// Neither path can race testing's unlocked write of done after the cleanups.
 	// The entry stays, ended, where the lifetime was explicit or this cleanup printed a dump:
 	// a bound that a cleanup registered before the watch's own hands it later is dropped, so the
 	// lifetime prints no second dump. Any other lifetime's entry goes, so such a cleanup's first
 	// deadline bound makes a watcher of its own, which watches it.
-	if explicit || (failed && w.diagnose(t, now)) {
+	if explicit || (t.Failed() && w.diagnose(t, now)) {
 		return
 	}
 	watchers.CompareAndDelete(key, w)
@@ -257,19 +253,22 @@ func (w *watcher) diagnose(t testing.TB, now time.Time) bool {
 		End:            candidate.End,
 		EndDescription: candidate.EndDescription,
 		Spent:          spent,
-		When:           "read at " + clockOf(now) + ", as the test ended, " + of,
+		When:           "read at " + clockOf(now) + ", during the watch's cleanup, " + of,
+	}
+	if !spent {
+		wait.GaveUp = candidate.End
 	}
 	text, read := diagnostics(t, wait)
-	// now is the moment the header says the stacks were read; the test ends as this line prints.
-	end := time.Now()
+	// now is the moment the header says the stacks were read; reported is when the watch's cleanup reports it.
+	reported := time.Now()
 	if !read {
 		// A spent bound's give-up prints no stacks where an earlier give-up of the binary did.
-		printStacks(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
-			t.Name(), clockOf(end)))
+		printStacks(t, text+fmt.Sprintf("testwait: %s: the watch's cleanup reported the failed test at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
+			t.Name(), clockOf(reported)))
 		return false
 	}
-	printStacks(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s, %s after those stacks were read\n",
-		t.Name(), clockOf(end), end.Sub(now).Round(time.Millisecond)))
+	printStacks(t, text+fmt.Sprintf("testwait: %s: the watch's cleanup reported the failed test at %s, %s after those stacks were read\n",
+		t.Name(), clockOf(reported), reported.Sub(now).Round(time.Millisecond)))
 	return true
 }
 
