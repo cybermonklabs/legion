@@ -209,19 +209,19 @@ func (r *Runtime) startedGHDefault(entry trackedProcess) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locator %s: %w", token, err)
 	}
-	environ, err := r.readProc(fmt.Sprintf("/proc/%d/environ", inc.pid))
-	if err != nil {
-		if processGone(err) {
-			return "", runtime.ErrSlotCredentialPending
-		}
-		return "", fmt.Errorf("read the environment of the pane of %s: %w", token, err)
-	}
+	environ, readErr := r.readProc(fmt.Sprintf("/proc/%d/environ", inc.pid))
 	current, err := r.incarnationCurrent(inc)
 	if err != nil {
 		return "", fmt.Errorf("read the process of the pane of %s: %w", token, err)
 	}
 	if !current {
 		return "", runtime.ErrSlotCredentialPending
+	}
+	if readErr != nil {
+		if processGone(readErr) {
+			return "", runtime.ErrSlotCredentialPending
+		}
+		return "", fmt.Errorf("read the environment of the pane of %s: %w", token, readErr)
 	}
 	dir, err := environValue(environ, "GH_CONFIG_DIR")
 	if err != nil {
