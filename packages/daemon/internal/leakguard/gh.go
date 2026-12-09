@@ -350,15 +350,16 @@ func stdinRecords(record Record, use StdinUse, fields []string, endpoint ghEndpo
 	return rawAndJSON(record, graphQL)
 }
 
-// maxGhFile is the most this package reads from one file a gh call would send, and from the
-// standard input it buffers. GitHub itself refuses a pull request or issue body longer than
-// 65,536 characters, and a body is the largest thing these options carry to its REST API:
-// `gh api --input` wraps one in a JSON request, which that escaping and the rest of the request
-// leave well inside a mebibyte. A mebibyte is sixteen times that body, so no call to the REST API
-// meets the bound. A release asset uploaded through `gh api --input` (ghEndpointStoredAsSent) can
-// be larger, and GitHub takes one of up to 2 GiB; the guard refuses one past the bound, since it
-// has not read it. Such a file is a setup failure rather than a pass — the call is refused either
-// way — and the rule pass never reads a gigabyte into memory to run its regexes over.
+// maxGhFile limits memory used to read one file or buffer standard input for a gh call.
+// The bound is one mebibyte. The largest pull request body measured for this bound was
+// 239,802 characters. It was measured on 2026-12-06 with:
+// `gh pr view <n> --repo <repo> --json body --jq '.body | length'`.
+// This measurement does not establish a GitHub body limit.
+//
+// A release asset uploaded through `gh api --input` (ghEndpointStoredAsSent) may be larger.
+// The guard refuses a file or standard input beyond the bound as a setup failure, not a pass.
+// It has not read all of that input, so the call is refused.
+// The bound keeps the rule pass from scanning gigabytes in memory with its regexes.
 const maxGhFile = 1 << 20
 
 // maxGhFileSaid is what a setup failure says of a file or a standard input longer than maxGhFile,
