@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The stored head - the greatest version a document's stored history holds - is what this
@@ -37,7 +39,7 @@ import (
 // caller holding the advisory lock is a mistake in the lock order the flush depends on; the query
 // reads that from the database and skips the flush rather than wait out every member
 // (roomQueries.ask).
-func (s *Service) flushOtherRooms(ctx context.Context, tx Queryer, artifactID string) error {
+func (s *Service) flushOtherRooms(ctx context.Context, tx store.Queryer, artifactID string) error {
 	_, _, err := s.roomQueries.ask(ctx, tx, artifactID, roomQueryFlush)
 	return err
 }
@@ -51,7 +53,7 @@ func (s *Service) flushOtherRooms(ctx context.Context, tx Queryer, artifactID st
 // join, settlement's transaction, takes no second one either. It takes no lock and waits for
 // nothing. It is the one place a read learns the head.
 func (s *Service) readStoredHead(ctx context.Context, artifactID string) (int64, error) {
-	var q Queryer
+	var q store.Queryer
 	if tx, joined := txFromContext(ctx); joined {
 		q = tx
 	} else {
@@ -160,7 +162,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 // room - caught up through rooms first when others says another process may have stored what it
 // lacks - or the stored document when no room is resident here or its catch-up did not bring it
 // to the head.
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *liveWrite, others bool) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
 	if live := s.srv.GetDoc(room); live != nil {
 		current := true
