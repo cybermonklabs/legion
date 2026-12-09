@@ -31,15 +31,15 @@ func (p Principal) Valid() bool {
 // binding, a principal and its run; each browser a verified sign-in signed in holds the run in its
 // principal cookie (IssuePrincipalSession), beside its session cookie.
 type PrincipalStore interface {
-	// SignInPrincipal records a verified sign-in through a Cognito sign-in pool, as
-	// PeopleStore.SignIn does, and in the same transaction binds principal to email's browsers,
-	// answering the binding's run. The run is the one email's binding already holds when that
-	// binding names principal and no sign-in has written email's row since it was bound; it is a
-	// new one otherwise, so no principal cookie of an earlier binding binds again.
-	SignInPrincipal(ctx context.Context, email, refreshToken string, principal Principal) (run string, err error)
-	// SignInSubjectPrincipal records a verified sign-in for a Workspace domain, as
-	// PeopleStore.SignInSubject does, and binds principal as SignInPrincipal binds it.
-	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken string, principal Principal) (run string, err error)
+	// SignInPrincipal records a verified sign-in through a Cognito sign-in pool and its verified
+	// name, as PeopleStore.SignIn does, and in the same transaction binds principal to email's
+	// browsers, answering the binding's run. The run is the one email's binding already holds when
+	// that binding names principal and no sign-in has written email's row since it was bound; it is
+	// a new one otherwise, so no principal cookie of an earlier binding binds again.
+	SignInPrincipal(ctx context.Context, email, refreshToken, name string, principal Principal) (run string, err error)
+	// SignInSubjectPrincipal records a verified sign-in for a Workspace domain and its verified
+	// name, as PeopleStore.SignInSubject does, and binds principal as SignInPrincipal binds it.
+	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name string, principal Principal) (run string, err error)
 	// BoundPrincipal is the principal email's binding at run names while it stands: found is false
 	// for a run that is not the binding's, for an address whose row a sign-in has written since the
 	// binding (a sign-in of a build that binds no principal among them), and for an address with no

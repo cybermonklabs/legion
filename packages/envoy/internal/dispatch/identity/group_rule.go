@@ -81,14 +81,14 @@ func (r GroupRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, e
 
 // WriteSignIn records a sign-in through the Cognito sign-in pool (auth.PeopleStore.SignIn);
 // subject, always empty under a group, is unused.
-func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
-	return people.SignIn(ctx, email, refreshToken)
+func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
+	return people.SignIn(ctx, email, refreshToken, name)
 }
 
 // WriteVerifiedSignIn records a verified sign-in through the Cognito sign-in pool and binds its
 // principal (auth.PrincipalStore.SignInPrincipal); subject, always empty under a group, is unused.
-func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken string, principal auth.Principal) (string, error) {
-	return people.SignInPrincipal(ctx, email, refreshToken, principal)
+func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
+	return people.SignInPrincipal(ctx, email, refreshToken, name, principal)
 }
 
 // WriteConfirm records a refresh that confirmed email's membership (auth.PeopleStore.Confirm);

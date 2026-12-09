@@ -268,9 +268,10 @@ Verification document opened by its own row, whatever item the Inbox lists first
 read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table or a board's
-lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
-layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
+does for anything but a code block, one picture wider than the box, a data table, a board's
+lanes or an issue map's own box, something cut off at a side with no ellipsis (a code block's
+text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing
+more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,

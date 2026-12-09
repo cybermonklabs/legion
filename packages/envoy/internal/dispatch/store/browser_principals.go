@@ -15,22 +15,22 @@ import (
 // the same transaction binds principal, the account the pool's verified ID token names, to email's
 // browsers (auth.PrincipalStore.SignInPrincipal). It answers the binding's run, which the
 // browser's principal cookie carries (auth.IssuePrincipalSession).
-func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken string, principal auth.Principal) (string, error) {
+func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken, name string, principal auth.Principal) (string, error) {
 	if !principal.Valid() {
 		return "", fmt.Errorf("record the verified sign-in of %q: %w", email, errNoPrincipal)
 	}
-	return s.signIn(ctx, email, nil, refreshToken, &principal)
+	return s.signIn(ctx, email, nil, refreshToken, name, &principal)
 }
 
 // SignInSubjectPrincipal records a verified sign-in for a Workspace domain as SignInSubject does,
 // ending the address's sessions where another Google account held it, and in the same transaction
 // binds principal to email's browsers (auth.PrincipalStore.SignInSubjectPrincipal), answering the
 // binding's run.
-func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken string, principal auth.Principal) (string, error) {
+func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
 	if !principal.Valid() {
 		return "", fmt.Errorf("record the verified sign-in of %q: %w", email, errNoPrincipal)
 	}
-	return s.signIn(ctx, email, &subject, refreshToken, &principal)
+	return s.signIn(ctx, email, &subject, refreshToken, name, &principal)
 }
 
 // errNoPrincipal refuses a principal sign-in whose principal names no account: an empty issuer or

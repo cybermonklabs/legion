@@ -107,14 +107,14 @@ func (r DomainRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, 
 }
 
 // WriteSignIn records a sign-in for the Workspace domain (auth.PeopleStore.SignInSubject).
-func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
-	return people.SignInSubject(ctx, email, subject, refreshToken)
+func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
+	return people.SignInSubject(ctx, email, subject, refreshToken, name)
 }
 
 // WriteVerifiedSignIn records a verified sign-in for the Workspace domain and binds its principal
 // (auth.PrincipalStore.SignInSubjectPrincipal).
-func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken string, principal auth.Principal) (string, error) {
-	return people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, principal)
+func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
+	return people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, principal)
 }
 
 // WriteConfirm records a refresh that confirmed email's domain-mode membership
