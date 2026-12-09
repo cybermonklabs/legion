@@ -683,8 +683,9 @@ func ageOutAfterTheWalk(t *testing.T, harness listenerDeliveryHarness, below uin
 	return cfg, aged
 }
 
-// keptCopiesAt is every kept copy the stream holds, in stream order, each logged with its role, its
-// sequence and its age at now, by the clock a pass reads a copy's age by.
+// keptCopiesAt is every copy the stream holds on the default kept lanes (bus.KeptRoleSubject), in
+// stream order, each logged with its role, its sequence and its age at now, by the clock a pass
+// reads a copy's age by.
 func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredMessage {
 	t.Helper()
 	copies, err := readStored(testwait.Context(t), client, bus.KeptRoleSubject(">"))

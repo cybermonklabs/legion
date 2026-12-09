@@ -381,7 +381,8 @@ const (
 	// (keptSweepHold.leaveOutCopiesThatLeft).
 	keptSweepHoldLeft = "copies_left"
 	// keptSweepHoldUnread is a lane whose head read did not answer: the walk is held at the
-	// oldest of its copies the walk read, since none of them can be said to be finished.
+	// oldest of its copies the walk read that the stream still holds
+	// (keptSweepHold.leaveOutCopiesThatLeft), since none of them can be said to be finished.
 	keptSweepHoldUnread = "head_unread"
 )
 

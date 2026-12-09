@@ -237,12 +237,12 @@ func (end oneWriteEnd) twoListeners(t *testing.T, role string) {
 // cursor write that names its sequence as kept, and reports it only after that write: the ERROR
 // drop line, one count on envoy_role_kept_expired_total and one on
 // envoy_role_kept_expired_unaccounted_total (walkKeptRole's keptCopyEnd). The copy is a minute
-// past its hour by the walk's clock, so an hour short of roleKeepStaleAge, and the role has no
-// claim. The stream stores listener A's write and the answer to it is lost (lostAck): the proxy
-// holds the write until A has sent it, holds the server's replies to A while it lets the write go,
-// and A reconnects in place once the cursor holds the write, so the bus's resend is refused and
-// A's write fails wrapping bus.ErrUnacknowledged. A reads its write back by its end_id and reports
-// the copy once.
+// past its hour by the walk's clock, so 59 minutes short of stale (roleKeepStaleAfter), and the
+// role has no claim. The stream stores listener A's write and the answer to it is lost (lostAck):
+// the proxy holds the write until A has sent it, holds the server's replies to A while it lets the
+// write go, and A reconnects in place once the cursor holds the write, so the bus's resend is
+// refused and A's write fails wrapping bus.ErrUnacknowledged. A reads its write back by its end_id
+// and reports the copy once.
 func TestAKeptCopyEndReportsAStoredCursorAfterItsAckIsLost(t *testing.T) {
 	t.Parallel()
 	untoldEnd.lostAck(t, "end-confirm-untold-ack-lost")
@@ -254,11 +254,12 @@ func TestAKeptCopyEndReportsAStoredCursorAfterItsAckIsLost(t *testing.T) {
 // deadLetterRefusal), and reports it only after that write: the ERROR line that the dead letter
 // could not be sent, one count refused on envoy_role_dead_letters_total, and the copy's drop,
 // counted on envoy_role_kept_expired_total. The copy is a minute past its hour by the walk's
-// clock, so an hour short of roleKeepStaleAge, and the role has no claim. The stream stores
-// listener A's write and the answer to it is lost (lostAck): the proxy holds the write until A has
-// sent it, holds the server's replies to A while it lets the write go, and A reconnects in place
-// once the cursor holds the write, so the bus's resend is refused and A's write fails wrapping
-// bus.ErrUnacknowledged. A reads its write back by its end_id and reports the refusal once.
+// clock, so 59 minutes short of stale (roleKeepStaleAfter), and the role has no claim. The stream
+// stores listener A's write and the answer to it is lost (lostAck): the proxy holds the write until
+// A has sent it, holds the server's replies to A while it lets the write go, and A reconnects in
+// place once the cursor holds the write, so the bus's resend is refused and A's write fails
+// wrapping bus.ErrUnacknowledged. A reads its write back by its end_id and reports the refusal
+// once.
 func TestADeadLetterRefusalReportsAStoredCursorAfterItsAckIsLost(t *testing.T) {
 	t.Parallel()
 	refusedEnd.lostAck(t, "end-confirm-refused-ack-lost")
