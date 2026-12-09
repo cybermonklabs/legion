@@ -254,6 +254,7 @@ jobs:
       - name: Test the Go daemon
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
@@ -422,6 +423,7 @@ jobs:
       - name: Test internal/daemon under the race detector
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-daemon
@@ -599,6 +601,7 @@ jobs:
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race
@@ -628,6 +631,7 @@ jobs:
         timeout-minutes: 8
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order
