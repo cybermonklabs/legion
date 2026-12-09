@@ -1,0 +1,155 @@
+# The admission-pass load rig's Job on the build farm: scripts/e2e/admission-pass-load.sh in one pod,
+# the base arm and then the head arm (scripts/e2e/docs/admission-pass-load.md says what each mode
+# runs and how to read its log). The code arrives as a git bundle in the build farm's input bucket,
+# so the Job needs no GitHub token and no pushed branch: the pod clones the public repository,
+# fetches every head the bundle lists into it, and runs the script of HEAD against BASE and HEAD.
+# The bundle holds the commits the public repository lacks, made in a git clone of the commits:
+#   git bundle create legion.bundle <head> --not origin/main
+# The bundle, and the optional instrumentation-only patch the base tree takes before its build, are
+# each read by the generation the upload printed and checked against their sha256, since any build
+# member may replace an object under the input prefix.
+# The log is the evidence: judge it by its RESULT lines and its closing VERDICT line, never by the
+# Job's phase. The container exits 0 once the script printed its verdict, so a run that reached one
+# is not run again; only a pod that ends before its verdict is retried. Each arm's output goes to
+# gs://<bucket>/out/builds/<RUN>/ as it is produced, since the worker keeps no pod and no log after
+# the Job ends.
+# Fill the ${…} variables, and only those, so the script's own variables are left for the shell.
+# LABEL_DOMAIN is the build farm's label domain and BUCKET its input and output bucket, the
+# deployment's own; this public file names neither, so the render refuses when one is unset, as it
+# refuses any variable unset. PATCH_GENERATION and PATCH_SHA256 are `none` for a run with no patch;
+# DELAY_MS is the calibrated round-trip delay (0 for a smoke or a calibration); SCALE is the seed's
+# share of INFRA's size (0.05 for a smoke); WINDOW is a Go duration replacing each mode's own load
+# window, or `mode` for the mode's own; BASE_REPORTS is `none`, or the object name, under the
+# output prefix, of an earlier run's base reports (a tar of reports/base) for a run of the head arm
+# alone.
+#   export RUN=<project>/<run> MODE=smoke BASE=<base commit> HEAD=<head commit> \
+#     BUNDLE_GENERATION=<generation> BUNDLE_SHA256=<sha256> PATCH_GENERATION=none PATCH_SHA256=none \
+#     DELAY_MS=0 SCALE=0.05 WINDOW=mode BASE_REPORTS=none OWNER=<person> PROJECT=<project> \
+#     OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
+#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "DELAY_MS", "SCALE", "WINDOW", "BASE_REPORTS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
+#     < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml"
+#   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml"
+#   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create -f "$TMPDIR/admission-pass-load.yaml"
+# The build runs in the one container, not in an init container, so the pod is Ready at its start
+# and the Job needs no wait-for-pods-ready annotation of its own. The class is the pool's Spot class:
+# a smoke or a check's run is under four hours, and a reclaim runs it again from the start.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: admission-pass-load-
+  namespace: builds
+  labels:
+    owner: &owner "${OWNER}"
+    project: &project "${PROJECT}"
+    ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
+  annotations:
+    ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
+    ${LABEL_DOMAIN}/head: "${HEAD}"
+spec:
+  # A pod that ends before its verdict runs the whole run again from the start: it keeps nothing
+  # between pods. The Job's deadline counts across every pod, so it is the pod's own once per
+  # attempt: (backoffLimit + 1) x 14400 s.
+  backoffLimit: 1
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 28800
+  podFailurePolicy:
+    rules:
+    - action: Count
+      onPodConditions:
+      - type: DisruptionTarget
+  template:
+    metadata:
+      labels:
+        ${LABEL_DOMAIN}/kind: legion-admission-pass-load
+        ${LABEL_DOMAIN}/omp-session: *omp-session
+        owner: *owner
+        project: *project
+        # A measured run: the two arms' passes are compared within this pod, which must not share
+        # its CPU (the request equals the limit).
+        ${LABEL_DOMAIN}/cpu-qos: "guaranteed"
+      annotations:
+        ${LABEL_DOMAIN}/omp-session-title: *omp-session-title
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: gvisor
+      activeDeadlineSeconds: 14400
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        cloud.google.com/compute-class: spot
+      volumes:
+      # Everything the run writes: the clone and both arms' trees, the Go caches, the builds, each
+      # run's PostgreSQL data, the stand-ins' workspaces and the logs.
+      - name: scratch
+        emptyDir: {sizeLimit: 58Gi}
+      containers:
+      - name: load
+        # The worker image of release 23.16.4, the multi-architecture index digest: Go 1.27.3,
+        # PostgreSQL 18 with pg_stat_statements, psql, git, jj, tmux and gcloud. The script builds
+        # the nats-server at scripts/e2e/lib/live-daemon-proof.sh's pin with go install.
+        image: ghcr.io/cybermonklabs/legion-worker@sha256:c040f32384bcac221423e42e6848ab6bacd50a9657313fc0bcb401fa6ca0cf21
+        env:
+        - {name: HOME, value: /scratch/home}
+        - {name: TMPDIR, value: /scratch/tmp}
+        - {name: GOCACHE, value: /scratch/gocache}
+        - {name: GOMODCACHE, value: /scratch/gomod}
+        - {name: RUN, value: "${RUN}"}
+        - {name: MODE, value: "${MODE}"}
+        - {name: BASE, value: "${BASE}"}
+        - {name: HEAD, value: "${HEAD}"}
+        - {name: BUCKET, value: "${BUCKET}"}
+        - {name: BUNDLE_GENERATION, value: "${BUNDLE_GENERATION}"}
+        - {name: BUNDLE_SHA256, value: "${BUNDLE_SHA256}"}
+        - {name: PATCH_GENERATION, value: "${PATCH_GENERATION}"}
+        - {name: PATCH_SHA256, value: "${PATCH_SHA256}"}
+        - {name: DELAY_MS, value: "${DELAY_MS}"}
+        - {name: SCALE, value: "${SCALE}"}
+        - {name: WINDOW, value: "${WINDOW}"}
+        - {name: BASE_REPORTS, value: "${BASE_REPORTS}"}
+        - {name: GOFLAGS, value: "-p=2"}
+        - name: NODE_NAME
+          valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+        volumeMounts:
+        - {name: scratch, mountPath: /scratch}
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/out
+          echo "MARK start $(date -u +%FT%TZ) run=$RUN mode=$MODE base=$BASE head=$HEAD delay=${DELAY_MS}ms scale=$SCALE window=$WINDOW node=$NODE_NAME"
+          gcloud storage cp "gs://$BUCKET/in/builds/$RUN/legion.bundle#$BUNDLE_GENERATION" /scratch/legion.bundle
+          echo "$BUNDLE_SHA256  /scratch/legion.bundle" | sha256sum --check
+          export LOAD_BASE_PATCH=''
+          if [ "$PATCH_GENERATION" != none ]; then
+            gcloud storage cp "gs://$BUCKET/in/builds/$RUN/base.patch#$PATCH_GENERATION" /scratch/base.patch
+            echo "$PATCH_SHA256  /scratch/base.patch" | sha256sum --check
+            LOAD_BASE_PATCH=/scratch/base.patch
+          fi
+          export LOAD_BASE_REPORTS=''
+          if [ "$BASE_REPORTS" != none ]; then
+            mkdir -p /scratch/base-reports
+            gcloud storage cp "gs://$BUCKET/out/builds/$BASE_REPORTS" /scratch/base-reports.tgz
+            tar -xzf /scratch/base-reports.tgz -C /scratch/base-reports
+            LOAD_BASE_REPORTS=/scratch/base-reports
+          fi
+          git clone --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion /scratch/src
+          cd /scratch/src
+          git bundle verify /scratch/legion.bundle
+          git fetch /scratch/legion.bundle $(git bundle list-heads /scratch/legion.bundle | awk '{print "+" $2 ":refs/bundle/" NR}')
+          git checkout --detach "$HEAD"
+          echo "MARK checkout $(git rev-parse HEAD) base=$(git rev-parse "$BASE^{commit}")"
+          window=$WINDOW
+          [ "$window" != mode ] || window=''
+          rc=0
+          LOAD_SOURCE=/scratch/src LOAD_WORK=/scratch/work LOAD_BASE="$BASE" LOAD_HEAD="$HEAD" LOAD_DELAY_MS="$DELAY_MS" \
+            LOAD_SCALE="$SCALE" LOAD_WINDOW="$window" LOAD_OUT_URL="gs://$BUCKET/out/builds/$RUN" \
+            bash scripts/e2e/admission-pass-load.sh "$MODE" 2>&1 | tee /scratch/out/run.log || rc=${PIPESTATUS[0]}
+          echo "MARK end $(date -u +%FT%TZ) rc=$rc"
+          gcloud storage cp /scratch/out/run.log "gs://$BUCKET/out/builds/$RUN/run.log" || echo "MARK the log did not reach the bucket"
+          # The verdict: the script printed one, whatever it says, and the run is over; a run that
+          # printed none ends the pod non-zero, so a lost machine or a failed build is run again.
+          grep -q '^VERDICT ' /scratch/out/run.log
+        resources:
+          requests: {cpu: "8", memory: 32Gi, ephemeral-storage: 60Gi}
+          limits: {cpu: "8", memory: 32Gi, ephemeral-storage: 60Gi}

@@ -116,12 +116,15 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 }
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
-// whether it is handed to Legion, which its labels say, and its priorities, nil for an issue the
-// test gave none.
+// whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
+// test gave none, and its board rank and event sequence, "" and 0 for an issue the test gave none
+// (sequence), which the board answers as rank U at sequence 1.
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
 	priority       *liveDispatchPriority
+	rank           string
+	seq            int64
 }
 
 // liveDispatchPriority is an issue's priorities as a Dispatch that resolves them serves them (J1 of
@@ -171,11 +174,26 @@ func (b *liveDispatch) show(key, status string) {
 }
 
 // place puts key on the board at status under parent ("" for none), labelled for Legion when
-// handed. A priority given to key before stays with it, as a move in Dispatch leaves it.
+// handed. A priority, a rank and a sequence given to key before stay with it; the caller moves
+// the sequence with the event that moves the issue (sequence).
 func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: b.issues[key].priority}
+	held := b.issues[key]
+	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: held.priority, rank: held.rank, seq: held.seq}
+}
+
+// sequence gives key, which the board holds, the board rank and the sequence of its newest event
+// that its reads answer from then on, as Dispatch's board moves them with each event of the issue.
+func (b *liveDispatch) sequence(key, rank string, seq int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("sequence %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	issue.rank, issue.seq = rank, seq
+	b.issues[key] = issue
 }
 
 // prioritize gives key, which the board holds, the priorities its reads answer from then on. An
@@ -381,14 +399,24 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	if issue.parent != "" {
 		parent = issue.parent
 	}
+	rank, seq := issue.boardRank()
 	body := map[string]any{
-		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": "U",
-		"labels": liveDispatchLabels(issue.handed), "last_seq": 1, "resolved_repo": liveRepo,
+		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
+		"labels": liveDispatchLabels(issue.handed), "last_seq": seq, "resolved_repo": liveRepo,
 	}
 	if issue.priority != nil {
 		maps.Copy(body, issue.priority.fields())
 	}
 	return body
+}
+
+// boardRank is the issue's board rank and sequence as the board answers them: U at sequence 1
+// for an issue no test sequenced.
+func (i liveDispatchIssue) boardRank() (string, int64) {
+	if i.seq == 0 {
+		return "U", 1
+	}
+	return i.rank, i.seq
 }
 
 // showHandoff answers the handoff record read a completion makes: the seeded record, or Dispatch's

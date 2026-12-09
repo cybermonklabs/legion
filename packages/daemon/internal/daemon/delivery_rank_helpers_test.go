@@ -124,7 +124,8 @@ func (b *liveDispatch) rankIssue(key string) dispatch.IssueSummary {
 	if !found {
 		return dispatch.IssueSummary{}
 	}
-	out := dispatch.IssueSummary{Rank: "U", LastSeq: 1}
+	rank, seq := issue.boardRank()
+	out := dispatch.IssueSummary{Rank: rank, LastSeq: seq}
 	if issue.priority != nil {
 		out.Priority = issue.priority.own
 		out.Resolved = &dispatch.ResolvedPriority{Priority: issue.priority.resolved, From: issue.priority.from}

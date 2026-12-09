@@ -1,11 +1,12 @@
 # Fixtures of the admission-pass load rig
 
-The readers of the admission-pass load rig (`scripts/e2e/admission-pass-load.sh`, `scripts/e2e/docs/admission-pass-load.md`) are tested against these files, each captured from a real system before its reader was written.
+The readers of the admission-pass load rig (`scripts/e2e/admission-pass-load.sh`, `scripts/e2e/docs/admission-pass-load.md`) are tested against these files, each captured from a real system.
 
-Every file names the placeholder project `ACME` in place of the project it was captured from.
-The key rule: each distinct issue key of the captured text, in the order of its first appearance in the file, became `ACME-1`, `ACME-2` and so on, and each lower-case form of a key inside a longer name (a claim such as `legion-<project>-<key>-<role>`, a consumer such as `legion-go-<PROJECT>-<kind>`) took the same number.
+The production captures replace the source project with the placeholder project `ACME`.
+Their key rule: each distinct issue key of the captured text, in the order of its first appearance in the file, became `ACME-1`, `ACME-2` and so on, and each lower-case form of a key inside a longer name (a claim such as `legion-<project>-<key>-<role>`, a consumer such as `legion-go-<PROJECT>-<kind>`) took the same number.
 Every field name, every value's shape and every value that names no issue or project is as captured.
 The mapping from a placeholder to its real key is kept nowhere.
+The rig itself runs as project `ACME`; its smoke captures retain the generated `ACME-<n>` seed keys without renumbering.
 
 ## production-lines.jsonl
 
@@ -26,8 +27,11 @@ The `consumers` member of the daemon's state route, at 2026-12-09T15:36:02Z:
 curl -s "$LEGION_DAEMON_URL/legion/v1/state" | jq '.consumers'
 ```
 
-No consumer of that reading carried `unavailable`: the daemon sets it only where JetStream's consumer info or the oldest waiting message could not be read.
-`packages/daemon/internal/api/server_test.go` holds that member's shape with `unavailable` set.
+The first three consumer objects are that production reading; none carried `unavailable`.
+The fourth object is a separate reading from the head arm of smoke Job `admission-pass-load-sd5w9` at 2026-12-09T22:14:03Z.
+The driver sent SIGTERM only to that smoke's own nats-server at 22:14:01Z, kept the daemon running, and repeated the state request above until the consumer reported its failed read.
+It saved the complete reading as `smoke/head/unavailable-consumers.json`; the first object with a nonempty `unavailable` was appended unchanged here.
+No production server was stopped.
 
 ## event-mix.json
 
@@ -44,3 +48,47 @@ Each page is a JSON array, oldest first by id, and the next page starts after th
 An event was kept where its `issue_key` names an issue of the project.
 Its issue was classed by the state route's reading: `line-root` for a key in `.admission.waiting`, `slot-holder` for one in `.admission.active`, `recorded-other` for any other key of `.issues`; for a key the daemon records not, the issue's own status and labels at the reading's time (`dispatch api --path '/api/v1/issues/<KEY>?as_of=<time>'`) gave `unrecorded-out-of-todo` (any status but `todo`), `unrecorded-todo-unlabelled` (`todo` without the `legion` label) or `new-labelled-root` (`todo` with the label and no parent).
 The hour held no `new-labelled-root` event, so that class has no share.
+
+## Smoke source
+
+The smoke ran both real daemon binaries against PostgreSQL 18.7 and JetStream as Job `admission-pass-load-sd5w9`, and printed `VERDICT pass`.
+The head snapshot was `c71d239eedd130fff7a6e2431a25aa1c8d1ca30d`; the base was `f6e969538d9747d457ad3cf40e39593b7e7e07c6`.
+Only refresh-timing instrumentation was applied to the base, as patch SHA256 `863217d1c1e9e1331ac7e115aced3a97f5785ce2306ebd7c5beb23bdb37137ee`.
+The Job's `run.tgz` retains the raw `smoke/head/` and `smoke/base/` files named below.
+
+```sh
+gcloud storage cp "$OUTPUT_PREFIX/run.tgz" "$CAPTURE/run.tgz"
+tar -xzf "$CAPTURE/run.tgz" -C "$CAPTURE"
+```
+
+## head-lines.jsonl
+
+Selected from the head arm's `smoke/head/daemon.log`, whose selected lines span 2026-12-09T22:10:08.717549041Z through 22:12:17.065095831Z.
+For each distinct `fact` on an `admission: pass` line, the first such line was kept.
+The first owed-pass failure Warn line, the first status-200 completion line naming `started: implementer` with positive `took`, the first applied Dispatch stage sample, and the first successful refresh timing line were also kept.
+The driver actually ended the backend running the live-records query at 22:11:44.184146541Z and observed its failure and retry.
+No line was synthesized.
+
+```sh
+jq -c 'select(.msg == "admission: pass")' "$CAPTURE/smoke/head/daemon.log"
+jq -c 'select(.msg == "admission: the owed pass failed; the pass stays owed")' "$CAPTURE/smoke/head/daemon.log"
+jq -c 'select(.msg == "api: handoff completion answered" and .status == 200 and .started == "implementer" and .took > 0)' "$CAPTURE/smoke/head/daemon.log"
+jq -c 'select(.msg == "intake: fact stage timing" and .fact == "intake.DispatchIssue" and .outcome == "applied")' "$CAPTURE/smoke/head/daemon.log"
+jq -c 'select(.msg == "daemon: live records refresh timing (temporary)" and .failed == false and .read > 0)' "$CAPTURE/smoke/head/daemon.log"
+```
+
+The capture helper selected the original lines returned by those predicates, not jq's re-encoded output.
+The file retains the rig's `ACME` project and seed keys.
+
+## pg-stat-statements.csv and pg-stat-statements-base.csv
+
+The head CSV was captured at 2026-12-09T22:14:04Z; the base CSV at 22:09:53Z.
+Each is the unchanged output of this command against that arm's PostgreSQL 18, after its smoke and before its server stopped:
+
+```sh
+psql "$ARM_ADMIN_DSN" -At --csv -c "select calls, total_exec_time, rows, query from pg_stat_statements where query like '%from issues%' order by calls desc"
+```
+
+The head output is `pg-stat-statements.csv`; the base output is `pg-stat-statements-base.csv`.
+These are raw CSV files with no header; multiline SQL fields remain quoted as PostgreSQL wrote them, with normalized constants named `$n`.
+No key or project is present in their statement text.

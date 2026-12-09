@@ -22,5 +22,14 @@
     "oldestAgeSeconds": 2334,
     "lastHandledAt": "2026-12-09T15:36:10.685800066Z",
     "stalled": false
+  },
+  {
+    "name": "legion-go-ACME-dispatch",
+    "waiting": 0,
+    "oldestAt": null,
+    "oldestAgeSeconds": null,
+    "lastHandledAt": "2026-12-09T22:13:46.505348921Z",
+    "stalled": false,
+    "unavailable": "read the consumer's info: context deadline exceeded"
   }
 ]
