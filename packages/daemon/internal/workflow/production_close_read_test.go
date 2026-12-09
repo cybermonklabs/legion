@@ -248,3 +248,157 @@ func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 		rig.stands(waitRoot, phase.Verifying, "testing")
 	})
 }
+
+// enteredAgain writes a later entry of key into verifying, a minute after the clock stood, into its
+// stored wait (record.StoredWait.Entered, as enterWait and endChange write it), at the generation
+// key stands at, with each production check of key left as the store holds it.
+func (r *waitRig) enteredAgain(key string) {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute)
+	issue := r.issue(key)
+	stored, err := storedWaitOf(issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	stored.Entered = r.now
+	if err := putStoredWait(&issue, stored); err != nil {
+		r.t.Fatal(err)
+	}
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(r.t.Context(), tx, issue) })
+}
+
+// A production check's close owes its close-wait-no-result judgement only within the entry into
+// verifying that it closed in. A close whose judgement is still owed when the issue enters
+// verifying again, at the same generation, tells nobody at the first usable read after that later
+// entry, though the read shows a check with no pass. A close after the later entry still tells the
+// owning architect once at that read. The entry decides, not the check's generation: a check of
+// generation 0, as an older binary opened it, is judged by the same rule.
+func TestAOwedCloseDoesNotCrossAVerifyingEntry(t *testing.T) {
+	t.Parallel()
+	toldLegacyRecordedNoPass := "The production check of LEGION-208 closed as recorded, at generation 0 and merge commit " + waitRootMerge +
+		". These checks have no pass:\n- c-after (no, no_result)\nLEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
+	for _, tc := range []struct {
+		name        string
+		legacy      bool
+		closesFirst bool
+		told        []string
+	}{
+		{name: "a close before the later entry", closesFirst: true},
+		{name: "a close of generation 0 before the later entry", legacy: true, closesFirst: true},
+		{name: "a close after the later entry", told: []string{toldRecordedNoPass}},
+		{name: "a close of generation 0 after the later entry", legacy: true, told: []string{toldLegacyRecordedNoPass}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+			if tc.legacy {
+				check := rig.check(waitRoot)
+				check.Generation, check.OpenedGeneration = 0, 0
+				putProductionCheck(t, rig.pool, check)
+			}
+			if !tc.closesFirst {
+				rig.enteredAgain(waitRoot)
+			}
+			rig.report(waitRoot, 1, "pass", "the check passed in production", nil)
+			rig.closedAs(record.CheckRecorded, 1)
+			rig.toldNoResult("at the close")
+			if tc.closesFirst {
+				rig.enteredAgain(waitRoot)
+			}
+			if closed, entered := *rig.check(waitRoot).ClosedAt, rig.stored(waitRoot).Entered; entered.After(closed) != tc.closesFirst {
+				t.Fatalf("the later entry stands at %s and the close at %s, want the close before the entry: %t", entered, closed, tc.closesFirst)
+			}
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			rig.toldNoResult("after the first usable read after the later entry", tc.told...)
+			rig.stands(waitRoot, phase.Verifying, "testing")
+		})
+	}
+}
+
+// relookOpen fails the test unless the root's production check stands open at its last look 3,
+// woken by the result of seq 50 (lookAfterNotRun), with no look started after that one. at says
+// when the test reads it.
+func (r *waitRig) relookOpen(at string) {
+	r.t.Helper()
+	if check := r.check(waitRoot); !check.Open() || !check.Last || !check.LookOpen || check.Looks != 3 || check.RelookSeq != 50 ||
+		check.LastWakeKind != wakeResult {
+		r.t.Fatalf("the production check %s = %+v, want its last look 3 open, woken by the result of seq 50", at, check)
+	}
+	if got := len(r.lookStarts(waitRoot)); got != 3 {
+		r.t.Fatalf("look starts %s = %d, want three: the first, the bound's and the result's", at, got)
+	}
+}
+
+// relookedBeforeRead is a rig whose production check closed not_run with the stored read showing
+// c-after with no result, and in which a result for c-after, recorded before the read that close
+// queued has run, opened one more look (lookAfterNotRun). Nobody is told yet, and the close's read
+// is the one read that waits.
+func relookedBeforeRead(t *testing.T) *waitRig {
+	t.Helper()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	rig.lastLook(waitRoot)
+	rig.ranOut(waitRoot, "close_read")
+	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
+	rig.closedAs(record.CheckNotRun, 2)
+	rig.toldNoResult("at the close")
+	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "pass"})
+	rig.relookOpen("after the result")
+	rig.toldNoResult("after the result, before the read the close queued")
+	if got := rig.rows(waitRoot, "close_read"); got != 1 {
+		t.Fatalf("close_read rows after the result = %d, want the one the close queued", got)
+	}
+	return rig
+}
+
+// A result that opens one more look after a not_run close (lookAfterNotRun), before the read that
+// close queued, leaves the close's judgement owed. That read tells the owning architect once, with
+// the not_run close's notice, and leaves the look the result opened as it stands, and a second read
+// tells nobody again. Where that look closes with a pass before a usable read, its close owes a
+// judgement of its own beside the not_run close's, and the read after both judges each, in the
+// order they closed: the not_run close's notice, then the recorded close's where a check has no
+// pass. A read in which each check passes then closes the issue.
+func TestAResultRelookKeepsTheCloseJudgementOwed(t *testing.T) {
+	t.Parallel()
+	for _, fresh := range []struct {
+		name        string
+		block       dispatch.CheckBlock
+		notRun      string
+		relookClose []string
+		closes      bool
+	}{
+		{name: "each check passes", block: passing("c-after", waitRootMerge), notRun: toldNotRun, relookClose: []string{toldNotRun}, closes: true},
+		{name: "a check has no pass", block: noResult("c-after", waitRootMerge), notRun: toldNotRunNoPass,
+			relookClose: []string{toldNotRunNoPass, toldRecordedNoPass}},
+	} {
+		t.Run("the read the close queued, in which "+fresh.name, func(t *testing.T) {
+			t.Parallel()
+			rig := relookedBeforeRead(t)
+			answer := answerOf(waitRoot, nil, fresh.block)
+			rig.read(waitRoot, answer)
+			rig.toldNoResult("after the read the close queued", fresh.notRun)
+			rig.relookOpen("after the read the close queued")
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.read(waitRoot, answer)
+			rig.toldNoResult("after a second read while the look is open", fresh.notRun)
+			rig.relookOpen("after a second read")
+		})
+		t.Run("the look's pass before a usable read, then a read in which "+fresh.name, func(t *testing.T) {
+			t.Parallel()
+			rig := relookedBeforeRead(t)
+			rig.report(waitRoot, 3, "pass", "the check passed in production", nil)
+			rig.closedAs(record.CheckRecorded, 3)
+			rig.toldNoResult("at the close of the look the result opened")
+			rig.read(waitRoot, answerOf(waitRoot, nil, fresh.block))
+			rig.toldNoResult("after the first usable read after both closes", fresh.relookClose...)
+			if fresh.closes {
+				closedOnChecks(t, rig, waitRoot)
+			} else {
+				rig.stands(waitRoot, phase.Verifying, "testing")
+			}
+		})
+	}
+}
