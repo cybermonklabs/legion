@@ -825,6 +825,136 @@ func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAd
 	}
 }
 
+// A newer Dispatch event that changes a queued root's parent joins that root to the live tree its
+// new parent runs in at the event's own commit, also where the workflow records the observation and
+// consumes the event before its sequence fence: the event of a next change's own todo write, marked
+// with the write's UUID (workflow's ownNextChangeWrite), and a daemon-authored todo of a hand-over
+// whose fence names another tree than the root's own (rejectStaleHandover). Each writes the observed
+// parent and sequence with the record's status kept (keepStatus), so admission, which runs after the
+// workflow, finds the record level with the observation. The event still runs its pass in its own
+// transaction, through the daemon's handler order: the pass reads the project, adopts the root and
+// pays the pass an ordinary fact before it owed, and a person's move back before any owed pass
+// leaves the root in the tree it joined. An event that leaves the parent as it was owes its pass,
+// and one the record has already applied changes nothing.
+func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t *testing.T) {
+	t.Parallel()
+	const tree, root, writeID = "LEGION-168", "LEGION-214", "5b0e6c1d-2a4f-4e8b-9c3d-7f1a2b3c4d5e"
+	for _, path := range []struct {
+		name    string
+		arrange func(t *testing.T, pool *pgxpool.Pool)
+		event   func(seq int64, parent string) intake.DispatchIssue
+		// consumed says whether the workflow took the newer event at seq on this path before its
+		// sequence fence: the identity matched there, or the fence deleted.
+		consumed func(t *testing.T, pool *pgxpool.Pool, seq int64) bool
+	}{
+		{name: "the marked event of a next change's own todo write",
+			// The identity of the write, kept by the outbox before it sent it and not yet matched,
+			// read at the sequence the record holds.
+			arrange: func(t *testing.T, pool *pgxpool.Pool) {
+				t.Helper()
+				if _, err := pool.Exec(context.Background(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
+					writeID, root, 900, 1); err != nil {
+					t.Fatalf("keep the identity of %s's todo write: %v", root, err)
+				}
+			},
+			event: func(seq int64, parent string) intake.DispatchIssue {
+				fact := markedEvent(root, writeID, seq)
+				fact.Parent = parent
+				return fact
+			},
+			consumed: func(t *testing.T, pool *pgxpool.Pool, seq int64) bool {
+				t.Helper()
+				var matched int64
+				if err := pool.QueryRow(context.Background(), `select coalesce(matched_seq, 0) from status_write_ids where write_id = $1`, writeID).Scan(&matched); err != nil {
+					t.Fatalf("read the identity of %s's todo write: %v", root, err)
+				}
+				return matched == seq
+			}},
+		{name: "a stale hand-over's todo",
+			arrange: func(t *testing.T, pool *pgxpool.Pool) {
+				t.Helper()
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: "LEGION-CLOSED", Generation: 1}); err != nil {
+						t.Fatalf("seed the hand-over's fence: %v", err)
+					}
+				})
+			},
+			event: func(seq int64, parent string) intake.DispatchIssue {
+				return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", Title: root,
+					Parent: parent, Rank: "B", HandedOver: handed, DaemonActor: true, ClaimKnown: true}
+			},
+			consumed: func(t *testing.T, pool *pgxpool.Pool, _ int64) bool {
+				t.Helper()
+				var fenced bool
+				if err := pool.QueryRow(context.Background(), `select exists (select 1 from handovers where issue = $1)`, root).Scan(&fenced); err != nil {
+					t.Fatalf("read the hand-over's fence of %s: %v", root, err)
+				}
+				return !fenced
+			}},
+	} {
+		for _, tc := range []struct {
+			name    string
+			seq     int64
+			parent  string
+			ownPass bool
+		}{
+			{name: "a changed parent", seq: 2, parent: tree, ownPass: true},
+			{name: "an unchanged parent", seq: 2},
+			{name: "a stale changed parent", seq: 1, parent: tree},
+		} {
+			t.Run(path.name+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				admission, reads := passCounted(t, 1)
+				timer := timed(admission)
+				handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+				seedOpenTree(t, pool, tree)
+				putIssue(t, pool, queuedRoot(root, "", "B", 1))
+				path.arrange(t, pool)
+				seedRewritten(t, pool)
+				applyUnsettled(t, pool, "github", "ordinary", intake.Push{Repo: "acme/widgets", Branch: "main"}, rewriteIssue{rewritten}, admission)
+				seedNoRankRoute(t, pool)
+				reads.live = 0
+
+				applyUnsettled(t, pool, "dispatch", "the-event", path.event(tc.seq, tc.parent), handlers...)
+
+				if tc.seq > 1 && !path.consumed(t, pool, tc.seq) {
+					t.Fatalf("the workflow did not consume the event at %d before its sequence fence, want it consumed: the case's premise", tc.seq)
+				}
+				got := issue(t, pool, root)
+				owed, paid := owedCounts(admission)
+				_, passes := timer.told()
+				switch {
+				case tc.ownPass:
+					if got.Tree != tree || reads.live == 0 || owed != 1 || paid != 1 || len(passes) != 1 {
+						t.Fatalf("after the event %s stands in the tree of %s, the project was read %d times, the owed count is %d with %d paid and %d passes committed; "+
+							"want it adopted into %s by the event's own pass, which reads the project, pays the 1 pass owed before it and commits",
+							root, got.Tree, reads.live, owed, paid, len(passes), tree)
+					}
+					applyUnsettled(t, pool, "dispatch", "moved-back", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+						Status: "todo", Title: root, Rank: "B", HandedOver: handed}, handlers...)
+					settleAdmission(t, pool, admission)
+					if got := issue(t, pool, root); got.Tree != tree || got.Parent != nil {
+						t.Fatalf("after the move back %s = %#v, want it still in the tree of %s with no parent recorded", root, got, tree)
+					}
+				case tc.seq > 1:
+					if got.Tree != root || got.Parent != nil || got.LastDispatchSeq != tc.seq || reads.live != 0 || owed != 2 || paid != 0 || len(passes) != 0 {
+						t.Fatalf("after the event %s = %#v, the project was read %d times, the owed count is %d with %d paid and %d passes committed; "+
+							"want the observation recorded at %d with the root its own tree, no read, the event's pass owed beside the 1 before it, none paid",
+							root, got, reads.live, owed, paid, len(passes), tc.seq)
+					}
+				default:
+					if got.Tree != root || got.Parent != nil || got.LastDispatchSeq != 1 || reads.live != 0 || paid != 0 || len(passes) != 0 {
+						t.Fatalf("after the event %s = %#v, the project was read %d times, %d owed passes were paid and %d passes committed; "+
+							"want the record as it stood at 1, no read and nothing paid",
+							root, got, reads.live, paid, len(passes))
+					}
+				}
+			})
+		}
+	}
+}
+
 // The owed pass that releases a slot wakes the controller for it where nothing in the line took
 // it, as the pass of the fact that ended the slot's work did: the fact owes the release, and the
 // owed pass gives the slot back and queues the one slot-free notice on the issue that held it.
