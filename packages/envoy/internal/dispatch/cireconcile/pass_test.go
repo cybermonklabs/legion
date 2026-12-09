@@ -745,9 +745,9 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 }
 
 // A head no webhook recorded whose read has more check runs than the record's bound is written as
-// an empty record marked overflowed (cistore's write), which carries its head (ReadHead): no
+// an empty record marked overflowed (cistore's write), which carries its head (CarriesHead): no
 // later read mends an overflow, so the pass stamps the head and reads it no more. The control is a
-// ReadHead that leaves out the overflow, under which the pass leaves the head unread and reads
+// CarriesHead that leaves out the overflow, under which the pass leaves the head unread and reads
 // it again at each wait, each read refused as the first was.
 func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T) {
 	t.Parallel()

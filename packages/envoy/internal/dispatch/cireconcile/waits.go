@@ -10,7 +10,7 @@ import "time"
 //   - its read failed for a reason a later read may mend (a 502, a token GitHub would not mint, a
 //     record write that did not land). The head is read again after verifyRetryAfter, the verify
 //     loop's own wait: 1 minute, doubled at each failure in a row up to 8 minutes.
-//   - its read left no record that carries the head on by itself (cistore's ReadHead): no
+//   - its read left no record that carries the head on by itself (cistore's CarriesHead): no
 //     webhook has marked the record (cistore's State.Webhook), or it holds no check run and no
 //     suite that holds the head. A read never marks a record, so a head whose record no webhook
 //     marks stays unread after every read: a fork's head, whose check runs' webhooks name no pull

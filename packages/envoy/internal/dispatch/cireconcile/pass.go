@@ -145,10 +145,10 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // The pass takes up the open heads an event left unread for CI (unreadHeads), the newest event
 // first, and beside the older listener, where this process knows which listener ran in the last
 // MarkWindow, every open head, stamped or not (below). For each it asks the CI bucket whether the
-// head's record carries it on by itself (cistore's ReadHead): a record a webhook marked (cistore's
-// State.Webhook) that holds a check run, whose head settles or whose unfinished run the listener
-// asks Dispatch to read, or GitHub Actions' suite waiting for a person to approve its run, which
-// holds the head and has the listener ask for reads too. Such a head is stamped read with no
+// head's record carries it on by itself (cistore's CarriesHead): a record a webhook marked
+// (cistore's State.Webhook) that holds a check run, whose head settles or whose unfinished run the
+// listener asks Dispatch to read, or GitHub Actions' suite waiting for a person to approve its run,
+// which holds the head and has the listener ask for reads too. Such a head is stamped read with no
 // GitHub call. One with no record, or whose record carries nothing, is read from GitHub whole
 // (readWhole) and recorded by the record's own rules (record), under the name GitHub gives the
 // repository. So a pass costs GitHub the heads whose record no webhook has marked and nothing for
@@ -348,7 +348,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	number := strconv.Itoa(head.number)
-	before, carried, ok := r.carriesHead(writer, owner, name, number, head, c)
+	first, carried, ok := r.carriesHead(writer, owner, name, number, head, c)
 	if !ok {
 		return nil
 	}
@@ -404,12 +404,14 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.repo, answer.suites); ok {
 		pull.owner, pull.repo = gitHubOwner, gitHubName
 	}
-	// before is the record the read's writes are judged against (noteRepair), as the bucket held it
-	// under the key the writes go to. Where GitHub's name for the repository is spelled otherwise
-	// than the key the head was looked up under, as a row lower-cased by a rename pair is until a
-	// read teaches the pass GitHub's name, that record is read here, before the writes, once for
-	// each such row; a read that fails leaves the writes unjudged, and they name no repair.
-	judged := true
+	// before is the record the read's writes are judged against (noteRepair): the record under the
+	// key the writes go to, GitHub's name for the repository, as the bucket held it before them.
+	// Where that key is the one the head was looked up under, it is first. Where GitHub spells the
+	// repository otherwise, as it does a row lower-cased by a rename pair until a read teaches the
+	// pass GitHub's name, it is read here, before the writes, once for each such row, and first
+	// stays the record under the row's key, the one this function read it under. A read that fails
+	// leaves the writes unjudged, and they name no repair.
+	before, judged := first, true
 	if pull.owner != owner || pull.repo != name {
 		before, err = writer.ReadHead(pull.owner, pull.repo, number, head.sha)
 		judged = err == nil
@@ -427,7 +429,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.headFailed(head, r.clock())
 		return nil
 	}
-	// The head is stamped once its record carries it on by itself (cistore's ReadHead), which
+	// The head is stamped once its record carries it on by itself (cistore's CarriesHead), which
 	// the record decides and keeps across a restart. A head whose record no webhook has marked, or
 	// that holds no check run at all, is left unread for the pass to read again (waits.go), and a
 	// stamp a pass wrote before, at a read whose record carried the head, is cleared: nothing else

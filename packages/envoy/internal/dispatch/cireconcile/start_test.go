@@ -103,53 +103,33 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 		t.Errorf("the new process's first pass read %d heads, want fewer than the backlog and witness, %d", read, held+1)
 	}
 
-	const (
-		missingMessage = "ci reconcile start: no record for head"
-		summaryMessage = "ci reconcile start: records read"
-		repairMessage  = "ci reconcile repaired a head's CI record"
-	)
-	missing := h.lines(missingMessage)
+	missing := h.lines(startMissingLine)
 	if len(missing) != 1 {
 		t.Errorf("the new process logged %d start lines for missing records, want only the witness's one", len(missing))
 	} else if line := missing[0]; line["repository"] != gitHubRepository || line["pr"] != float64(7) || line["sha"] != headSHA {
 		t.Errorf("the start line is %v, want %s#7 at %s", line, gitHubRepository, headSHA)
 	}
-	summaries := h.lines(summaryMessage)
-	if len(summaries) != 1 {
-		t.Errorf("the new process logged %d start summaries, want one", len(summaries))
-	} else {
-		summary := summaries[0]
-		if inspected := number(t, summary, "heads_inspected"); inspected != held+1 {
-			t.Errorf("the start read inspected %d heads, want the backlog and witness, %d", inspected, held+1)
-		}
-		if missing := number(t, summary, "records_missing"); missing != 1 {
-			t.Errorf("the start read found %d missing records, want only the witness's one", missing)
-		}
-		if uncarried := number(t, summary, "records_uncarried"); uncarried != held {
-			t.Errorf("the start read found %d records carrying nothing, want the backlog's %d", uncarried, held)
-		}
-		if summary["complete"] != true {
-			t.Errorf("the start read's complete = %v, want true", summary["complete"])
-		}
-	}
-	repairs := h.lines(repairMessage)
+	// The start read inspects the backlog and the witness, finds only the witness's record
+	// missing, and finds the backlog's records carrying nothing.
+	wantStartCounts(t, startSummary(t, h), held+1, 1, held, true)
+	repairs := h.lines(repairedLine)
 	if len(repairs) != 1 {
 		t.Errorf("the new process logged %d repairs, want only the witness's one", len(repairs))
 	} else if line := repairs[0]; line["repository"] != gitHubRepository || line["pr"] != float64(7) || line["sha"] != headSHA {
 		t.Errorf("the repair line is %v, want %s#7 at %s", line, gitHubRepository, headSHA)
 	}
 	logs := h.logs.String()
-	summaryAt := strings.Index(logs, summaryMessage)
-	repairAt := strings.Index(logs, repairMessage)
+	summaryAt := strings.Index(logs, startSummaryLine)
+	repairAt := strings.Index(logs, repairedLine)
 	if summaryAt < 0 || repairAt < 0 || summaryAt >= repairAt {
 		t.Errorf("the start summary at %d must precede the repair line at %d", summaryAt, repairAt)
 	}
 
 	h.pass()
-	if missing := h.lines(missingMessage); len(missing) != 1 {
+	if missing := h.lines(startMissingLine); len(missing) != 1 {
 		t.Errorf("after the second pass the new process logged %d start lines for missing records, want still one", len(missing))
 	}
-	if summaries := h.lines(summaryMessage); len(summaries) != 1 {
+	if summaries := h.lines(startSummaryLine); len(summaries) != 1 {
 		t.Errorf("after the second pass the new process logged %d start summaries, want still one", len(summaries))
 	}
 

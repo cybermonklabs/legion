@@ -342,11 +342,9 @@ const retiredHeadKind = "head"
 // against stray wildcard, space and slash characters.
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_", "/", "_")
 
-// Key derives a KV-safe key from the commit identity, each segment through keyCleaner. A record's
-// identity is read from its State, never from its key, so the key only needs to be unique and
-// valid per commit; keyCleaner's spelling is lossless for GitHub's names, so a reader that needs a
-// repository's owner and name as the keys spell them reads them back from the key's first two
-// segments (KeySpellings).
+// Key derives a KV-safe key from the commit identity, each segment through keyCleaner. The key is
+// never parsed back (State carries the identity fields), so it only needs to be unique and valid
+// per commit.
 func Key(owner, repo, number, sha string) string {
 	return keyCleaner.Replace(owner) + "." +
 		keyCleaner.Replace(repo) + ".pr" +
@@ -429,7 +427,7 @@ type Store struct {
 	watcher *kvwatch.Watcher
 
 	// kv is the one seam a store reaches its bucket through: every record read and write takes
-	// its handle from it (write, ClaimStillHeld, ReadHead), and casState takes the same handle
+	// its handle from it (write, ClaimStillHeld, CarriesHead), and casState takes the same handle
 	// with the epoch it fences on from the watcher itself (kvwatch.Watcher.Handle). The
 	// listener's store (Open) takes the cache watcher's handle, which Rewatch moves to the new
 	// connection on every reconnect, so each attempt takes the handle installed last; a writer
@@ -606,8 +604,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, ReadHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying,
-// ReadRequests and DoneReading, and no way
+// RecordSuite, RecordStatus, CarriesHead, ReadHead, ReadMarks, VerifyRequests, MarkVerified,
+// DoneVerifying, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
@@ -760,7 +758,7 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 }
 
 // Carriage is what the bucket's record of one head says to a reader deciding whether to read the
-// head from GitHub again (Writer.ReadHead).
+// head from GitHub again (Writer.CarriesHead).
 type Carriage struct {
 	// Carried says the record carries the head on by itself, with no one reading GitHub for it
 	// again (carries).
@@ -769,10 +767,29 @@ type Carriage struct {
 	Overflowed bool
 }
 
-// HeadRecord is what one read of the bucket's record of a head says (Writer.ReadHead): whether the
-// bucket holds a record under the head's key at all (Found), what that record says to a reader
-// deciding whether to read the head from GitHub again (Carriage, the zero Carriage where there is
-// none), and the record's snapshot (Snapshot).
+// CarriesHead answers what the bucket's record of one head says (Carriage). The record carries the
+// head on by itself when a webhook has written it (State.Webhook) and it holds a check run, whose
+// head settles once its runs are terminal and, while one is not, has the listener ask for a read
+// of the head (read requests), or a suite that holds it (suiteHolds), which has the listener ask
+// for reads too, and when it overflowed. A record of commit statuses alone, or of finished suites
+// with no check run, carries nothing: no settlement comes of it and the listener asks no read of
+// it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
+// change.
+//
+// Only a listener that marks records ever writes the mark, so a reader tells by the marks the
+// bucket's records hold (ReadMarks) whether such a listener runs.
+//
+// It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
+// rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
+// head, and a record may be deleted, after which the head must be read in full again.
+func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
+	record, err := w.ReadHead(owner, repo, number, sha)
+	return record.Carriage, err
+}
+
+// HeadRecord is what one read of the bucket's record of a head says (Writer.ReadHead):
+// CarriesHead's answer (Carriage, the zero Carriage where the bucket holds no record), whether the
+// bucket holds a record under the head's key at all (Found), and the record's snapshot (Snapshot).
 type HeadRecord struct {
 	Carriage
 	// Found says the bucket holds a record under the head's key, which may carry nothing; a head
@@ -793,24 +810,12 @@ func (r HeadRecord) Snapshot() [sha256.Size]byte {
 	return r.state.snapshot()
 }
 
-// ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) and answers what
-// it holds (HeadRecord): whether the bucket holds a record under the key at all (Found), which
-// tells a missing record from one that carries nothing, and what the record says to a reader
-// deciding whether to read the head from GitHub again (Carriage). The record carries the head on
-// by itself when a webhook has written it (State.Webhook) and it holds a check run, whose head
-// settles once its runs are terminal and, while one is not, has the listener ask for a read of the
-// head (read requests), or a suite that holds it (suiteHolds), which has the listener ask for
-// reads too, and when it overflowed. A record of commit statuses alone, or of finished suites with
-// no check run, carries nothing: no settlement comes of it and the listener asks no read of it.
-// Neither does a record without the webhook mark, which may be one only Dispatch's reads change.
-//
-// Only a listener that marks records ever writes the mark, so a reader tells by the marks the
-// bucket's records hold (ReadMarks) whether such a listener runs.
-//
-// It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
-// rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
-// head, and a record may be deleted, after which the head must be read in full again. It writes
-// nothing. An error is a read that failed or a value that does not decode, never an absent record.
+// ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) with the one KV
+// Get CarriesHead answers from, and answers what CarriesHead leaves out (HeadRecord): whether the
+// bucket holds a record under the key at all (Found), which tells a missing record from one that
+// carries nothing, and the record's snapshot (HeadRecord.Snapshot). Its Carriage is CarriesHead's
+// answer. It writes nothing. An error is a read that failed or a value that does not decode, never
+// an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	entry, err := w.store.kv().Get(key)
@@ -831,7 +836,7 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	}, nil
 }
 
-// carries reports whether st carries its head on by itself (Writer.ReadHead): it overflowed,
+// carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
 // which no read mends, or it holds the webhook mark and a check run or a suite that holds it.
 func carries(st State) bool {
 	if st.Overflowed {

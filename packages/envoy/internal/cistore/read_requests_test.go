@@ -118,7 +118,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	}
 }
 
-// A record Dispatch's read made carries no webhook mark, carries nothing (ReadHead), and the
+// A record Dispatch's read made carries no webhook mark, carries nothing (CarriesHead), and the
 // listener asks no read of it while it waits on a run: Dispatch's pass reads it on its own wait.
 // The listener's first webhook record of the head marks it; the record then carries the head,
 // and, held on the same run, it asks for a read. The controls are a read that sets the mark, under
@@ -137,8 +137,8 @@ func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) 
 	if st.Webhook {
 		t.Fatalf("the record Dispatch's read made is %+v, want it without the webhook mark", st)
 	}
-	if record, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Found || record.Carried {
-		t.Fatalf("a record no webhook wrote answers %+v (%v), want it found and carrying nothing", record.Carriage, err)
+	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried {
+		t.Fatalf("a record no webhook wrote answers %+v (%v), want it carrying nothing", carriage, err)
 	}
 	bound := st.LastEventAt + heldBound.Milliseconds()
 	r.pass(bound)
@@ -158,8 +158,8 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 	if webhooked := getState(r.t, r.store, h.owner, h.repo, h.number, h.sha); !webhooked.Webhook {
 		r.t.Fatal("the listener's webhook record of the head left the record without the webhook mark")
 	}
-	if record, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Carried {
-		r.t.Fatalf("a record a webhook wrote, holding a run, answers %+v (%v), want it carrying its head", record.Carriage, err)
+	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carriage.Carried {
+		r.t.Fatalf("a record a webhook wrote, holding a run, answers %+v (%v), want it carrying its head", carriage, err)
 	}
 	waitCached(r.t, r.store, h.key(), func(st State) bool { return st.Webhook })
 	r.pass(now)
@@ -190,8 +190,8 @@ func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *te
 	}
 	waitCached(t, r.store, h.key(), func(st State) bool { return st.LastEventAt == lastEventAt })
 	writer := &Writer{store: r.store}
-	if record, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Found || record.Carried {
-		t.Fatalf("a record written without the webhook mark answers %+v (%v), want it found and carrying nothing", record.Carriage, err)
+	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried {
+		t.Fatalf("a record written without the webhook mark answers %+v (%v), want it carrying nothing", carriage, err)
 	}
 	bound := lastEventAt + heldBound.Milliseconds()
 	r.pass(bound)

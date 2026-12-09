@@ -108,12 +108,12 @@ func (s *KeySpellings) add(key string) {
 	s.segments[strings.Clone(segments)] = struct{}{}
 }
 
-// Of yields each spelling the keys hold of the repository owner/repo names, letter case aside, as
-// the owner and name a read of one of its records is keyed by (Key): each segment is compared as
-// Key writes it (keyCleaner), without letter case. A record of the repository is under one of
-// them, or under none where the keys hold none, unless it was written since the read, under a
-// spelling the read did not see. The order is no order of preference: a reader that looks for a
-// head's record looks under each.
+// Of yields each spelling the keys hold of the repository owner/repo names, letter case aside: each
+// segment is compared as Key writes it (keyCleaner), without letter case, and yielded as it is
+// stored, which holds no character keyCleaner rewrites, so Key spells the stored key from it
+// unchanged. A record of the repository is under one of them, or under none where the keys hold
+// none, unless it was written since the read, under a spelling the read did not see. The order is
+// no order of preference: a reader that looks for a head's record looks under each.
 func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 	wanted := keyCleaner.Replace(owner) + "." + keyCleaner.Replace(repo)
 	return func(yield func(owner, repo string) bool) {
@@ -122,10 +122,7 @@ func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 				continue
 			}
 			keyOwner, keyRepo, _ := strings.Cut(segments, ".")
-			// Key writes a '.' of a segment as '=', and no GitHub name holds an '=' or any other
-			// character keyCleaner rewrites, so the segments read back to the names Key spells them
-			// from.
-			if !yield(strings.ReplaceAll(keyOwner, "=", "."), strings.ReplaceAll(keyRepo, "=", ".")) {
+			if !yield(keyOwner, keyRepo) {
 				return
 			}
 		}
