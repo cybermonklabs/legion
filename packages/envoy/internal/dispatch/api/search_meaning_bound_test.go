@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1404,48 +1403,12 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 }
 
 // statementTraceEvent is one statement a traced pool started or ended (statementTrace): the backend it
-// ran on (conn.PgConn().PID()), its text, and at its end the raw error, SQLSTATE and command tag.
-// When requestContext is set, it also keeps callback-time query and incoming-request observations.
+// ran on (conn.PgConn().PID()), its text, and at its end the error it ended with.
 type statementTraceEvent struct {
-	ended          bool
-	pid            uint32
-	sql            string
-	err            error
-	sqlState       string
-	tag            pgconn.CommandTag
-	at             time.Time
-	phase          string
-	query, request statementContextSnapshot
-}
-
-// statementContextSnapshot retains values, not a context that could be cancelled before a failure
-// prints it. An unobserved context is unknown, not an observed context with no error or deadline.
-type statementContextSnapshot struct {
-	known       bool
-	err, cause  error
-	deadline    time.Time
-	hasDeadline bool
-}
-
-func snapshotStatementContext(ctx context.Context) statementContextSnapshot {
-	if ctx == nil {
-		return statementContextSnapshot{}
-	}
-	deadline, hasDeadline := ctx.Deadline()
-	return statementContextSnapshot{
-		known: true, err: ctx.Err(), cause: context.Cause(ctx), deadline: deadline, hasDeadline: hasDeadline,
-	}
-}
-
-func (s statementContextSnapshot) String() string {
-	if !s.known {
-		return "unknown"
-	}
-	deadline := "none"
-	if s.hasDeadline {
-		deadline = s.deadline.Format(time.RFC3339Nano)
-	}
-	return fmt.Sprintf("err=%v cause=%v deadline=%s", s.err, s.cause, deadline)
+	ended bool
+	pid   uint32
+	sql   string
+	err   error
 }
 
 // String is the event as a failure prints it: its text cut to its first 60 characters, since a
@@ -1508,9 +1471,6 @@ type statementTrace struct {
 	starts     map[string]*statementTraceHold
 	rollbacks  map[string]*statementTraceHold
 	rollbackOf map[uint32]*statementTraceHold
-	// requestContext is the actual incoming HTTP request's context, set under mu by cutCapture.
-	// Nil leaves the other tests' traces without these additional passive snapshots.
-	requestContext context.Context
 }
 
 func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1525,19 +1485,6 @@ func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		hold.wait()
 	}
 	s.mu.Lock()
-	if s.requestContext != nil {
-		started.at = time.Now()
-		started.query = snapshotStatementContext(ctx)
-		started.request = snapshotStatementContext(s.requestContext)
-		switch {
-		case strings.Contains(data.SQL, "meaning_comment_candidates"):
-			started.phase = "meaning"
-		case strings.Contains(data.SQL, "kinds as ("):
-			started.phase = "keyword"
-		default:
-			started.phase = "other"
-		}
-	}
 	s.events = append(s.events, started)
 	s.mu.Unlock()
 	return context.WithValue(ctx, statementTraceKey{}, started)
@@ -1556,22 +1503,7 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 		hold.wait()
 	}
 	s.mu.Lock()
-	ended := statementTraceEvent{
-		ended: true, pid: started.pid, sql: started.sql, phase: started.phase, err: data.Err, tag: data.CommandTag,
-		sqlState: "unknown",
-	}
-	var sqlError interface{ SQLState() string }
-	if data.Err == nil {
-		ended.sqlState = "none"
-	} else if errors.As(data.Err, &sqlError) {
-		ended.sqlState = sqlError.SQLState()
-	}
-	if s.requestContext != nil {
-		ended.at = time.Now()
-		ended.query = snapshotStatementContext(ctx)
-		ended.request = snapshotStatementContext(s.requestContext)
-	}
-	s.events = append(s.events, ended)
+	s.events = append(s.events, statementTraceEvent{ended: true, pid: started.pid, sql: started.sql, err: data.Err})
 	s.mu.Unlock()
 }
 

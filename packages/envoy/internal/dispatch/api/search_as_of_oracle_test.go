@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1026,67 +1025,17 @@ func cutRoutedPageCheck(offset int) func(model.SearchResponse) string {
 // page rather than a stand-in response. The control fails unless that response is degraded
 // meaning_timeout and the routed sites' undegraded-page check (cutRoutedPageCheck) reports
 // meaning_timeout for it, and logs what that check found.
-// Its failure-only trace retains the original callbacks and HTTP response without replaying a
-// query. Command-tag rows are database rows, not hits: a totals-only row gives no search result.
 func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeEmbedder, cut asof.Cut, search cutSearch, label string) {
 	t.Helper()
 	statements := &statementCounter{}
-	trace := &statementTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
-		store: database, tracer: multitracer.New(statements, trace), embedder: embedder, cutStatementBound: searchKeywordBudgetAtACut + 100*time.Millisecond,
+		store: database, tracer: statements, embedder: embedder, cutStatementBound: searchKeywordBudgetAtACut + 100*time.Millisecond,
 	})
 	release := holdMeaningStatements(t, database)
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
-	capture := &cutCapture{handler: handler, trace: trace}
-	mark := len(trace.recorded())
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		t.Logf("%s control passive failure trace for GET %s: HTTP request start={%s} returned={%s}",
-			label, target, capture.requestStart, capture.requestEnd)
-		if capture.last == nil {
-			t.Log("control HTTP status, headers and body: unknown")
-		} else {
-			t.Logf("control HTTP status=%d headers=%v body=%s", capture.last.Code, capture.last.Header(), capture.last.Body.String())
-		}
-		events := trace.recorded()[mark:]
-		if len(events) == 0 {
-			t.Log("control query callbacks: unknown (none recorded)")
-		}
-		for at, event := range events {
-			callback, timeout, tag, rows, sqlState, rawError := "start", "unknown", "unknown", "unknown", "unknown", "unknown"
-			phase, observedAt := event.phase, "unknown"
-			if phase == "" {
-				phase = "unknown"
-			}
-			if !event.at.IsZero() {
-				observedAt = event.at.Format(time.RFC3339Nano)
-			}
-			if event.ended {
-				callback = "end"
-				rawError = fmt.Sprintf("%v [%#v]", event.err, event.err)
-				if text := event.tag.String(); text != "" {
-					tag = text
-					if event.tag.Select() {
-						rows = strconv.FormatInt(event.tag.RowsAffected(), 10)
-					}
-				}
-				sqlState = event.sqlState
-			} else if bound, known := searchTimeoutBefore(events, at); known {
-				timeout = bound.String()
-			}
-			t.Logf("control query callback=%s phase=%s at=%s pid=%d statement_timeout_setting_started=%s "+
-				"raw_error=%s SQLSTATE=%q command_tag=%q database_rows=%s query_context={%s} incoming_request_context={%s} sql=%q",
-				callback, phase, observedAt, event.pid, timeout,
-				rawError, sqlState, tag, rows, event.query, event.request, event.sql)
-		}
-		t.Log("control trace limits: missing callbacks and logical fallback hit count are unknown; database rows are not logical hits; " +
-			"rollback uses its own uncancelled context, so callbacks cannot establish fallback context/error state after keyword rollback or function return")
-	})
 	var answer model.SearchResponse
-	routed := searchStatementSent(t, statements, capture, target, cut.String(), "meaning statements",
+	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
 		func(answered model.SearchResponse) string {
 			answer = answered
@@ -1148,28 +1097,16 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 	}
 }
 
-// cutCapture serves each request unchanged through handler and keeps its recorder, so that the
-// headers of the request searchStatementSent sends can be read even if that helper fails.
-// With trace set, callbacks also snapshot the actual incoming request context.
+// cutCapture serves each request through handler and keeps the recorder of the last one, so that
+// the headers of the request searchStatementSent sends can be read.
 type cutCapture struct {
-	handler                  http.Handler
-	last                     *httptest.ResponseRecorder
-	trace                    *statementTrace
-	requestStart, requestEnd statementContextSnapshot
+	handler http.Handler
+	last    *httptest.ResponseRecorder
 }
 
 func (c *cutCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c.last, _ = w.(*httptest.ResponseRecorder)
-	if c.trace != nil {
-		c.trace.mu.Lock()
-		c.trace.requestContext = r.Context()
-		c.trace.mu.Unlock()
-		c.requestStart = snapshotStatementContext(r.Context())
-	}
 	c.handler.ServeHTTP(w, r)
-	if c.trace != nil {
-		c.requestEnd = snapshotStatementContext(r.Context())
-	}
+	c.last, _ = w.(*httptest.ResponseRecorder)
 }
 
 // cutRoutedStatement holds routed, the meaning statement a routed page sent, to live at that page's
