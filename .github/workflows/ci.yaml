@@ -3,9 +3,11 @@ name: CI
 # The INFRA-8352 proof carrier: a scratch branch's ci.yaml that runs only the c-pins,
 # c-native-tools and c-no-fetch proofs, each on the commit its head input names, so the carrier
 # commit C, the source head H and the graph input G stay separate identities in the evidence.
-# Every job copies the carrier's .github/proof scripts aside, checks out H with its full history
-# (B among it), bootstraps Bazel for its host, and keeps its raw logs, build events, execution logs
-# and results.jsonl as an artifact whatever its outcome. No secret is read.
+# Every job copies the carrier's .github/proof scripts aside, checks out H, fetches the full
+# history of H and B by commit id alone, bootstraps Bazel for its host, and keeps its raw logs,
+# build events, execution logs and results.jsonl as an artifact whatever its outcome. No secret is
+# read. A fetch by commit id with no tags stores no remote branch or tag name, so remote refs that
+# differ only in case cannot collide on a case-insensitive filesystem.
 on:
   workflow_dispatch:
     inputs:
@@ -41,11 +43,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/proof"
           cp -R .github/proof/. "$RUNNER_TEMP/proof/"
           git rev-parse HEAD > "$RUNNER_TEMP/proof/carrier-commit"
-      - name: Check out H with its full history
+      - name: Check out H
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.head }}
-          fetch-depth: 0
           persist-credentials: false
       - name: Require the checkout to be H
         env:
@@ -56,6 +57,23 @@ jobs:
             echo "::error::the checkout is $actual, not the head input $HEAD_SHA"
             exit 1
           fi
+      - name: Fetch the full history of H and B
+        env:
+          HEAD_SHA: ${{ inputs.head }}
+          BASE_SHA: ${{ inputs.base }}
+        run: |
+          if ! shallow=$(git rev-parse --is-shallow-repository); then
+            echo "::error::git could not say whether the checkout of H is shallow"
+            exit 1
+          fi
+          case "$shallow" in
+            true) git fetch --no-tags --unshallow origin "$HEAD_SHA" "$BASE_SHA" ;;
+            false) git fetch --no-tags origin "$HEAD_SHA" "$BASE_SHA" ;;
+            *)
+              echo "::error::git rev-parse --is-shallow-repository answered '$shallow', not true or false"
+              exit 1
+              ;;
+          esac
       - name: Record the host before the bootstrap
         run: bash "$RUNNER_TEMP/proof/platform.sh" host
       # Linux keeps setup-bazel with no remote cache or Actions cache restore.
@@ -100,11 +118,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/proof"
           cp -R .github/proof/. "$RUNNER_TEMP/proof/"
           git rev-parse HEAD > "$RUNNER_TEMP/proof/carrier-commit"
-      - name: Check out H with its full history
+      - name: Check out H
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.head }}
-          fetch-depth: 0
           persist-credentials: false
       - name: Require the checkout to be H
         env:
@@ -115,6 +132,23 @@ jobs:
             echo "::error::the checkout is $actual, not the head input $HEAD_SHA"
             exit 1
           fi
+      - name: Fetch the full history of H and B
+        env:
+          HEAD_SHA: ${{ inputs.head }}
+          BASE_SHA: ${{ inputs.base }}
+        run: |
+          if ! shallow=$(git rev-parse --is-shallow-repository); then
+            echo "::error::git could not say whether the checkout of H is shallow"
+            exit 1
+          fi
+          case "$shallow" in
+            true) git fetch --no-tags --unshallow origin "$HEAD_SHA" "$BASE_SHA" ;;
+            false) git fetch --no-tags origin "$HEAD_SHA" "$BASE_SHA" ;;
+            *)
+              echo "::error::git rev-parse --is-shallow-repository answered '$shallow', not true or false"
+              exit 1
+              ;;
+          esac
       - name: Record the host before the bootstrap
         run: bash "$RUNNER_TEMP/proof/isolation.sh" host
       - name: Set up Bazel
