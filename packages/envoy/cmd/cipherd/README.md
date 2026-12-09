@@ -31,8 +31,12 @@ secret id after it and the same type, goes on releasing, and the release reads t
 secret under `BROKER_SECRETS_PREFIX` alone. Nothing else of the broker reads the second prefix, and
 the broker refuses it under AWS Secrets Manager and when it equals or nests with
 `BROKER_SECRETS_PREFIX`. The deployment sets it before the move, swaps the two at the move, rewrites
-its live grants' frozen sources once no pod of the earlier setting serves, and removes it once none
-is left under the old prefix (the operate page's "Moving the store to another prefix"). The memory
+the frozen sources of its live and pending whole-record (`legacy`) requests once no pod of the
+earlier setting serves, and removes it once no live grant and no pending request of either kind is
+left under the old prefix: a request the model judge decides key by key (`per-key`) holds its
+sources in its signed record, which no rewrite moves, so the second prefix stays until each such
+grant has ended and each such pending request is decided or has expired (the operate page's
+"Moving the store to another prefix"). The memory
 store reads it too, so that a local run or a test can rehearse a move. It also needs its own OpenID
 Connect client, through which a person signs in to the approval page: `BROKER_SIGNIN_ISSUER`,
 `BROKER_SIGNIN_CLIENT_ID`, `BROKER_SIGNIN_CLIENT_SECRET_FILE` and `BROKER_SIGNIN_DOMAIN` are all
