@@ -47,9 +47,8 @@ func TestATurnsFactsHoldItsSourceAndConversationAndNoneOfItsWords(t *testing.T) 
 				t.Errorf("the turn's node is %+v, want interaction %s live, reserved for alice, in %q, made by her at %s under no event",
 					node, turn, started.project, at)
 			}
-			if len(node.Attributes) != 2 || node.Attributes[AttributeSource] != InteractionSourceAgentRun ||
-				node.Attributes[AttributeConversation] != conversation {
-				t.Errorf("the turn's node carries %v, want its source %s and its conversation %s and nothing else",
+			if turn := (InteractionAttributes{Source: InteractionSourceAgentRun, Conversation: conversation}); node.Attributes != turn {
+				t.Errorf("the turn's node carries %+v, want its source %s and its conversation %s and nothing else",
 					node.Attributes, InteractionSourceAgentRun, conversation)
 			}
 			if person := nodes[1]; person.Kind != KindPerson || person.ID != "alice" {

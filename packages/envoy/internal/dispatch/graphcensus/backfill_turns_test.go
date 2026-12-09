@@ -69,7 +69,7 @@ func TestTheBackfillGivesEveryBackgroundTurnItsPrivateMetadataNode(t *testing.T)
 	for _, expected := range []struct{ id, project, conversation string }{
 		{first, "CORE", first}, {second, "", first}, {historical, "", historical},
 	} {
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, expected.id)
+		node, found, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, expected.id)
 		if err != nil || !found {
 			t.Fatalf("read backfilled turn %s: found %t, %v", expected.id, found, err)
 		}
@@ -78,9 +78,8 @@ func TestTheBackfillGivesEveryBackgroundTurnItsPrivateMetadataNode(t *testing.T)
 			!node.MadeAt.Equal(time.Date(2026, 11, 25, 9, 30, 0, 123456000, time.UTC)) || node.SourceEvent != graphstore.NoEvent {
 			t.Errorf("turn %s has metadata %+v", expected.id, node)
 		}
-		if len(node.Attributes) != 2 || node.Attributes[graphstore.AttributeSource] != graphstore.InteractionSourceAgentRun ||
-			node.Attributes[graphstore.AttributeConversation] != expected.conversation {
-			t.Errorf("turn %s has attributes %v, want only going_runs source and conversation %s", expected.id, node.Attributes, expected.conversation)
+		if turn := (graphstore.InteractionAttributes{Source: graphstore.InteractionSourceAgentRun, Conversation: expected.conversation}); node.Attributes != turn {
+			t.Errorf("turn %s has attributes %+v, want only going_runs source and conversation %s", expected.id, node.Attributes, expected.conversation)
 		}
 		authors, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindInteraction, expected.id, []string{graphstore.TupleAuthoredBy})
 		if err != nil || len(authors) != 1 || authors[0].ToKind != graphstore.KindPerson || authors[0].ToID != "alice" {
@@ -207,7 +206,7 @@ func TestTheTurnBackfillKeepsGoneHistoryAndDoesNotRecreateDeletedRuns(t *testing
 	ctx := context.Background()
 	run := olderPodTurn(t, database, "alice", "", "", "done")
 	backfillTurnStore(t, database)
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, run)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, run)
 	if err != nil || !held {
 		t.Fatalf("read the turn before its sweep: %t, %v", held, err)
 	}
@@ -237,7 +236,7 @@ func TestTheTurnBackfillKeepsGoneHistoryAndDoesNotRecreateDeletedRuns(t *testing
 	if done.Rows != 0 || done.Nodes != 0 || done.Tuples != 0 || !done.Complete {
 		t.Errorf("backfilling swept turns wrote %+v, want nothing", done)
 	}
-	gone, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, run)
+	gone, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, run)
 	if err != nil || !held || gone.State != graphstore.StateGone {
 		t.Errorf("swept turn reads %+v, held %t (%v), want its gone node kept", gone, held, err)
 	}
@@ -245,7 +244,7 @@ func TestTheTurnBackfillKeepsGoneHistoryAndDoesNotRecreateDeletedRuns(t *testing
 	if !slices.EqualFunc(history, after, func(a, b graphstore.Tuple) bool { return a.Seq == b.Seq }) {
 		t.Errorf("backfill changed swept history: before %+v, after %+v", history, after)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, stale); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, stale); err != nil || held {
 		t.Errorf("deleted row got a node: held %t, %v", held, err)
 	}
 	requireTheCensusAfterTheBackfill(t, database, []checkedKind{{turnKind, 0, 0}, {graphstore.KindPerson, 1, 1}})
@@ -298,8 +297,8 @@ func requireTheOwedTurnLockOrder(t *testing.T) {
 	if done := reportedKind(t, report, turnKind); done.Rows != 1 || !done.Complete {
 		t.Errorf("the turn backfill reports %+v, want one completed turn", done)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, run)
-	if err != nil || !held || node.MadeBy.ID != "alice" || node.Attributes[graphstore.AttributeConversation] != run {
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, run)
+	if err != nil || !held || node.MadeBy.ID != "alice" || node.Attributes.(graphstore.InteractionAttributes).Conversation != run {
 		t.Errorf("the lock-followed turn did not commit its row's facts: %+v, held %t, %v", node, held, err)
 	}
 }

@@ -106,9 +106,8 @@ type Interaction struct {
 // Every fact is made by the author, at the moment the run was asked, and caused by no event: a
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
-	return interactionFacts(run.ID, run.Author, run.Project, run.At, map[string]any{
-		AttributeWords: run.Words, AttributeEndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano),
-		AttributeSource: SourceGoingRequests,
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
+		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
 	}, AttributeWords, AttributeEndsAt, AttributeSource)
 }
 
@@ -136,8 +135,8 @@ type AgentInteraction struct {
 // approval has no deadline, and its words and frames are its row's alone. Every fact is made by
 // the author, at the moment the turn was started, and caused by no event.
 func AgentInteractionFacts(run AgentInteraction) ([]Node, []Tuple) {
-	return interactionFacts(run.ID, run.Author, run.Project, run.At, map[string]any{
-		AttributeSource: InteractionSourceAgentRun, AttributeConversation: run.Conversation,
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
+		Source: InteractionSourceAgentRun, Conversation: run.Conversation,
 	}, AttributeSource, AttributeConversation)
 }
 
@@ -155,16 +154,24 @@ func AgentRunAuthor(login string) model.Actor {
 // interactionFacts is the one statement of an interaction node and its tuples, a short answer's
 // (InteractionFacts) and a turn's (AgentInteractionFacts) alike: the node of id, live, reserved for
 // author and made by it at at under no event, in project where it names one, carrying attributes;
-// the author's own nodes after it; and a value tuple of each of stated, in that order, then the
-// authored_by and the aliases AuthorFacts states.
-func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes map[string]any, stated ...string) ([]Node, []Tuple) {
+// the author's own nodes after it; and a value tuple of each attribute of stated, in that order,
+// then the authored_by and the aliases AuthorFacts states.
+func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes, stated ...string) ([]Node, []Tuple) {
 	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
 		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
 		Visibility: VisibilityAuthor, State: StateLive, Project: project,
 		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
-	return append([]Node{node}, authors...), append(AttributeTuples(node, stated...), authored...)
+	values := map[string]string{
+		AttributeWords: attributes.Words, AttributeEndsAt: attributes.EndsAt,
+		AttributeSource: attributes.Source, AttributeConversation: attributes.Conversation,
+	}
+	tuples := make([]Tuple, 0, len(stated)+len(authored))
+	for _, name := range stated {
+		tuples = append(tuples, valueTupleOf(node, name, values[name]))
+	}
+	return append([]Node{node}, authors...), append(tuples, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the
@@ -377,7 +384,7 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	if err != nil {
 		return RunWritten{}, fmt.Errorf("read run %s: %w", id, err)
 	}
-	_, stored, err := ReadNode(ctx, tx, KindInteraction, run.ID)
+	_, stored, err := ReadNode[InteractionAttributes](ctx, tx, KindInteraction, run.ID)
 	if err != nil {
 		return RunWritten{}, err
 	}

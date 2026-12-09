@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -820,7 +821,7 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 // document lacks, to one whose blocks are not on record or to one that did not hold the block
 // answers 404, each saying which. The lens read reads a pinned address the same way
 // (lensReadNode).
-func pinnedBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
+func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
 		return model.GraphNode{}, err
@@ -933,7 +934,7 @@ func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey 
 // refs.Node answers for the address, or, where the address is a retired document's, which refs
 // answers as the document's issue (refs.loadArtifactNodes), the document itself, read by its uuid,
 // since a retired document's blocks and versions stay readable.
-func documentAtAddress(ctx context.Context, q refs.Queryer, who model.Actor, refKey string) (model.GraphNode, bool, error) {
+func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, refKey string) (model.GraphNode, bool, error) {
 	document, found, err := refs.Node(ctx, q, who, graphstore.KindArtifact, refKey, true)
 	if err != nil || !found || document.Kind == graphstore.KindArtifact {
 		return document, found, err
@@ -1000,7 +1001,7 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 // refs.RemovedItemBlockNode builds, and a pin past the item's current revision or to one that did
 // not hold the block answers 404, each saying which. The lens read reads a pinned address of an
 // item's block the same way (lensReadNode).
-func pinnedItemBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, item, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
+func pinnedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, item, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	kind := refs.ItemKind(ref.Item)
 	noun := itemBlockNoun(ref.Item)
 	at, err := refs.ItemBlockAt(ctx, q, kind, item.ID, ref.Block, ref.Pin)
@@ -1057,7 +1058,7 @@ func itemBlockNoun(kind string) string {
 // a reference to a block that is there costs no query for it, and through q, the queryer the read
 // that missed the block reads with, so the lens read's reads of a pinned block
 // (pinnedItemBlockNode, from lensReadNode) take it on their own transaction.
-func itemBlockNotFound(ctx context.Context, q refs.Queryer, kind refs.ItemKind, itemID, missing string) error {
+func itemBlockNotFound(ctx context.Context, q store.Queryer, kind refs.ItemKind, itemID, missing string) error {
 	deleted, err := postIsDeleted(ctx, q, kind, itemID)
 	if err != nil {
 		return err
@@ -1075,7 +1076,7 @@ func itemBlockNotFound(ctx context.Context, q refs.Queryer, kind refs.ItemKind, 
 // storage (refs.ItemKind.ItemTable), as postHistoryOwner reads it. A row deleted outright
 // between the caller's read and this one answers false, and the caller's own refusal then
 // stands as it wrote it.
-func postIsDeleted(ctx context.Context, q refs.Queryer, kind refs.ItemKind, itemID string) (bool, error) {
+func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, itemID string) (bool, error) {
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return false, nil
 	}
@@ -1239,7 +1240,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 // stale excerpt whose version is still set is served until the reconciliation marks it owed
 // (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
 // not see is none.
-func documentMentionExcerpts(ctx context.Context, q refs.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
+func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {
 		return err

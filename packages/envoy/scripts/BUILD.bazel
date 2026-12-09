@@ -459,9 +459,7 @@ exports_files(
     ],
 )
 
-# Files the Go tests of other packages read, each named in the data of that test: the processes
-# package's TestExcerptWritesRegistrationCheckScript runs `excerpt-writes.sh --registration-check`,
-# which reads no other file of this package.
+# The Dispatch processes test runs the script's registration check.
 # keep
 exports_files(
     ["excerpt-writes.sh"],

@@ -355,7 +355,7 @@
           "type": "string"
         },
         "role": {
-          "description": "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z and -, printed in the pull-request line.",
+          "description": "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z, 0-9 and -, printed in the pull-request line.",
           "type": "string"
         },
         "run": {
@@ -3926,7 +3926,7 @@
           "type": "string"
         },
         "role": {
-          "description": "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z and -, printed in the pull-request line.",
+          "description": "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z, 0-9 and -, printed in the pull-request line.",
           "type": "string"
         },
         "run": {

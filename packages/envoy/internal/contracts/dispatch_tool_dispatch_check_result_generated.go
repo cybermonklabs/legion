@@ -13,7 +13,7 @@ var tool_dispatch_check_result = dispatchToolEntry{
 		Arguments: []ToolField{
 			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "Issue key, such as DSP-1."},
 			{Name: "check", Kind: ToolFieldString, Required: true, Description: "The check block's id, or its canonical reference dispatch://KEY/artifact/verification-md#b-<id> when the id is not unique among the issue's Verification document and those of the issues above it."},
-			{Name: "role", Kind: ToolFieldString, Required: true, Description: "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z and -, printed in the pull-request line.", Max: new(float64(32))},
+			{Name: "role", Kind: ToolFieldString, Required: true, Description: "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z, 0-9 and -, printed in the pull-request line.", Max: new(float64(32))},
 			{Name: "verdict", Kind: ToolFieldEnum, Required: true, Description: "Whether the check passed.", Values: []string{"pass", "fail"}},
 			{Name: "commit", Kind: ToolFieldString, Required: true, Description: "The 40-character lowercase hex commit the check ran at."},
 			{Name: "surface", Kind: ToolFieldString, Description: "Where a person reaches the change."},

@@ -706,6 +706,10 @@ var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound)
 	// PositionInvalid is a position parameter that is not one of the route's position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	// PreconditionRequired is a write that takes effect only over the state its caller read, and
+	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
+	// with `*` (the api package's ifMatchMissingRefusal).
+	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's

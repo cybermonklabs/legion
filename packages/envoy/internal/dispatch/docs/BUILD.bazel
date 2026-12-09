@@ -394,6 +394,7 @@ go_test(
         "settlement_tree_read_test.go",
         "settlement_wait_test.go",
         "shadow_test.go",
+        "short_row_suggestion_test.go",
         "shutdown_test.go",
         "socket_admission_test.go",
         "socket_record_test.go",

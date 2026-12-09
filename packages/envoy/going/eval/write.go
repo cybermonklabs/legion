@@ -130,7 +130,7 @@ func RefuseOtherProjects(ctx context.Context, database *store.Store, seed *Seed)
 
 // holdsTheSeed reports whether the database already holds every project of the seed, and refuses a
 // database holding any project the seed does not.
-func holdsTheSeed(ctx context.Context, q refs.Queryer, seed *Seed) (bool, error) {
+func holdsTheSeed(ctx context.Context, q store.Queryer, seed *Seed) (bool, error) {
 	rows, err := q.Query(ctx, `select key from projects order by key`)
 	if err != nil {
 		return false, fmt.Errorf("eval: read the database's projects: %w", err)

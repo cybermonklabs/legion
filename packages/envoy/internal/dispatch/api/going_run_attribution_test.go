@@ -66,16 +66,13 @@ func requireAttributionEdge(t *testing.T, handler http.Handler, ref, run, login,
 func requireTurnInteraction(t *testing.T, rig goingAgentRig, run, conversation, state, words string) {
 	t.Helper()
 	ctx := context.Background()
-	node, exists, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindInteraction, run)
-	if err != nil || !exists || node.State != state || node.Attributes[graphstore.AttributeSource] != graphstore.InteractionSourceAgentRun ||
-		node.Attributes[graphstore.AttributeConversation] != conversation {
-		t.Fatalf("turn %s has interaction %+v (exists %t, %v), want %s, source %s, conversation %s",
-			run, node, exists, err, state, graphstore.InteractionSourceAgentRun, conversation)
+	node, exists, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, run)
+	turn := graphstore.InteractionAttributes{Source: graphstore.InteractionSourceAgentRun, Conversation: conversation}
+	if err != nil || !exists || node.State != state || node.Attributes != turn {
+		t.Fatalf("turn %s has interaction %+v (exists %t, %v), want %s carrying %+v and nothing else",
+			run, node, exists, err, state, turn)
 	}
 	for _, attribute := range []string{graphstore.AttributeWords, graphstore.AttributeEndsAt, graphstore.AttributeFrame} {
-		if _, held := node.Attributes[attribute]; held {
-			t.Fatalf("turn %s's interaction holds %s: %+v", run, attribute, node.Attributes)
-		}
 		if values, err := graphstore.History(ctx, rig.database.Pool, graphstore.KindInteraction, run, attribute); err != nil || len(values) != 0 {
 			t.Fatalf("turn %s's interaction states %s %+v, %v; want none", run, attribute, values, err)
 		}
@@ -402,7 +399,7 @@ func TestGoingUndoAttributesReverseWritesToTheUndoneTurn(t *testing.T) {
 		where id = $1::uuid`, run)
 	noNode := func(when string) {
 		t.Helper()
-		if _, exists, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindInteraction, run); err != nil || exists {
+		if _, exists, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, run); err != nil || exists {
 			t.Fatalf("%s the previous build's turn has a node (%t), %v; want none", when, exists, err)
 		}
 	}

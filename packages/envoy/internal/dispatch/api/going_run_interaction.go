@@ -141,7 +141,7 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 		if err := ensureGoingRunInteraction(ctx, tx, id); err != nil {
 			return err
 		}
-		node, exists, err := graphstore.ReadNode(ctx, tx, graphstore.KindInteraction, id)
+		node, exists, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 		if err != nil {
 			return err
 		}

@@ -83,7 +83,7 @@ func writeOwedTurn(ctx context.Context, database *store.Store, id string) (graph
 	if err != nil {
 		return graphstore.RunWritten{}, fmt.Errorf("read turn %s: %w", id, err)
 	}
-	_, stored, err := graphstore.ReadNode(ctx, tx, graphstore.KindInteraction, turn.ID)
+	_, stored, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, turn.ID)
 	if err != nil {
 		return graphstore.RunWritten{}, err
 	}

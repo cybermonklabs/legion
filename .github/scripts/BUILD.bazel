@@ -36,8 +36,9 @@ _WORKFLOW_CHECK_MODULES = [
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
-# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the job's step
-# "Read the job's start off the real Runner.Worker" runs that case with --runner-worker.
+# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the test job runs
+# the complete native harness on the step's shell, including that case by default
+# (.github/workflows/ci-job-test.yaml).
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
@@ -85,6 +86,7 @@ harness_test(
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
         "//:.github/ci-tools.yaml",
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
@@ -544,6 +546,7 @@ harness_test(
         "check-release-credentials.sh",
         "shell_commands.py",
         "test-lib.sh",
+        "workflow_conditions.py",
     ],
 )
 

@@ -126,7 +126,7 @@ export function resultRecordArguments<E extends SchemaNode<E>>(
       z
         .string({ max: 32 })
         .describe(
-          "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z and -, printed in the pull-request line."
+          "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z, 0-9 and -, printed in the pull-request line."
         )
     ),
     verdict: required(z.enum(["pass", "fail"]).describe("Whether the check passed.")),
