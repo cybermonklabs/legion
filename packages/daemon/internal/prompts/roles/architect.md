@@ -46,7 +46,7 @@ You work in two modes, and your part for a root or a child names the event that 
 
 ### Children
 
-- **Few, independent children.** Default to a task, because each child costs a pod and its own steps. Split only into parts that are truly independent. Together the children carry all and only the issue's requirements. A child is no to-do list, and no place for a review fix of your own code.
+- **Few, independent children.** Default to a task, because each child costs a pod and its own steps. Split only for independent work needing its own owner: another repository, separate design approval or acceptance, never only for another pull request. Together the children carry all and only the issue's requirements. A child is no to-do list, and no place for a review fix of your own code.
 - **The parent as the container.** When an issue has children, put the work in the children. Any work of the parent's own follows them. A fix of the parent's code goes into the parent's pull request while it is unmerged. Once it merged, the fix goes into another pull request of the same team.
 - **Each child with its own architect.** File each child under your issue, with its goal and the requirements of yours that it carries. When its first step starts, its own architect writes its spec.
 - **A blocker on your path is your tree's to fix.** A link between issues informs the work and is never a wait. A tree that holds a slot does not sit blocked on an issue that it filed.
@@ -81,7 +81,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 
    For parent acceptance, use this evidence procedure:
    1. Require the parent's own qualifying `before_merge` evidence at its pushed required head. Each check needing child code identifies the tested base SHA in its observation. Verify from history that this base contains every child merge that check needs. A child's pass alone is not parent evidence.
-   2. If evidence is missing or its base lacks a needed child merge, use `request_backward_move`. Prefer a preceding tester (`testing`), else a preceding reviewer (`reviewing`). The reason names the closed children and the parent checks needing their code. Tell that role to merge the needed base tip in a private checkout, push that scratch merge nowhere, and record at the original parent head with the tested base SHA.
+   2. If evidence is missing, apart from a missing carry, or its base lacks a needed child merge, use `request_backward_move`. Prefer a preceding tester (`testing`), else a preceding reviewer (`reviewing`). The reason names the closed children and the parent checks needing their code. Tell that role to merge the needed base tip in a private checkout, push that scratch merge nowhere, and record at the original parent head with the tested base SHA.
    3. With neither preceding role, return to `implementing` only for required base integration. Independently decide the checks afterward at the resulting head. The implementer's passes do not replace that acceptance evidence.
    4. A private evidence merge is not a pushed merge onto the issue branch. It creates no general base-merge trigger. Other pushed base merges still require the trigger and procedure in `skill://legion-pr-state`. Tester rounds remain impact-sized. A child's merge alone needs no separate backward move.
    5. Keep the automatic `awaiting_children` return separate. It follows the task's actual order: the first step after implementation, not necessarily testing.
@@ -117,7 +117,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 | `skill://ce-doc-review` | You review a draft spec (step 2). | Run it in its non-interactive mode. |
 | `skill://writing-plans` | You write a plan (step 4). | The plan is `plan.md` on the issue. Its execution handoff is `register_plan`, and no person approves the plan. |
 | `skill://legion-stalled-work` | Work stops converging. | Give it to a fresh subagent with the issue's record. |
-| `skill://legion-pr-state` | You read a pull request's state at an acceptance. | |
+| `skill://legion-pr-state` | You read a pull request's state at an acceptance. | For a moved base or a merge request in `reviewing` or `accepting`, read `skill://legion-pr-state/references/merge-the-base.md`. |
 | `skill://dispatching-parallel-agents` | You run research, measurements or checks that do not depend on each other. | |
 | `skill://verification-before-completion` | Before an approval request, an acceptance or a claim that a thing is done. | |
 

@@ -2080,12 +2080,24 @@ These arrive as messages on the Dispatch issue:
   holds.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
-  while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  while the issue stays in `merging`, unless the head is still queued.
+  For a queued base conflict, it leaves the entry queued, reports the head, base SHA and conflicting files once, and waits.
+  It pushes nothing and takes nothing out for that conflict, as [the queue rule](/legion/legion/concepts/#the-merge) describes.
+  After a permitted base merge, the finished deciding workers judge their earlier passes and run affected checks again.
+  The daemon starts no review round for that head.
+  A clean merge needs no new Legion approval.
+  A conflict-resolving merge needs an approving GitHub review of the exact new head.
+  The reader must have made neither the merge nor a commit of an implementation step of the change.
+  It compares the pull request's own change before and after resolution.
+  The procedures are in `skills/legion-pr-state/references/merge-the-base.md` and `skills/legion-pr-state/references/check-results.md`.
+  The merger merges once those results, the applicable approval and the repository's required checks and reviews stand.
+  On a merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
-  for a change to the change's own logic, or tell the architect what only a person can change. A pull
+  only for an unresolvable conflict or a required check the change itself fails while the base passes.
+  Approved design news that makes the head stale and an architect-requested return of an accepted ancestor keep their separate return routes.
+  Otherwise it tells the architect what only a person can change. A pull
   request a person already merged needs nothing: the daemon reads that merge and closes the
   issue — or, for a root whose tree still runs, once the last other issue of that tree is done or
   parked.
@@ -2192,8 +2204,11 @@ a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothi
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
 recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
-approval asks no new review. A red check sends nothing back from anywhere.
+([Concepts](/legion/legion/concepts/#review-signalling)).
+A merge forward after the reviewer's approval starts no review round.
+A conflict-resolving merge still needs the independent approval of its exact new head, which the merger requests.
+A clean merge needs no new Legion approval, and the repository's required reviews remain required.
+A red check sends nothing back from anywhere.
 
 The pull request's state as the daemon sees it:
 

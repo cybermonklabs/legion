@@ -455,8 +455,9 @@ func (c *liveClaimant) endTurn() {
 // query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
 // spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
 // pull request. It also answers what a launch and a disarm read: any repository, with
-// the proof's base as its default branch. Anything else is answered 404 unless the proof's also
-// answers it, so a read the proof did not foresee fails the step that waited on it rather than
+// the proof's base as its default branch. It reuses answerRoleFileRead for a launch's normal
+// repository role-file read after its own answers. Anything else is answered 404 unless the proof's
+// also answers it, so a read the proof did not foresee fails the step that waited on it rather than
 // reaching github.com. A liveIssueProof starts it with serveGitHub; late_completion_live_test.go,
 // whose panes are real, starts one of its own.
 type liveGitHub struct {
@@ -517,7 +518,7 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		return
 	}
-	if req.Method == http.MethodGet && g.answer(w, req.URL.Path) {
+	if req.Method == http.MethodGet && (g.answer(w, req.URL.Path) || answerRoleFileRead(w, req.URL.Path)) {
 		return
 	}
 	w.WriteHeader(http.StatusNotFound)

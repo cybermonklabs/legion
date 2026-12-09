@@ -14,7 +14,7 @@ These steps follow the steps above.
    1. **The checks of this delivery,** at the head you review. Apply section 5 of `skill://legion-pr-state` for ordinary reads, qualifying evidence, session exclusion and self-disqualification. Your round produces evidence at this head, not at unrelated issue heads. Keep the issue-wide required-head decision separate.
       With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control and `--role reviewer`.
       With a tester step, require qualifying tester evidence at this head or your own qualifying result there.
-      If the tester never tested this head, or its evidence does not qualify, assess each check from its qualifying prior tester pass.
+      Outside a base-merge follow-up, if the tester never tested this head or its evidence does not qualify, assess each check from its qualifying prior tester pass.
       Carry only unaffected passes at the reviewed head with `--role reviewer` and their original controls.
       Run every other applicable check yourself with its control and `--role reviewer`.
       With no qualifying earlier pass, run rather than carry.
@@ -28,7 +28,7 @@ These steps follow the steps above.
    5. **Evidence with no gap that its author could close,** in the implementer's results and the pull request body.
 8. **REQUIRED: one message to the architect in each round where you wrote comments for it.** Send one `envoy_publish` on its role topic. It holds the links of those comments and nothing else.
 9. **REQUIRED: write the handoff, submit, then complete, in each round that you decide,** as "Working with Legion" says. Submit one review with every inline finding and the footer below. Submit `REQUEST_CHANGES` while a finding holds approval. With only proven neutral findings, finish step 11 before deciding the round.
-10. **REQUIRED: approve a base merge when the merger asks,** because a repository rule requires a fresh approval. This is no new round. Read what changed since the old head, its `git show --remerge-diff` included. Approve the new head by its SHA or request changes, with the footer. It takes no handoff and no completion: send its link to the architect and the current worker.
+10. **REQUIRED: approve a base merge when asked,** for a resolved conflict or a repository rule's fresh approval, as `skill://legion-pr-state/references/merge-the-base.md` says. It is no new round. Approve the new head by its SHA or request changes, with the footer. It takes no handoff and no completion: send its link to the architect and the current worker.
 11. **REQUIRED: finish your neutral cleanup before approving.** Follow the complete procedure in section 5 of `skill://legion-pr-state`. Push only the independently reviewed neutral commit that the repository permits. Record your own valid carries at its head, and read CI there. With no preceding tester, run your checks at that resulting head instead of borrowing implementation passes. Review and name the resulting head in your review and handoff. The architect, not the cleanup author or neutrality subagent, decides those cleanup carries at acceptance. A non-neutral or uncertain fix requests changes. A reviewer-created cleanup never permits approval of behaviour implemented by that session. Tell the implementer which threads it must resolve. Your approval waits on no thread resolution.
 
 ## Working with Legion

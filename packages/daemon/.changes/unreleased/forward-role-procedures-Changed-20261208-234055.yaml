@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    After a task's last step passes, retro and merger instructions send defects to `report_defect` and continue their work. The retro returns no task for any cause. Closed-issue retros and retros of merges into another issue's branch report to the root architect instead.
+
+    Base-merge instructions preserve queued heads without a push or dequeue. They use independent evidence and require exact-head approval after conflict resolution. Merger tasks and messages share the same approval procedure.
+
+    The merger merges and enqueues nothing when its base is another issue's recorded pull request head in the same project and repository. It tells the architect which base it waits on, until that base's change reaches the default branch and its pull request targets it. Architect instructions answer `defect-reported` notices with no backward move and ask only the merger to return an accepted ancestor.
+
+    For the merge itself, the merger returns an unresolvable conflict or a required check the change itself fails while the base passes. Approved design news that makes the head stale and an architect-requested return of an accepted ancestor retain their separate return routes.
+time: 2026-12-08T23:40:55Z
+custom:
+    Issue: forward-role-procedures

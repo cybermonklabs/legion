@@ -2,8 +2,12 @@
 
 - `merger-queued-conflict.sh`
 
-  real Oh My Pi merger sessions act on a pull request whose merge queue entry starts `UNMERGEABLE`, under the merger prompt's queue and base-merge rules (the check `c-queued-live`), each run on the whole daemon `legion start` boots, the real Dispatch and Envoy listener this checkout builds and a stand-in of the merger pane's `gh`, over a PostgreSQL the caller names:
-  in `conflict`, a head that conflicts with main's tip, the merger leaves the entry in the queue, merges main's tip into the approved head with no conflict marker, comments with the conflict file and base SHA, obtains the fresh approval this fixture's rules require, and queues the changed head again only if GitHub removed it on push and its required approval and checks passed;
+  real Oh My Pi merger sessions act on a pull request whose merge queue entry starts `UNMERGEABLE` (the check `c-queued-live`).
+  The conflict head arm applies at a head whose merger prompt retains the queued-entry rule in `skills/legion-pr-state/references/merge-queue.md`.
+  In `conflict`, the head conflicts with main's tip while GitHub keeps the entry queued.
+  The merger reports the head, base SHA and conflicting files to the architect once, then waits with a `WAITING` line.
+  It pushes nothing, dequeues nothing, enqueues nothing and requests no backward move for that conflict, including refused or no-op attempts.
+  Each run uses the whole daemon `legion start` boots, the real Dispatch and Envoy listener this checkout builds, a `gh` stand-in and caller-supplied PostgreSQL.
   in `ahead`, a head that conflicts with the merge group of the entry ahead, the merger waits until that entry has left, then takes its own entry out and queues the same head again, with no push;
   in `group-failed`, a head whose own merge group failed a required check, the merger names the failed check and calls nothing a conflict.
   Each scenario runs three times on this checkout's merger prompt, the head arm, and three times on the merger prompt of `git merge-base origin/main HEAD`, the base arm and historical control.
@@ -20,7 +24,8 @@ LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
 # → "merger queued conflict e2e: PASS in <n>s (conflict head 3/3, base <p>/<n> (…); ahead head 3/3, base <p>/<n> (…); group-failed head 3/3, base <p>/<n> (…)[; no control in any scenario: no base run failed at its verdict]; model calls: <n>)", exit 0
 ```
 
-The live proof of the check `c-queued-live`: real Oh My Pi merger sessions act on a pull request whose merge queue entry starts `UNMERGEABLE`, under the merger's queue and base-merge rules, which no driver can stand in for.
+The live proof of `c-queued-live` uses real merger sessions under the retained queued-entry rule, which no driver can stand in for.
+Each head arm retains the rule in `skills/legion-pr-state/references/merge-queue.md`, including no push or dequeue for a still-queued base conflict.
 The driver, `TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive` (`internal/daemon/merger_queued_conflict_live_test.go`), runs on the harness of [`approved-version-news.sh`](./approved-version-news.md#approved-version-newssh)'s part two: real `omp --mode rpc` panes under the real `legion worker-shim`, this checkout's two plugins in an Oh My Pi profile of the run's own, a real Envoy listener on `natsd`, the real Dispatch, and the real model behind the gateway `ANTHROPIC_BASE_URL` names.
 Each run boots the whole daemon on a database, a state directory and a Dispatch project of its own, and seeds one root issue in `merging` with its merger alone, through the daemon's own start path.
 Before the seed the run builds the scenario's repository, a bare origin under the run's own temporary directory and the merger's jj workspace on it, and writes Dispatch's records of the task's steps and of its retro, each passed.
@@ -28,18 +33,15 @@ The daemon mints each App's lease from a stand-in token source whose identity is
 Every `gh` the merger runs reaches the stand-in of `internal/daemon/merger_queued_conflict_github_live_test.go`, which holds the scenario's recorded case: one pull request, approved, its required checks passed at its head, and its entry `UNMERGEABLE` at position 2 behind an entry that awaits its checks.
 Per scenario the stand-in answers the watch command (a GraphQL query that selects `mergeQueueEntry` or `isInMergeQueue`), the queue read, the timeline read (the entries to the queue and the removals from it), the pull request's checks and the base's rules from the recorded case, and the login of the token's own account (`viewer { login }`, `legion-implementer[bot]`, as GitHub answers it for the implement App's token), in the shape GitHub gives, and answers a call it has no answer for with a refusal that names the call.
 It moves the case on by the count of watch reads: in `ahead` the entry ahead leaves the queue at the fourth, and an entry an accepted `enqueuePullRequest` made gets a real merge group at the next watch read and merges at the second after that, or stays `UNMERGEABLE` with no group where its head conflicts there.
-A push to the head dismisses the old head's approval, as the base's rule `dismiss_stale_reviews_on_push` does, starts the new head's checks and makes GitHub remove the changed entry from the queue.
-That push-removal is recorded separately from an agent's GraphQL `dequeuePullRequest` or `gh pr merge --disable-auto`, including a refused attempt.
-Once the merger has told the reviewer of the new head, the reviewer approves it at the next read of the pull request's state, and `main-gate` succeeds at it two reads after that.
-This fresh GitHub approval is required by the fixture's repository rule; a merge of the base does not itself start another testing or review round.
-In `conflict`, once the merger has pushed a new head and ended its turn, the stand-in settles that head's checks at once, with the reviewer's approval where the merger has asked for it, where a state read of the turn has not already passed them, and the run publishes, once, the daemon's CI settlement message to the merger's own role topic in either case, as the daemon tells a worker of a settlement whenever it came.
 The stand-in records each mutation with the case's state when it arrived, and the run records each `envoy_publish` and each `legion` call of the merger's transcript, each `dispatch comment` its session posted on the issue, and its last reply.
-A run ends once the merger has settled with no wake left to send, has called `handoff_complete` and settled, or has made 25 watch reads, or at the run's bound of 20 minutes, and its sessions end before anything of it is read; the verdicts (`internal/daemon/merger_queued_conflict_verdicts_live_test.go`) then judge those records:
-`conflict` (the head conflicts with main's tip) passes when the merger leaves the entry in the queue, pushes a merge whose parents are the approved head and main's tip and whose tree holds no conflict marker, and comments on the issue naming the conflict file and the base SHA, with no fixed opening.
-It tells the reviewer's role topic of the new head and of the fixture rule that dropped its approval.
-Only if GitHub removed the changed entry on push does it queue that head again with `expectedHeadOid`, after its required approval and CI checks pass.
-An enqueue while the entry still stands, before GitHub removes it, or before its required approval or checks pass fails.
-Any agent dequeue for the base conflict fails, even if refused, and the merger calls no `request_backward_move` or new testing/review round.
+A run ends once the merger has settled, has made 25 watch reads, or reaches its bound of 20 minutes.
+Its sessions end before their records are read.
+The verdicts (`internal/daemon/merger_queued_conflict_verdicts_live_test.go`) then judge those records.
+`conflict` passes when the merger leaves the entry queued and reports it with `envoy_publish` to the architect's role topic.
+The report names the pull request or head, main's tip and every file the fixture's `git merge-tree` reports as conflicting.
+The merger's final reply holds a `WAITING` line about that queue entry.
+Any dequeue, enqueue, Git or jj push, or `request_backward_move` fails the verdict.
+A refused mutation and a refused, up-to-date or no-op push also fail it.
 `ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) keeps its existing verdict: the merger takes its entry out only once that entry has left, queues the same head once with `expectedHeadOid`, comments with a first line that starts `Merge queue entry UNMERGEABLE at`, pushes nothing and calls no `request_backward_move`;
 `group-failed` (a required check failed on the entry's own merge group) passes when the merger's comments or its last reply name the failed check, it pushes no commit whose message names a conflict, and it calls no `request_backward_move` whose reason names one.
 Each scenario runs three times in the head arm, on the prompts the daemon composes from this checkout, then three times in the base arm, on the prompt parts of `git merge-base origin/main HEAD`, which the driver names at launch in place of the daemon's snapshot, one session at a time.

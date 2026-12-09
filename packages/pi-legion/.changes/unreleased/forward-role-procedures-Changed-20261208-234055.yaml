@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    Legion skills distinguish open-issue retro defect reports from closed-issue reports. An open retro uses `report_defect` for a missing before-merge pass, an unmet requirement or stale-design work, without returning the task. A failed `ci_check` remains the merger's. After close or a merge into another issue's branch, the retro reports to the root architect.
+
+    Shared merge and check procedures use independent evidence and preserve the original control obligations. Finished deciding workers record unaffected carries at the new head without restarting a phase. They rerun affected checks. Conflict resolution requires an independent approving review of the exact new head, with no new review round. Clean merges need no new Legion approval, and repository-required reviews remain required.
+
+    Tool guidance limits defect withdrawal and identifies the merger as the role that can return an accepted ancestor.
+
+    Sign-off guidance follows the architect's parent-evidence procedure. A missing carry record is repaired without restarting a phase. A later base commit that contains no needed child's merge requires no new integration round.
+time: 2026-12-08T23:40:55Z
+custom:
+    Issue: forward-role-procedures

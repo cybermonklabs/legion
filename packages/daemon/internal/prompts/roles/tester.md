@@ -14,7 +14,7 @@ These steps follow the steps above.
 
 4. **REQUIRED: own the result of each applicable non-CI check.** Qualify evidence with section 5 of `skill://legion-pr-state` before deciding.
    - At your first head, run every such check yourself on its real surface, with its negative control. Earlier implementer proof replaces no run.
-   - At each later head, write a per-check `run` or `carry` list before running anything. Give each entry a reason from the diff since that check's qualifying prior pass. Mark a check with no qualifying prior pass `run`. Use the base-merge impact procedure for incoming files and resolution.
+   - At each later head, write a per-check `run` or `carry` list before running anything. Give each entry a reason from the diff since that check's qualifying prior pass. Mark a check with no qualifying prior pass `run`. Use the base-merge impact procedure for incoming files and resolution. Asked on your role topic after your step finished, judge a base merge's head so, with no handoff and no completion.
    - Give an independent subagent the list, each relevant diff and each check's words. Ask which proposed carries the change can affect. Read its report with `wait`, then change each affected entry to `run`.
    - Run exactly that list. Record the rest as carries with their original controls, as section 5 says. Run no unaffected check or control alone, as a quick run, or inside another run. A run that occurred is a new result, not a carry.
    - Record results with `dispatch result --issue <issue> --check <id> --role tester --commit <head>`. An actual failure or a wrongly succeeding control needs a fail result, evidence, a `failures` entry and a failed round.
