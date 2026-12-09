@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -872,6 +873,80 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
+	}, {
+		Name: "workgraph/write.go#writeCanonicalGraph", Sites: []string{"workgraph/write.go#writeCanonicalGraph"},
+		Database: database,
+		Ready: func(t *testing.T) {
+			if _, err := database.Pool.Exec(ctx, `
+				insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
+				insert into issues (key, project_key, number, title, created_by, rank, created_at) values
+				('ACME-1', 'ACME', 1, 'Source', '{"kind":"user","id":"alice"}', 'U1', '2020-01-01 00:00:00+00'),
+				('ACME-2', 'ACME', 2, 'View', '{"kind":"user","id":"alice"}', 'U2', '2020-01-01 00:00:00+00'),
+				('ACME-3', 'ACME', 3, 'Composition', '{"kind":"user","id":"alice"}', 'U3', '2020-01-01 00:00:00+00');`); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			actor := workgraph.Actor{Login: "alice", Session: "source-daemon:ACME", Project: "ACME", Daemon: true}
+			operation := func(id string) workgraph.OperationInput {
+				return workgraph.OperationInput{ID: id, Actor: actor, PayloadSHA256: strings.Repeat("a", 64)}
+			}
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				composition, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{Kind: workgraph.KindWorkflow,
+					OriginProject: "ACME", OriginIssue: "ACME-3", Actor: actor})
+				if err != nil {
+					return err
+				}
+				work, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{Kind: workgraph.KindTask,
+					OriginProject: "ACME", OriginIssue: "ACME-1", OriginBlock: "build", Actor: actor})
+				if err != nil {
+					return err
+				}
+				if _, err := workgraph.BindWork(ctx, tx, workgraph.BindWorkInput{WorkID: work.WorkID, ViewIssue: "ACME-2",
+					ManagerSession: "manager", ManagerClaim: "manager-claim", Actor: actor}); err != nil {
+					return err
+				}
+				for _, kind := range []string{workgraph.ReservationManagement, workgraph.ReservationExecution} {
+					holder, claim := "manager", "manager-claim"
+					if kind == workgraph.ReservationExecution {
+						holder, claim = "worker", "worker-claim"
+					}
+					if _, err := workgraph.ApplyReservation(ctx, tx, workgraph.ReservationInput{Operation: operation("acquire-" + kind),
+						WorkID: work.WorkID, Kind: kind, Action: "acquire", HolderSession: holder, HolderClaim: claim}); err != nil {
+						return err
+					}
+				}
+				op := operation("cancel-selection")
+				op.Acknowledgements = []string{"manager", "worker"}
+				_, err = workgraph.CommitSelection(ctx, tx, workgraph.SelectionInput{Operation: op,
+					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
+					SelectedVersions: json.RawMessage(`[]`), ExpectedManagementRevisions: map[string]int64{work.WorkID: 1},
+					Reservations: []workgraph.ReservationInput{
+						{WorkID: work.WorkID, Kind: workgraph.ReservationManagement, Action: "release", ExpectedRevision: 1},
+						{WorkID: work.WorkID, Kind: workgraph.ReservationExecution, Action: "release", ExpectedRevision: 1},
+					},
+					Dispositions: []workgraph.Disposition{{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required"}}})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Counts: map[StoredKind][]string{
+			{workgraph.KindNode, "visibility"}:             {"canonical_work"},
+			{workgraph.KindNode, "state"}:                  {"canonical_work"},
+			{workgraph.KindNode, "project"}:                {"canonical_work"},
+			{workgraph.KindNode, "work_kind"}:              {"canonical_work"},
+			{workgraph.KindNode, "origin_issue"}:           {"canonical_work"},
+			{workgraph.KindNode, "origin_block"}:           {"canonical_work"},
+			{workgraph.KindNode, "origin_generation"}:      {"canonical_work"},
+			{workgraph.KindNode, "definition_document"}:    {"canonical_work"},
+			{workgraph.KindNode, "definition_version"}:     {"canonical_work"},
+			{workgraph.KindNode, "canonical_binding"}:      {"canonical_work"},
+			{workgraph.KindNode, "management_reservation"}: {"canonical_work"},
+			{workgraph.KindNode, "execution_reservation"}:  {"canonical_work"},
+			{workgraph.KindNode, "composition_selection"}:  {"canonical_work"},
+			{workgraph.KindNode, "canonical_disposition"}:  {"canonical_work"},
+		},
 	}}
 }
 
@@ -1128,6 +1203,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		}
 	}
 	want := map[string]sizedTerm{
+		"canonical_work": {tuples: 1, writes: 27}, "canonical_work_created": {tuples: 0, writes: 2},
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role

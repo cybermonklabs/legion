@@ -1,0 +1,71 @@
+package workgraph
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// GetOperation reads the durable decision. The API checks the returned actor and
+// source visibility before exposing it to an authenticated caller.
+func GetOperation(ctx context.Context, q Queryer, operationID string) (Operation, error) {
+	return readRecord[Operation](ctx, q, `select to_jsonb(o) from canonical_work_operations o where operation_id = $1`, operationID)
+}
+
+// LookupOperation never lets another person reuse an operation key. An equal
+// payload returns the original decision, including a refusal or pending receipt.
+func LookupOperation(ctx context.Context, q Queryer, operationID, actorLogin, payloadSHA256 string) (Operation, error) {
+	held, err := GetOperation(ctx, q, operationID)
+	if err != nil {
+		return Operation{}, err
+	}
+	if held.ActorLogin != actorLogin {
+		return Operation{}, ErrUnauthorized
+	}
+	if held.PayloadSHA256 != payloadSHA256 {
+		return Operation{}, ErrOperationConflict
+	}
+	return held, nil
+}
+
+// ReadIssueWork reads a consistent snapshot in one statement, including works
+// originating on this issue even when their active view belongs to another one.
+// Canonical control state is a present-only read; callers must not serve it at a
+// historical cut without a history projection.
+func ReadIssueWork(ctx context.Context, q Queryer, issueKey string) (IssueWork, error) {
+	return readRecord[IssueWork](ctx, q, `with works as materialized (
+		select w.* from canonical_works w
+		where origin_issue = $1 or exists (
+			select 1 from canonical_work_bindings b where b.work_id = w.work_id and b.active and b.view_issue = $1)
+	)
+	select jsonb_build_object(
+		'works', coalesce((select jsonb_agg(to_jsonb(w) order by w.work_id) from works w), '[]'::jsonb),
+		'bindings', coalesce((select jsonb_agg(to_jsonb(b) order by b.work_id, b.binding_id)
+			from canonical_work_bindings b join works w using (work_id) where b.active), '[]'::jsonb),
+		'reservations', coalesce((select jsonb_agg(to_jsonb(r) order by r.work_id, r.kind)
+			from canonical_work_reservations r join works w using (work_id) where r.state in ('active', 'consumed')), '[]'::jsonb),
+		'selection', (select to_jsonb(s) from canonical_work_selections s where composition_issue = $1),
+		'dispositions', coalesce((select jsonb_agg(to_jsonb(d) order by d.work_id, d.selection_issue, d.selection_revision)
+			from canonical_work_dispositions d join works w using (work_id)), '[]'::jsonb),
+		'merge_inclusions', coalesce((select jsonb_agg(to_jsonb(m) order by m.work_id, m.inclusion_id)
+			from canonical_work_merge_inclusions m join works w using (work_id)), '[]'::jsonb)
+	)`, issueKey)
+}
+
+func readRecord[T any](ctx context.Context, q Queryer, sql string, args ...any) (T, error) {
+	var record T
+	var data []byte
+	if err := q.QueryRow(ctx, sql, args...).Scan(&data); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return record, ErrNotFound
+		}
+		return record, fmt.Errorf("read canonical work record: %w", err)
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return record, fmt.Errorf("decode canonical work record: %w", err)
+	}
+	return record, nil
+}

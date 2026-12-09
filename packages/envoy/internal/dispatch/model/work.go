@@ -1,0 +1,119 @@
+package model
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// WorkCapabilities is the server's canonical-work protocol and entry setting.
+type WorkCapabilities struct {
+	ProtocolVersion int  `json:"protocol_version"`
+	Enabled         bool `json:"enabled"`
+}
+
+// WorkRecord identifies original work independently of its current parent or manager.
+type WorkRecord struct {
+	WorkID             string    `json:"work_id"`
+	Kind               string    `json:"kind"`
+	OriginProject      string    `json:"origin_project"`
+	OriginIssue        string    `json:"origin_issue"`
+	OriginBlock        string    `json:"origin_block"`
+	OriginGeneration   int64     `json:"origin_generation"`
+	DefinitionDocument string    `json:"definition_document"`
+	DefinitionVersion  int       `json:"definition_version"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+type WorkBindingRecord struct {
+	BindingID            string    `json:"binding_id"`
+	WorkID               string    `json:"work_id"`
+	ViewIssue            string    `json:"view_issue"`
+	ContainingWorkflowID *string   `json:"containing_workflow_id"`
+	DefinitionDocument   string    `json:"definition_document"`
+	DefinitionVersion    int       `json:"definition_version"`
+	SourceWriter         string    `json:"source_writer"`
+	ManagerSession       string    `json:"manager_session"`
+	ManagerClaim         string    `json:"manager_claim"`
+	ManagementRevision   int64     `json:"management_revision"`
+	AssignedAllocation   string    `json:"assigned_allocation"`
+	Active               bool      `json:"active"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
+}
+
+type WorkReservationRecord struct {
+	ReservationID  string    `json:"reservation_id"`
+	WorkID         string    `json:"work_id"`
+	Kind           string    `json:"kind"`
+	HolderSession  string    `json:"holder_session"`
+	HolderClaim    string    `json:"holder_claim"`
+	Allocation     string    `json:"allocation"`
+	Revision       int64     `json:"revision"`
+	StepRef        string    `json:"step_ref"`
+	State          string    `json:"state"`
+	AcknowledgedBy string    `json:"acknowledged_by"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// WorkSelectionRecord keeps the source-version vector and agreed checks as public
+// coordinate JSON. Neither vector contains private task or workflow handles.
+type WorkSelectionRecord struct {
+	CompositionIssue    string                  `json:"composition_issue"`
+	CompositionWorkID   string                  `json:"composition_work_id"`
+	CompositionRevision int64                   `json:"composition_revision"`
+	SelectedVersions    json.RawMessage         `json:"selected_versions"`
+	AgreedVerification  json.RawMessage         `json:"agreed_verification"`
+	Dispositions        []WorkDispositionRecord `json:"dispositions"`
+	OperationID         string                  `json:"operation_id"`
+	UpdatedAt           time.Time               `json:"updated_at"`
+}
+
+type WorkDispositionRecord struct {
+	WorkID            string          `json:"work_id"`
+	SelectionIssue    string          `json:"selection_issue"`
+	SelectionRevision int64           `json:"selection_revision"`
+	Kind              string          `json:"kind"`
+	Reason            string          `json:"reason"`
+	ArchivalRefs      json.RawMessage `json:"archival_refs"`
+	DestinationWorkID *string         `json:"destination_work_id"`
+	CommittedAt       time.Time       `json:"committed_at"`
+}
+
+type WorkMergeInclusionRecord struct {
+	InclusionID       string          `json:"inclusion_id"`
+	WorkID            string          `json:"work_id"`
+	Repository        string          `json:"repository"`
+	SourceHeads       json.RawMessage `json:"source_heads"`
+	PullRequestNumber int             `json:"pull_request_number"`
+	MergeCommit       string          `json:"merge_commit"`
+	RecordedAt        time.Time       `json:"recorded_at"`
+}
+
+type IssueWorkView struct {
+	Works           []WorkRecord               `json:"works"`
+	Bindings        []WorkBindingRecord        `json:"bindings"`
+	Reservations    []WorkReservationRecord    `json:"reservations"`
+	Selection       *WorkSelectionRecord       `json:"selection"`
+	Dispositions    []WorkDispositionRecord    `json:"dispositions"`
+	MergeInclusions []WorkMergeInclusionRecord `json:"merge_inclusions"`
+}
+
+// WorkOperationReceipt is a durable decision, including its exact public result.
+// A pending transition has not activated its prepared disposition.
+type WorkOperationReceipt struct {
+	OperationID       string          `json:"operation_id"`
+	ActorLogin        string          `json:"actor_login"`
+	ActorSession      string          `json:"actor_session"`
+	OperationKind     string          `json:"operation_kind"`
+	PayloadSHA256     string          `json:"payload_sha256"`
+	ExpectedRevisions json.RawMessage `json:"expected_revisions"`
+	PreparedState     json.RawMessage `json:"prepared_state"`
+	Acknowledgements  []string        `json:"acknowledgements"`
+	Status            string          `json:"status"`
+	HTTPStatus        int             `json:"http_status"`
+	ErrorCode         string          `json:"error_code"`
+	Receipt           json.RawMessage `json:"receipt"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+}

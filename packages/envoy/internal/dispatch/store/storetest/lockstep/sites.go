@@ -74,6 +74,9 @@ var storeWriteCallSites = map[string]string{
 	// tuple at the sentinel, appending no event. Its order is the order
 	// TestEveryStoreWriteTakesOneLockOrder proves of Write.
 	"api/reasoning_write.go#writeReasoningNodes": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	// Canonical projections hold their source/destination work rows, then make one Write.
+	// No event or owner lock is taken inside that writer; Write's own order is proved here.
+	"workgraph/write.go#writeCanonicalGraph": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// One pointer tuple a request appends, retracts or retargets out of a node of an issue
 	// (has_kind, triggered_by, constrained_by, prevented_by): the issue's owner lock, with the
 	// owner lock of the check's document for an append or a retarget of a prevented_by (api's

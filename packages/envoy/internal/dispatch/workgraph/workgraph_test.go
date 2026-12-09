@@ -1,0 +1,836 @@
+package workgraph
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.MainEager(m))
+}
+
+var sourceDaemon = Actor{Login: "alice@example.com", Session: "source-daemon:ACME", Project: "ACME", Daemon: true}
+
+func newDatabase(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice@example.com');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+		('ACME-1', 'ACME', 1, 'Source', '{"kind":"user","id":"alice@example.com"}', 'U1'),
+		('ACME-2', 'ACME', 2, 'View', '{"kind":"user","id":"alice@example.com"}', 'U2'),
+		('ACME-3', 'ACME', 3, 'Composition', '{"kind":"user","id":"alice@example.com"}', 'U3'),
+		('ACME-4', 'ACME', 4, 'Destination', '{"kind":"user","id":"alice@example.com"}', 'U4');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
+
+func inTransaction(t *testing.T, database *store.Store, write func(pgx.Tx) error) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database.Pool, write); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func makeWork(t *testing.T, database *store.Store, kind, block string) Work {
+	t.Helper()
+	var work Work
+	inTransaction(t, database, func(tx pgx.Tx) (err error) {
+		work, err = EnsureWork(t.Context(), tx, EnsureWorkInput{Kind: kind, OriginProject: "ACME",
+			OriginIssue: "ACME-1", OriginBlock: block, OriginGeneration: 1,
+			DefinitionDocument: "ACME-1/plan-md", DefinitionVersion: 1, Actor: sourceDaemon})
+		return err
+	})
+	return work
+}
+
+func makeComposition(t *testing.T, database *store.Store, issue string) Work {
+	t.Helper()
+	var work Work
+	inTransaction(t, database, func(tx pgx.Tx) (err error) {
+		work, err = EnsureWork(t.Context(), tx, EnsureWorkInput{Kind: KindWorkflow, OriginProject: "ACME",
+			OriginIssue: issue, OriginGeneration: 1, DefinitionDocument: issue + "/plan-md",
+			DefinitionVersion: 1, Actor: sourceDaemon})
+		return err
+	})
+	return work
+}
+
+func bindingFor(work Work, view string) BindWorkInput {
+	return BindWorkInput{WorkID: work.WorkID, ViewIssue: view, SourceWriter: sourceDaemon.Session,
+		DefinitionDocument: work.DefinitionDocument, DefinitionVersion: work.DefinitionVersion,
+		ManagerSession: "manager-a", ManagerClaim: "claim-a", AssignedAllocation: "allocation-a", Actor: sourceDaemon}
+}
+
+func bind(t *testing.T, database *store.Store, in BindWorkInput) Binding {
+	t.Helper()
+	var binding Binding
+	inTransaction(t, database, func(tx pgx.Tx) (err error) {
+		binding, err = BindWork(t.Context(), tx, in)
+		return err
+	})
+	return binding
+}
+
+func operation(id string) OperationInput {
+	digest := sha256.Sum256([]byte(id))
+	return OperationInput{ID: id, Actor: sourceDaemon, PayloadSHA256: hex.EncodeToString(digest[:]),
+		PreparedState: json.RawMessage(`{"source_state":"prepared"}`)}
+}
+
+func issueWork(t *testing.T, database *store.Store, issue string) IssueWork {
+	t.Helper()
+	view, err := ReadIssueWork(t.Context(), database.Pool, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func reserve(t *testing.T, database *store.Store, in ReservationInput) Reservation {
+	t.Helper()
+	var result Operation
+	inTransaction(t, database, func(tx pgx.Tx) (err error) {
+		result, err = ApplyReservation(t.Context(), tx, in)
+		return err
+	})
+	var reservation Reservation
+	if err := json.Unmarshal(result.Receipt, &reservation); err != nil {
+		t.Fatal(err)
+	}
+	return reservation
+}
+
+func requireRefusal(t *testing.T, database *store.Store, want error, write func(pgx.Tx) error) {
+	t.Helper()
+	err := pgx.BeginFunc(t.Context(), database.Pool, write)
+	if !errors.Is(err, want) {
+		t.Fatalf("refusal = %v, want %v", err, want)
+	}
+}
+
+func TestOneCanonicalWorkHasOneBinding(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	first := bind(t, database, bindingFor(work, "ACME-2"))
+	if replay := bind(t, database, bindingFor(work, "ACME-2")); !reflect.DeepEqual(replay, first) {
+		t.Fatalf("binding replay = %+v, want %+v", replay, first)
+	}
+	other := makeWork(t, database, KindTask, "test")
+	for _, refused := range []BindWorkInput{bindingFor(work, "ACME-3"), bindingFor(other, "ACME-2")} {
+		requireRefusal(t, database, ErrBindingConflict, func(tx pgx.Tx) error {
+			_, err := BindWork(t.Context(), tx, refused)
+			return err
+		})
+	}
+	view := issueWork(t, database, "ACME-1")
+	if len(view.Works) != 2 || len(view.Bindings) != 1 || view.Bindings[0].BindingID != first.BindingID {
+		t.Fatalf("source view = %+v, want two originals and one binding", view)
+	}
+	if got := issueWork(t, database, "ACME-2"); len(got.Works) != 1 || got.Works[0].WorkID != work.WorkID {
+		t.Fatalf("bound view = %+v, want the original task", got)
+	}
+}
+
+func TestEnsureWorkKeepsItsOriginalIdentityAndGraph(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindWorkflow, "")
+	inTransaction(t, database, func(tx pgx.Tx) error {
+		replay, err := EnsureWork(t.Context(), tx, EnsureWorkInput{WorkID: uuid.NewString(), Kind: KindWorkflow,
+			OriginProject: "ACME", OriginIssue: "ACME-1", OriginGeneration: 1,
+			DefinitionDocument: "ACME-3/plan-md", DefinitionVersion: 9, Actor: sourceDaemon})
+		if err == nil && !reflect.DeepEqual(replay, work) {
+			return fmt.Errorf("origin replay = %+v, want %+v", replay, work)
+		}
+		return err
+	})
+	var kind, supertag, project, state, visibility string
+	if err := database.Pool.QueryRow(t.Context(), `select kind, supertag, project_key, state, visibility
+		from graph_nodes where kind = 'canonical_work' and id = $1`, work.WorkID).
+		Scan(&kind, &supertag, &project, &state, &visibility); err != nil {
+		t.Fatal(err)
+	}
+	if kind != KindNode || supertag != KindNode || project != "ACME" || state != "live" || visibility != "project" {
+		t.Fatalf("graph identity = %s %s %s %s %s", kind, supertag, project, state, visibility)
+	}
+	var tuples int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where from_kind = 'canonical_work' and from_id = $1`, work.WorkID).Scan(&tuples); err != nil {
+		t.Fatal(err)
+	}
+	if tuples != 9 {
+		t.Fatalf("origin replay left %d tuples, want the original nine facts", tuples)
+	}
+	var blockType bool
+	if err := database.Pool.QueryRow(t.Context(), `select attributes ? 'block_type' from graph_nodes where kind = 'supertag' and id = 'canonical_work'`).Scan(&blockType); err != nil || blockType {
+		t.Fatalf("canonical_work block_type = %t, error %v; want no document block type", blockType, err)
+	}
+}
+
+func TestWorkSelectionCASIsAtomic(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	composition := makeComposition(t, database, "ACME-3")
+	selection := SelectionInput{Operation: operation("select-first"), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
+		SelectedVersions:   json.RawMessage(`[{"issue":"ACME-1","version":1}]`),
+		AgreedVerification: json.RawMessage(`[{"issue":"ACME-1","check":"build","version":1}]`),
+		Bindings:           []BindWorkInput{bindingFor(work, "ACME-2")},
+		Reservations:       []ReservationInput{{WorkID: work.WorkID, Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim"}}}
+	absentStale := selection
+	absentStale.ExpectedCompositionRevision = 1
+	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
+		_, err := CommitSelection(t.Context(), tx, absentStale)
+		return err
+	})
+	if view := issueWork(t, database, "ACME-3"); view.Selection != nil || len(view.Bindings) != 0 {
+		t.Fatalf("stale absent composition activated %+v", view)
+	}
+	inTransaction(t, database, func(tx pgx.Tx) error {
+		_, err := CommitSelection(t.Context(), tx, selection)
+		return err
+	})
+	before := issueWork(t, database, "ACME-1")
+	stale := selection
+	stale.Operation = operation("select-stale")
+	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
+		_, err := CommitSelection(t.Context(), tx, stale)
+		return err
+	})
+	if after := issueWork(t, database, "ACME-1"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("stale selection changed work: before %+v, after %+v", before, after)
+	}
+	if _, err := GetOperation(t.Context(), database.Pool, stale.Operation.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rolled-back selection operation = %v, want not found", err)
+	}
+	// Two transactions leave the barrier with the same expected revision. Only one
+	// composition CAS commits; the losing transaction writes no receipt or binding.
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for i := range 2 {
+		candidate := SelectionInput{Operation: operation(fmt.Sprintf("race-%d", i)), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
+			ExpectedCompositionRevision: 1, SelectedVersions: json.RawMessage(`[]`)}
+		go func() {
+			results <- pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
+				<-start
+				_, err := CommitSelection(context.Background(), tx, candidate)
+				return err
+			})
+		}()
+	}
+	close(start)
+	wins, conflicts := 0, 0
+	for range 2 {
+		err := <-results
+		switch {
+		case err == nil:
+			wins++
+		case errors.Is(err, ErrRevisionConflict):
+			conflicts++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if wins != 1 || conflicts != 1 {
+		t.Fatalf("CAS race: %d wins, %d conflicts; want one each", wins, conflicts)
+	}
+	latest := issueWork(t, database, "ACME-3").Selection
+	if latest == nil || latest.CompositionRevision != 2 || !strings.Contains(string(latest.AgreedVerification), `"build"`) {
+		t.Fatalf("latest selection = %+v, want revision 2 retaining the agreed check", latest)
+	}
+}
+
+func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	binding := bind(t, database, bindingFor(work, "ACME-2"))
+	reservation := reserve(t, database, ReservationInput{Operation: operation("worker-acquire"), WorkID: work.WorkID,
+		Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", Allocation: "allocation-a"})
+	reservation = reserve(t, database, ReservationInput{Operation: operation("worker-start"), WorkID: work.WorkID,
+		Kind: ReservationExecution, Action: "consume", ExpectedRevision: reservation.Revision,
+		HolderSession: "worker", HolderClaim: "worker-claim", StepRef: "ACME-1/1/build/1/worker-claim"})
+	transition := TransitionInput{Operation: operation("handover"), WorkID: work.WorkID,
+		ExpectedManagementRevision: binding.ManagementRevision, ManagerSession: "manager-b", ManagerClaim: "claim-b", AssignedAllocation: "allocation-b"}
+	before := issueWork(t, database, "ACME-1")
+	requireRefusal(t, database, ErrManagerLive, func(tx pgx.Tx) error {
+		_, err := ApplyTransition(t.Context(), tx, transition)
+		return err
+	})
+	if after := issueWork(t, database, "ACME-1"); !reflect.DeepEqual(before, after) {
+		t.Fatal("unacknowledged handover changed canonical work")
+	}
+	transition.Operation.Acknowledgements = []string{"manager-a", "manager-b"}
+	var committed Operation
+	inTransaction(t, database, func(tx pgx.Tx) (err error) {
+		committed, err = ApplyTransition(t.Context(), tx, transition)
+		return err
+	})
+	inTransaction(t, database, func(tx pgx.Tx) error {
+		replay, err := ApplyTransition(t.Context(), tx, transition)
+		if err == nil && !reflect.DeepEqual(replay, committed) {
+			return fmt.Errorf("replayed receipt differs: %+v != %+v", replay, committed)
+		}
+		return err
+	})
+	held, err := LookupOperation(t.Context(), database.Pool, transition.Operation.ID, sourceDaemon.Login, transition.Operation.PayloadSHA256)
+	if err != nil || !reflect.DeepEqual(held, committed) {
+		t.Fatalf("recovered receipt = %+v, error %v, want %+v", held, err, committed)
+	}
+	if _, err := LookupOperation(t.Context(), database.Pool, transition.Operation.ID, sourceDaemon.Login, strings.Repeat("0", 64)); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("conflicting payload = %v, want operation conflict", err)
+	}
+	if _, err := LookupOperation(t.Context(), database.Pool, transition.Operation.ID, "bob@example.com", transition.Operation.PayloadSHA256); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("other actor = %v, want unauthorized", err)
+	}
+	view := issueWork(t, database, "ACME-1")
+	if view.Bindings[0].ManagerSession != "manager-b" || view.Bindings[0].ManagementRevision != binding.ManagementRevision+1 {
+		t.Fatalf("handover binding = %+v", view.Bindings[0])
+	}
+	executionFound := false
+	for _, current := range view.Reservations {
+		if current.Kind != ReservationExecution {
+			continue
+		}
+		executionFound = true
+		if reservationInUTC(current) != reservationInUTC(reservation) {
+			t.Fatalf("handover changed the running attempt: %+v != %+v", current, reservation)
+		}
+	}
+	if !executionFound {
+		t.Fatalf("handover lost the original execution reservation: %+v", reservation)
+	}
+}
+
+func TestWorkOwnershipIsNotAnIssueAnnotation(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	unbound := bindingFor(work, "ACME-2")
+	unbound.Actor = Actor{Login: sourceDaemon.Login, Session: "annotated-owner", Claim: "claimed-in-body", Project: "ACME"}
+	requireRefusal(t, database, ErrUnauthorized, func(tx pgx.Tx) error {
+		_, err := BindWork(t.Context(), tx, unbound)
+		return err
+	})
+	empty := bindingFor(work, "ACME-2")
+	empty.ManagerSession, empty.ManagerClaim = "", ""
+	bind(t, database, empty)
+	requireRefusal(t, database, ErrUnauthorized, func(tx pgx.Tx) error {
+		_, err := ApplyTransition(t.Context(), tx, TransitionInput{Operation: OperationInput{ID: "annotation",
+			Actor: unbound.Actor, PayloadSHA256: operation("annotation").PayloadSHA256}, WorkID: work.WorkID,
+			ManagerSession: "annotated-owner", ManagerClaim: "claimed-in-body"})
+		return err
+	})
+	if got := issueWork(t, database, "ACME-1"); got.Bindings[0].ManagerSession != "" || len(got.Reservations) != 0 {
+		t.Fatalf("annotation obtained canonical authority: %+v", got)
+	}
+}
+
+func TestWorkReservationRefusesAnUnauthorizedSource(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	bind(t, database, bindingFor(work, "ACME-2"))
+	for _, actor := range []Actor{
+		{Login: sourceDaemon.Login, Session: "other-daemon", Project: "OTHER", Daemon: true},
+		{Login: sourceDaemon.Login, Session: "manager-a", Claim: "wrong-claim", Project: "ACME"},
+		{Login: sourceDaemon.Login, Session: "unrelated", Claim: "claim-a", Project: "ACME"},
+	} {
+		request := ReservationInput{Operation: operation("unauthorized-" + actor.Session), WorkID: work.WorkID,
+			Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim"}
+		request.Operation.Actor = actor
+		requireRefusal(t, database, ErrUnauthorized, func(tx pgx.Tx) error {
+			_, err := ApplyReservation(t.Context(), tx, request)
+			return err
+		})
+	}
+	if got := issueWork(t, database, "ACME-1"); len(got.Reservations) != 0 {
+		t.Fatalf("unauthorized source left reservations: %+v", got.Reservations)
+	}
+}
+
+func TestReservationLifecycleUsesExactRevisions(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	bind(t, database, bindingFor(work, "ACME-2"))
+	request := ReservationInput{Operation: operation("acquire"), WorkID: work.WorkID, Kind: ReservationExecution,
+		Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", Allocation: "allocation-a"}
+	acquired := reserve(t, database, request)
+	request.Operation = operation("competing-acquire")
+	request.ExpectedRevision = acquired.Revision
+	requireRefusal(t, database, ErrReservationConflict, func(tx pgx.Tx) error {
+		_, err := ApplyReservation(t.Context(), tx, request)
+		return err
+	})
+	request.Action, request.Operation = "acknowledge", operation("acknowledge")
+	request.Operation.Actor = Actor{Login: sourceDaemon.Login, Session: "worker", Claim: "worker-claim", Project: "ACME"}
+	acknowledged := reserve(t, database, request)
+	if acknowledged.Revision != 2 || acknowledged.AcknowledgedBy != "worker" {
+		t.Fatalf("acknowledged = %+v, want worker at revision 2", acknowledged)
+	}
+	request.Action, request.StepRef, request.Operation = "consume", "ACME-1/1/build/1/worker-claim", operation("consume")
+	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
+		_, err := ApplyReservation(t.Context(), tx, request)
+		return err
+	})
+	request.ExpectedRevision = acknowledged.Revision
+	consumed := reserve(t, database, request)
+	if consumed.Revision != 3 || consumed.State != StateConsumed || consumed.StepRef != request.StepRef || consumed.HolderClaim != "worker-claim" {
+		t.Fatalf("consumed = %+v", consumed)
+	}
+	request.Action, request.Operation, request.ExpectedRevision = "release", operation("release"), consumed.Revision
+	released := reserve(t, database, request)
+	if released.Revision != 4 || released.State != StateReleased || released.StepRef != consumed.StepRef {
+		t.Fatalf("released = %+v", released)
+	}
+	request.Action, request.Operation, request.ExpectedRevision = "acquire", operation("reacquire"), released.Revision
+	reacquired := reserve(t, database, request)
+	if reacquired.Revision != 5 || reacquired.ReservationID == released.ReservationID {
+		t.Fatalf("reacquired = %+v, want a new reservation at revision 5", reacquired)
+	}
+}
+
+func TestSelectionFailureRollsBackBindingsAndReservations(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	first := makeWork(t, database, KindTask, "first")
+	second := makeWork(t, database, KindTask, "second")
+	bind(t, database, bindingFor(second, "ACME-2"))
+	composition := makeComposition(t, database, "ACME-3")
+	request := SelectionInput{Operation: operation("partial-selection"), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
+		SelectedVersions: json.RawMessage(`[]`), Bindings: []BindWorkInput{bindingFor(first, "ACME-4"), bindingFor(second, "ACME-4")}}
+	before := issueWork(t, database, "ACME-1")
+	requireRefusal(t, database, ErrBindingConflict, func(tx pgx.Tx) error {
+		_, err := CommitSelection(t.Context(), tx, request)
+		return err
+	})
+	if after := issueWork(t, database, "ACME-1"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("failed selection partially committed: before %+v, after %+v", before, after)
+	}
+	if view := issueWork(t, database, "ACME-3"); view.Selection != nil {
+		t.Fatalf("failed selection committed revision %+v", view.Selection)
+	}
+}
+
+func TestSelectionCommitsPreparedDispositionAndDefinition(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	bindingInput := bindingFor(work, "ACME-2")
+	binding := bind(t, database, bindingInput)
+	prepared := TransitionInput{Operation: operation("prepare-cancel"), WorkID: work.WorkID,
+		ExpectedManagementRevision: binding.ManagementRevision,
+		Disposition:                &Disposition{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required", ArchivalRefs: json.RawMessage(`[{"repository":"acme/widget","head":"abc"}]`)}}
+	prepared.Operation.Acknowledgements = []string{"manager-a"}
+	inTransaction(t, database, func(tx pgx.Tx) error {
+		receipt, err := ApplyTransition(t.Context(), tx, prepared)
+		if err == nil && receipt.Status != "pending" {
+			return fmt.Errorf("prepared status = %q, want pending", receipt.Status)
+		}
+		return err
+	})
+	if view := issueWork(t, database, "ACME-1"); len(view.Dispositions) != 0 || !view.Bindings[0].Active {
+		t.Fatalf("preparation activated disposition: %+v", view)
+	}
+	bindingInput.DefinitionVersion = 2
+	composition := makeComposition(t, database, "ACME-3")
+	selection := SelectionInput{Operation: operation("cancel-selection"), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
+		SelectedVersions: json.RawMessage(`[]`), Bindings: []BindWorkInput{bindingInput}, Dispositions: []Disposition{*prepared.Disposition}}
+	selection.Operation.Acknowledgements = []string{"manager-a"}
+	inTransaction(t, database, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+			values ('ACME-3', 1, 'issue.updated', '{"kind":"session","id":"source-daemon:ACME"}', '{}', false)
+			returning id`).Scan(&selection.Operation.SourceEvent); err != nil {
+			return err
+		}
+		_, err := CommitSelection(t.Context(), tx, selection)
+		return err
+	})
+	view := issueWork(t, database, "ACME-1")
+	if len(view.Bindings) != 0 || len(view.Dispositions) != 1 || view.Dispositions[0].SelectionRevision != 1 || view.Dispositions[0].SelectionIssue != "ACME-3" {
+		t.Fatalf("committed disposition = %+v", view)
+	}
+	var version int
+	if err := database.Pool.QueryRow(t.Context(), `select definition_version from canonical_work_bindings where work_id = $1`, work.WorkID).Scan(&version); err != nil || version != 2 {
+		t.Fatalf("selected definition version = %d, error %v; want 2", version, err)
+	}
+	var bindingFacts int
+	var active bool
+	if err := database.Pool.QueryRow(t.Context(), `select count(*), bool_or((to_id::jsonb->>'active')::boolean)
+		from graph_tuples where from_kind = 'canonical_work' and from_id = $1
+		and kind = 'canonical_binding' and source_event = $2`, work.WorkID, selection.Operation.SourceEvent).
+		Scan(&bindingFacts, &active); err != nil {
+		t.Fatal(err)
+	}
+	if bindingFacts != 1 || active {
+		t.Fatalf("selection stated %d binding facts, active %t; want only its final inactive binding", bindingFacts, active)
+	}
+}
+
+func TestDurableRefusalKeepsTheFirstDecision(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	in := operation("refused-reservation")
+	var first Operation
+	inTransaction(t, database, func(tx pgx.Tx) (err error) {
+		first, err = RecordRefusal(t.Context(), tx, in, "reservation", map[string]int64{"reservation_revision": 3},
+			409, "WORK_REVISION_CONFLICT", map[string]string{"error": "revision changed"})
+		return err
+	})
+	inTransaction(t, database, func(tx pgx.Tx) error {
+		replay, err := RecordRefusal(t.Context(), tx, in, "reservation", map[string]int64{}, 403, "WORK_UNAUTHORIZED", map[string]string{})
+		if err == nil && !reflect.DeepEqual(replay, first) {
+			return fmt.Errorf("replay replaced the durable refusal: %+v != %+v", replay, first)
+		}
+		return err
+	})
+	if first.Status != "refused" || first.HTTPStatus != 409 || first.ErrorCode != "WORK_REVISION_CONFLICT" {
+		t.Fatalf("durable refusal = %+v", first)
+	}
+}
+
+func TestIssueWorkIncludesActualMergeInclusions(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	bind(t, database, bindingFor(work, "ACME-2"))
+	inclusionID := uuid.NewString()
+	if _, err := database.Pool.Exec(t.Context(), `insert into canonical_work_merge_inclusions
+		(inclusion_id, work_id, repository, source_heads, pull_request_number, merge_commit)
+		values ($1, $2, 'acme/widget', '["source-head"]', 17, 'actual-merge')`, inclusionID, work.WorkID); err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range []string{"ACME-1", "ACME-2"} {
+		view := issueWork(t, database, issue)
+		if len(view.MergeInclusions) != 1 || view.MergeInclusions[0].InclusionID != inclusionID ||
+			view.MergeInclusions[0].WorkID != work.WorkID || view.MergeInclusions[0].PullRequestNumber != 17 ||
+			view.MergeInclusions[0].MergeCommit != "actual-merge" {
+			t.Fatalf("%s merge inclusions = %+v", issue, view.MergeInclusions)
+		}
+	}
+}
+
+func TestCanonicalProjectionIndexesRejectAnotherLiveHolder(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	bind(t, database, bindingFor(work, "ACME-2"))
+	reserve(t, database, ReservationInput{Operation: operation("exclusive"), WorkID: work.WorkID,
+		Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim"})
+	// Exercise the independent database invariant, not the library's earlier check.
+	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		var inserted bool
+		if err := tx.QueryRow(t.Context(), `with inserted as (
+			insert into canonical_work_reservations
+			(reservation_id, work_id, kind, holder_session, holder_claim, revision, state)
+			values ($1, $2, 'execution', 'another-worker', 'another-claim', 2, 'consumed')
+			on conflict do nothing returning 1)
+			select exists (select 1 from inserted)`, uuid.NewString(), work.WorkID).Scan(&inserted); err != nil {
+			return err
+		}
+		if inserted {
+			return errors.New("unique reservation index allowed a second live holder")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFactHistory[T any](t *testing.T, database *store.Store, workID, kind string) []T {
+	t.Helper()
+	history, err := readRecord[[]T](t.Context(), database.Pool, `select
+		coalesce(jsonb_agg(to_id::jsonb order by seq), '[]'::jsonb)
+		from graph_tuples where from_kind = 'canonical_work' and from_id = $1 and kind = $2`, workID, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return history
+}
+
+func reservationInUTC(reservation Reservation) Reservation {
+	reservation.CreatedAt = reservation.CreatedAt.UTC()
+	reservation.UpdatedAt = reservation.UpdatedAt.UTC()
+	return reservation
+}
+
+func TestEverySelectionIsAGraphFactOnItsCompositionWorkflow(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	composition := makeComposition(t, database, "ACME-3")
+	vectors := []json.RawMessage{
+		json.RawMessage(`[]`),
+		json.RawMessage(`[{"issue":"ACME-1","version":2}]`),
+		json.RawMessage(`[]`),
+	}
+	var committed []Selection
+	for index, vector := range vectors {
+		request := SelectionInput{Operation: operation(fmt.Sprintf("selection-history-%d", index)),
+			CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
+			ExpectedCompositionRevision: int64(index), SelectedVersions: vector}
+		inTransaction(t, database, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+				values ('ACME-3', $1, 'issue.updated', '{"kind":"session","id":"source-daemon:ACME"}', '{}', false)
+				returning id`, index+1).Scan(&request.Operation.SourceEvent); err != nil {
+				return err
+			}
+			receipt, err := CommitSelection(t.Context(), tx, request)
+			if err != nil {
+				return err
+			}
+			var selection Selection
+			if err := json.Unmarshal(receipt.Receipt, &selection); err != nil {
+				return err
+			}
+			selection.UpdatedAt = selection.UpdatedAt.UTC()
+			committed = append(committed, selection)
+			return nil
+		})
+	}
+	history := readFactHistory[Selection](t, database, composition.WorkID, "composition_selection")
+	for index := range history {
+		history[index].UpdatedAt = history[index].UpdatedAt.UTC()
+	}
+	if !reflect.DeepEqual(history, committed) {
+		t.Fatalf("selection history = %+v, want all committed empty/version-only selections %+v", history, committed)
+	}
+	for index, selection := range history {
+		if selection.CompositionWorkID != composition.WorkID || selection.CompositionIssue != "ACME-3" ||
+			selection.CompositionRevision != int64(index+1) {
+			t.Fatalf("history entry %d is not on the original composition workflow: %+v", index, selection)
+		}
+	}
+	view := issueWork(t, database, "ACME-3")
+	if view.Selection == nil {
+		t.Fatal("latest selection projection is absent")
+	}
+	view.Selection.UpdatedAt = view.Selection.UpdatedAt.UTC()
+	if !reflect.DeepEqual(*view.Selection, committed[len(committed)-1]) {
+		t.Fatalf("selection projection = %+v, want latest graph fact %+v", *view.Selection, committed[len(committed)-1])
+	}
+	if len(view.Works) != 1 || view.Works[0].WorkID != composition.WorkID ||
+		len(view.Bindings) != 0 || len(view.Reservations) != 0 {
+		t.Fatalf("empty/version-only selections invented work or activation: %+v", view)
+	}
+	var workflows, tasks, runs int
+	if err := database.Pool.QueryRow(t.Context(), `select
+		count(*) filter (where kind = 'workflow'), count(*) filter (where kind = 'task'),
+		(select count(*) from workflow_nodes) from canonical_works`).Scan(&workflows, &tasks, &runs); err != nil {
+		t.Fatal(err)
+	}
+	if workflows != 1 || tasks != 0 || runs != 0 {
+		t.Fatalf("selection created %d workflows, %d tasks and %d workflow records; want the one existing workflow only",
+			workflows, tasks, runs)
+	}
+	task := makeWork(t, database, KindTask, "not-a-composition")
+	bind(t, database, bindingFor(task, "ACME-3"))
+	requireRefusal(t, database, ErrInvalidInput, func(tx pgx.Tx) error {
+		_, err := CommitSelection(t.Context(), tx, SelectionInput{Operation: operation("task-as-composition"),
+			CompositionIssue: "ACME-3", CompositionWorkID: task.WorkID,
+			ExpectedCompositionRevision: 3, SelectedVersions: json.RawMessage(`[]`)})
+		return err
+	})
+}
+
+func TestDefinitionSelectionFencesStaleContendersAcrossCompositions(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	bindingInput := bindingFor(work, "ACME-2")
+	binding := bind(t, database, bindingInput)
+	running := reserve(t, database, ReservationInput{Operation: operation("definition-worker-acquire"), WorkID: work.WorkID,
+		Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", Allocation: "allocation-a"})
+	running = reserve(t, database, ReservationInput{Operation: operation("definition-worker-consume"), WorkID: work.WorkID,
+		Kind: ReservationExecution, Action: "consume", ExpectedRevision: running.Revision,
+		HolderSession: "worker", HolderClaim: "worker-claim", StepRef: "ACME-1/1/build/1/worker-claim"})
+	compositions := []Work{makeComposition(t, database, "ACME-3"), makeComposition(t, database, "ACME-4")}
+	requests := make([]SelectionInput, len(compositions))
+	for index, composition := range compositions {
+		definition := bindingInput
+		definition.DefinitionVersion = index + 2
+		requests[index] = SelectionInput{Operation: operation(fmt.Sprintf("definition-contender-%d", index)),
+			CompositionIssue: composition.OriginIssue, CompositionWorkID: composition.WorkID,
+			SelectedVersions:            json.RawMessage(fmt.Sprintf(`[{"issue":"ACME-1","version":%d}]`, definition.DefinitionVersion)),
+			ExpectedManagementRevisions: map[string]int64{work.WorkID: binding.ManagementRevision},
+			Bindings:                    []BindWorkInput{definition}}
+	}
+	type result struct {
+		index int
+		err   error
+	}
+	start := make(chan struct{})
+	ready := make(chan struct{}, len(requests))
+	results := make(chan result, len(requests))
+	ctx := t.Context()
+	for index, request := range requests {
+		go func() {
+			tx, err := database.Pool.Begin(ctx)
+			ready <- struct{}{}
+			if err == nil {
+				<-start
+				_, err = CommitSelection(ctx, tx, request)
+				if err == nil {
+					err = tx.Commit(ctx)
+				}
+				_ = tx.Rollback(ctx)
+			}
+			results <- result{index: index, err: err}
+		}()
+	}
+	for range requests {
+		<-ready
+	}
+	close(start)
+	winner, conflicts := -1, 0
+	for range requests {
+		result := <-results
+		switch {
+		case result.err == nil:
+			if winner != -1 {
+				t.Fatal("two compositions replaced the same prepared binding revision")
+			}
+			winner = result.index
+		case errors.Is(result.err, ErrRevisionConflict):
+			conflicts++
+		default:
+			t.Fatal(result.err)
+		}
+	}
+	if winner == -1 || conflicts != 1 {
+		t.Fatalf("definition race winner = %d, conflicts = %d; want one winner and one conflict", winner, conflicts)
+	}
+	view := issueWork(t, database, "ACME-1")
+	if len(view.Bindings) != 1 || view.Bindings[0].DefinitionVersion != winner+2 ||
+		view.Bindings[0].ManagementRevision != binding.ManagementRevision+1 {
+		t.Fatalf("definition fence did not advance exactly once: %+v", view.Bindings)
+	}
+	if len(view.Reservations) != 1 || reservationInUTC(view.Reservations[0]) != reservationInUTC(running) {
+		t.Fatalf("definition selection changed the running reservation: %+v, want %+v", view.Reservations, running)
+	}
+	selected := issueWork(t, database, requests[winner].CompositionIssue).Selection
+	if selected == nil || selected.CompositionWorkID != requests[winner].CompositionWorkID || selected.CompositionRevision != 1 {
+		t.Fatalf("winning definition selection = %+v, want its composition's first revision", selected)
+	}
+	loser := requests[1-winner]
+	if projection := issueWork(t, database, loser.CompositionIssue).Selection; projection != nil {
+		t.Fatalf("stale contender committed a selection: %+v", projection)
+	}
+	if _, err := GetOperation(t.Context(), database.Pool, loser.Operation.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale contender receipt = %v, want no committed receipt", err)
+	}
+	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
+		_, err := ApplyTransition(t.Context(), tx, TransitionInput{Operation: operation("stale-definition-preparation"),
+			WorkID: work.WorkID, ExpectedManagementRevision: binding.ManagementRevision,
+			ManagerSession: "manager-b", ManagerClaim: "claim-b"})
+		return err
+	})
+}
+
+func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
+	t.Parallel()
+	database := newDatabase(t)
+	work := makeWork(t, database, KindTask, "build")
+	bind(t, database, bindingFor(work, "ACME-2"))
+	compositions := []Work{makeComposition(t, database, "ACME-3"), makeComposition(t, database, "ACME-4")}
+	managers := []string{"manager-b", "manager-c"}
+	claims := []string{"claim-b", "claim-c"}
+	for index, composition := range compositions {
+		destination := bindingFor(composition, composition.OriginIssue)
+		destination.ManagerSession, destination.ManagerClaim = managers[index], claims[index]
+		destination.AssignedAllocation = fmt.Sprintf("allocation-%d", index+2)
+		bind(t, database, destination)
+	}
+	running := reserve(t, database, ReservationInput{Operation: operation("transfer-worker-acquire"), WorkID: work.WorkID,
+		Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", Allocation: "allocation-a"})
+	running = reserve(t, database, ReservationInput{Operation: operation("transfer-worker-consume"), WorkID: work.WorkID,
+		Kind: ReservationExecution, Action: "consume", ExpectedRevision: running.Revision,
+		HolderSession: "worker", HolderClaim: "worker-claim", StepRef: "ACME-1/1/build/1/worker-claim"})
+	sourceManager := "manager-a"
+	var receipts []Operation
+	for index, composition := range compositions {
+		destinationID := composition.WorkID
+		disposition := Disposition{WorkID: work.WorkID, Kind: "transfer", Reason: "Continue under the destination workflow",
+			DestinationWorkID: &destinationID}
+		preparation := operation(fmt.Sprintf("prepare-transfer-%d", index))
+		preparation.Acknowledgements = []string{sourceManager, managers[index]}
+		inTransaction(t, database, func(tx pgx.Tx) error {
+			receipt, err := ApplyTransition(t.Context(), tx, TransitionInput{Operation: preparation,
+				WorkID: work.WorkID, ExpectedManagementRevision: int64(index), Disposition: &disposition})
+			if err == nil && receipt.Status != "pending" {
+				return fmt.Errorf("transfer preparation = %s, want pending", receipt.Status)
+			}
+			return err
+		})
+		commit := operation(fmt.Sprintf("commit-transfer-%d", index))
+		commit.Acknowledgements = preparation.Acknowledgements
+		inTransaction(t, database, func(tx pgx.Tx) error {
+			receipt, err := CommitSelection(t.Context(), tx, SelectionInput{Operation: commit,
+				CompositionIssue: composition.OriginIssue, CompositionWorkID: composition.WorkID,
+				SelectedVersions: json.RawMessage(`[]`), ExpectedManagementRevisions: map[string]int64{work.WorkID: int64(index)},
+				Dispositions: []Disposition{disposition}})
+			if err == nil {
+				receipts = append(receipts, receipt)
+			}
+			return err
+		})
+		sourceManager = managers[index]
+	}
+	view := issueWork(t, database, "ACME-1")
+	history := readFactHistory[Disposition](t, database, work.WorkID, "canonical_disposition")
+	if len(view.Dispositions) != 2 || len(history) != 2 {
+		t.Fatalf("transfers retained %d projection rows and %d graph decisions, want both transfers",
+			len(view.Dispositions), len(history))
+	}
+	for index, composition := range compositions {
+		for _, disposition := range []Disposition{view.Dispositions[index], history[index]} {
+			if disposition.WorkID != work.WorkID || disposition.SelectionIssue != composition.OriginIssue ||
+				disposition.SelectionRevision != 1 || disposition.Kind != "transfer" ||
+				disposition.DestinationWorkID == nil || *disposition.DestinationWorkID != composition.WorkID ||
+				disposition.CommittedAt.IsZero() {
+				t.Fatalf("transfer %d lost its composition-qualified decision: %+v", index, disposition)
+			}
+		}
+		projection := issueWork(t, database, composition.OriginIssue).Selection
+		if projection == nil || projection.CompositionWorkID != composition.WorkID || projection.CompositionRevision != 1 {
+			t.Fatalf("%s selection = %+v, want its own revision 1", composition.OriginIssue, projection)
+		}
+		recovered, err := GetOperation(t.Context(), database.Pool, receipts[index].OperationID)
+		if err != nil || !reflect.DeepEqual(recovered, receipts[index]) {
+			t.Fatalf("transfer %d durable receipt changed: %+v, error %v", index, recovered, err)
+		}
+	}
+	if len(view.Bindings) != 1 || view.Bindings[0].ManagerSession != "manager-c" ||
+		view.Bindings[0].ManagementRevision != 2 || view.Bindings[0].ContainingWorkflowID == nil ||
+		*view.Bindings[0].ContainingWorkflowID != compositions[1].WorkID {
+		t.Fatalf("latest transfer binding = %+v", view.Bindings)
+	}
+	var execution *Reservation
+	for index := range view.Reservations {
+		if view.Reservations[index].Kind == ReservationExecution {
+			execution = &view.Reservations[index]
+		}
+	}
+	if execution == nil || reservationInUTC(*execution) != reservationInUTC(running) {
+		t.Fatalf("transfers changed the running execution reservation: %+v, want %+v", execution, running)
+	}
+}

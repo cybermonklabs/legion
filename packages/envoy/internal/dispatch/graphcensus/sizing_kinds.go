@@ -32,10 +32,12 @@ const (
 // write appends, and how many such writes the database's own history holds inside the window.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
-// Every term a table can count reads tables that exist before this branch's first migration, so
-// the sizing reads the same history on a database the store does not exist in yet, which is the
-// database R4 takes its readings from. Where a writer's tuples vary from one write to the next,
-// each fact is a term of its own, counted over the writes that state it: a comment states its
+// Historical terms read tables that predate the graph store, so sizing also runs
+// before that store exists. The canonical-work terms instead measure committed
+// creations and tuples in their own tables, only when those tables exist. An absent
+// table contributes zero, not an assumed rate; a failed read is an error.
+// Where a writer's tuples vary from one write to the next, each fact is a term of
+// its own, counted over the writes that state it: a comment states its
 // node and three base attributes always - its visibility, its state, and its project or the
 // parties it is between - and an authored_by, an anchored_to, an owned_by and its
 // author's aliases only where its row names each. A person, a session, a role and a role's page
@@ -127,6 +129,14 @@ const movedParents = "block_parent_moved"
 // term counts already.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
+		Name: "canonical_work", MovedBy: movedHere, Tuples: 1,
+		Driver: "graph_tuples.at in the window, each canonical_work tuple actually appended; zero before the graph store exists",
+		count:  "0::bigint",
+	}, {
+		Name: "canonical_work_created", MovedBy: movedHere, Nodes: 1,
+		Driver: "canonical_works.created_at in the window, one node for each original work created; zero before canonical work exists",
+		count:  "0::bigint",
+	}, {
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
 		count:  `(select count(*) from sized_comments)`,
@@ -673,6 +683,19 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		return nil, err
 	}
 	kinds := storeKinds()
+	var canonicalWorksHeld, graphTuplesHeld bool
+	if err := tx.QueryRow(ctx, `select to_regclass('canonical_works') is not null,
+		to_regclass('graph_tuples') is not null`).Scan(&canonicalWorksHeld, &graphTuplesHeld); err != nil {
+		return nil, fmt.Errorf("read whether canonical sizing tables exist: %w", err)
+	}
+	for index := range kinds {
+		switch {
+		case kinds[index].Name == "canonical_work" && graphTuplesHeld:
+			kinds[index].count = `(select count(*) from graph_tuples where from_kind = 'canonical_work' and at > ` + sizingWindow + `)`
+		case kinds[index].Name == "canonical_work_created" && canonicalWorksHeld:
+			kinds[index].count = `(select count(*) from canonical_works where created_at > ` + sizingWindow + `)`
+		}
+	}
 	counts := make([]string, 0, len(kinds))
 	targets := make([]any, 0, len(kinds))
 	for index := range kinds {

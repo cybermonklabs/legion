@@ -7,6 +7,7 @@ go_library(
         "display_tree.go",
         "model.go",
         "spec.go",
+        "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
