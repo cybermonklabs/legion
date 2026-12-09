@@ -17,8 +17,8 @@ A command that runs one of its tests by name (`-run`) needs no deadline of its o
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
-`packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
-while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
+`packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes.
+In a historical native run, its tests used 2 % of one core over 913 s alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
 So a test here waits on an event or on a fake clock, but for the few waits through a span of real time named below, and the tests run beside each other, `storetest.DefaultParallel` of them at once (the package's `TestMain` calls `storetest.SetDefaultParallel`).
 
 The intake reads `internal/clock`'s clock (`Intake.clock`, `clock.Real()` in production), and the rig (`intakeRig`) hands each intake it starts a `clocktest.Held()` fake (`intakeClock`), whose timers fire only when the test moves it.
@@ -73,8 +73,8 @@ These tests assert a bound of a few seconds on wall time, and run beside the oth
 `TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject` (`usual`, 3 s), `TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead` (`readWindow` and a second, and `finishedWithin`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
 One that misses its bound under that load on a correct product runs alone, with a `// Not parallel:` comment that names the bound.
 
-CI's `envoy-go` unit step runs it with `-timeout 20m` (`.github/workflows/ci-job-envoy-go.yaml`),
-and a command that runs the whole package passes the same:
+CI's `envoy-go/legs` Bazel step gives each target 1,200 seconds with `--test_timeout=1200` (`.github/workflows/ci-job-envoy-go.yaml`).
+A native command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
@@ -91,19 +91,25 @@ A new daemon package needs no native partition edit:
 A daemon package you rename or move changes each pattern that names it by its label in the same change.
 `.github/ci-notes/ci-job-daemon-go.md` says why the daemon units have their legs.
 
-Envoy's five unit legs are native, not an `envoy-go/legs` Bazel unit.
-Their package assignments are the `packages/envoy` entry of `.github/go-legs.yaml`.
-When you add, remove, rename or move an Envoy package, update that entry in the same change, keeping each package in one place or documenting its two jobs under `twice`.
-A package not yet listed runs in leg 5 with a warning through `unlisted: envoy-go`; that fallback does not replace choosing its assignment.
-Keep the Envoy race and API entries used by native placement validation even though those jobs run through Bazel.
-The document-service race job also uses native assignments: its three groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
-Update the group file's path and manifest assignment if you move or rename the split package.
-`.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
+Envoy's plain unit is `envoy-go/legs[5]`.
+Its `BAZEL_TARGETS` patterns include `//packages/envoy/...` and subtract the trees and targets other units run.
+`bazel/bazel-select.sh` spreads the unit's reached targets over its five legs.
+`envoy-go-race-docs/legs[3]` also runs reached Bazel targets.
+Its test groups are `packages/envoy/internal/dispatch/docs/test_groups.bzl`, with ungrouped tests run by `docs_test`.
+Neither unit uses `.github/go-legs.yaml` or `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml` to select tests.
 
-For Envoy's modelled jobs, keep each moved package in the appropriate `BAZEL_TARGETS` patterns as well.
-A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both trees with `/...`, and the native plain partition leaves them out.
-`internal/cipher/natscallout` runs in a native plain leg and in `envoy-go-race/packages` under the detector.
-The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `bazel/bazel-select.sh units` prints the Bazel units with their patterns and sub-jobs, not the native assignments.
+Keep those native files for their existing readers.
+The [native-reader inventory and package rules](../../.github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated) describe their remaining uses.
+No job of `ci.yaml` invokes the native lister now.
+The retained assignments and timings describe the original native partition, not current Bazel placement or measurements.
+The [native test-group rules](../../.github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated) remain documented separately.
+
+For Envoy's Bazel units, update each `BAZEL_TARGETS` pattern that names a package you move or rename.
+A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone.
+`envoy-go-race/packages` holds both trees with `/...`, and `envoy-go/legs` subtracts them.
+`internal/cipher/natscallout` runs in `envoy-go/legs` and in `envoy-go-race/packages` under the detector.
+The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` checks test-target coverage in its `every-test-target-in-a-unit` case.
+`bazel/bazel-select.sh units` prints the Bazel units with their patterns and sub-jobs.
 `.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.

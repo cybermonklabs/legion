@@ -17,8 +17,8 @@ where every one of these comments first stood.
 
 No path filter or generated filter table is consulted for selection.
 Modelled tests, checks, builds and harnesses have Bazel targets beside their code.
-Complete native fallbacks remain for `test`, `envoy-go`'s five unit legs, `envoy-go-race-docs`,
-the pull-request lane's `ask-card`, and the browser and pgvector-textsearch image jobs.
+Complete native fallbacks remain for `test`, the pull-request lane's `ask-card`, and the browser
+and pgvector-textsearch image jobs.
 Their prepared graph declarations do not select or execute those native units.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
@@ -86,10 +86,12 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   unreadable unit, or ci-ok's classes that cannot be read), `answer` fails open on selection
   (every job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
 
-A sub-job whose unit may be absent while its caller runs tests the unit's presence in
-`bazel_units`, in its own `if:` or in its Bazel steps' (a workflow's only unit needs no such test:
-its caller's `if:` decides), and most units of more than one leg use `bazel_units[<job>][<unit>]`
-as their legs matrix (dispatch-browser.yaml's shard and alone legs use a fixed one).
+A sub-job whose unit may be absent while its caller runs tests the unit's presence in `bazel_units`.
+Most units of more than one leg use `bazel_units[<job>][<unit>]` as their legs matrix.
+The fail-open exceptions also admit their jobs when `changes` did not succeed and restore their full static matrices.
+These include `envoy-go/legs[5]` and `envoy-go-race-docs/legs[3]`, as well as daemon-go's legs.
+With successful `changes`, both Envoy legs jobs retain their unit-presence gates and selected matrices.
+Dispatch-browser.yaml's shard and alone legs use a fixed matrix.
 Each unit's sub-job sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
 and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `build`, expanding
 `whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
@@ -108,8 +110,8 @@ leg's time bound, which running the whole unit on one leg would not.
 Each bazel-test step passes the action `toJSON(needs.changes)` (`changes: ${{ inputs.ci-ok-changes }}`).
 
 `bazel_units` is `{"<job>": {"<unit>": [<leg>, ...]}}`: every unit that runs, with the legs that
-have targets. A unit with no reached target is absent, so a sub-job whose `if:` tests its unit's
-presence there is skipped and has nothing to fail.
+have targets. With successful `changes`, a unit with no reached target is absent, so a sub-job
+whose `if:` tests its unit's presence there is skipped and has nothing to fail.
 A unit's own flags (`--config=<x>`, `--test_filter`, `--test_timeout`, `--test_env`) are written
 in the `.github/actions/bazel-test` step that runs it, beside the services its sub-job starts.
 A unit that runs Go tests under a build tag's configuration in packages whose untagged tests
@@ -161,6 +163,8 @@ Their display names distinguish those changing shares from the former fixed-memb
 | `envoy-go-race (packages N)` | `envoy-go-race (packages share N)` |
 | `envoy-go-race (store N)` | `envoy-go-race (store share N)` |
 | `envoy-go-race-api (leg N)` | `envoy-go-race-api (share N)` |
+| `envoy-go (leg N)` | `envoy-go (share N)` |
+| `envoy-go-race-docs (leg N)` | `envoy-go-race-docs (share N)` |
 | `shard (N)` | `shard-share (N)` |
 | `alone (PROJECT)` | `alone-share (PROJECT)` |
 | `broker-client / broker-client` | `broker-client / broker-client-share` |
@@ -203,7 +207,7 @@ Job IDs and artifact keys do not change.
 The browser readers normalize `shard-share (1)` to `shard-1` and `alone-share (webkit-alone)` to `alone-webkit-alone`.
 They match whole caller segments, including an outer approval caller, so sibling callers remain separate.
 Standalone jobs whose membership is fixed keep their display names.
-`envoy-go / envoy-go (leg N)` (N=1–5), `envoy-go-race-docs / envoy-go-race-docs (leg N)` (N=1–3), `test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
+`test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
 
 
 ## The Claude Envoy job's 12-minute limit
@@ -220,7 +224,7 @@ their comment blocks stood in it.
 
 The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets the change reaches; a job with an output runs when that output is true, and the lines below name the jobs that run in other cases too.
 `lint` and `priority-conflicts` run on every change.
-`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
+`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script`, `text-checks`, `envoy-go` and `envoy-go-race-docs` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
 The jobs only a pull request runs (`dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
@@ -2201,14 +2205,17 @@ scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
-`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
-When `changes` fails, those jobs still run; `lint` runs on every change anyway.
+`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script`, `text-checks`, `envoy-go` and `envoy-go-race-docs`.
+Main's ruleset requires none of their names.
+When `changes` fails, those callers still run. `lint` runs on every change anyway.
 `ci-ok` still fails, so the extra runs tell us whether anything else is broken.
-Each runs every unit whole then: `.github/actions/bazel-test` reads a `changes` result other than
-success, with or without a `bazel-reached` artifact, as `whole`
-(#how-the-changes-job-selects-jobs-and-targets-with-bazel), and the sub-jobs and steps of
-daemon-go and text-checks that test their unit in `bazel_units` carry the same term, a `changes`
-whose result is not success, with daemon-go's legs matrices listing every leg then.
+An admitted Bazel unit runs whole then: `.github/actions/bazel-test` reads a `changes` result other than success as `whole`.
+This applies with or without a `bazel-reached` artifact (#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+Daemon-go and text-checks retain their fail-open conditions on unit gates.
+Daemon-go's legs matrices list every leg then.
+Envoy-go's plain legs and envoy-go-race-docs' legs also admit a failed `changes` and restore their full static matrices: `[1, 2, 3, 4, 5]` and `[1, 2, 3]`.
+Envoy-go's sibling units keep their existing unit-presence gates. This exception does not admit those units.
+With successful `changes`, both Envoy legs jobs use only their selected units and matrices.
 `typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
 `step-models-chain` took no suite from `test`, but uses the same condition as `plugin-pack` with its own output; both jobs call the same workflow (#two-jobs-that-call-one-file).
 If a re-run of only failed jobs leaves a newly selected job skipped, `ci-ok` fails rather than passing without testing it.
@@ -2689,38 +2696,41 @@ so it keeps about one core busy (rows (cy) and (cz) pin their overlapping review
 
 The slow half: the unit tests of every package of the envoy module, the container-backed NATS
 matrix and the integration suite, all against this job's Postgres. Its format, generated-code,
-build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit
-step runs in legs by area, beside a job of the other steps
+build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'.
+The unit step runs physical shares of reached Bazel targets, beside the other units
 ([below](#why-envoys-go-tests-run-in-legs)).
 
 No job of envoy-go installs Bun.
 pmdoc's Go tests read the browser editor's answers from testdata/engine-answers.json, which
 envoy-go-build's `//packages/envoy/internal/dispatch/pmdoc/gen:check` holds current.
 
-## Why envoy-go leg 5 installs Quint
+## Why only the modelreplay share installs Quint
 
-Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
-The install step runs only in leg 5 and does not install Java. The `modelreplay/fixturelock` test
-is a target of the formal-models unit, not of envoy-go's, and runs in the formal-models fixture
-leg, which installs its own tools.
+The `//packages/envoy/modelreplay:modelreplay_test` target checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+After setup-bazel, a `bazel-test` step with `list-only: 'true'` reads and retains the leg's tool-selected labels.
+Only the share whose labels include that target installs Quint. The install does not install Java.
+The unit step consumes the same retained list, so the install and execution use identical target membership.
+The `modelreplay/fixturelock` test is a target of the formal-models unit, not of envoy-go's.
+It runs in the formal-models fixture leg, which installs its own tools.
 
 ## Why envoy's Go tests run in legs
 
-A go test step lasts as long as its longest package, or as its packages' sum over the runner's
-four cores when that is longer. envoy-go's unit step ran the module's 211 plain packages in one go
-test: about 4,050 s of package time over four slots, 1,113 s at the median of ten green merge
+The following timings are historical native `go test` measurements, not Bazel measurements.
+A native step lasts as long as its longest package, or its packages' sum over the runner's four cores, whichever is longer.
+Envoy-go's native unit step ran the module's 211 plain packages in one `go test`:
+about 4,050 s of package time over four slots, 1,113 s at the median of ten green merge
 groups on 2026-11-25 (14:00Z-17:15Z), after the job's other steps had spent about 8 minutes, so
 envoy-go took 28.4-31.6 minutes there. In the eight green merge groups of 19:36Z-21:15Z that ran
 it, envoy-go was 31.2-32.3 minutes and the slowest job of each, and those groups took 36.0-42.4
 minutes where the four without it took 7.3-14.9, set by daemon-go-race's first leg. envoy-go-race
 took 19.5-21.5 minutes, its one step ending with cmd/listener under the detector.
 
-The modelled suites run reached targets in their declared Bazel units.
-The five `envoy-go` unit legs are native instead: each static leg reads its complete package list
-through `go_legs.py` and runs `database-skips.sh --count-table`, so skip accounting stays in the
-same native process that runs the tests.
-The document-service race job likewise retains its three static native legs.
-The remaining runner shapes are:
+With successful `changes`, every suite runs the reached targets of its declared Bazel units.
+The runner shapes are:
+- `envoy-go/legs[5]`, the unit legs: every plain Go test target of the module but those of the race
+  lane, the text checks, the integration suite, envoy-go-build and the units below, each leg over its
+  share of the reached targets; each leg counts the database skips of its own targets of the skip
+  counter's table ([ci-job-envoy-go.md](ci-job-envoy-go.md#what-the-unit-step-counts-and-skips));
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
   runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make (the bus's
   allocation count, the API's two counts of the work of the walks of the list of terms, its
@@ -2756,15 +2766,15 @@ package, and the legs' `natscallout_test` runs the auth service's restart storm 
 
 It pulls no test image ([below](#why-envoy-go-alone-pulls-no-test-image)).
 
-Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
+Historical native measurements with these fixed-membership legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
 each; the race legs, with the listener whole in one, 1,057, 577, 671 and 362 s, before the
 forced-order steps' minute in the last. cmd/listener ran 902 s alone, 226 serial tests summing
 781 s and 698 parallel ones 824 s at its -parallel 8, so its tests are split in two groups,
 modelled at 442 s each.
 
-The Dispatch store and delivery then shared a leg, and the store set the job's time: in the 12
-green merge groups of 2026-11-27 10:48Z-16:49Z that leg was the longest of the five every time,
+In the historical native partition, the Dispatch store and delivery shared a leg, and the store set the job's time.
+In the 12 green merge groups of 2026-11-27 10:48Z-16:49Z that leg was the longest of the five every time,
 639-715 s as a job, the store's package 583-654 s and delivery's 511-537 s beside it. Both
 packages spend most of that in their serial tests, which wait rather than compute: in throwaway
 run 46045787549 (main 45c293ad, vmstat every 2 s and each test process's CPU time) the store's
@@ -2785,10 +2795,11 @@ envoy's own:
 
 - **The NATS auth service runs in both `envoy-go` and `envoy-go-race`.** Its hold rows read the
   broker's hold row from Postgres and skip without it, and `envoy-go` counts its database skips,
-  so its native plain leg includes it beside its race run in `envoy-go-race`.
-- **Every package of the skip counter's table is covered by the native unit legs.**
-  Each leg counts skips through `database-skips.sh --count-table` over its complete package list.
-  A leg with no table package prints `database_skips=NONE`.
+  so its plain target is a target of `envoy-go`'s unit legs, beside its race run in `envoy-go-race`.
+- **Each unit leg counts the database skips of its own targets of the skip counter's table.**
+  A table package's targets can fall in different legs, so the leg reads each target's `test.log`
+  with that target's own `-test.run` and `-test.skip` (`packages/envoy/scripts/database-skips-targets.py`).
+  A leg with no table target prints `database_skips=NONE`.
 
 What it costs: each leg repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
 the legs use more runner minutes than one runner per suite would.
@@ -2800,9 +2811,10 @@ ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-g
 envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
 the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
 `if:` skipped fails nothing.
-Native fallback legs have no unit-presence condition and always run their static matrices.
-Modelled jobs read their own units' presence in `bazel_units`, with the existing fail-open term
-where their workflow declares it.
+With successful `changes`, each legs job reads its own units' presence in `bazel_units`.
+Daemon-go's legs, envoy-go's plain legs and envoy-go-race-docs' legs also run when `changes` did not succeed.
+They then use their full static matrices, including all five plain Envoy shares and all three document-service shares.
+Envoy-go's sibling units retain their existing gates.
 ci-ok.sh fails a selected
 caller that did not succeed, and `.github/scripts/runner-shutdown.sh` reads the legs' own check
 runs, under the caller's name, for a runner the platform shut down.
@@ -2810,9 +2822,10 @@ runs, under the caller's name, for a runner the platform shut down.
 No job of those files waits for the legs only to restate their result: no ruleset requires a
 check-run name of the legs' callers (main's requires `ci-ok` and `pr-title`), and such a job
 waits for a runner of its own on the run's critical path.
-`envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
-database skips, because the package's tests can fall in several selected legs.
-The native `envoy-go` unit legs count their own complete packages directly.
+`envoy-go-race-api-database-skips` still waits for its legs and counts their database skips over
+the legs' downloaded logs.
+The `envoy-go` unit legs count theirs in a step of each leg instead, since a count of one target
+needs no other target's log.
 `.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
 the modelled unit-presence and existing fail-open conditions inside a split workflow.
 It also hands ci-ok.sh
@@ -3113,7 +3126,7 @@ shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits 
 envoy-go because -race runs these packages several times slower, and each job carries a
 package deadline of its own, since go test's ten-minute default is a whole package's.
 `envoy-go` runs none of these packages plain except the NATS auth service,
-whose skips its unit legs count, and the test NATS servers: its native package lists omit
+whose skips its unit legs count, and the test NATS servers: its unit legs' patterns leave out
 every other package of the race lane, and `envoy-go-race-impossible` / `envoy-go-alone` run the
 handful of `//go:build !race` and `raceEnabled` targets that the race detector makes impossible or
 shrinks, held complete by `.github/scripts/go_name_lists.py` (rule 3).
@@ -3358,7 +3371,7 @@ minute and waits out each server's restart and the JetStream catch-up after it, 
 the listener's other tests, would hold up the job that runs them - envoy-go-race, which runs
 cmd/listener under the race detector, where it would be slower still. It runs only the tests
 the serverchange tag adds, since `envoy-go-race` runs the package's untagged tests already
-(the native `envoy-go` legs omit `cmd/listener` so the race lane runs it under the detector): the
+(the `envoy-go` unit legs' patterns leave out `cmd/listener`, so the race lane runs it under the detector): the
 -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the source at
 run time, so a second serverchange test added later runs here instead of being left out of a
 hand-written list. The assignment is a line of its own: under bash -e it carries the script's

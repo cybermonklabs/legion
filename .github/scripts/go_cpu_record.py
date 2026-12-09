@@ -330,11 +330,11 @@ UNKNOWN = "UNKNOWN"
 
 # The current job names, in the order the tables print them.
 COUNTED_JOBS = (
-    "envoy-go / envoy-go (leg 1)",
-    "envoy-go / envoy-go (leg 2)",
-    "envoy-go / envoy-go (leg 3)",
-    "envoy-go / envoy-go (leg 4)",
-    "envoy-go / envoy-go (leg 5)",
+    "envoy-go / envoy-go (share 1)",
+    "envoy-go / envoy-go (share 2)",
+    "envoy-go / envoy-go (share 3)",
+    "envoy-go / envoy-go (share 4)",
+    "envoy-go / envoy-go (share 5)",
     "envoy-go / envoy-go (alone share)",
     "envoy-go / envoy-go (race-impossible share)",
     "envoy-go / envoy-go (skip counter share)",
@@ -347,6 +347,11 @@ IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
 # Compare historical runs under the current role names without changing their recorded jobs.
 HISTORICAL_JOB_NAMES = {
+    "envoy-go / envoy-go (leg 1)": COUNTED_JOBS[0],
+    "envoy-go / envoy-go (leg 2)": COUNTED_JOBS[1],
+    "envoy-go / envoy-go (leg 3)": COUNTED_JOBS[2],
+    "envoy-go / envoy-go (leg 4)": COUNTED_JOBS[3],
+    "envoy-go / envoy-go (leg 5)": COUNTED_JOBS[4],
     "envoy-go / envoy-go (alone)": ALONE_JOB,
     "envoy-go / envoy-go (race-impossible)": RACE_IMPOSSIBLE_JOB,
     "envoy-go / envoy-go (skip counter)": SKIP_COUNTER_JOB,

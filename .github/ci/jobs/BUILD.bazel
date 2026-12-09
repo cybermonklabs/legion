@@ -751,11 +751,9 @@ job_steps_test(
         "//.github/actions:go-test-events-check/action.yml",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
-        "//.github/scripts:go_legs.py",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
-        "//:native_go_legs",
         "//packages/envoy:go.mod",
         # backend-count.sh counts a store for each non-test Go file of the registry, by its name
         # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
@@ -763,6 +761,7 @@ job_steps_test(
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy/internal/tests3:seaweedfs.go",
         "//packages/envoy/scripts:backend-count.sh",
+        "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",
     ],
 )
@@ -872,9 +871,7 @@ job_steps_test(
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
-        "//.github/scripts:go_legs.py",
         "//.github/scripts:race_memory.py",
-        "//:native_go_legs",
         "//packages/envoy:go.mod",
     ],
 )
