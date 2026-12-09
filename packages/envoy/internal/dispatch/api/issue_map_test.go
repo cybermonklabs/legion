@@ -502,15 +502,27 @@ func TestIssueMapWalkBound(t *testing.T) {
 	}
 }
 
+// issueMapWalkPlanSettings turn hash and merge joins off beside sequential scans, so the plan is
+// the one the walk's own predicates admit rather than one a table of a few issues makes cheaper:
+// under the issues table's fillfactor of 80 the fixture prices a hash join over the whole of
+// issues_parent_key below a walk keyed by each parent.
+var issueMapWalkPlanSettings = []string{
+	"set local enable_seqscan = off",
+	"set local enable_hashjoin = off",
+	"set local enable_mergejoin = off",
+}
+
 func TestIssueMapWalksThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
+	ctx := context.Background()
 	// An unconditioned scan must be visible to the probe before its clean result is trusted.
-	control := planWithoutSeqScans(t, f.database, `select key from issues`)
+	control := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, `select key from issues`, issueMapWalkPlanSettings)
 	if len(explaintest.ScansWithoutIndexCond(t, control)) == 0 {
 		t.Fatalf("index probe missed an unconditioned issues scan:\n%s", control)
 	}
-	plan := planWithoutSeqScans(t, f.database, issueMapWalkStatement, f.keys["R"], 10001)
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, issueMapWalkStatement, issueMapWalkPlanSettings,
+		f.keys["R"], 10001)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("map walk reads without an index condition: %v\n%s", unkeyed, plan)
 	}
