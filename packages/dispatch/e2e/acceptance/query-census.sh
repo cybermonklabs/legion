@@ -54,7 +54,7 @@
 #
 #   - a file that a command finds and no row names;
 #   - a row that says it sends key K more than once to route R where the committed OpenAPI document
-#     (packages/contracts/schemas/dispatch-openapi.json at HEAD) declares K one value on R, or does
+#     (packages/contracts/schemas/dispatch-openapi/ at HEAD) declares K one value on R, or does
 #     not declare K on R at all, since the layer refuses an undeclared key named twice too. K is a
 #     list on R where R's operation declares a query parameter K whose schema type is `array`, the
 #     rule contractQueryKeys reads the document by for TestEverySingleValueQueryKeyRefusesARepeat;
@@ -88,10 +88,10 @@ USAGE
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-require_commands date git head jq tr
+require_commands bun date git head jq tar tr
 
 readonly repository=cybermonklabs/legion
-readonly openapi_path=packages/contracts/schemas/dispatch-openapi.json
+readonly openapi_path=packages/contracts/schemas/dispatch-openapi
 readonly census_header=("Client" "Site" "Where the query goes" "Sends a key twice?")
 readonly exclusions=(':!*.test.ts' ':!*.test.tsx' ':!*__tests__*' ':!**/test/**' ':!**/e2e/**')
 readonly client_dirs=(packages/dispatch/web/src packages/envoy-client packages/pi-legion packages/contracts)
@@ -253,8 +253,14 @@ fi
 # The committed OpenAPI document: each operation it holds, as `METHOD /path`, and each query
 # parameter one declares, with its schema type (`untyped` for a schema that names none), as
 # `METHOD /path key`.
-git -C "$root" show "$commit:$openapi_path" >"$work/openapi.json" 2>"$work/show.err" ||
-  refuse openapi "document is read at HEAD" "git show $commit:$openapi_path exited $?: $(head -c 600 "$work/show.err")"
+# Use the contracts generator's reader on HEAD's split entries, not an ignored aggregate
+# that a local install may have left from a different tree.
+git -C "$root" archive "$commit" -- "$openapi_path" packages/contracts/scripts/openapi-files.ts |
+  tar -x -C "$work" 2>"$work/show.err" ||
+  refuse openapi "document is read at HEAD" "git archive $commit $openapi_path exited $?: $(head -c 600 "$work/show.err")"
+bun -e 'const { openAPISource } = await import(process.argv[1]); process.stdout.write(openAPISource(process.argv[2]));' \
+  "$work/packages/contracts/scripts/openapi-files.ts" "$work/$openapi_path.json" >"$work/openapi.json" 2>"$work/show.err" ||
+  refuse openapi "document is read at HEAD" "the split-document reader exited $?: $(head -c 600 "$work/show.err")"
 jq -r '
   .paths | to_entries[] | .key as $path | .value | to_entries[]
   | select(.key | test("^(get|put|post|delete|patch|head|options|trace)$"))
