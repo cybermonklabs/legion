@@ -491,7 +491,7 @@ AUDITED_GO_SCRIPTS = {
         'go() runs ["go", *args] with its two callers\' argv alone, tool dist list and list -e -find; '
         "the docstring's go vet loop is the generated Darwin vet of the go_vet_darwin targets"),
     ".github/scripts/go_legs.py": AuditedScript(
-        "c5f7ac18b9c839caf50058b1f0122a1c53ccc805ad11a723fc908d034a13d3c3",
+        "576b978fe2647a3419e51e8a8449596e37ced33a1df105f017b7a4dce44cb40d",
         (("packages/envoy", "go list -e -find -tags testhooks -f {{.Dir}} ./..."),
          ("packages/envoy", "go test -list . -race -tags=testhooks ./internal/dispatch/docs/")),
         "go_packages lists the module it is given under go_build_tags.BASE_TAGS' tag, and go_tests "
@@ -539,7 +539,7 @@ AUDITED_GO_SCRIPTS = {
         "the match is bazel-select.sh's leg verb, leg <file> <legs> <leg> <command>, given the leg "
         '"$n" and the Bazel command test, against a stand-in bazel; it runs no go'),
     "bazel/coverage-list.py": AuditedScript(
-        "418554dfe2a82e297cdd0bad6c511262ca45b508a6b551df330d59f235114144", (),
+        "4f754e8ffec7d9c434ccd4c96c49d4751cd239217f88ebc2a3c6f506b321de82", (),
         "the matches are its docstrings; native_command, its one subprocess call, runs a native "
         "step's inventory alone: the go_legs.py lister before the step's pipe (whose reading holds "
         "its commands) and bun run <script> --list, never the step's go test"),

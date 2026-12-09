@@ -385,7 +385,7 @@ def group_problems(module: str, package: str, groups: dict, tests: list) -> tupl
                for group, names in sorted(running.items()) if not names]
     warnings += [f"{name} is a test of {module}/{package} (`go test -list .`) that no group of {path} names, so "
                  f"group {placed(name, list(groups))} runs it, in this leg and in every other: add it to a group "
-                 f"to choose where, or rebalance the file with .github/scripts/go_legs_groups.py"
+                 f"to choose where, or rebalance the file with go_legs_groups.py, beside this script"
                  for name in missing]
     warnings += [f"group {', '.join(map(str, where[name]))} of {path} names {name}, which `go test -list .` does "
                  f"not print as a test of {module}/{package}, so it runs nothing: take it out, or follow the test "
