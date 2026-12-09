@@ -6334,6 +6334,7 @@ An agent's write making the same change carries nothing by them, and neither doe
 An issue the third phase left for its block index prints `<command>: issue=<KEY> left: <reason>` and makes the command exit 1, since work is still owed.
 Where it touched no issue, left none and none failed, it prints one line saying so (`issues=0 project=<KEY> dry_run=…`), so a run that owed nothing reads apart from one that printed nothing; a `--project` that names no row of `projects` by its exact key is refused (exit 2, naming it) before any phase runs.
 `--dry-run` writes nothing: it applies no migration, refuses (exit 1) while the database has a migration of this build to apply or the first phase owes a row, runs no catch-up, and rolls back the rewrite of the gated steps and each issue's transaction.
+Its document service schedules no compaction of the documents the phase reads (`docs.Deps.NoCompactionQueue`), since a compaction commits on a transaction of its own, which no rollback reaches.
 `census --store` prints what the phase still owes beside the store's lines: `census: decisions documents=<n> unconverted_sections=<n> specs_with_moved_answers=<n>`, and one `census: spec_with_moved_answers issue=<KEY> asks=<ids>` line for each such spec.
 The tick runs for as long as the process does.
 A tick with nothing owed and no other build live reads the live processes and the newest event, each one probe of an index, whether any document that is not retired owes its block index, which reads the owed rows through their index and past each retired document's, with one keyed probe of `artifact_retirements` for each row it reads, and every `artifact_retirements` row, with one keyed probe of each one's document, its newest version, its updates and its checkpoint (whether a retired decisions document is owed again), and no other table whole: the backfill's own probe of what it owes reads its tables to the end, so it runs at boot, on a tick that owes a catch-up and after a tick that saw another build live, and the count `/healthz` answers is read again only where it read something owed, another build was live, a phase ran, a retired decisions document is owed again, an event that can move the count was appended since it was read (an `artifact.version` counts only for an issue's spec: a count that stands at zero found no document `decisions_documents()` lists, and a document joins that list only as it is stored, under an `artifact.created` that counts of itself, or as a retired one is owed again, which the tick reads itself, since no write changes a stored document's slug or its issue or undoes its retirement, and the one write that gives a stored document a role gives the role its slug already names), or a document that is not retired owes its block index.
@@ -7611,6 +7612,38 @@ the `410 API_V1_ENDED` a path under `/api/v1` gets once `DISPATCH_API_V1_END` ha
 Another answer, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written, is given before any route runs and writes one line, with the route `refused`.
 Match the line as `msg="dispatch: request"`: the previous-shared-token warning's message starts with the same words.
 The line is one synchronous write to stderr per request, so a log pipe that blocks stalls requests.
+
+## Handler error lines
+
+A server fault writes an ERROR line beside the request's access-log line: `dispatch: API handler failed`.
+A `500` the handler named also records its answer's `code`.
+An unreadable document writes a WARN line: `dispatch: API document outside Proof schema` for a stored tree outside the schema, `dispatch: API document history cannot load` for unloadable history, or `dispatch: API refused a document too large to store` for an oversized write.
+A schema refusal from a tree the server produced is logged at ERROR instead.
+A document holding an unknown element writes a separate warning that names those elements; an unknown enum value is named by its block and attribute, not by its text.
+
+Handler error lines never contain the error's message.
+A document refusal can quote private text, even after a handler formats it with `%v` and loses the error chain that identifies its class.
+The line instead records these fields where available:
+
+- `error.refusal`: the document refusal's fixed class.
+
+- `error.sentinel`: known error sentinels' fixed messages, joined by `; `.
+
+- `error.sqlstate` and `error.constraint`: a Postgres error's SQLSTATE and schema constraint name, never its detail or row values.
+
+- `error.types`: Go types in the error tree, outermost first.
+
+- `site`: the function and line that answered the error, past helpers that only forward it.
+
+- `route`: the registered route pattern, not the request path.
+
+Use the route and time to find the request's access-log line, which records its caller, path, status and duration.
+Document parsing and read-back refusals also omit document text from their logs while keeping the full refusal for the caller.
+A read-back mismatch logs its block id and difference kind; a parse refusal logs its class.
+
+Ask-repair interval summaries use the same structured error group, so a document refusal and a pass deadline remain visible together without document text.
+Boot tasks use that group when an error chain contains a recognized document refusal; other boot failures retain their existing diagnostic message.
+Counts, retry decisions and caller refusals are unchanged.
 
 ## Reads at a past time
 
