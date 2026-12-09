@@ -21,22 +21,29 @@ import (
 func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	for _, index := range store.SearchIndexes() {
-		if _, err := database.Pool.Exec(ctx, "drop index "+index.Name); err != nil {
-			t.Fatalf("drop %s: %v", index.Name, err)
-		}
-	}
-	requireBootSearchIndexesReady(t, database, false, "with every search index dropped")
+	dropBootIndexes(t, database, store.SearchIndexes(), database.SearchIndexesReady, "the search indexes")
 	return database
 }
 
-// requireBootSearchIndexesReady holds store.SearchIndexesReady to want.
-func requireBootSearchIndexesReady(t *testing.T, database *store.Store, want bool, when string) {
+// dropBootIndexes drops each of indexes from database and holds ready, the store's read of
+// whether they are built, to false; what names them.
+func dropBootIndexes(t *testing.T, database *store.Store, indexes []store.SearchIndex, ready func(context.Context) (bool, error), what string) {
 	t.Helper()
-	ready, err := database.SearchIndexesReady(context.Background())
-	if err != nil || ready != want {
-		t.Fatalf("%s: SearchIndexesReady answered %t, %v; want %t", when, ready, err, want)
+	for _, index := range indexes {
+		if _, err := database.Pool.Exec(context.Background(), "drop index "+index.Name); err != nil {
+			t.Fatalf("drop %s: %v", index.Name, err)
+		}
+	}
+	requireBootIndexesReady(t, ready, what, false, "with every one of "+what+" dropped")
+}
+
+// requireBootIndexesReady holds ready, the store's read of whether every index of one group is
+// built (store.SearchIndexesReady, store.MeaningIndexesReady), to want; what names the indexes.
+func requireBootIndexesReady(t *testing.T, ready func(context.Context) (bool, error), what string, want bool, when string) {
+	t.Helper()
+	built, err := ready(context.Background())
+	if err != nil || built != want {
+		t.Fatalf("%s: the read of whether %s are built answered %t, %v; want %t", when, what, built, err, want)
 	}
 }
 
@@ -61,7 +68,7 @@ func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing
 		t.Fatalf("a boot on a small table logged %q: %q; want the build before serving alone", searchIndexesBackgroundLine, lines)
 	}
 	t.Log(process.logLines(searchIndexesBeforeServingLine)[0])
-	requireBootSearchIndexesReady(t, database, true, "once the process is healthy")
+	requireBootIndexesReady(t, database.SearchIndexesReady, "the search indexes", true, "once the process is healthy")
 }
 
 // A boot whose search_items reads as larger than searchIndexSyncLimit (the test hook
@@ -100,24 +107,15 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	if answer.status != http.StatusServiceUnavailable || refusal.Code != "SEARCH_ITEMS_NOT_FILLED" || !strings.Contains(refusal.Error, "the search indexes are still being built") {
 		t.Fatalf("GET %s while the key holds the build off answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED saying the indexes are still being built", search, answer.status, answer.body)
 	}
-	requireBootSearchIndexesReady(t, database, false, "while the key holds the build off")
+	requireBootIndexesReady(t, database.SearchIndexesReady, "the search indexes", false, "while the key holds the build off")
 	var freed bool
 	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", store.SearchIndexLockKey).Scan(&freed); err != nil || !freed {
 		t.Fatalf("let the key go: %t, %v", freed, err)
 	}
 	process.waitForLog(t, 60*time.Second, `msg="dispatch: built the search indexes in the background`)
-	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
+	requireBootIndexesReady(t, database.SearchIndexesReady, "the search indexes", true, "once the background build logged its end")
 	if answer := process.send(t, http.MethodGet, search, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
 		t.Fatalf("GET %s after the background build answered %d %s; want 200", search, answer.status, answer.body)
-	}
-}
-
-// requireBootMeaningIndexesReady holds store.MeaningIndexesReady to want.
-func requireBootMeaningIndexesReady(t *testing.T, database *store.Store, want bool, when string) {
-	t.Helper()
-	ready, err := database.MeaningIndexesReady(context.Background())
-	if err != nil || ready != want {
-		t.Fatalf("%s: MeaningIndexesReady answered %t, %v; want %t", when, ready, err, want)
 	}
 }
 
@@ -132,13 +130,7 @@ func requireBootMeaningIndexesReady(t *testing.T, database *store.Store, want bo
 func TestABootOnASmallSearchTableBuildsItsIndexesBeforeItServesWhateverEmbeddingsHolds(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
-	ctx := context.Background()
-	for _, index := range store.MeaningIndexes() {
-		if _, err := database.Pool.Exec(ctx, "drop index "+index.Name); err != nil {
-			t.Fatalf("drop %s: %v", index.Name, err)
-		}
-	}
-	requireBootMeaningIndexesReady(t, database, false, "with both binary graphs dropped")
+	dropBootIndexes(t, database, store.MeaningIndexes(), database.MeaningIndexesReady, "the binary graphs")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_MEANING_GRAPH_BACKGROUND": "1",
 		"DISPATCH_TEST_SEARCH_INDEX_RETRY":       (200 * time.Millisecond).String(),
@@ -159,7 +151,7 @@ func TestABootOnASmallSearchTableBuildsItsIndexesBeforeItServesWhateverEmbedding
 		t.Fatalf("the boot logged %q %d times: %q; want once, for embeddings alone", searchIndexesBackgroundLine, len(lines), lines)
 	}
 	process.waitForLog(t, 60*time.Second, `msg="dispatch: built the search indexes in the background`)
-	requireBootMeaningIndexesReady(t, database, true, "once the background build logged its end")
+	requireBootIndexesReady(t, database.MeaningIndexesReady, "the binary graphs", true, "once the background build logged its end")
 }
 
 // A boot that would build a small table's indexes before it serves waits for another session's
@@ -204,7 +196,7 @@ func TestABootThatFindsTheKeyHeldPastItsWaitBuildsTheSearchIndexesWhileItServes(
 		t.Fatalf("let the key go: %t, %v", freed, err)
 	}
 	process.waitForLog(t, 60*time.Second, `msg="dispatch: built the search indexes in the background`)
-	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
+	requireBootIndexesReady(t, database.SearchIndexesReady, "the search indexes", true, "once the background build logged its end")
 	if answer := process.send(t, http.MethodGet, search, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
 		t.Fatalf("GET %s after the background build answered %d %s; want 200", search, answer.status, answer.body)
 	}

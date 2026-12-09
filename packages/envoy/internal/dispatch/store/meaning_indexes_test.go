@@ -46,8 +46,8 @@ func TestBuildSearchIndexesBuildsTheBinaryGraphsAfterTheSearchIndexes(t *testing
 	if want := append(indexNames(keywordIndexGroup), indexNames(meaningIndexGroup)...); !slices.Equal(built, want) {
 		t.Fatalf("the build built %q; want every search index and then both binary graphs, in order: %q", built, want)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, true, "after the build")
-	requireIndexesReady(t, store, meaningIndexGroup, true, "after the build")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", true, "after the build")
+	requireIndexesReady(t, store.MeaningIndexesReady, "the binary graphs", true, "after the build")
 	on := indexesOnTable(t, store, meaningIndexGroup)
 	for _, kind := range []string{"comment_block", "document_block"} {
 		index, found := on["embeddings_hamming_"+kind]
@@ -91,8 +91,8 @@ func TestAFailedBinaryGraphBuildLeavesTheSearchIndexesReadyAndBuildsAgain(t *tes
 	if !errors.As(err, &timedOut) || !slices.Equal(built, indexNames(keywordIndexGroup)) {
 		t.Fatalf("the build while a writer holds embeddings answered %q, %v; want every search index built and then a lock timeout", built, err)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, true, "while the first binary graph's build is cut short")
-	requireIndexesReady(t, store, meaningIndexGroup, false, "while the first binary graph's build is cut short")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", true, "while the first binary graph's build is cut short")
+	requireIndexesReady(t, store.MeaningIndexesReady, "the binary graphs", false, "while the first binary graph's build is cut short")
 	first := meaningIndexes[0].Name
 	leftover := indexesOnTable(t, store, meaningIndexGroup)
 	if index, found := leftover[first]; len(leftover) != 1 || !found || index.oid == 0 {
@@ -118,7 +118,7 @@ func TestAFailedBinaryGraphBuildLeavesTheSearchIndexesReadyAndBuildsAgain(t *tes
 	if rebuilt := indexesOnTable(t, store, meaningIndexGroup)[first]; rebuilt.oid == leftover[first].oid {
 		t.Fatalf("%s kept the leftover's oid %d; want it dropped and built again", first, rebuilt.oid)
 	}
-	requireIndexesReady(t, store, meaningIndexGroup, true, "after the leftover was dropped and built again")
+	requireIndexesReady(t, store.MeaningIndexesReady, "the binary graphs", true, "after the leftover was dropped and built again")
 }
 
 // InTransaction is each binary graph's statement with neither CONCURRENTLY nor IF NOT EXISTS, the

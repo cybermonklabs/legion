@@ -24,7 +24,8 @@ func withoutSearchIndexes(t *testing.T) *Store {
 	return dropIndexes(t, openTestStore(t), keywordIndexGroup)
 }
 
-// dropIndexes drops every index of group from store's database and returns store.
+// dropIndexes drops every index of group from store's database, holds the catalog to none of them
+// on the group's table (indexesOnTable), and returns store.
 func dropIndexes(t *testing.T, store *Store, group searchIndexGroup) *Store {
 	t.Helper()
 	for _, index := range group.indexes {
@@ -32,24 +33,22 @@ func dropIndexes(t *testing.T, store *Store, group searchIndexGroup) *Store {
 			t.Fatalf("drop %s: %v", index.Name, err)
 		}
 	}
-	requireIndexesReady(t, store, group, false, "with every index of "+group.table+" dropped")
+	if on := indexesOnTable(t, store, group); len(on) != 0 {
+		t.Fatalf("after the drop the catalog holds %d indexes of %s: %v", len(on), group.table, on)
+	}
 	return store
 }
 
-// requireIndexesReady holds the store's read of whether every index of group is built to want:
-// SearchIndexesReady for the search indexes, MeaningIndexesReady for the binary graphs.
-func requireIndexesReady(t *testing.T, store *Store, group searchIndexGroup, want bool, when string) {
+// requireIndexesReady holds ready, the store's read of whether every index of one group is built
+// (Store.SearchIndexesReady, Store.MeaningIndexesReady), to want; what names the indexes it reads.
+func requireIndexesReady(t *testing.T, ready func(context.Context) (bool, error), what string, want bool, when string) {
 	t.Helper()
-	read := map[string]func(*Store, context.Context) (bool, error){
-		keywordIndexGroup.table: (*Store).SearchIndexesReady,
-		meaningIndexGroup.table: (*Store).MeaningIndexesReady,
-	}[group.table]
-	ready, err := read(store, context.Background())
+	built, err := ready(context.Background())
 	if err != nil {
-		t.Fatalf("%s: read whether the indexes of %s are built: %v", when, group.table, err)
+		t.Fatalf("%s: read whether %s are built: %v", when, what, err)
 	}
-	if ready != want {
-		t.Fatalf("%s: the read of whether the indexes of %s are built answered %t, want %t", when, group.table, ready, want)
+	if built != want {
+		t.Fatalf("%s: the read of whether %s are built answered %t, want %t", when, what, built, want)
 	}
 }
 
@@ -109,7 +108,7 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 	if want := indexNames(keywordIndexGroup); !slices.Equal(built, want) {
 		t.Fatalf("the first build built %q; want every search index, in order: %q", built, want)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, true, "after the first build")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", true, "after the first build")
 	again, err := store.BuildSearchIndexes(ctx)
 	if err != nil {
 		t.Fatalf("the second build: %v", err)
@@ -117,7 +116,7 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 	if len(again) != 0 {
 		t.Fatalf("the second build built %q; want none, since every search index is valid", again)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, true, "after the second build")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", true, "after the second build")
 }
 
 // A build cut short leaves an INVALID index of its name, which IF NOT EXISTS alone would skip over
@@ -176,7 +175,7 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 	if rebuilt := indexesOnTable(t, store, keywordIndexGroup)[first]; rebuilt.oid == index.oid {
 		t.Fatalf("%s kept the leftover's oid %d; want it dropped and built again", first, index.oid)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, true, "after the leftover was dropped and built again")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", true, "after the leftover was dropped and built again")
 }
 
 // withConn runs read on one connection of store's pool.
@@ -213,7 +212,7 @@ func TestBuildSearchIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testin
 	if on := indexesOnTable(t, store, keywordIndexGroup); len(on) != 0 {
 		t.Fatalf("the build held off by the key left %v on search_items; want no search index", on)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, false, "after the build the key held off")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", false, "after the build the key held off")
 	var freed bool
 	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", SearchIndexLockKey).Scan(&freed); err != nil || !freed {
 		t.Fatalf("let the key go: %t, %v", freed, err)
@@ -222,7 +221,7 @@ func TestBuildSearchIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testin
 	if err != nil || len(built) != len(searchIndexes) {
 		t.Fatalf("the build once the key is free built %q, %v; want every search index", built, err)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, true, "after the build once the key was free")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", true, "after the build once the key was free")
 }
 
 // testOwnConnections is the application_name of the connections
@@ -356,7 +355,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	if want := indexNames(keywordIndexGroup); got.err != nil || !slices.Equal(got.built, want) {
 		t.Fatalf("the build answered %q, %v; want every search index built: %q", got.built, got.err, want)
 	}
-	requireIndexesReady(t, store, keywordIndexGroup, true, "after the build that outwaited its watch's readings")
+	requireIndexesReady(t, store.SearchIndexesReady, "the search indexes", true, "after the build that outwaited its watch's readings")
 }
 
 // slowSearchIndexName is the name of slowSearchIndex's index.
