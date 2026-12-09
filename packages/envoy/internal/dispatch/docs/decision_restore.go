@@ -54,9 +54,11 @@ type DecisionIssue struct {
 	// Decisions, Readings, Dropped, Removed and Left count the sections of the issue's decisions
 	// document by what became of each: a decision block, a reading under an ask, a section R9's
 	// plain-answer rule deleted, a section deleted because the answered ask it cites is one a
-	// person removed from its spec, and a section the pass leaves where it is until its next pass:
-	// one whose body holds an ask block the document's block index does not hold yet, or whose
-	// decision cites a version of the document that holds the section and none does yet.
+	// person removed from its spec, and a section the pass leaves where it is: until its next
+	// pass, one whose body holds an ask block the document's block index does not hold yet, or
+	// whose decision cites a version of the document that holds the section and none does yet;
+	// and, until that document's restore, one that restates one answered ask whose block a deleted
+	// document of the issue holds (planRestating).
 	Decisions, Readings, Dropped, Removed, Left int
 	// Retired is whether the decisions document was retired (RetireDocument).
 	Retired bool
@@ -236,9 +238,11 @@ const (
 	// node holds an asserted removed_by): R9 deletes it, because the person removed the decision it
 	// reads, and its heading moves to the ask itself.
 	fateRemovedAsk
-	// fateLeft is a section the pass leaves where it is, and counts, until its next pass: one
+	// fateLeft is a section the pass leaves where it is, and counts: until its next pass, one
 	// whose body holds an ask block the document's block index does not hold yet, or whose
-	// decision cites the version of the document that holds the section and none does yet.
+	// decision cites the version of the document that holds the section and none does yet; and,
+	// until that document's restore, one that restates one answered ask whose block a deleted
+	// document of the issue holds (planRestating).
 	fateLeft
 )
 
@@ -539,12 +543,12 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 // rollback edits into a version before reading the asks' stored answers and removals,
 // the standing documents, every block of the spec, and every document's ask blocks.
 //
-// A document its delete marked is outside the step until its restore, as a retired one is for
-// good: neither the documents nor the ask blocks read here hold it, so the step writes no reading,
+// A document its delete marked is outside the step until its restore, as a retired one is:
+// neither the documents nor the ask blocks read here hold it, so the step writes no reading,
 // no pointer and no version into a document whose restore is to bring it back as it was deleted.
-// The id of each such document is read beside them (deleted), so a section about an answered ask
-// whose block one of them holds stays in the decisions document, unconverted, until that restore
-// (planRestating), and the step still owes it meanwhile.
+// The id of each such document is read beside them (deleted), so a section that restates one
+// answered ask whose block one of them holds stays in the decisions document, unconverted, until
+// that restore (planRestating), and the step still owes it meanwhile.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {

@@ -1259,8 +1259,9 @@ func requireLeftOutWhileDeleted(t *testing.T, handler http.Handler, issue string
 // /api/v1's entries hold the decision's node and the reading among its readings, and /api/v1's old
 // decisions member and /api/v2's items hold the decision's address. While the document is
 // deleted no row of either read names it, and the /api/v2 Keep of the decision answers 410
-// ARTIFACT_DELETED: the issue's path names no document, so the Keep finds the decision in the
-// deleted document before it reads the mark (issueDecisionOf). The restore brings each row back.
+// ARTIFACT_DELETED: the issue's path names no document, and no document that is not deleted holds
+// the decision, so the Keep finds it in the deleted document (issueDecisionOf). The restore brings
+// each row back.
 func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

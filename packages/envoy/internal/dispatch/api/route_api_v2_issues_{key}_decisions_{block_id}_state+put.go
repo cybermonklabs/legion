@@ -14,8 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"(the person and approve scopes): text_sha256 is the decision's own from GET " +
 			"/api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with " +
 			"nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, " +
-			"a decision block of one of the issue's documents (the oldest of them that holds a decision at that block " +
-			"id), on whose node the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the " +
+			"a decision block of one of the issue's documents (the oldest document that is not deleted and holds a " +
+			"decision at that block id; where only deleted documents hold one, 410 ARTIFACT_DELETED), on whose node " +
+			"the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the " +
 			"sum, with the decision_keeps row as their projection, as POST /api/v1/artifacts/{id}/blocks/{block_id}/keep " +
 			"does; until the decisions step retires it, it may also be a section heading of the issue's decisions " +
 			"document an earlier release stored, outside `## Replaced`, whose keep is that row alone. Answers the keep " +
