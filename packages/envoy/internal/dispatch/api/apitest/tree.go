@@ -89,11 +89,13 @@ type TreeFixture struct {
 	MadeAt         map[string]time.Time               `json:"made_at"`
 }
 
-// SeedTreeFixture writes every fixture object through Dispatch, except deterministic creation
-// times and the independent placement census, which use database. It creates a memo, requirement,
-// decision and reading, verification check and plan task sharing one document-local block id,
-// ordinary unopened notes, answered and declined questions, an approval ask, comments, message
-// replies, an admitted agent thread and excluded daemon and agent-only message threads.
+// SeedTreeFixture writes every fixture object through Dispatch, one request after another, so the
+// order of its writes is the order of the creation times the tree orders siblings by. database
+// serves reads alone: the reference keys, the independent placement census and the creation times
+// the manifest expects. It creates a memo, requirement, decision and reading, verification check
+// and plan task sharing one document-local block id, ordinary unopened notes, answered and
+// declined questions, an approval ask, comments, message replies, an admitted agent thread and
+// excluded daemon and agent-only message threads.
 func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -147,12 +149,35 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	comment := func(body string, fields map[string]any) string {
 		return TreeComment(t, send, f.Issue, body, fields)
 	}
+	message := func(body, parent, block, session string) string {
+		input := map[string]any{"body": body}
+		if parent != "" {
+			input["in_reply_to"] = parent
+		}
+		if block != "" {
+			input["in_reply_to_block"] = block
+		}
+		return decodeID(request(http.MethodPost, "/api/v1/issues/"+f.Issue+"/messages", input, session, http.StatusCreated))
+	}
+	// Each write stamps its row's created_at as it runs, and each request waits for the answer to
+	// the one before it, so the order of these writes defines the expected sibling order
+	// independently of the tree reader: the three asks above, five comments, the eight messages,
+	// the reply to a reply and the reply in the question's thread, then the agent's note.
 	f.Head = comment("A comment block.", nil)
 	f.Reply = comment("A reply.", map[string]any{"reply_to": f.Head})
 	f.BlockReply = comment("A block reply.", map[string]any{"reply_to": f.Head, "reply_to_block": "b1"})
 	f.AskComment = comment("Question discussion.", map[string]any{"ask_id": f.Answered})
 	anchor := map[string]any{"artifact": f.Spec, "quote": "Keep the whole answer."}
 	docComment := comment("Document discussion.", map[string]any{"anchor": anchor})
+	f.Message = message("A message block.", "", "", "")
+	messageReply := message("A message reply.", f.Message, "", "")
+	f.MessageBlock = message("A message block reply.", f.Message, "b1", "")
+	agent := message("An agent thread.", "", "", "tree-agent")
+	human := message("A person joins.", agent, "", "")
+	daemon := message("A workflow notice.", "", "", "legion-daemon:RUONE")
+	daemonReply := message("A person in the daemon thread.", daemon, "", "")
+	lonely := message("An agent-only thread.", "", "", "tree-agent")
+	f.Excluded = []string{daemon, daemonReply, lonely}
 	// A reply to a reply: the server keeps the thread's head in reply_to and the reply it
 	// answers in answers. A reply to a comment of an ask's thread: it keeps the ask in ask_id,
 	// the comment in answers and no reply_to (api's threadHeadFrom). The route refuses a comment
@@ -164,44 +189,6 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	f.TextComment = decodeID(request(http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
 		"body": "An agent note on returned text.", "anchor": map[string]any{"artifact": f.Verification, "quote": "Read the tree."},
 	}, "tree-agent", http.StatusCreated))
-	message := func(body, parent, block, session string) string {
-		input := map[string]any{"body": body}
-		if parent != "" {
-			input["in_reply_to"] = parent
-		}
-		if block != "" {
-			input["in_reply_to_block"] = block
-		}
-		return decodeID(request(http.MethodPost, "/api/v1/issues/"+f.Issue+"/messages", input, session, http.StatusCreated))
-	}
-	f.Message = message("A message block.", "", "", "")
-	messageReply := message("A message reply.", f.Message, "", "")
-	f.MessageBlock = message("A message block reply.", f.Message, "b1", "")
-	agent := message("An agent thread.", "", "", "tree-agent")
-	human := message("A person joins.", agent, "", "")
-	daemon := message("A workflow notice.", "", "", "legion-daemon:RUONE")
-	daemonReply := message("A person in the daemon thread.", daemon, "", "")
-	lonely := message("An agent-only thread.", "", "", "tree-agent")
-	f.Excluded = []string{daemon, daemonReply, lonely}
-	// These stamps define the expected sibling order independently of the tree reader.
-	stamp := func(table, id string, n int) {
-		at := time.Date(2026, 1, 1, 0, 0, n, 0, time.UTC)
-		if _, err := database.Exec(ctx, `update `+table+` set created_at = $2 where id = $1::uuid`, id, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for n, id := range []string{f.Answered, f.Declined, f.Approval} {
-		stamp("asks", id, n+1)
-	}
-	for n, id := range []string{f.Head, f.Reply, f.BlockReply, f.AskComment, docComment} {
-		stamp("comments", id, n+4)
-	}
-	for n, id := range []string{f.Message, messageReply, f.MessageBlock, agent, human, daemon, daemonReply, lonely} {
-		stamp("messages", id, n+9)
-	}
-	stamp("comments", f.NestedReply, 17)
-	stamp("comments", f.AskReply, 18)
-	stamp("comments", f.TextComment, 20)
 	root := func(kind, id string) TreeExpected {
 		return TreeExpected{Kind: kind, ID: id, ParentKind: "issue", ParentID: f.Issue}
 	}
@@ -505,6 +492,15 @@ func CheckTreeContexts(t testing.TB, want []string, read model.IssueTreeRead) {
 // TreeComment writes a person's comment and returns its write-receipt id.
 func TreeComment(t testing.TB, send TreeSend, issue, body string, fields ...map[string]any) string {
 	t.Helper()
+	id, _ := treeComment(t, send, issue, body, fields...)
+	return id
+}
+
+// treeComment writes a person's comment through the comment route and returns the id and the
+// created_at of its write receipt: the time the comment writer read under the issue's owner lock
+// and stored on the row.
+func treeComment(t testing.TB, send TreeSend, issue, body string, fields ...map[string]any) (string, time.Time) {
+	t.Helper()
 	input := map[string]any{"body": body}
 	for _, extra := range fields {
 		for key, value := range extra {
@@ -513,12 +509,13 @@ func TreeComment(t testing.TB, send TreeSend, issue, body string, fields ...map[
 	}
 	a := send(http.MethodPost, "/api/v1/issues/"+issue+"/comments", input, "")
 	var row struct {
-		ID string `json:"id"`
+		ID        string    `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
 	}
-	if err := json.Unmarshal(a.Body, &row); err != nil || a.Status != http.StatusCreated || row.ID == "" {
+	if err := json.Unmarshal(a.Body, &row); err != nil || a.Status != http.StatusCreated || row.ID == "" || row.CreatedAt.IsZero() {
 		t.Fatalf("fixture comment: %v: %d %s", err, a.Status, a.Body)
 	}
-	return row.ID
+	return row.ID, row.CreatedAt
 }
 
 // TreeActorBody copies a JSON request body and names its acting session.
@@ -579,23 +576,17 @@ func TreeRefKey(t testing.TB, database Database, id string) string {
 	return key
 }
 
-// SeedTreeComments bulk-inserts deterministic paging fixtures, including equal-time pairs.
-func SeedTreeComments(t testing.TB, database Database, issue, prefix string, count int, at time.Time) []string {
+// SeedTreeComments writes count comments by a person on issue through the comment route, one
+// request each, with the bodies `Comment 000`, `Comment 001` and so on. It returns, in creation
+// order, each comment's id and the created_at the server stored. The comment writer reads that
+// time under the issue's owner lock, so each comment is newer than the one written before it.
+func SeedTreeComments(t testing.TB, send TreeSend, issue string, count int) ([]string, []time.Time) {
 	t.Helper()
-	ids, bodies, stamps := make([]string, count), make([]string, count), make([]time.Time, count)
+	ids, made := make([]string, count), make([]time.Time, count)
 	for index := range ids {
-		ids[index] = fmt.Sprintf("%s%012d", prefix, index+1)
-		bodies[index] = fmt.Sprintf("Comment %03d", index)
-		stamps[index] = at.Add(time.Duration(index/2) * time.Second)
+		ids[index], made[index] = treeComment(t, send, issue, fmt.Sprintf("Comment %03d", index))
 	}
-	if _, err := database.Exec(context.Background(), `
-		insert into comments (id, issue_key, author, body, created_at)
-		select id::uuid, $1, '{"kind":"user","id":"alice"}', body, stamp
-		from unnest($2::text[], $3::text[], $4::timestamptz[]) with ordinality as seeded(id, body, stamp, position)
-		order by position`, issue, ids, bodies, stamps); err != nil {
-		t.Fatal(err)
-	}
-	return ids
+	return ids, made
 }
 
 // TreeWorkflow seeds a real default plan and a started step through the daemon's supported paths:
