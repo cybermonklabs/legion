@@ -201,8 +201,6 @@ type askRewriteRead struct {
 	Reason   string             `json:"reason,omitempty"`
 }
 
-// askRewriteReadOf is rewrite in its read shape, with no tree registered: register gives it its
-// trees.
 func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
 	original := rewrite.Original
 	return askRewriteRead{
@@ -214,28 +212,18 @@ func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
 	}
 }
 
-// register registers the original question and each original option with reader. read must
-// stand where it will still stand when reader resolves, for the reason displayTreeReader.text
-// gives.
-func (read *askRewriteRead) register(reader *displayTreeReader) {
-	if reader == nil {
-		return
-	}
-	options := make([]model.AskOption, len(read.Original.Options))
-	for index := range read.Original.Options {
-		options[index] = read.Original.Options[index].AskOption
-	}
-	registerAskTexts(reader, texttrees.AskContent{Question: read.Original.Body, Options: options}, read.Original.treeField)
+// register registers original, the wording read was made from, with reader. read must stand where
+// it will still stand when reader resolves, for the reason displayTreeReader.text gives.
+func (read *askRewriteRead) register(reader *displayTreeReader, original model.TextWording) {
+	registerAskTexts(reader, texttrees.AskContent{Question: original.Body, Options: original.Options}, read.Original.treeField)
 }
 
-// newAskRewriteRead is rewrite in its read shape with its texts registered with reader, and nil
-// where no rewrite touched the ask.
 func newAskRewriteRead(rewrite *model.TextRewrite, reader *displayTreeReader) *askRewriteRead {
 	if rewrite == nil {
 		return nil
 	}
 	read := askRewriteReadOf(*rewrite)
-	read.register(reader)
+	read.register(reader, rewrite.Original)
 	return &read
 }
 
@@ -1136,8 +1124,6 @@ func askAnswerWithTree(answer *model.AskAnswer) *model.AskAnswerWithTree {
 	return &model.AskAnswerWithTree{AskAnswer: *answer}
 }
 
-// artifactApprovalWithTree is a document's approval in its read shape with no tree registered,
-// and nil where the document has none.
 func artifactApprovalWithTree(approval *model.ArtifactApproval) *model.ArtifactApprovalWithTree {
 	if approval == nil {
 		return nil

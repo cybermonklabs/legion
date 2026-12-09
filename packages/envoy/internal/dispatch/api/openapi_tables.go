@@ -68,14 +68,8 @@ var schemaNames = map[reflect.Type]string{
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
 	// names say that this package shaped them; the names here are the TypeScript names a client
-	// imports. The eleven `WithTrees` names from AskWithTrees to ArtifactApprovalWithTrees are
-	// announced by packages/contracts/.changes/unreleased/pr2712-Added-20261104-000317.yaml, and
-	// the two after them, a backlink's excerpt and its edge, by
-	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml, and the last two,
-	// a rewrite and its original wording, by
-	// packages/contracts/.changes/unreleased/pr6887-Changed-20261203-012409.yaml; the names of the
-	// list after this one are names main already exports. Declared under their Go names, every
-	// one of these shapes would reach a client under two exported names at once.
+	// imports. Declared under their Go names, every one of these shapes would reach a client under
+	// two exported names at once.
 	reflect.TypeOf(shapedAsk{}):                      "AskWithTrees",
 	reflect.TypeOf(askOptionRead{}):                  "AskOptionWithTrees",
 	reflect.TypeOf(model.AskAnswerWithTree{}):        "AskAnswerWithTrees",

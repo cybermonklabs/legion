@@ -5,6 +5,7 @@ import type {
   AskEditWithTrees,
   AskResolution,
   AskWithTrees,
+  TextRewrite,
 } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import {
@@ -265,10 +266,14 @@ export const AskSchema = z.strictObject(askFields).readonly();
  *  (`AskWithTrees`) with each shaped field back to the shape the bus payload carries. One family,
  *  so an `Ask` is an `AskWithTrees` wherever one is wanted and the zod schemas above stay the
  *  reading of a frame rather than a second spelling of the row. */
-export type Ask = Omit<AskWithTrees, "question_tree" | "options" | "answer" | "resolution"> & {
+export type Ask = Omit<
+  AskWithTrees,
+  "question_tree" | "options" | "answer" | "resolution" | "rewrite"
+> & {
   readonly options: AskOption[] | null;
   readonly answer: AskAnswer | null;
   readonly resolution?: AskResolution;
+  readonly rewrite?: TextRewrite;
 };
 
 /** Whom besides the followers a person's answer and replies on an ask reach, as every ask read
