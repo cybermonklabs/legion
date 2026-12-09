@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Added `Clock.WithTimeout` to `internal/shim`, moved shim command-budget
+  contexts onto the injected clock, advanced the 200 ms timeout test only after
+  `jj` starts, checked stale git-lock note ages against the request interval,
+  and shared the `useCommandBudget` and `commandBudgetMillis` test helpers
+  in `shim/stop_test.go`.
+time: 2026-12-09T09:04:16Z
+custom:
+  Issue: pr8395
