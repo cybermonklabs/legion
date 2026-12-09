@@ -164,7 +164,11 @@ export async function grant(
  *  given as `request-seen.json` beside itself, then: with `planted-no-answer` beside it, prints
  *  its PASS line and exits 0 with no answer file; with `planted-answer.json`, answers that; and
  *  otherwise fails as a run whose test did not pass: lines on stderr, the last of them
- *  `planted-failure.txt`'s, and exit 1. */
+ *  `planted-failure.txt`'s, and exit 1. With `planted-feature-answers.json` beside it, the stub
+ *  logs each request to `feature-requests.jsonl` and answers the feature reader instead
+ *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
+ *  a `launch` with the planted prompt, refusing a request field `roles` as an unknown field unless
+ *  the file's `roles` is true. */
 export function plantLabel(
   dir: string,
   contract: number | { readonly released: readonly number[]; readonly entries: number }
@@ -202,11 +206,26 @@ export function plantLabel(
     [
       "#!/usr/bin/env bash",
       "set -euo pipefail",
+      'here=$(cd "$(dirname "$0")" && pwd)',
+      'features="$here/planted-feature-answers.json"',
+      'if [ "$#" -eq 3 ] && [ -f "$features" ]; then',
+      '  jq -c . "$2" >>"$here/feature-requests.jsonl"',
+      '  if [ "$1" = plan-check ]; then',
+      '    jq -e --slurpfile request "$2" \'first(.plans[] | select(.request == $request[0])).answer\' "$features" >"$3"',
+      '  elif [ "$1" = launch ]; then',
+      '    if jq -e \'has("roles")\' "$2" >/dev/null && ! jq -e .roles "$features" >/dev/null; then',
+      "      echo 'rig_launch_test.go:58: json: unknown field \"roles\"' >&2",
+      "      exit 1",
+      "    fi",
+      '    jq -r .prompt "$features" >"$here/prompt.txt"',
+      '    jq -n --arg prompt "$here/prompt.txt" \'{systemPromptFile: $prompt, env: {}, published: []}\' >"$3"',
+      "  else exit 2; fi",
+      "  exit 0",
+      "fi",
       'if [ "$#" -ne 3 ] || [ "$1" != plan-check ]; then',
       '  echo "usage: label-texts.sh plan-check <request> <answer>" >&2',
       "  exit 2",
       "fi",
-      'here=$(cd "$(dirname "$0")" && pwd)',
       'cp "$2" "$here/request-seen.json"',
       'if [ -f "$here/planted-no-answer" ]; then',
       '  echo "--- PASS: TestRigPlanCheck"',

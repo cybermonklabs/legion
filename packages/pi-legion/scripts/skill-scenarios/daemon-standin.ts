@@ -49,15 +49,20 @@
  * `Content-Disposition` names an attachment, is refused unread 409 `PLAN_VERSION_STORED_FILE`, as
  * the label's route refuses it (`api/plan.go` planAt), and runs no entry.
  *
+ * A request whose path net/http cannot unescape (a `%` that two hex digits do not follow) is
+ * answered as the daemon's net/http server answers it before any route sees it, 400 with `400 Bad
+ * Request` in plain text (go-request-path.ts); a path it unescapes names the record's key as the
+ * daemon's mux reads it, each escape unescaped.
+ *
  * Every request appends one JSON line to the log file: `{at, path, status, grantId?, sessionId?,
  * mintedGrantId?, handoffId?, handoffVersion?, body?}` (C3's `StandinLogLine`), the run's record of
  * what reached the daemon. A completion's line carries the record it named; the line of an owner's
- * route carries its whole parsed body (score.ts headsArchitect), and an activity report's line the
+ * route carries its whole parsed body (`ownerBody`), and an activity report's line the
  * report's activity, `{at, backgroundWork, phase}`, with no claim token, session id or secret.
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
- * [--dispatch <url> <token file>]`
+ * [--dispatch <url> [<token file>]]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
  * [--label <checkout>]` serves registration, ready, grants, state and health alone. The
@@ -77,7 +82,8 @@
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
- *   reads the plan from.
+ *   reads the plan from. With no token file it reads with no bearer: an owner-cases run's Dispatch
+ *   is its case's replay stand-in (rebuild.ts), which takes none.
  *
  * A command line it cannot serve exits 2, naming what is wrong. Prints
  * `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's pick).
@@ -112,6 +118,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
+import { badRequestPath, goPathSegments } from "./go-request-path";
 import {
   PlanAnswer,
   PlanRequest,
@@ -122,7 +129,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> <token file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> [<token file>]]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>]";
 
 function refuse(message: string): never {
@@ -168,7 +175,8 @@ while (optionWords.length > 0) {
       break;
     case "--dispatch":
       options.dispatchUrl = take(option);
-      options.dispatchTokenFile = take(option);
+      if (optionWords[0] !== undefined && !optionWords[0].startsWith("--"))
+        options.dispatchTokenFile = take(option);
       break;
     default:
       refuse(`${option} is no option of the stand-in; ${USAGE}`);
@@ -225,17 +233,23 @@ function labelContract(checkout: string): number {
 /** The label checkout whose entry answers `register_plan`. */
 const LABEL = options.label;
 
-/** The run's Dispatch, which `register_plan` reads the plan from, and its bearer token. */
+/** The run's Dispatch as the stand-in reads it: its root, and its bearer when it takes one. */
+interface StandinDispatch {
+  readonly url: string;
+  readonly token: string | undefined;
+}
+
+/** The run's Dispatch, which `register_plan` reads the plan from, and its bearer token, none
+ * without a token file. */
 const DISPATCH =
   options.dispatchUrl === undefined
     ? undefined
-    : dispatchOf(options.dispatchUrl, options.dispatchTokenFile ?? "");
+    : dispatchOf(options.dispatchUrl, options.dispatchTokenFile);
 
-function dispatchOf(
-  url: string,
-  tokenFile: string
-): { readonly url: string; readonly token: string } {
+function dispatchOf(url: string, tokenFile: string | undefined): StandinDispatch {
   if (!URL.canParse(url)) refuse(`--dispatch ${url} is no URL`);
+  const at = url.replace(/\/+$/, "");
+  if (tokenFile === undefined) return { url: at, token: undefined };
   let token: string;
   try {
     token = readFileSync(tokenFile, "utf8").trim();
@@ -243,7 +257,7 @@ function dispatchOf(
     refuse(`--dispatch: cannot read the token file ${tokenFile}: ${error}`);
   }
   if (token === "") refuse(`--dispatch: the token file ${tokenFile} is empty`);
-  return { url: url.replace(/\/+$/, ""), token };
+  return { url: at, token };
 }
 
 /** The world's issues of `--issues`, none without it. */
@@ -364,7 +378,7 @@ let completed = false;
  * walk; no issue of the state holds an architect claim, so the walk ends at the tree root's
  * architect. An architect's answer names none. */
 function owedAnswer(): LegionOwed {
-  const phase = STATE.issues?.[issue]?.phase ?? "";
+  const phase = STATE.issues[issue]?.phase ?? "";
   const owes = !completed && ROLE_FOR_PHASE[phase] === role;
   return LegionOwedResponse.parse({
     owes,
@@ -456,12 +470,12 @@ const DispatchVersion = z.object({
     .nullish(),
 });
 
-/** One read of the run's Dispatch with its bearer, parsed with `schema`, or the 502 naming what
- * Dispatch answered, whether Dispatch answered that it has no such thing (404), and whether it
- * answered a stored file's bytes, which the label's Dispatch client refuses unread
+/** One read of the run's Dispatch with its bearer, if it has one, parsed with `schema`, or the 502
+ * naming what Dispatch answered, whether Dispatch answered that it has no such thing (404), and
+ * whether it answered a stored file's bytes, which the label's Dispatch client refuses unread
  * (`dispatch.ErrStoredFile`). */
 async function dispatchRead<T>(
-  dispatch: { readonly url: string; readonly token: string },
+  dispatch: StandinDispatch,
   route: string,
   schema: z.ZodType<T>
 ): Promise<
@@ -471,7 +485,10 @@ async function dispatchRead<T>(
   let answered: Response;
   try {
     answered = await fetch(`${dispatch.url}${route}`, {
-      headers: { Accept: "application/json", Authorization: `Bearer ${dispatch.token}` },
+      headers: {
+        Accept: "application/json",
+        ...(dispatch.token === undefined ? {} : { Authorization: `Bearer ${dispatch.token}` }),
+      },
     });
   } catch (error) {
     return {
@@ -837,12 +854,26 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
   }
 }
 
-/** `GET /legion/v1/issues/<key>/record`, and the key it names. */
-const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
+/** The key matched by GET /legion/v1/issues/<key>/record, with segment boundaries kept even
+ *  where a key contains an escaped slash (goPathSegments). */
+function recordKey(segments: readonly string[]): string | undefined {
+  const [legion, version, issues, key, operation, ...rest] = segments;
+  return legion === "legion" &&
+    version === "v1" &&
+    issues === "issues" &&
+    key !== undefined &&
+    key !== "" &&
+    operation === "record" &&
+    rest.length === 0
+    ? key
+    : undefined;
+}
 
-/** The answer to one request: the POST routes `handle` serves, then the three GET routes, then
- * the 404 every other request gets. */
+/** The answer to one request: net/http's 400 for a path it cannot unescape, then the POST routes
+ * `handle` serves, then the three GET routes, then the 404 every other request gets. */
 async function answer(method: string, route: string, body: unknown): Promise<Answer> {
+  const segments = goPathSegments(route);
+  if (segments === undefined) return { response: badRequestPath() };
   if (method === "POST") return handle(route, body);
   if (method === "GET") {
     if (route === "/healthz") {
@@ -853,15 +884,15 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
       };
     }
     if (route === "/legion/v1/state") return { response: json(200, STATE) };
-    const record = RECORD_ROUTE.exec(route);
-    if (!controller && record !== null) {
-      const held = STATE.issues?.[decodeURIComponent(record[1] ?? "")];
+    const key = recordKey(segments);
+    if (!controller && key !== undefined) {
+      const held = Object.hasOwn(STATE.issues, key) ? STATE.issues[key] : undefined;
       return {
         response:
           held === undefined
             ? json(404, {
                 code: "RECORD_NOT_FOUND",
-                error: `The daemon has no record for ${record[1]}`,
+                error: `The daemon has no record for ${key}`,
               })
             : json(200, held),
       };

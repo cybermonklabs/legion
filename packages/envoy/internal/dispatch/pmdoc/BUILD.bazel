@@ -329,6 +329,7 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

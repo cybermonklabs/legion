@@ -1,0 +1,270 @@
+# shellcheck shell=bash
+# owner-cases' functions of rig.sh (its header's "An owner-cases run"), which rig.sh sources as it
+# sources rpc.sh: a run's case and arm, its inputs, the run (run_owner_cases), the owner's session
+# in its case's replay (cmd_owner_cases_session, owner_cases_session), and the line of a case's
+# cell (owner_cases_cell). They run inside rig.sh alone, on its variables (here, work, maps, co, R)
+# and its functions (fail, load_label and the label's daemon, launch and session, run_rows,
+# scored_count, gateway_429_count), and on rpc.sh's launch_rpc.
+
+# The repository every owner-cases case is a turn on (case-patch.ts's REPOSITORY) and its default
+# branch, which the owner's claim and launch record (owner_cases_session).
+owner_cases_repo=cybermonklabs/legion
+owner_cases_branch=main
+
+# owner_cases_case prints the run case SKILL_SCENARIOS_OWNER_CASES_CASE names,
+# <case>-<arm>-<family>, and fails, naming every run case owner-cases.ts gives, when it is unset or
+# names none of them: an arm that takes no run of its case's set (d on a case of b2) is none. It
+# fails too, naming what is missing, when a run of it lacks an input (owner_cases_inputs), so
+# batch-scored refuses the case before any service starts.
+owner_cases_case() {
+  local cases value=${SKILL_SCENARIOS_OWNER_CASES_CASE:-}
+  cases=$(bun "$here/owner-cases.ts" cases | cut -d' ' -f1) || fail "owner-cases.ts cases failed"
+  [ -n "$value" ] ||
+    fail "SKILL_SCENARIOS_OWNER_CASES_CASE is unset: an owner-cases run takes one run case, <case>-<arm>-<family>, of $(paste -sd' ' <<<"$cases")"
+  grep -qxF -- "$value" <<<"$cases" ||
+    fail "SKILL_SCENARIOS_OWNER_CASES_CASE is '$value', none of owner-cases' run cases: $(paste -sd' ' <<<"$cases")"
+  owner_cases_inputs "$value"
+  printf '%s\n' "$value"
+}
+
+# owner_cases_entry CASE prints the case CASE's entry of the case list, the file
+# SKILL_SCENARIOS_OWNER_CASES_LIST names, else worlds/owner-cases/cases.json (run-names.ts
+# OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set,
+# served}, and fails when the list holds none.
+owner_cases_entry() {
+  local list=${SKILL_SCENARIOS_OWNER_CASES_LIST:-$here/worlds/owner-cases/cases.json}
+  jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$list" ||
+    fail "the case list $list holds no case $1"
+}
+
+# owner_cases_arm ARM sets arm_label, arm_guidance and arm_question to what owner-cases.ts ARMS gives
+# the arm ARM (`owner-cases.ts arm`): its label, and yes or no for the plan guidance file and for
+# the question after the plan.
+owner_cases_arm() {
+  local facts
+  facts=$(bun "$here/owner-cases.ts" arm "$1") || fail "owner-cases.ts arm $1 failed"
+  read -r arm_label arm_guidance arm_question <<<"$facts"
+}
+
+# owner_cases_inputs RUN_CASE fails, naming what is missing, unless a run of RUN_CASE
+# (<case>-<arm>-<family>) has what it takes from outside the rig: its case's staged bundle,
+# $SKILL_SCENARIOS_OWNER_CASES_BUNDLES/<case>.json, and, for an arm given the guidance
+# (owner_cases_arm), the plan guidance file SKILL_SCENARIOS_OWNER_CASES_GUIDANCE names. The case
+# reader owner_cases_case reads it, so batch-scored refuses a case before any service starts and
+# rig.sh run before the run's directory; run_owner_cases reads it again for the arm's facts.
+owner_cases_inputs() {
+  local kase arm bundles=${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-} guidance=${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}
+  IFS=- read -r kase arm _ <<<"$1"
+  [ -n "$bundles" ] ||
+    fail "SKILL_SCENARIOS_OWNER_CASES_BUNDLES is unset: name the directory of the cases' staged bundles, <case>.json each, as rebuild.ts stage stages one"
+  [ -f "$bundles/$kase.json" ] ||
+    fail "the directory of staged bundles $bundles holds no $kase.json, the staged case of $kase"
+  owner_cases_arm "$arm"
+  if [ "$arm_guidance" = yes ]; then
+    [ -n "$guidance" ] && [ -f "$guidance" ] ||
+      fail "arm $arm runs with the deployment's plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file (got '$guidance')"
+  fi
+}
+
+# run_owner_cases NAME RUN_CASE LABEL: an owner-cases run NAME of RUN_CASE (<case>-<arm>-<family>)
+# under LABEL (the header's "An owner-cases run"). It checks the run's inputs (owner_cases_inputs,
+# which sets the arm's facts, owner_cases_arm), records the sha256 of the guidance file of an arm
+# given it in the run's built-from as `plan-guidance <sha256>`, copies the case's staged bundle into
+# a file of its own outside the run's directory, and hands it to owner-cases-run.ts, which rebuilds
+# the case into $R/case, its Dispatch parser kept in $work/parsers for every run of the case's
+# commit, starts the owner's session in it (`rig.sh owner-cases-session`), and writes case.json
+# and captured-reads.json once that session ends. It gives owner-cases-run.ts the label's feature
+# record, $P/features.json, as SKILL_SCENARIOS_LABEL_FEATURES, and the original source head's,
+# SKILL_SCENARIOS_SOURCE_FEATURES, which scored-job.sh sets: a control's run without it is refused,
+# and a head run without it takes head's own. A failure prints its own reason, which this leaves the
+# last line that names one (owner-cases-run.ts's header).
+run_owner_cases() {
+  local name=$1 run_case=$2 kase arm family entry guidance bundle status=0 source=${SKILL_SCENARIOS_SOURCE_FEATURES:-}
+  require_label_texts "$co" "$3"
+  owner_cases_inputs "$run_case"
+  if [ -z "$source" ]; then
+    [ "$3" = head ] || fail "a control requires SKILL_SCENARIOS_SOURCE_FEATURES from the original source head before controls"
+    source=$P/features.json
+  fi
+  IFS=- read -r kase arm family <<<"$run_case"
+  entry=$(owner_cases_entry "$kase")
+  if [ "$arm_guidance" = yes ]; then
+    guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
+    printf 'plan-guidance %s\n' "$(sha256sum <"$guidance" | cut -d' ' -f1)" >>"$maps/built-from/$name"
+  fi
+  bundle=$(mktemp "$work/.bundle.XXXXXX")
+  cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
+  SKILL_SCENARIOS_SOURCE_FEATURES=$source SKILL_SCENARIOS_LABEL_FEATURES=$P/features.json SKILL_SCENARIOS_PARSERS=$work/parsers bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
+    bash "$here/rig.sh" owner-cases-session "$name" "$3" "$run_case" || status=$?
+  rm -f -- "$bundle"
+  [ "$status" = 0 ] || exit 1
+}
+
+# cmd_owner_cases_session NAME LABEL RUN_CASE (the header): the owner's session of the run NAME,
+# which owner-cases-run.ts starts inside the case's replay, with the replay's values in
+# SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT, _TASK_FILE and _SESSION_ID, and for a
+# case of B3 the file of its deployment's roles in SKILL_SCENARIOS_REPLAY_ROLES. Its run directory
+# is the one the map names NAME.
+cmd_owner_cases_session() {
+  [ $# = 3 ] || fail "usage: rig.sh owner-cases-session <run> <label> <run case>"
+  local variable
+  load_label "$2"
+  R=$(readlink -f -- "$maps/runs/$1") && [ -d "$R" ] && [ "${R%/*}" = "$work/runs" ] ||
+    fail "the map names no run directory $1"
+  for variable in SKILL_SCENARIOS_REPLAY_DISPATCH_URL SKILL_SCENARIOS_REPLAY_BIN SKILL_SCENARIOS_REPLAY_RUN SKILL_SCENARIOS_REPLAY_CHECKOUT SKILL_SCENARIOS_REPLAY_SESSION_ID; do
+    [ -n "${!variable:-}" ] ||
+      fail "$variable is unset: the owner's session runs inside its case's replay, which owner-cases-run.ts starts"
+  done
+  [ -f "${SKILL_SCENARIOS_REPLAY_TASK_FILE:-}" ] ||
+    fail "the case's replay gives the owner no stored task (SKILL_SCENARIOS_REPLAY_TASK_FILE '${SKILL_SCENARIOS_REPLAY_TASK_FILE:-}')"
+  evidence=$R
+  on_exit stop_run
+  owner_cases_session "$1" "$3"
+}
+
+# owner_cases_texts CHECKOUT replaces each of the owner's texts in the case's checkout CHECKOUT, the
+# paths `owner-cases.ts texts` prints (OWNER_TEXTS: the owner's prompt parts and
+# skills/legion-architect), with the label's own copy, its checkout's ($co), and removes one the
+# label holds none of: the arms differ in those texts, so a text the arm leaves out is not in the
+# owner's working directory either. Every other file stays the case's commit. It then commits the
+# arm's texts onto the case's commit, where they differ from it, so the checkout's HEAD and index
+# hold them alone: `git diff`, `git show HEAD:<path>` or `git checkout -- .` gives no text the arm
+# leaves out back, and a read that reaches the case's commit, HEAD's parent, is recorded on the
+# run's row (owner-text-reads.ts ownerTextReads). The commit is the rig's own (rig, as rig.sh's
+# other commits), made in the case checkout's git environment (case-patch.ts gitEnvironment: no
+# system or global configuration, no prompt), running no hook and signing nothing.
+owner_cases_texts() {
+  local listed texts=() text present=()
+  listed=$(bun "$here/owner-cases.ts" texts) && [ -n "$listed" ] || fail "owner-cases.ts texts failed"
+  mapfile -t texts <<<"$listed"
+  for text in "${texts[@]}"; do
+    rm -rf -- "${1:?}/$text"
+    [ -e "$co/$text" ] || continue
+    mkdir -p -- "$(dirname -- "$1/$text")"
+    cp -R -- "$co/$text" "$1/$text"
+    present+=("$text")
+  done
+  {
+    owner_cases_git "$1" rm -r -q --cached --ignore-unmatch -- "${texts[@]}" &&
+      { [ ${#present[@]} = 0 ] || owner_cases_git "$1" add -f -- "${present[@]}"; } &&
+      { owner_cases_git "$1" diff --cached --quiet ||
+        owner_cases_git "$1" commit -q -m "The owner's texts"; }
+  } || fail "could not commit the label's owner texts onto the case's checkout $1"
+}
+
+# owner_cases_git CHECKOUT ARG... runs git in the case's checkout CHECKOUT as the rig: in the case
+# checkout's git environment, no system or global configuration and no prompt, with no hook and no
+# signature, as the user rig.
+owner_cases_git() {
+  local checkout=$1
+  shift
+  env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+    git -C "$checkout" -c core.hooksPath=/dev/null -c commit.gpgSign=false \
+    -c user.name=rig -c user.email=rig@example.invalid "$@"
+}
+
+# owner_cases_session NAME RUN_CASE runs the owner of RUN_CASE's case, as scored_session runs
+# owner-walk's, in the case's replay (cmd_owner_cases_session's variables):
+#   - the daemon stand-in holds the architect's claim on the owner's issue in the case's tree, its
+#     project the Dispatch project's key in lower case, on owner_cases_repo and its default branch,
+#     with the owner's issue and each planned issue (texts/issues.json) at owner-walk's moment of
+#     its kind of owner (world_request, seed.ts owner-walk): a root's issue admitted and todo, a
+#     child's implementing and in_progress, each planned issue a backlog child in no phase; it
+#     reads the replay's Dispatch with no token file;
+#   - the launch, through the label's composer (owner_cases_launch): the claim (texts/claim.json,
+#     as launch_request reads a world), no notice, the case's checkout as the workspace, its owner's
+#     texts the label's own (owner_cases_texts), the replay's gh, first on the pane's PATH, for an
+#     arm given the guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as
+#     planGuidanceFile, and for a case of B3, in each of its arms, the roles of
+#     SKILL_SCENARIOS_REPLAY_ROLES as `roles`;
+#   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
+#     token file, LEGION_ISSUE the owner's issue, and SKILL_SCENARIO_RUN the rebuild's run
+#     directory, where the replay's gh stand-in keeps its record;
+#   - the session: Oh My Pi runs under the replay's session id (rpc_session), whose reads of
+#     itself the replay's Dispatch answers;
+#   - the turns, in the case's checkout: task.txt, the stored task, then for an arm asked the
+#     question (owner_cases_arm) questions.txt, owner-cases.ts's question.
+owner_cases_session() {
+  local name=$1 kase arm entry owner tree kind project phase status port guidance='' texts=$R/texts thens=()
+  local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
+  IFS=- read -r kase arm _ <<<"$2"
+  owner_cases_arm "$arm"
+  entry=$(owner_cases_entry "$kase")
+  owner=$(jq -r .owner <<<"$entry")
+  tree=$(jq -r .tree <<<"$entry")
+  kind=$(jq -r .kind <<<"$entry")
+  project=${owner%-*}
+  mkdir -p "$texts" "$R/state"
+  if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
+  jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" '
+    [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
+    + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]' >"$texts/issues.json"
+  owner_daemon "${project,,}" "$owner" architect "$owner_cases_repo" "$owner_cases_branch" "$phase" \
+    --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch"
+  base_env
+  standins
+  pod_standins
+  jq -n --arg project "$project" --arg owner "$owner" --arg tree "$tree" --arg repository "$owner_cases_repo" --arg branch "$owner_cases_branch" \
+    '{project: $project, repository: $repository, defaultBranch: $branch, subject: $owner, role: "architect", issues: [{key: $owner, tree: $tree}]}' >"$texts/claim.json"
+  echo '{"notices": []}' >"$texts/notices.json"
+  [ "$arm_guidance" != yes ] || guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
+  owner_cases_texts "$checkout"
+  owner_cases_launch "http://127.0.0.1:$port" "$guidance" "$texts/claim.json" "$texts/notices.json" "$checkout" "$bin/gh" "$bin:$R/bin:$PATH"
+  {
+    echo "DISPATCH_URL=$dispatch"
+    echo "DISPATCH_TOKEN=local"
+    echo "LEGION_ISSUE=$owner"
+    echo "SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN"
+  } >>"$R/pane.env"
+  cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
+  route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
+  cp -- "$SKILL_SCENARIOS_REPLAY_TASK_FILE" "$R/task.txt"
+  if [ "$arm_question" = yes ]; then
+    bun "$here/owner-cases.ts" question "$arm" >"$R/questions.txt" || fail "owner-cases.ts question $arm failed"
+    thens=("$R/questions.txt")
+  fi
+  rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
+  launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "$R/task.txt" -- "${thens[@]}"
+}
+
+# owner_cases_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes
+# the owner's launch as rig.sh's owner_launch does with the same arguments. For a case of B3, whose
+# roles file SKILL_SCENARIOS_REPLAY_ROLES names (owner-cases-run.ts rolesFile), it adds those roles
+# to launch_request's request as `roles` (deployment-roles.ts OwnerCasesLaunchRequest) before the
+# label's composer reads it, the request owner-only as owner_launch keeps it, since it can name the
+# batch's NATS URL; jq reads the request on its stdin, never from argv.
+# owner_launch takes no roles, so its lines from launch_request to the pane's
+# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds the roles put into its
+# pipe, and a change to one body is made in both.
+owner_cases_launch() {
+  local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-}
+  if [ -z "$roles" ]; then
+    owner_launch "$@"
+    return
+  fi
+  [ -f "$roles" ] || fail "the roles file $roles of the owner's launch does not exist"
+  launch_request "${3:-$R/texts/world-request.json}" "${4:-$R/texts/world-answer.json}" "$1" "${2:-}" "${@:5}" |
+    jq --slurpfile roles "$roles" '. + {roles: $roles[0]}' |
+    owner_only "$R/texts/launch-request.json"
+  (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
+  launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
+  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
+    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
+}
+
+# owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:
+# its launches (its runs that hold a row, run_rows), how many of them ended on a gateway 429
+# (gateway_429_count), its scored runs (scored_count) and rig errors, and COUNT, the scored runs it
+# takes; UNKNOWN when it holds fewer, else that its runs are counted in its arm's cells.
+owner_cases_cell() {
+  local rows=() launches counted limited arm verdict
+  IFS=- read -r _ arm _ <<<"$2"
+  mapfile -t rows < <(run_rows owner-cases "$1" "$2")
+  launches=${#rows[@]}
+  counted=$(scored_count owner-cases "$1" "$2")
+  limited=$(gateway_429_count owner-cases "$1" "$2")
+  verdict="verdict counted, in arm $arm's cells (score.ts arms)"
+  [ "$counted" -ge "$3" ] || verdict="verdict UNKNOWN: $counted scored runs of $3"
+  printf 'cell owner-cases %s %s: %s launches, %s of them ended on a gateway 429; %s scored, %s rig errors, count %s; %s\n' \
+    "$1" "$2" "$launches" "$limited" "$counted" "$((launches - counted))" "$3" "$verdict"
+}

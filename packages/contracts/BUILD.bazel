@@ -171,6 +171,7 @@ filegroup(
     srcs = [
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
+        "fixtures/whole-plan-refusals.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -303,6 +304,17 @@ exports_files(
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/whole-plan-refusals.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/plan:__pkg__",
     ],
 )
 

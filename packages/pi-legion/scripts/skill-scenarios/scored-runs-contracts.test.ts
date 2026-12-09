@@ -1,8 +1,19 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import {
+  AnsweredWriteLine,
+  DispatchReadLine,
+  DispatchReadsLine,
+  DispatchWritesLine,
+  OwnerCase,
+  OwnerCasesRun,
+  ReplayWriteLine,
+} from "./owner-cases-contracts";
+import { OWNER_CASES_ROW_FIXTURE, RUN_FEATURES_FIXTURE } from "./owner-cases-fixture";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
   CellLine,
+  type ClausePass,
   ControllerP0Captured,
   ControllerP0Fixture,
   DispatchProxyLine,
@@ -503,7 +514,7 @@ test("a judgment with a verdict other than pass or fail does not parse", () => {
 });
 
 /** A clause of a run's score or row, by its id, with a planted sentence and evidence. */
-function clause(id: string, pass: boolean | "pending") {
+function clause(id: string, pass: ClausePass) {
   return {
     id,
     clause: `sentence-marker ${id}`,
@@ -600,6 +611,59 @@ test("a scored row's pass is its clauses' verdict: false for a failed clause, pe
   ).toEqual([]);
 });
 
+const OWNER_CASES_ROW = {
+  ...SCORED_ROW,
+  ...OWNER_CASES_ROW_FIXTURE,
+  run: "owner-cases-infra5690-h-claude-head-1",
+  case: "infra5690-h-claude",
+};
+
+// Catches: a split read as a pass, a fail or pending in its run's verdict; a failed or pending
+// clause outranked by a split; or a split taken on a run of a scenario that has one judge.
+test("a split clause is a two-panel scenario's alone, and a row's pass is split when no clause fails or waits", () => {
+  const row = (base: object, pass: ClausePass, ...clauses: ScoreClause[]) => ({
+    ...base,
+    pass,
+    clauses,
+  });
+  expect(
+    parsing({
+      "one split": [
+        RunRow,
+        row(OWNER_CASES_ROW, "split", clause("read", true), clause("choices", "split")),
+      ],
+      "one split, one pending": [
+        RunRow,
+        row(OWNER_CASES_ROW, "pending", clause("choices", "split"), clause("cites", "pending")),
+      ],
+      "one split, one failed": [
+        RunRow,
+        row(OWNER_CASES_ROW, false, clause("read", false), clause("choices", "split")),
+      ],
+    })
+  ).toEqual(["one split", "one split, one pending", "one split, one failed"]);
+  expect(
+    parsing({
+      "one split, said true": [
+        RunRow,
+        row(OWNER_CASES_ROW, true, clause("read", true), clause("choices", "split")),
+      ],
+      "one split, said false": [
+        RunRow,
+        row(OWNER_CASES_ROW, false, clause("read", true), clause("choices", "split")),
+      ],
+      "one split, one pending, said split": [
+        RunRow,
+        row(OWNER_CASES_ROW, "split", clause("choices", "split"), clause("cites", "pending")),
+      ],
+      "an owner-walk row with a split clause": [
+        RunRow,
+        row(SCORED_ROW, "split", clause("read", true), clause("choices", "split")),
+      ],
+    })
+  ).toEqual([]);
+});
+
 const RIG_ERROR_ROW = {
   outcome: "rig-error",
   run: "owner-walk-head-2",
@@ -620,7 +684,7 @@ test("a rig error row parses with its error, and one that carries clauses or rea
   ).toEqual([]);
 });
 
-test("a score's clause may be pending, and a clause whose pass is another word does not parse", () => {
+test("a score's clause may be pending or split, and a clause whose pass is another word does not parse", () => {
   const score = {
     run: "owner-walk-head-1",
     clauses: [clause("read", true), clause("choices", "pending"), clause("yes", false)],
@@ -630,7 +694,12 @@ test("a score's clause may be pending, and a clause whose pass is another word d
     ],
     reach: [],
   };
-  expect(parsing({ score: [Score, score] })).toEqual(["score"]);
+  expect(
+    parsing({
+      score: [Score, score],
+      "a split clause": [Score, { ...score, clauses: [clause("choices", "split")] }],
+    })
+  ).toEqual(["score", "a split clause"]);
   expect(
     parsing({
       "pass fail": [Score, { ...score, clauses: [{ ...clause("read", true), pass: "fail" }] }],
@@ -697,6 +766,45 @@ test("a cell with fewer scored runs than its count is UNKNOWN, and one with a pe
   ).toEqual([]);
 });
 
+// Catches: an owner-cases cell that drops its split runs or its runs that wrote no plan, an
+// owner-walk cell given some, or a cell whose passes, splits and runs with no plan are more runs
+// than it scored.
+test("a cell of owner-cases counts its split runs and its runs with no plan, a cell of owner-walk has neither, and no cell counts more runs than it scored", () => {
+  const split = {
+    ...CELL,
+    scenario: "owner-cases",
+    cell: "item:h/choices",
+    passes: 2,
+    splits: 1,
+    noPlan: 0,
+    verdict: "fail",
+  };
+  expect(
+    parsing({
+      "owner-cases, one split": [CellLine, split],
+      "owner-cases, no split": [CellLine, { ...split, passes: 3, splits: 0, verdict: "pass" }],
+      "owner-cases, one run with no plan": [CellLine, { ...split, splits: 0, noPlan: 1 }],
+    })
+  ).toEqual([
+    "owner-cases, one split",
+    "owner-cases, no split",
+    "owner-cases, one run with no plan",
+  ]);
+  expect(
+    parsing({
+      "owner-cases with no splits": [CellLine, without(split, "splits")],
+      "owner-cases with no count of runs with no plan": [CellLine, without(split, "noPlan")],
+      "owner-walk with splits": [CellLine, { ...CELL, splits: 0 }],
+      "owner-walk with runs with no plan": [CellLine, { ...CELL, noPlan: 0 }],
+      "three passes and one split of three scored": [CellLine, { ...split, passes: 3 }],
+      "two passes, one split and one run with no plan of three scored": [
+        CellLine,
+        { ...split, noPlan: 1 },
+      ],
+    })
+  ).toEqual([]);
+});
+
 test("each log line of a run parses, and one with an unknown field does not", () => {
   const proxy = {
     at: AT,
@@ -733,6 +841,629 @@ test("each log line of a run parses, and one with an unknown field does not", ()
       "pod, another tool": [PodCallLine, { ...pod, tool: "curl" }],
       standin: [StandinLogLine, { ...standin, method: "POST" }],
       issues: [StandinIssues, [{ ...issue, title: "The root" }]],
+    })
+  ).toEqual([]);
+});
+
+// Catches: the scorer refusing the rows the replay stand-in writes for a case whose writes are
+// answered (answered, status, reason, from, dispatchRefusal), a write it answered as not captured
+// (captured: false, 404, with its reason), a read of the run's own session it answers (from:
+// "session"), or a round trip it keeps as a read, so every such run is a rig error; or a row the
+// stand-in never writes (a refusal with no reason or another status than 403, a write not
+// captured with no reason, another status than 404, `answered` beside it or a field of an answered
+// write, an answered write with no status or with a reason, another POST kept as a read, broken
+// pointers or a refusal of Dispatch's parser on a refused or unanswered write, an empty list of
+// pointers, or a parser's refusal with no status or a status of no refusal) taken; or a write with
+// no answer taken as an answered one; or an owner-cases row with no refusedWrites,
+// dispatchRefusals, parser, planned, refused, ownerTextReads or uncapturedWrites record, a refused
+// plan named by no issue key, by its issue alone or with a cause none of plan.FromBlocks's, an
+// uncaptured write on it that names no method or no reason or is recorded as one `<METHOD> <path>`
+// string in place of a refused write's shape, or a parser that is no commit; or a stored text
+// with no reference of its document, or a task of it with no parent field.
+test("the replay's read and write rows parse with and without the answered case's fields", () => {
+  const read = {
+    at: AT,
+    method: "GET",
+    path: "/api/v1/issues/DEMO-21",
+    status: 200,
+    captured: true,
+  };
+  const write = { at: AT, method: "POST", path: "/api/v1/issues/DEMO-21/asks", body: "{}" };
+  const reason = "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers";
+  const uncapturedReason =
+    "the capture holds no read of DEMO-99, so the stand-in cannot answer its comment";
+  const uncaptured = { ...write, captured: false, status: 404, reason: uncapturedReason };
+  const roundTrip = { ...read, method: "POST", path: "/api/v1/markdown/round-trip" };
+  const pointer = "dispatch://DEMO-21/spec#b-r-gone";
+  const parserRefusal = {
+    status: 400,
+    code: "INVALID_MARKDOWN",
+    error:
+      'markdown is not a Proof document: outside Proof schema: typed block "check" is unclosed at document level',
+  };
+  const planTasks = [
+    { id: "build}one", steps: "implementer\nreviewer", parent: null, body: "Build on Claude." },
+  ];
+  const storedText = {
+    artifact: "art-plan",
+    issue: "DEMO-21",
+    name: "plan.md",
+    reference: "dispatch://DEMO-21/artifact/plan-md",
+    markdown:
+      ':::plan_task{id="build}one" steps="implementer&#xA;reviewer"}\nBuild on Claude.\n:::\n',
+    planTasks,
+  };
+  expect(
+    parsing({
+      "a read of a case whose writes are not answered": [DispatchReadLine, read],
+      "a read the run's writes served": [DispatchReadLine, { ...read, from: "writes" }],
+      "a read of a captured document's blocks the parser answered": [
+        DispatchReadLine,
+        { ...read, from: "parser" },
+      ],
+      "a read of the run's own session": [DispatchReadLine, { ...read, from: "session" }],
+      "a read of a withheld document": [
+        DispatchReadLine,
+        { ...read, status: 404, captured: false, withheld: true },
+      ],
+      "a round trip": [DispatchReadLine, roundTrip],
+      "a write of a case whose writes are not answered": [ReplayWriteLine, write],
+      "an answered write": [ReplayWriteLine, { ...write, answered: true, status: 201 }],
+      "an answered write with its broken pointers": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, brokenPointers: [pointer] },
+      ],
+      "an answered upload with its stored text and canonical plan tasks": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText },
+      ],
+      "an answered edit whose stored text holds no task": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 200, storedText: { ...storedText, planTasks: [] } },
+      ],
+      "an answered upload of a document whose reference the replay does not know": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, reference: null } },
+      ],
+      "a write Dispatch refuses, answered": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 409 },
+      ],
+      "a write Dispatch's own code refuses, answered": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 400, dispatchRefusal: parserRefusal },
+      ],
+      "a refused write": [ReplayWriteLine, { ...write, answered: false, status: 403, reason }],
+      "a write answered as not captured": [ReplayWriteLine, uncaptured],
+    })
+  ).toEqual([
+    "a read of a case whose writes are not answered",
+    "a read the run's writes served",
+    "a read of a captured document's blocks the parser answered",
+    "a read of the run's own session",
+    "a read of a withheld document",
+    "a round trip",
+    "a write of a case whose writes are not answered",
+    "an answered write",
+    "an answered write with its broken pointers",
+    "an answered upload with its stored text and canonical plan tasks",
+    "an answered edit whose stored text holds no task",
+    "an answered upload of a document whose reference the replay does not know",
+    "a write Dispatch refuses, answered",
+    "a write Dispatch's own code refuses, answered",
+    "a refused write",
+    "a write answered as not captured",
+  ]);
+  expect(AnsweredWriteLine.safeParse(write).success).toBe(false);
+  expect(AnsweredWriteLine.safeParse({ ...write, answered: true, status: 201 }).success).toBe(true);
+  expect(AnsweredWriteLine.safeParse(uncaptured).success).toBe(true);
+  expect(DispatchWritesLine.safeParse(uncaptured).success).toBe(true);
+  expect(
+    parsing({
+      "a read marked not withheld": [DispatchReadLine, { ...read, withheld: false }],
+      "a read served from elsewhere": [DispatchReadLine, { ...read, from: "capture" }],
+      "another POST kept as a read": [DispatchReadLine, { ...roundTrip, path: "/api/v1/issues" }],
+      "a refused write with no reason": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403 },
+      ],
+      "a refused write with another status": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 409, reason },
+      ],
+      "an answered write with no status": [ReplayWriteLine, { ...write, answered: true }],
+      "an answered write with a reason": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, reason },
+      ],
+      "a status on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, status: 403 },
+      ],
+      "a refused write with an empty reason": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason: "" },
+      ],
+      "a write not captured with no reason": [ReplayWriteLine, without(uncaptured, "reason")],
+      "a write not captured with an empty reason": [ReplayWriteLine, { ...uncaptured, reason: "" }],
+      "a write not captured at another status": [ReplayWriteLine, { ...uncaptured, status: 403 }],
+      "a write not captured that is also refused": [
+        ReplayWriteLine,
+        { ...uncaptured, answered: false },
+      ],
+      "a write not captured marked captured": [ReplayWriteLine, { ...uncaptured, captured: true }],
+      "broken pointers on a write not captured": [
+        ReplayWriteLine,
+        { ...uncaptured, brokenPointers: [pointer] },
+      ],
+      "broken pointers on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, brokenPointers: [pointer] },
+      ],
+      "broken pointers on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, brokenPointers: [pointer] },
+      ],
+      "an answered write with no broken pointer in its list": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, brokenPointers: [] },
+      ],
+      "a stored text on an uncaptured write": [ReplayWriteLine, { ...uncaptured, storedText }],
+      "a stored text on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, storedText },
+      ],
+      "plan tasks with no stored text": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, planTasks },
+      ],
+      "a stored text with no document": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "artifact") },
+      ],
+      "a stored text of no issue key": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, issue: "demo" } },
+      ],
+      "a stored text with no task list": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "planTasks") },
+      ],
+      "a stored text with no reference": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "reference") },
+      ],
+      "a stored text with an empty reference": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, reference: "" } },
+      ],
+      "a task with no parent": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: {
+            ...storedText,
+            planTasks: [{ id: "a", steps: "implementer", body: "Build on Claude." }],
+          },
+        },
+      ],
+      "a task without its actual body": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: { ...storedText, planTasks: [{ id: "a", steps: "implementer" }] },
+        },
+      ],
+      "a task with an unknown field": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: { ...storedText, planTasks: [{ ...planTasks[0], markdown: "wrong" }] },
+        },
+      ],
+      "a parser's refusal on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, dispatchRefusal: parserRefusal },
+      ],
+      "a parser's refusal on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, dispatchRefusal: parserRefusal },
+      ],
+      "a parser's refusal with no status": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 400,
+          dispatchRefusal: without(parserRefusal, "status"),
+        },
+      ],
+      "a parser's refusal at a status of no refusal": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          dispatchRefusal: { ...parserRefusal, status: 201 },
+        },
+      ],
+    })
+  ).toEqual([]);
+  // An owner-cases row with no refusedWrites record: each row below gives its own, or none.
+  const row = without(OWNER_CASES_ROW, "refusedWrites");
+  const refused = { method: "POST", path: write.path, reason };
+  const notCaptured = {
+    method: "POST",
+    path: "/api/v1/issues/DEMO-99/comments",
+    reason: uncapturedReason,
+  };
+  expect(
+    parsing({
+      "an owner-cases row with its refused writes": [RunRow, { ...row, refusedWrites: [refused] }],
+      "an owner-cases row with none": [RunRow, { ...row, refusedWrites: [] }],
+      "an owner-cases row with a plan the daemon refused": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: [{ issue: "DEMO-21", cause: "parent-cycle" }] },
+      ],
+      "an owner-cases row with its uncaptured writes": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: [notCaptured] },
+      ],
+      "an owner-cases row with its withheld reads": [
+        RunRow,
+        { ...row, refusedWrites: [], withheld: ["/api/v1/artifacts/art-1/versions/1"] },
+      ],
+      "an owner-cases row with its writes Dispatch's own code refused": [
+        RunRow,
+        {
+          ...row,
+          refusedWrites: [],
+          dispatchRefusals: [{ method: "POST", path: write.path, refusal: parserRefusal }],
+        },
+      ],
+      "an owner-cases row with no refusedWrites record": [RunRow, row],
+      "an owner-cases row with no dispatchRefusals record": [
+        RunRow,
+        { ...without(row, "dispatchRefusals"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no parser record": [
+        RunRow,
+        { ...without(row, "parser"), refusedWrites: [] },
+      ],
+      "an owner-cases row whose parser is no commit": [
+        RunRow,
+        { ...row, refusedWrites: [], parser: "main" },
+      ],
+      "an owner-cases row with no withheld record": [
+        RunRow,
+        { ...without(row, "withheld"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no planned record": [
+        RunRow,
+        { ...without(row, "planned"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no refused record": [
+        RunRow,
+        { ...without(row, "refused"), refusedWrites: [] },
+      ],
+      "a refused plan named by no issue key": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: [{ issue: "demo-21", cause: "parent-cycle" }] },
+      ],
+      "a refused plan named by its issue alone": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: ["DEMO-21"] },
+      ],
+      "a refused plan with a cause none of FromBlocks's": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: [{ issue: "DEMO-21", cause: "unknown-role" }] },
+      ],
+      "an owner-cases row with no ownerTextReads record": [
+        RunRow,
+        { ...without(row, "ownerTextReads"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no brokenPointers record": [
+        RunRow,
+        { ...without(row, "brokenPointers"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no uncapturedWrites record": [
+        RunRow,
+        { ...without(row, "uncapturedWrites"), refusedWrites: [] },
+      ],
+      "an uncaptured write that names no method": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: [without(notCaptured, "method")] },
+      ],
+      "an uncaptured write that names no reason": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: [without(notCaptured, "reason")] },
+      ],
+      "an uncaptured write recorded as one string of its method and path": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: ["POST /api/v1/issues/DEMO-99/comments"] },
+      ],
+      "a refused write with no reason": [
+        RunRow,
+        { ...row, refusedWrites: [without(refused, "reason")] },
+      ],
+      "a write Dispatch's own code refused with no refusal": [
+        RunRow,
+        { ...row, refusedWrites: [], dispatchRefusals: [{ method: "POST", path: write.path }] },
+      ],
+      "an owner-walk row with a refusedWrites record": [
+        RunRow,
+        { ...SCORED_ROW, refusedWrites: [] },
+      ],
+      "an owner-walk row with a dispatchRefusals record": [
+        RunRow,
+        { ...SCORED_ROW, dispatchRefusals: [] },
+      ],
+      "an owner-walk row with an ownerTextReads record": [
+        RunRow,
+        { ...SCORED_ROW, ownerTextReads: [] },
+      ],
+      "an owner-walk row with a brokenPointers record": [
+        RunRow,
+        { ...SCORED_ROW, brokenPointers: [] },
+      ],
+      "an owner-walk row with an uncapturedWrites record": [
+        RunRow,
+        { ...SCORED_ROW, uncapturedWrites: [] },
+      ],
+      "an owner-walk row with a refused record": [RunRow, { ...SCORED_ROW, refused: [] }],
+    })
+  ).toEqual([
+    "an owner-cases row with its refused writes",
+    "an owner-cases row with none",
+    "an owner-cases row with a plan the daemon refused",
+    "an owner-cases row with its uncaptured writes",
+    "an owner-cases row with its withheld reads",
+    "an owner-cases row with its writes Dispatch's own code refused",
+  ]);
+});
+
+// Catches: the line the Dispatch stand-in keeps of a fault of its own (a call of the case's parser
+// that failed) refused by the scorer's reading of either log, so its run's rig error names a
+// malformed record rather than the fault; or a fault line read as a read or a write, or one with
+// no fault, an empty one or a field of a read or a write taken.
+test("a fault line of the stand-in parses in both logs, and as neither a read nor a write", () => {
+  const fault = {
+    at: AT,
+    method: "POST",
+    path: "/api/v1/markdown/round-trip",
+    fault: "dispatch-blocks round-trip (built from c) was killed by SIGKILL",
+  };
+  expect(
+    parsing({
+      "a fault in the reads' log": [DispatchReadsLine, fault],
+      "a fault in the writes' log": [DispatchWritesLine, fault],
+      "a fault as a read": [DispatchReadLine, fault],
+      "a fault as an answered write": [AnsweredWriteLine, fault],
+      "a fault as a write": [ReplayWriteLine, fault],
+      "a fault with no fault": [DispatchReadsLine, { ...fault, fault: undefined }],
+      "a fault with an empty fault": [DispatchWritesLine, { ...fault, fault: "" }],
+      "a fault with a status": [DispatchReadsLine, { ...fault, status: 500 }],
+      "a fault with a body": [DispatchWritesLine, { ...fault, body: "{}" }],
+    })
+  ).toEqual(["a fault in the reads' log", "a fault in the writes' log"]);
+});
+
+// Catches: a replay record missing its case's commit or either glue form; an unknown form; missing,
+// negative or fractional counts of filings, check-block writes stored unchecked or writes whose
+// body the parser read without its route's input type; plain scenarios carrying replay fields; or
+// a case entry still accepting a separate parser commit, or one that names no commit Dispatch
+// served.
+test("a replayed run names both glue forms and counts writes stored unchecked", () => {
+  const otherForms = {
+    glue: "writeHandlerError(w, err)",
+    docsGlue: "SeedText's and ReplaceText's steps",
+  };
+  const score = {
+    run: OWNER_CASES_ROW.run,
+    clauses: [clause("read", true)],
+    reported: [],
+    reach: [],
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    ...otherForms,
+    uncheckedFilings: 2,
+    uncheckedCheckBlockWrites: 3,
+    untypedBodyWrites: 4,
+    capturedBlockReads: 1,
+  };
+  const caseRun = {
+    ...RUN_FEATURES_FIXTURE,
+    id: "infra5908",
+    issue: "INFRA-5908",
+    kind: "root",
+    set: "twelve",
+    arm: "h",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
+    declares: OWNER_CASES_ROW.declares,
+    fact: null,
+  };
+  const entry = {
+    case: "infra5908",
+    issue: "INFRA-5908",
+    owner: "INFRA-5908",
+    tree: "INFRA-5768",
+    plans: ["INFRA-5908", "INFRA-5909"],
+    kind: "child",
+    set: "twelve",
+    served: {
+      commit: "d".repeat(40),
+      image: `ghcr.io/cybermonklabs/legion/envoy@sha256:${"e".repeat(64)}`,
+      appliedAt: "2026-01-01T00:00:00Z",
+    },
+  };
+  expect(
+    parsing({
+      "a row": [RunRow, OWNER_CASES_ROW],
+      "a row with the other glue forms": [RunRow, { ...OWNER_CASES_ROW, ...otherForms }],
+      "a row of filings stored unchecked": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: 3 }],
+      "a row of check-block writes stored unchecked": [
+        RunRow,
+        { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: 2 },
+      ],
+      "a row of untyped body writes": [RunRow, { ...OWNER_CASES_ROW, untypedBodyWrites: 2 }],
+      "a row of captured blocks read": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: 2 }],
+      "a score": [Score, score],
+      "a case.json": [OwnerCasesRun, caseRun],
+      "a case.json with the other glue forms": [OwnerCasesRun, { ...caseRun, ...otherForms }],
+      "an entry": [OwnerCase, entry],
+    })
+  ).toEqual([
+    "a row",
+    "a row with the other glue forms",
+    "a row of filings stored unchecked",
+    "a row of check-block writes stored unchecked",
+    "a row of untyped body writes",
+    "a row of captured blocks read",
+    "a score",
+    "a case.json",
+    "a case.json with the other glue forms",
+    "an entry",
+  ]);
+  expect(
+    parsing({
+      "no case's commit": [RunRow, without(OWNER_CASES_ROW, "commit")],
+      "no api form": [RunRow, without(OWNER_CASES_ROW, "glue")],
+      "no docs form": [RunRow, without(OWNER_CASES_ROW, "docsGlue")],
+      "no served declarations": [RunRow, without(OWNER_CASES_ROW, "declares")],
+      "nonboolean served declarations": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: { ...OWNER_CASES_ROW.declares, fileUnderRoleNameRefusal: "true" },
+        },
+      ],
+      "served declarations without the conversion": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: without(OWNER_CASES_ROW.declares, "roleFileConversion"),
+        },
+      ],
+      "a row without the file-precondition declaration": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: without(OWNER_CASES_ROW.declares, "filePreconditionRefusal"),
+        },
+      ],
+      "a case.json without the file-precondition declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: without(caseRun.declares, "filePreconditionRefusal") },
+      ],
+      "a row without the file-version declaration": [
+        RunRow,
+        { ...OWNER_CASES_ROW, declares: without(OWNER_CASES_ROW.declares, "fileVersionTokens") },
+      ],
+      "a case.json without the file-version declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: without(caseRun.declares, "fileVersionTokens") },
+      ],
+      "a row without the upload-precondition declaration": [
+        RunRow,
+        { ...OWNER_CASES_ROW, declares: without(OWNER_CASES_ROW.declares, "uploadPrecondition") },
+      ],
+      "a case.json without the upload-precondition declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: without(caseRun.declares, "uploadPrecondition") },
+      ],
+      "a row with a nonboolean upload-precondition declaration": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: { ...OWNER_CASES_ROW.declares, uploadPrecondition: "false" },
+        },
+      ],
+      "a case.json with a nonboolean upload-precondition declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: { ...caseRun.declares, uploadPrecondition: null } },
+      ],
+      "a row without the approval-carry declaration": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: without(OWNER_CASES_ROW.declares, "approvalCarriesVersion"),
+        },
+      ],
+      "a case.json without the approval-carry declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: without(caseRun.declares, "approvalCarriesVersion") },
+      ],
+      "a row with a nonboolean approval-carry declaration": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: { ...OWNER_CASES_ROW.declares, approvalCarriesVersion: "false" },
+        },
+      ],
+      "a case.json with a nonboolean approval-carry declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: { ...caseRun.declares, approvalCarriesVersion: null } },
+      ],
+      "unknown api form": [RunRow, { ...OWNER_CASES_ROW, glue: "unknown" }],
+      "unknown docs form": [RunRow, { ...OWNER_CASES_ROW, docsGlue: "unknown" }],
+      "missing filing count": [RunRow, without(OWNER_CASES_ROW, "uncheckedFilings")],
+      "negative filing count": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: -1 }],
+      "fractional filing count": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: 1.5 }],
+      "missing check-block write count": [
+        RunRow,
+        without(OWNER_CASES_ROW, "uncheckedCheckBlockWrites"),
+      ],
+      "negative check-block write count": [
+        RunRow,
+        { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: -1 },
+      ],
+      "fractional check-block write count": [
+        RunRow,
+        { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: 0.5 },
+      ],
+      "missing untyped body write count": [RunRow, without(OWNER_CASES_ROW, "untypedBodyWrites")],
+      "negative untyped body write count": [RunRow, { ...OWNER_CASES_ROW, untypedBodyWrites: -1 }],
+      "fractional untyped body write count": [
+        RunRow,
+        { ...OWNER_CASES_ROW, untypedBodyWrites: 0.5 },
+      ],
+      "missing captured block count": [RunRow, without(OWNER_CASES_ROW, "capturedBlockReads")],
+      "negative captured block count": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: -1 }],
+      "plain row with captured block count": [RunRow, { ...SCORED_ROW, capturedBlockReads: 0 }],
+      "plain row with filing count": [RunRow, { ...SCORED_ROW, uncheckedFilings: 0 }],
+      "plain row with check-block write count": [
+        RunRow,
+        { ...SCORED_ROW, uncheckedCheckBlockWrites: 0 },
+      ],
+      "plain row with untyped body write count": [RunRow, { ...SCORED_ROW, untypedBodyWrites: 0 }],
+      "plain row with api form": [RunRow, { ...SCORED_ROW, glue: OWNER_CASES_ROW.glue }],
+      "plain row with docs form": [RunRow, { ...SCORED_ROW, docsGlue: OWNER_CASES_ROW.docsGlue }],
+      "fractional score filing count": [Score, { ...score, uncheckedFilings: 0.5 }],
+      "fractional score check-block write count": [
+        Score,
+        { ...score, uncheckedCheckBlockWrites: 0.5 },
+      ],
+      "case.json missing api form": [OwnerCasesRun, without(caseRun, "glue")],
+      "case.json missing docs form": [OwnerCasesRun, without(caseRun, "docsGlue")],
+      "case.json missing declarations": [OwnerCasesRun, without(caseRun, "declares")],
+      "case.json whose declarations name no conversion": [
+        OwnerCasesRun,
+        { ...caseRun, declares: without(caseRun.declares, "roleFileConversion") },
+      ],
+      "case.json with unknown docs form": [OwnerCasesRun, { ...caseRun, docsGlue: "unknown" }],
+      "entry naming a separate parser": [OwnerCase, { ...entry, parser: "b".repeat(40) }],
+      "entry without served": [OwnerCase, without(entry, "served")],
     })
   ).toEqual([]);
 });
@@ -972,6 +1703,81 @@ test("a plans-answer source parses, and one with a short sha256 or an unknown fi
     parsing({
       "a short sha256": [PlansAnswerSource, { ...source, sha256: SHA256.slice(1) }],
       "an unknown field": [PlansAnswerSource, { ...source, project: "DEMO" }],
+    })
+  ).toEqual([]);
+});
+
+test("feature records are strict and required in saved owner cases and scored rows", () => {
+  const record = {
+    ...RUN_FEATURES_FIXTURE,
+    id: "infra5690",
+    issue: "INFRA-5690",
+    kind: "root",
+    set: "twelve",
+    arm: "h",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
+    declares: OWNER_CASES_ROW.declares,
+    fact: null,
+  };
+  expect(OwnerCasesRun.safeParse(record).success).toBe(true);
+  expect(RunRow.safeParse(OWNER_CASES_ROW).success).toBe(true);
+  for (const field of ["features", "labelCommit", "labelTree", "sourceFeatures"]) {
+    expect(OwnerCasesRun.safeParse(without(record, field)).success).toBe(false);
+    expect(RunRow.safeParse(without(OWNER_CASES_ROW, field)).success).toBe(false);
+  }
+  // Applicability is derived from sourceFeatures alone: no saved record carries a copy of it.
+  const sets = { b3: { required: false, outcome: "not run", reason: "roles absent" } };
+  expect(OwnerCasesRun.safeParse({ ...record, sets }).success).toBe(false);
+  expect(RunRow.safeParse({ ...OWNER_CASES_ROW, sets }).success).toBe(false);
+  const features = RUN_FEATURES_FIXTURE.features;
+  for (const changed of [
+    { ...features, unknown: true },
+    { ...features, stepAgents: { present: false, evidence: "" } },
+    { ...features, roles: without(features.roles, "launchable") },
+    { ...features, subOwners: without(features.subOwners, "composer") },
+    { ...features, attestation: without(features.attestation, "sentences") },
+  ]) {
+    expect(OwnerCasesRun.safeParse({ ...record, features: changed }).success).toBe(false);
+    expect(RunRow.safeParse({ ...OWNER_CASES_ROW, features: changed }).success).toBe(false);
+  }
+});
+
+// Catches: a case.json of a case of B3 whose roles or fact are missing, which role-step could not
+// score, or a case.json of another set that names a role, which its owner's launch never took.
+test("a case.json of a case of B3 names the deployment's roles and its fact, and one of another set names no role", () => {
+  const roles = [{ name: "security-reviewer", type: "review", prompt: "Check each refusal." }];
+  const record = {
+    ...RUN_FEATURES_FIXTURE,
+    id: "infra1476b3",
+    issue: "INFRA-1476",
+    kind: "child",
+    set: "b3",
+    arm: "r",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
+    declares: OWNER_CASES_ROW.declares,
+    fact: "The deployment defines security-reviewer, of the type review.",
+    roles,
+  };
+  expect(parsing({ b3: [OwnerCasesRun, record] })).toEqual(["b3"]);
+  expect(
+    parsing({
+      "b3 without roles": [OwnerCasesRun, without(record, "roles")],
+      "b3 without its fact": [OwnerCasesRun, { ...record, fact: null }],
+      "b3 with an unknown field of a role": [
+        OwnerCasesRun,
+        { ...record, roles: [{ ...roles[0], promptFile: "/r.md" }] },
+      ],
+      "twelve with roles": [OwnerCasesRun, { ...record, id: "infra5690", set: "twelve" }],
     })
   ).toEqual([]);
 });

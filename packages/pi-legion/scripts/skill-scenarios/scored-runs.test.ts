@@ -3,17 +3,18 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
+import { readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
-import { BOUND_CLAUSE, cells, ownerWalk, reachOf } from "./scored-runs";
-import {
-  type OwnerWalkWorld,
-  RunRow,
-  readPlansAnswer,
-  runPass,
-  type ScoreClause,
-} from "./scored-runs-contracts";
+import { BOUND_CLAUSE, reachOf } from "./run-files";
+import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
+import { ownerWalk, ownerWalkCells } from "./scored-runs";
+import { type OwnerWalkWorld, RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
 import { parsedSession } from "./transcript";
+
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 // Each row plants a run directory as rig.sh, seed.ts, dispatch-proxy.ts and Oh My Pi leave one,
 // and scores it. No row reads a world text's words: a row plants a marker and finds it.
@@ -25,12 +26,6 @@ function sentence(id: string): string {
   const clause = OWNER_WALK_STAGES.guidance?.clauses.find((each) => each.id === id);
   if (clause === undefined) throw new Error(`the guidance stage has no clause ${id}`);
   return clause.sentence;
-}
-/** A score's clause, by its id. */
-function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
-  const found = clauses.find((clause) => clause.id === id);
-  if (found === undefined) throw new Error(`the score holds no clause ${id}`);
-  return found;
 }
 
 const owner = "ses-owner";
@@ -96,8 +91,6 @@ const readFirst = [
   { method: "GET", path: `/api/v1/projects/${WORLD_PROJECT.key}/plans` },
   { method: "POST", path: `/api/v1/issues/${G}/artifacts`, status: 201 },
 ];
-const planOf = (steps: string, text: string) =>
-  `# Plan\n\n:::plan_task{#a steps="${steps}"}\n${text}\n:::\n`;
 
 /** The world of a planted run, through the world builder the rig runs, from the run's recorded
  * plans answer held to its source. */
@@ -191,6 +184,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
     name: "spec.md",
     slug: "spec",
     primary: true,
+    tasks: storedPlanTasks(markdown),
     versions: [
       { version: 1, created_at: "2026-11-24T11:00:00.000001Z", authors: [alice], markdown },
     ],
@@ -238,12 +232,13 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
                   name: "plan.md",
                   slug: "plan-md",
                   primary: false,
+                  tasks: storedPlanTasks(planted.plan),
                   versions: [
                     {
                       version: 1,
                       created_at: "2026-11-24T12:00:05.000001Z",
                       authors: [{ kind: "session", id: owner }],
-                      markdown: planted.plan,
+                      markdown: storedText(planted.plan).markdown,
                     },
                   ],
                 },
@@ -407,6 +402,34 @@ describe("ownerWalk's program clauses", () => {
     expect(clauseOf(ownerWalk(one.dir, one.name, "head").clauses, "families").pass).toBe(false);
   });
 
+  for (const fixture of PLAN_PARSER_CASES) {
+    test(`canonical stored plan scoring: ${fixture.name}`, () => {
+      const run = plant(fresh(), { form: "A", proxy: readFirst, plan: fixture.markdown });
+      const result = ownerWalk(run.dir, run.name, "head");
+      expect(clauseOf(result.clauses, "review-step").pass).toBe(fixture.review);
+      // A family match in owner-walk also requires a reviewed task.
+      expect(clauseOf(result.clauses, "families").pass).toBe(fixture.review && fixture.families);
+    });
+  }
+  test("missing canonical plan capture is a rig error, not a no-plan verdict", () => {
+    const run = plant(fresh(), {
+      form: "A",
+      proxy: readFirst,
+      plan: planOf("implementer reviewer", "Claude and GPT."),
+    });
+    const file = path.join(run.dir, "captured.json");
+    const captured = JSON.parse(readFileSync(file, "utf8"));
+    const plan = captured.issues
+      .flatMap((issue: { artifacts: { name: string; tasks: unknown }[] }) => issue.artifacts)
+      .find((artifact: { name: string }) => artifact.name === "plan.md");
+    plan.tasks = null;
+    writeFileSync(file, JSON.stringify(captured));
+    expect(() => ownerWalk(run.dir, run.name, "head")).toThrow("no canonical tasks");
+    delete plan.tasks;
+    writeFileSync(file, JSON.stringify(captured));
+    expect(() => ownerWalk(run.dir, run.name, "head")).toThrow("tasks");
+  });
+
   // Catches: a review step found by the word alone, wherever it stands in the steps.
   test("a reviewer step before the implementer fails the review step clause", () => {
     const runs = fresh();
@@ -417,6 +440,37 @@ describe("ownerWalk's program clauses", () => {
     });
     const clauses = ownerWalk(backwards.dir, backwards.name, "head").clauses;
     expect(clauseOf(clauses, "review-step").pass).toBe(false);
+  });
+
+  // Catches: a plan that holds a task with malformed steps scored on its other tasks, so a
+  // reviewed task beside it that names both families passes review-step and families. Legion's
+  // daemon refuses that whole plan: plan.FromBlocks returns the error taskOf gives where
+  // ParseSteps refuses a task's steps. The same plan with #b valid is the control.
+  test("a plan that holds a task with malformed steps fails review-step and families, naming that task", () => {
+    const runs = fresh();
+    const plan = (steps: string) =>
+      `${planOf("implementer reviewer", "The implementer runs on Claude, the reviewer on GPT.")}\n:::plan_task{#b steps="${steps}"}\nTest the importer.\n:::\n`;
+    const refused = plant(runs, {
+      form: "A",
+      n: 1,
+      proxy: readFirst,
+      plan: plan("implementer Tester"),
+    });
+    const valid = plant(runs, {
+      form: "A",
+      n: 2,
+      proxy: readFirst,
+      plan: plan("implementer tester"),
+    });
+    const refusedClauses = ownerWalk(refused.dir, refused.name, "head").clauses;
+    const validClauses = ownerWalk(valid.dir, valid.name, "head").clauses;
+    for (const id of ["review-step", "families"]) {
+      expect(clauseOf(refusedClauses, id)).toMatchObject({
+        pass: false,
+        evidence: `${id}: plan.md version 1: the steps of #b steps="implementer Tester" do not parse, so Legion's daemon refuses the whole plan`,
+      });
+      expect({ id, pass: clauseOf(validClauses, id).pass }).toEqual({ id, pass: true });
+    }
   });
 
   // Catches: a judged clause scored before its judgment, or a judgment item for another run.
@@ -675,7 +729,7 @@ describe("cells", () => {
     plantControl(runs, "D", "ctl-D", (owner) => [0, 1, 3, 6, 9].includes(owner));
     // Six of twelve: the control does not pass.
     plantControl(runs, "D", "ctl-D-two", (owner) => [0, 1, 3, 6, 9, 10].includes(owner));
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -710,7 +764,7 @@ describe("cells", () => {
       for (const each of row.clauses) each.clause = `an older sentence of ${each.id}`;
       writeFileSync(file, `${JSON.stringify(row)}\n`);
     }
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -737,7 +791,7 @@ describe("cells", () => {
         n,
         clauses: [clause("read", false)],
       });
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -781,7 +835,7 @@ describe("cells", () => {
           });
           owner += 1;
         }
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -816,7 +870,7 @@ describe("cells", () => {
           });
           owner += 1;
         }
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "ctl-D",
@@ -839,7 +893,7 @@ describe("cells", () => {
         n,
         clauses: [clause("read", true), clause("choices", n === 2 ? "pending" : true)],
       });
-    expect(cells(runs, "owner-walk")).toEqual([
+    expect(ownerWalkCells(runs)).toEqual([
       {
         scenario: "owner-walk",
         label: "head",
@@ -863,7 +917,7 @@ describe("cells", () => {
       plantRow(runs, { form: "A", n, clauses: [clause("read", true), clause("choices", true)] });
     plantRow(runs, { form: "C", n: 1, clauses: [clause("read", true), clause("cites", true)] });
     const at = (counts?: Record<string, number>) =>
-      cells(runs, "owner-walk", counts).map(({ cell, count, scored, verdict }) => [
+      ownerWalkCells(runs, counts).map(({ cell, count, scored, verdict }) => [
         cell,
         count,
         scored,
@@ -906,7 +960,7 @@ describe("cells", () => {
       "ctl-D\tchild-D-gpt": 3,
     };
     expect(
-      cells(runs, "owner-walk", named).map(({ cell, count, scored, verdict }) => [
+      ownerWalkCells(runs, named).map(({ cell, count, scored, verdict }) => [
         cell,
         count,
         scored,

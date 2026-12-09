@@ -80,7 +80,7 @@ export async function fileWorldIssue<Part extends string>(
 }
 
 /** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */
-async function agentGet<T>(route: string): Promise<T> {
+export async function agentGet<T>(route: string): Promise<T> {
   const response = await fetch(new URL(route, baseUrl), {
     headers: { Authorization: `Bearer ${e2eAgentToken}` },
   });

@@ -7,6 +7,7 @@ go_library(
         "cause.go",
         "check.go",
         "commitfiles.go",
+        "credentials.go",
         "errors.go",
         "fionread_darwin.go",
         "fionread_linux.go",
@@ -51,6 +52,7 @@ go_library(
         "@com_github_spf13_viper//:viper",
         "@com_github_zricethezav_gitleaks_v8//config",
         "@com_github_zricethezav_gitleaks_v8//detect",
+        "@com_github_zricethezav_gitleaks_v8//regexp",
         "@com_github_zricethezav_gitleaks_v8//report",
         "@org_golang_x_sys//unix",
     ],
@@ -64,6 +66,7 @@ go_test(
         "cause_test.go",
         "check_test.go",
         "commitfiles_test.go",
+        "credentials_test.go",
         "curl_hook_test.go",
         "errors_test.go",
         "gh_fields_test.go",
@@ -126,6 +129,8 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
+        "@com_github_zricethezav_gitleaks_v8//config",
+        "@com_github_zricethezav_gitleaks_v8//detect",
     ] + select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",

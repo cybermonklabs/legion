@@ -221,7 +221,7 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
   const before = text.slice(0, headers[0]?.index ?? text.length);
   if (before.trim() !== "") throw new Error(`${file}: text comes before its first entry header`);
   return headers.map((header, index) => {
-    const start = (header.index ?? 0) + header[0].length + 1;
+    const start = header.index + header[0].length + 1;
     const body = text.slice(start, headers[index + 1]?.index ?? text.length).trimEnd();
     if (body.trim() === "") throw new Error(`${file}: the entry ${header[0]} has no text`);
     return { kind: header[1] ?? "", at: time(header[2] ?? "", file), body };
@@ -530,7 +530,7 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
   // The run's session is the one its transcript's header names; a run with no transcript wrote
   // nothing. A message or comment the run deleted is left out and counted, as
   // fetch-spec-sources.ts's `standing` leaves a deleted post out: Dispatch reads it with its body
-  // empty, which the judges would take as something the run said (dispatch://INFRA-1523).
+  // empty, which the judges would take as something the run said.
   const runSession = sessionId(session(runDir));
   const texts: AgentText[] = [];
   let deleted = 0;

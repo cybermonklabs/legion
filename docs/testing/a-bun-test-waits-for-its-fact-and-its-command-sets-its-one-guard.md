@@ -19,6 +19,7 @@
   and if that row's own cleanup runs past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its own hook timeout, which Bun arms a clock of its own for;
   and a hook or a row whose work is one measured download or one measured process run with no shared wait in it.
   Such a row takes a guard of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's), and the `"//"` note of its package's `package.json`, where the command's guards are written, gives that number with the readings and their runs.
+  `@legion/test-fixtures/row-clock`'s `onRowClock(limitMs, run)` gives a row's own guard to `useRowGuard` and to each process that `spawnWithin` or `spawnWithinAsync` starts in `run`'s async chain until `run` settles (`rowWithLimit` in `packages/pi-legion/scripts/skill-scenarios/test-limit.ts` calls it).
   A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
   each moves to its command's guard as it is carried to the shared wait.

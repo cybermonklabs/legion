@@ -5,20 +5,25 @@
 # reach, the last lines of each log of a run the rig failed, and a line for each case's cell
 # (rig.sh cell), the last line the last case's.
 #
-#   scored-job.sh <scenario> <label group> [--case <case>] [--count <n>]
+#   scored-job.sh owner-walk <label group> [--case <case>] [--count <n>]
+#   scored-job.sh owner-cases <label group> [--case <case>-<arm>-<family> | --case <case>-<family>]
+#                 [--count <n>]
+#   scored-job.sh separate-pod <label group> [--case <kind>] [--count <n>]
+#   scored-job.sh controller-p0 pair [--case <family>] [--count <n>]
 #
-# Its scenarios are owner-walk, separate-pod and controller-p0. Their label groups use the commit
-# of the label checkout (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout).
-# A label tree is a worktree of THIS checkout at that commit (rig.sh label-tree).
-# Groups that build label trees need that commit in this checkout, or they stop with
+# Its scenarios are owner-walk, owner-cases, separate-pod and controller-p0. The label groups of
+# owner-walk and separate-pod use the commit of the label checkout (SKILL_SCENARIOS_LABEL_CHECKOUT,
+# default this checkout). A label tree is a worktree of THIS checkout at that commit (rig.sh
+# label-tree). Groups that build label trees need that commit in this checkout, or they stop with
 # "<commit> not in this checkout".
 #   owner-walk
 #     head      head, the tree of controls/owner-walk-head.txt: forms A, B and C
 #     controls  ctl-d, the tree of controls/owner-walk-D.txt, and ctl-e, of controls/owner-walk-E.txt:
 #               forms D and E. ctl-d's tree must differ from head's tree, which the Job builds for
 #               that check alone, in the lines of D's patch alone (rig.sh unpatch-holds), or the Job
-#               stops before any run. ctl-e is the control of form E only at a label that carries
-#               #5564's skills trim (controls/owner-walk-E.txt)
+#               stops before any run. ctl-e is the control of form E only at a label whose skills
+#               hold the choice texts controls/owner-walk-E.txt drops and no other (its header says
+#               why)
 #   separate-pod
 #     head      the label `head`, the checkout itself: every kind
 #     controls  ctl-4611, the tree of controls/separate-pod.txt: every kind, with the two prompt
@@ -41,6 +46,36 @@
 # cell; one of a control form, D or E, on the control's own cell over every owner of the form,
 # which one case's runs cannot fill: the Job prints it UNKNOWN until each owner's runs are in.
 #
+# owner-cases' label groups, each a label tree of the label checkout's commit, which must hold the
+# arms' manifests, controls/owner-cases-D.txt and controls/owner-cases-E.txt, and their texts: the
+# Job fetches that commit's objects into this checkout first, since every label tree is a worktree
+# of THIS checkout. Each arm's label, and whether it takes the guidance, is owner-cases.ts arm's.
+#   head      the label `head`, the commit as it is (rig.sh label-tree's `-`): arms h and n
+#   controls  ctl-d and ctl-e, the trees of the label checkout's controls/owner-cases-D.txt and
+#             controls/owner-cases-E.txt, their files named from its
+#             packages/pi-legion/scripts/skill-scenarios, and ctl-r, the commit with the one line
+#             of its daemon's non-test Go that calls DeploymentRolesFragment( taken out, read in
+#             head's tree (roles-line-tree.sh, which refuses arm r by name where the label
+#             holds no such line or more than one): arms d, e and r
+#   all       head, ctl-d, ctl-e and ctl-r: arms h, n, d, e and r
+# A case of set b2 takes arms h, n and e alone, and a case of b3 h and r alone (owner-cases.ts
+# cases). --case <case>-<arm>-<family> runs one run case, of an arm of the group; --case
+# <case>-<family> runs every arm of the group that the case's set takes, on that family; without
+# --case, every run case of the group's arms of the family SKILL_SCENARIOS_FAMILY names. Once head's
+# features are read, the Job leaves out each run case whose set the original source head does not
+# run (`owner-cases.ts unrun`), saying why, and stops where it leaves out every one, as it does at a
+# head that holds sub-owners, which runs no set, after it prints the cells of those run cases, each
+# set the head requires UNKNOWN with the reason (`score.ts cells`): so a Job at a head whose launch
+# takes no roles makes no ctl-r tree, runs its other arms, and its cells record
+# B3 as not run. --count is each run case's scored runs, by default its arm's runs (owner-cases.ts
+# cases), and a --count above a run case's arm's runs is refused before anything starts: an arm's
+# cells count no more runs of a case than its arm takes. Each needs
+# SKILL_SCENARIOS_OWNER_CASES_BUNDLES, the directory of the cases' staged bundles, and a Job with a
+# run case of an arm given the guidance (h, d, r) needs SKILL_SCENARIOS_OWNER_CASES_GUIDANCE, the
+# plan guidance file (rig.sh's header). Its cell lines name each run case's launches and how many
+# of them ended on a gateway 429 (rig.sh cell), and the cells (`score.ts cells`) and each arm's
+# line (`score.ts arms`) are of the run cases the Job ran, at its counts, and come before them.
+#
 # Controller-p0 takes the group `pair`: `head` is the label checkout and `base-step3` is a
 # tree of that same commit with the previous step 3 (controls/controller-p0-base-step3.txt).
 # --case or SKILL_SCENARIOS_FAMILY names one family from controller-p0.ts cases. One batch runs
@@ -51,10 +86,13 @@
 # LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so
 # the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each
 # unless the variable of the rig's own is set; for owner-walk, the capture of a real plans read at
-# the label checkout (rig.sh plans-capture), whose answer every owner-walk proxy serves, its keys mapped
-# to the run's; each label's tree (none for separate-pod's or controller-p0's head, the checkout
-# itself), its `bun install --frozen-lockfile`, and its profile; each case's batch; then the rows,
-# the reach lines and the cells.
+# the label checkout (rig.sh plans-capture), whose answer every owner-walk proxy serves, its keys
+# mapped to the run's, and for owner-cases, the label checkout's objects, then head's tree and its
+# feature record (rig.sh source-features), read before any control's tree exists and given to every
+# arm as SKILL_SCENARIOS_SOURCE_FEATURES, in a Job of controls alone too; each label's tree (none
+# for separate-pod's or controller-p0's head, the checkout itself), its `bun install
+# --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines and the
+# cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
 # Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
@@ -98,7 +136,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
-usage="usage: scored-job.sh <scenario> <label group> [--case <case>] [--count <n>]"
+usage="usage: scored-job.sh <scored scenario> <label group> [--case <case>] [--count <n>]"
 
 say() { printf 'scored-job: %s\n' "$*"; }
 refuse() {
@@ -120,34 +158,86 @@ while [ $# -gt 0 ]; do
   *) refuse "$1 is no option; $usage" ;;
   esac
 done
-case $scenario in
-owner-walk) case_var=SKILL_SCENARIOS_OWNER_WALK_CASE ;;
-separate-pod) case_var=SKILL_SCENARIOS_SEPARATE_POD_KIND ;;
-controller-p0) case_var=SKILL_SCENARIOS_FAMILY ;;
-*) refuse "$scenario is no scenario a Job runs: use owner-walk, separate-pod or controller-p0" ;;
-esac
+# The scenario's facts (scored-scenarios.ts SCORED): the variable that names a run's case, the tool
+# that lists its cases, what a case's second field names (its group field: owner-walk's form,
+# owner-cases' arm, `-` for a case of one field) and the prefix of its steps below (its job). A
+# scenario that is none is refused, and so is one whose steps this Job does not hold.
+facts=$(bun "$here/scored-scenarios.ts" "$scenario" caseVariable casesTool group job 2>&1) ||
+  refuse "$scenario is no scenario a Job runs: $facts"
+read -r case_var cases_tool form_word job <<<"$facts"
+cases_tool=$here/$cases_tool
 [ -z "$count" ] || [[ $count =~ ^[1-9][0-9]*$ ]] || refuse "--count '$count' is not a whole number above 0"
-forms=()
-case $scenario:$group in
-owner-walk:head) labels=(head) forms=(A B C) ;;
-owner-walk:controls) labels=(ctl-d ctl-e) forms=(D E) ;;
-owner-walk:*) refuse "the label group '$group' is none of head and controls" ;;
-separate-pod:head) labels=(head) ;;
-separate-pod:controls) labels=(ctl-4611) ;;
-separate-pod:*) refuse "the label group '$group' is none of head and controls" ;;
-controller-p0:pair) labels=(head base-step3) ;;
-controller-p0:*) refuse "controller-p0 runs the label group pair, not '$group'" ;;
-esac
 
-# label_of CASE is the group's label of CASE: owner-walk's by the case's form, separate-pod's the
-# group's one label. manifest_of LABEL is the manifest of a label, and patch_of LABEL the patch
-# rig.sh unpatch-holds holds its tree to, when it has one.
-label_of() {
+# The steps every scenario's steps share.
+# case_runs NAME prints the scored runs the cases tool gives the case NAME; case_count NAME the
+# count the Job runs it to, --count where it is given.
+case_runs() { sed -n "s/^$1 //p" <<<"$all_cases"; }
+case_count() { if [ -n "$count" ]; then echo "$count"; else case_runs "$1"; fi; }
+# case_counts prints, as `score.ts cells` and `score.ts arms` take them, the count the Job runs each
+# of its cases to under each label that runs it, keyed `<label>\t<case>`, as check-stored keys them
+# from the cell lines below.
+case_counts() {
+  local name label of_case
+  for name in "${selected[@]}"; do
+    mapfile -t of_case < <("${job}_label" "$name")
+    for label in "${of_case[@]}"; do printf '%s\t%s\t%s\n' "$label" "$name" "$(case_count "$name")"; done
+  done | jq -c -R -s 'split("\n") | map(select(length > 0) | split("\t")) |
+    map({key: (.[0] + "\t" + .[1]), value: (.[2] | tonumber)}) | from_entries'
+}
+# install_checkout installs the label checkout's packages, when it is not this checkout.
+install_checkout() {
+  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+    refuse "bun install --frozen-lockfile in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+}
+# select_cases sets selected to the case --case names, which must be of a group field the label
+# group runs, or without --case to each case of the group's group fields on the family
+# SKILL_SCENARIOS_FAMILY names, and family to their family.
+select_cases() {
+  local name form of_family
+  if [ -n "$one_case" ]; then
+    grep -q "^$one_case " <<<"$all_cases" ||
+      refuse "--case '$one_case' is no case of $scenario; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
+    IFS=- read -r _ form _ <<<"$one_case"
+    [[ " ${forms[*]} " == *" $form "* ]] || refuse "--case $one_case is of $form_word $form, which the label group $group does not run (${forms[*]})"
+    selected=("$one_case")
+  else
+    case ${SKILL_SCENARIOS_FAMILY:-} in claude | gpt) ;; *) refuse "a Job of every case of its group runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt, or name --case" ;; esac
+    while read -r name _; do
+      IFS=- read -r _ form of_family <<<"$name"
+      [ "$of_family" = "$SKILL_SCENARIOS_FAMILY" ] && [[ " ${forms[*]} " == *" $form "* ]] || continue
+      selected+=("$name")
+    done <<<"$all_cases"
+  fi
+  [ ${#selected[@]} -gt 0 ] || refuse "${cases_tool##*/} cases names no case of the ${form_word}s ${forms[*]}"
+  family=${selected[0]##*-}
+}
+
+# Each scored scenario's steps, named <job>_<step> by its row's job, which the Job runs in this
+# order:
+#   <job>_groups       sets labels, the label group's labels in its order, and forms, the group
+#                      fields of the cases it runs, or refuses a group the scenario has none of
+#   <job>_label CASE   prints each label of the group that runs CASE, one a line
+#   <job>_select       sets selected, the Job's cases, and family, their model family
+#   <job>_inputs       refuses a Job that lacks what it takes, before anything starts
+#   <job>_prepare      readies what the labels' trees and the runs need, after the pod's own bun
+#                      install
+#   <job>_tree LABEL   builds LABEL's tree where it has one, and sets tree to the directory its
+#                      profile packs from
+#   <job>_cells        prints the cells (`score.ts cells`), and each arm's line where its cells are
+#                      each arm's (`score.ts arms`)
+job_steps=(groups label select inputs prepare tree cells)
+
+# owner-walk: each label a tree of this checkout's controls, head's included, which applies its
+# manifest (the header's owner-walk groups).
+owner_walk_groups() {
+  case $group in
+  head) labels=(head) forms=(A B C) ;;
+  controls) labels=(ctl-d ctl-e) forms=(D E) ;;
+  *) refuse "the label group '$group' is none of head and controls" ;;
+  esac
+}
+owner_walk_label() {
   local form
-  [ "$scenario" != separate-pod ] || {
-    echo "${labels[0]}"
-    return 0
-  }
   IFS=- read -r _ form _ <<<"$1"
   case $group:$form in
   head:*) echo head ;;
@@ -155,63 +245,231 @@ label_of() {
   controls:E) echo ctl-e ;;
   esac
 }
-manifest_of() {
-  case $1 in
-  head) echo "$here/controls/owner-walk-head.txt" ;;
-  ctl-d) echo "$here/controls/owner-walk-D.txt" ;;
-  ctl-e) echo "$here/controls/owner-walk-E.txt" ;;
-  ctl-4611) echo "$here/controls/separate-pod.txt" ;;
-  base-step3) echo "$here/controls/controller-p0-base-step3.txt" ;;
-  esac
+owner_walk_select() { select_cases; }
+owner_walk_inputs() { :; }
+owner_walk_prepare() {
+  install_checkout
+  # The recorded plans read, at the label checkout: owner-walk's owners read earlier plans.
+  bash "$rig" plans-capture "$checkout" "$SKILL_SCENARIOS_WORK/plans"
+  export SKILL_SCENARIOS_PLANS_ANSWER=$SKILL_SCENARIOS_WORK/plans
 }
-patch_of() {
+owner_walk_tree() {
+  local manifest
   case $1 in
-  ctl-d) echo "$here/controls/patches/owner-walk-D.patch" ;;
-  ctl-4611) echo "$here/controls/patches/separate-pod.patch" ;;
+  head) manifest=owner-walk-head.txt ;;
+  ctl-d) manifest=owner-walk-D.txt ;;
+  ctl-e) manifest=owner-walk-E.txt ;;
   esac
+  bash "$rig" label-tree "$1" "$commit" "$here/controls/$manifest"
+  if [ "$1" = ctl-d ]; then
+    # D's tree against form A's, both with the plan reference's plans-read lines taken out: never
+    # against the commit, from which every form's tree differs in those lines too.
+    bash "$rig" label-tree head "$commit" "$here/controls/owner-walk-head.txt"
+    bash "$rig" unpatch-holds ctl-d head "$here/controls/patches/owner-walk-D.patch"
+  fi
+  tree=$SKILL_SCENARIOS_WORK/label-trees/$1/tree
+}
+# A Job of one case prints its case's cell alone: a control's cell needs every owner's runs.
+owner_walk_cells() {
+  [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
 }
 
-# The cases of the Job, each with its count.
-all_cases=$(bun "$here/$scenario.ts" cases) || refuse "$scenario.ts cases failed"
-selected=()
-if [ "$scenario" = controller-p0 ]; then
+# owner-cases: every label a tree of the label checkout's commit, each arm's label and guidance
+# owner-cases.ts arm's (the header's "owner-cases' label groups").
+owner_cases_groups() {
+  local form facts label guided
+  case $group in
+  head) labels=(head) forms=(h n) ;;
+  controls) labels=(ctl-d ctl-e ctl-r) forms=(d e r) ;;
+  all) labels=(head ctl-d ctl-e ctl-r) forms=(h n d e r) ;;
+  *) refuse "the label group '$group' is none of head, controls and all" ;;
+  esac
+  # Each arm of the group: its label, and whether it takes the guidance.
+  declare -gA arm_label=() arm_guidance=()
+  for form in "${forms[@]}"; do
+    facts=$(bun "$cases_tool" arm "$form") || refuse "owner-cases.ts arm $form failed"
+    read -r label guided _ <<<"$facts"
+    arm_label[$form]=$label arm_guidance[$form]=$guided
+  done
+}
+owner_cases_label() {
+  local form
+  IFS=- read -r _ form _ <<<"$1"
+  echo "${arm_label[$form]}"
+}
+# --case <case>-<family> selects each run case of it on that family whose arm the group runs.
+owner_cases_select() {
+  local name kase form of_family
+  if [[ ! $one_case =~ ^[a-z][a-z0-9]*-(claude|gpt)$ ]]; then
+    select_cases
+    return
+  fi
+  while read -r name _; do
+    IFS=- read -r kase form of_family <<<"$name"
+    [ "$kase-$of_family" = "$one_case" ] && [[ " ${forms[*]} " == *" $form "* ]] || continue
+    selected+=("$name")
+  done <<<"$all_cases"
+  [ ${#selected[@]} -gt 0 ] ||
+    refuse "--case $one_case names no run case of owner-cases of the arms the label group $group runs (${forms[*]}); its run cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
+  family=${selected[0]##*-}
+}
+owner_cases_inputs() {
+  local name form runs
+  # An arm's cells count no more runs of a run case than its arm takes, the count its cases tool
+  # gives it: a --count above that is refused, since the cells would drop the runs above it.
+  if [ -n "$count" ]; then
+    for name in "${selected[@]}"; do
+      runs=$(case_runs "$name")
+      [ "$count" -le "$runs" ] ||
+        refuse "--count $count is above the $runs scored runs run case $name takes (${cases_tool##*/} cases): its arm's cells count no more"
+    done
+  fi
+  # The cases' staged bundles, and the plan guidance for a run case of an arm given it (rig.sh
+  # checks each run's again).
+  [ -d "${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-}" ] ||
+    refuse "SKILL_SCENARIOS_OWNER_CASES_BUNDLES '${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-}' is no directory: name the directory of the cases' staged bundles, <case>.json each"
+  for name in "${selected[@]}"; do
+    IFS=- read -r _ form _ <<<"$name"
+    [ "${arm_guidance[$form]}" != yes ] || [ -f "${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}" ] ||
+      refuse "run case $name is of arm $form, which runs with the plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file (got '${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}')"
+  done
+}
+# The label checkout's commit, whose objects every label tree, a worktree of this checkout, needs,
+# and the directory its manifests name their files from; then head's tree, the commit as it is, and
+# its features, read before any control's tree is made, so that a control's removed text never
+# decides which sets the source head requires (rig.sh source-features). Every label's binaries
+# then share one directory, SKILL_SCENARIOS_TEXTS_BIN, so head's tree is built once. Last, the Job
+# leaves out each run case whose set those features do not run (`owner-cases.ts unrun`), saying
+# why, before any other label's tree is made, and stops where that leaves no run case, once it has
+# printed their cells: each set the head requires and does not run is UNKNOWN there, with why.
+owner_cases_prepare() {
+  label_files=$checkout/packages/pi-legion/scripts/skill-scenarios
+  if [ "$checkout" != "$root" ]; then
+    say "the label checkout's objects, at $commit"
+    git -C "$root" fetch --quiet --no-tags "$checkout" HEAD ||
+      refuse "git fetch of the label checkout $checkout's HEAD into $root failed"
+  fi
+  # Read the original source head's features before any control is applied, a control that
+  # removes an enabling sentence among them.
+  bash "$rig" label-tree head "$commit" -
+  local source_checkout=$SKILL_SCENARIOS_WORK/label-trees/head/tree unrun name kept=() left
+  export SKILL_SCENARIOS_TEXTS_BIN=$SKILL_SCENARIOS_WORK/label-texts
+  bash "$rig" source-features "$source_checkout"
+  export SKILL_SCENARIOS_SOURCE_FEATURES=$SKILL_SCENARIOS_WORK/source-features.json
+  unrun=$(bun "$cases_tool" unrun "$SKILL_SCENARIOS_SOURCE_FEATURES") ||
+    refuse "${cases_tool##*/} unrun $SKILL_SCENARIOS_SOURCE_FEATURES failed"
+  for name in "${selected[@]}"; do
+    left=$(sed -n "s/^$name //p" <<<"$unrun")
+    if [ -z "$left" ]; then
+      kept+=("$name")
+    else
+      say "run case $name is left out: set $left"
+    fi
+  done
+  if [ ${#kept[@]} = 0 ]; then
+    mkdir -p "$SKILL_SCENARIOS_WORK/maps/runs"
+    owner_cases_cells
+    refuse "the original source head runs the set of none of the Job's run cases (${selected[*]}), so the Job runs nothing"
+  fi
+  selected=("${kept[@]}")
+}
+# head's tree, which applies no manifest, was made in owner_cases_prepare; ctl-r's is its commit
+# with the line read in head's tree that gives the owner's launch the deployment's roles taken out.
+owner_cases_tree() {
+  case $1 in
+  head) : ;;
+  ctl-d) bash "$rig" label-tree ctl-d "$commit" "$label_files/controls/owner-cases-D.txt" "$label_files" ;;
+  ctl-e) bash "$rig" label-tree ctl-e "$commit" "$label_files/controls/owner-cases-E.txt" "$label_files" ;;
+  ctl-r) bash "$here/roles-line-tree.sh" ctl-r "$commit" "$SKILL_SCENARIOS_WORK/label-trees/head/tree" ;;
+  esac
+  tree=$SKILL_SCENARIOS_WORK/label-trees/$1/tree
+}
+# Each arm's cells and line are of the run cases this Job ran, each at the count it ran it to.
+owner_cases_cells() {
+  local counts
+  counts=$(case_counts)
+  bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario" "$counts"
+  bun "$here/score.ts" arms "$SKILL_SCENARIOS_WORK/maps/runs" "$counts"
+}
+
+# separate-pod: every kind at the group's one label, on the Claude family; head is the label
+# checkout itself, and ctl-4611's tree applies controls/separate-pod.txt of this checkout's controls,
+# held to its patch (the header's separate-pod groups).
+separate_pod_groups() {
+  case $group in
+  head) labels=(head) ;;
+  controls) labels=(ctl-4611) ;;
+  *) refuse "the label group '$group' is none of head and controls" ;;
+  esac
+}
+separate_pod_label() { echo "${labels[0]}"; }
+# --case names one kind; without it, every kind separate-pod.ts cases gives.
+separate_pod_select() {
+  local name
+  if [ -n "$one_case" ]; then
+    grep -q "^$one_case " <<<"$all_cases" ||
+      refuse "--case '$one_case' is no case of $scenario; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
+    selected=("$one_case")
+  else
+    while read -r name _; do selected+=("$name"); done <<<"$all_cases"
+  fi
+  family=claude
+}
+separate_pod_inputs() { :; }
+separate_pod_prepare() { install_checkout; }
+separate_pod_tree() {
+  tree=$checkout
+  [ "$1" != head ] || return 0
+  bash "$rig" label-tree "$1" "$commit" "$here/controls/separate-pod.txt"
+  bash "$rig" unpatch-holds "$1" "$here/controls/patches/separate-pod.patch"
+  tree=$SKILL_SCENARIOS_WORK/label-trees/$1/tree
+}
+separate_pod_cells() {
+  [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
+}
+
+# controller-p0: one family, which both labels of the group pair run, in one batch; base-step3's
+# tree applies controls/controller-p0-base-step3.txt (the header's "Controller-p0").
+controller_p0_groups() {
+  [ "$group" = pair ] || refuse "controller-p0 runs the label group pair, not '$group'"
+  labels=(head base-step3)
+}
+controller_p0_label() { printf '%s\n' "${labels[@]}"; }
+controller_p0_select() {
+  local name families=''
   family=${one_case:-${SKILL_SCENARIOS_FAMILY:-}}
-  families=''
   while read -r name _; do
     [ -n "$name" ] || continue
     if [ "$family" = "$name" ]; then
       selected=("$family")
-      break
+      return
     fi
     families=${families:+$families or }$name
   done <<<"$all_cases"
-  [ ${#selected[@]} -gt 0 ] ||
-    refuse "controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to $families, or name --case $families"
-elif [ -n "$one_case" ]; then
-  grep -q "^$one_case " <<<"$all_cases" ||
-    refuse "--case '$one_case' is no case of $scenario; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
-  if [ "$scenario" = owner-walk ]; then
-    IFS=- read -r _ form _ <<<"$one_case"
-    [[ " ${forms[*]} " == *" $form "* ]] || refuse "--case $one_case is of form $form, which the label group $group does not run (${forms[*]})"
-  fi
-  selected=("$one_case")
-elif [ "$scenario" = separate-pod ]; then
-  while read -r name _; do selected+=("$name"); done <<<"$all_cases"
-else
-  case ${SKILL_SCENARIOS_FAMILY:-} in claude | gpt) ;; *) refuse "a Job of every case of its group runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt, or name --case" ;; esac
-  while read -r name _; do
-    IFS=- read -r _ form family <<<"$name"
-    [ "$family" = "$SKILL_SCENARIOS_FAMILY" ] && [[ " ${forms[*]} " == *" $form "* ]] || continue
-    selected+=("$name")
-  done <<<"$all_cases"
-fi
-[ ${#selected[@]} -gt 0 ] || refuse "$scenario.ts cases names no case of the forms ${forms[*]}"
-# separate-pod runs on the Claude family; owner-walk and controller-p0 name their own.
-case $scenario in
-separate-pod) family=claude ;;
-owner-walk) family=${selected[0]##*-} ;;
-esac
-case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <<<"$all_cases"; fi; }
+  refuse "controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to $families, or name --case $families"
+}
+controller_p0_inputs() { :; }
+controller_p0_prepare() { install_checkout; }
+controller_p0_tree() {
+  tree=$checkout
+  [ "$1" != head ] || return 0
+  bash "$rig" label-tree "$1" "$commit" "$here/controls/controller-p0-base-step3.txt"
+  tree=$SKILL_SCENARIOS_WORK/label-trees/$1/tree
+}
+# The cells at the count this Job ran, not the default, in its label and family keys.
+controller_p0_cells() {
+  bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario" "$(case_counts)"
+}
+
+for step in "${job_steps[@]}"; do
+  declare -F "${job}_$step" >/dev/null || refuse "scored-job.sh has no step $step of $scenario (${job}_$step)"
+done
+labels=() forms=() selected=()
+"${job}_groups"
+# The cases of the Job, each with its count.
+all_cases=$(bun "$cases_tool" cases) || refuse "${cases_tool##*/} cases failed"
+"${job}_select"
+"${job}_inputs"
 
 # The pod's own services and Oh My Pi, as the rig's inputs.
 export SKILL_SCENARIOS_WORK=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/scored-job}
@@ -272,59 +530,35 @@ fi
 say "bun install --frozen-lockfile"
 (cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
   refuse "bun install --frozen-lockfile failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
-[ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-  refuse "bun install --frozen-lockfile in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+"${job}_prepare"
 
-# The recorded plans read, at the label checkout: owner-walk's owners read earlier plans.
-if [ "$scenario" = owner-walk ]; then
-  bash "$rig" plans-capture "$checkout" "$SKILL_SCENARIOS_WORK/plans"
-  export SKILL_SCENARIOS_PLANS_ANSWER=$SKILL_SCENARIOS_WORK/plans
-fi
-
-# Each label of the Job's cases, in the group's order: its tree, and its profile. The profile packs
-# the label's plugins from that tree, and a pack builds through the tree's own node_modules
-# (scripts/e2e/lib/pack-plugin.sh), which a new label tree has none of. Separate-pod's and
-# controller-p0's head is the label checkout itself, installed above.
+# Each label that runs a case of the Job, in the group's order: its tree, and its profile. The
+# profile packs the label's plugins from that tree, and a pack builds through the tree's own
+# node_modules (scripts/e2e/lib/pack-plugin.sh), which a new tree has none of.
 used=()
-if [ "$scenario" = controller-p0 ]; then
-  used=("${labels[@]}")
-else
-  for label in "${labels[@]}"; do
-    for name in "${selected[@]}"; do
-      if [ "$(label_of "$name")" = "$label" ]; then
-        used+=("$label")
-        break
-      fi
-    done
-  done
-fi
-for label in "${used[@]}"; do
-  tree=$checkout
-  if [ "$scenario" = owner-walk ] || [ "$label" != head ]; then
-    bash "$rig" label-tree "$label" "$commit" "$(manifest_of "$label")"
-    tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
-    if [ "$label" = ctl-d ]; then
-      # D's tree against form A's, both with the plan reference's plans-read lines taken out: never
-      # against the commit, from which every form's tree differs in those lines too.
-      bash "$rig" label-tree head "$commit" "$(manifest_of head)"
-      bash "$rig" unpatch-holds ctl-d head "$(patch_of "$label")"
-    elif [ -n "$(patch_of "$label")" ]; then
-      bash "$rig" unpatch-holds "$label" "$(patch_of "$label")"
+for label in "${labels[@]}"; do
+  for name in "${selected[@]}"; do
+    if [[ $'\n'$("${job}_label" "$name")$'\n' == *$'\n'"$label"$'\n'* ]]; then
+      used+=("$label")
+      break
     fi
+  done
+done
+for label in "${used[@]}"; do
+  "${job}_tree" "$label"
+  if [ "$tree" != "$checkout" ]; then
     (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
       refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
   fi
   bash "$rig" profile "$label" "$tree"
 done
 
-# Each case's batch, then the rows and the reach lines, then the cells.
-if [ "$scenario" = controller-p0 ]; then
-  SKILL_SCENARIOS_FAMILY=$family bash "$rig" batch-scored "$scenario" "$(case_count "$family")" "${used[@]}"
-else
-  for name in "${selected[@]}"; do
-    env "$case_var=$name" bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$name")"
-  done
-fi
+# Each case's batch, its case in the scenario's case variable, on each label that runs it; then
+# the rows and the reach lines, then the cells and each case's lines.
+for name in "${selected[@]}"; do
+  mapfile -t of_case < <("${job}_label" "$name")
+  env "$case_var=$name" bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "${of_case[@]}"
+done
 bash "$rig" rows "$scenario"
 # A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last lines of
 # each, so the Job's log says why. A run is read through the rig's map, <work>/maps/runs/<name>,
@@ -340,20 +574,11 @@ for row in "$SKILL_SCENARIOS_WORK/maps/runs/$scenario"-*/row.json; do
     tail -n 20 "$log" | sed 's/^/  /'
   done
 done
-if [ "$scenario" = controller-p0 ]; then
-  # Give cells the count this Job ran, not the default, in its label/family keys.
-  ran_count=$(case_count "$family")
-  counts=$(jq -n --arg family "$family" --argjson count "$ran_count" \
-    '{("head\t" + $family): $count, ("base-step3\t" + $family): $count}')
-  bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario" "$counts"
-  for label in "${used[@]}"; do
-    cell=$(bash "$rig" cell "$scenario" "$label" "$family" "$ran_count")
-    printf 'scored-job %s %s %s, label %s: %s\n' "$scenario" "$group" "$family" "$label" "${cell#*: }"
+"${job}_cells"
+for name in "${selected[@]}"; do
+  mapfile -t of_case < <("${job}_label" "$name")
+  for label in "${of_case[@]}"; do
+    cell=$(bash "$rig" cell "$scenario" "$label" "$name" "$(case_count "$name")")
+    printf 'scored-job %s %s %s, label %s: %s\n' "$scenario" "$group" "$name" "$label" "${cell#*: }"
   done
-else
-  [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
-  for name in "${selected[@]}"; do
-    cell=$(bash "$rig" cell "$scenario" "$(label_of "$name")" "$name" "$(case_count "$name")")
-    printf 'scored-job %s %s %s, label %s: %s\n' "$scenario" "$group" "$name" "$(label_of "$name")" "${cell#*: }"
-  done
-fi
+done

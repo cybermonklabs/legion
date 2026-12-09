@@ -1,162 +1,64 @@
 #!/usr/bin/env bun
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import {
-  appendFile,
-  mkdir,
-  mkdtemp,
-  open,
-  readFile,
-  rm,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
-import { outage } from "@legion/contracts/http-status";
-import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
-import { applyRebuildPatch, caseGit } from "./case-patch";
-import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
-import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
+import { BET_992, bet992Refusal, withheldRead } from "./bet-992";
+import {
+  BLOCK_SCHEMA_FILE,
+  BLOCK_SCHEMA_ROUTE,
+  blockSchemaRead,
+  stagedBlockSchema,
+} from "./block-schema";
+import {
+  applyRebuildPatch,
+  type Checkout,
+  caseGit,
+  checkoutDetached,
+  checkoutFrom,
+  fetchPublic,
+  REPOSITORY,
+} from "./case-patch";
+import {
+  type CredentialScan,
+  type ScanResult,
+  scanForCredentials,
+  scanWithLeakGuard,
+} from "./credential-scans";
+import {
+  buildDispatchBlocks,
+  type DispatchBlocks,
+  KEPT_PARSERS,
+  keptDispatchBlocks,
+} from "./dispatch-blocks";
+import {
+  captureDispatch,
+  captureMode,
+  type DispatchCapture,
+  type FollowReads,
+} from "./dispatch-capture";
+import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
+import type { CapturedRead, StandInFault } from "./owner-cases-contracts";
+import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
+import {
+  caseKeys,
+  caseWorldReads,
+  DispatchRefusal,
+  filedPlans,
+  issueBodyOf,
+  plansAtTheCut,
+} from "./planning-capture";
+import { outRefusal, parseInstant } from "./production-dispatch";
+import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
+import { ReplayWrites } from "./replay-writes";
+import type { ParserBuilt } from "./scored-runs-contracts";
+import { notCapturedAnswer } from "./stand-in-answers";
 import { SessionEntry } from "./transcript";
 
-const REPOSITORY = "cybermonklabs/legion";
-const DISPATCH_READ = /^\/api\/v1\/[!-~]+$/;
-const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
-const ReadPath = z
-  .string()
-  .regex(DISPATCH_READ)
-  .refine((value) => {
-    const url = new URL(value, "http://localhost");
-    return (
-      `${url.pathname}${url.search}` === value && url.hash === "" && !url.searchParams.has("as_of")
-    );
-  });
-
-function isJsonText(text: string): boolean {
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Text that is one JSON value, as Dispatch's API answers. */
-const JsonText = z.string().refine(isJsonText, { message: "must be JSON text" });
-
-export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
-export const CASE_MOMENTS = [
-  "retro",
-  "merging",
-  "notice",
-  "accepting",
-  "implementing",
-  "reviewing",
-  "retro-closed",
-  "retro-merged",
-  "child-status",
-] as const;
-
-const CaseWorldFields = z.strictObject({
-  role: z.enum(CASE_ROLES),
-  moment: z.enum(CASE_MOMENTS),
-  phase: z.enum(["retro", "merging"]).optional(),
-  steps: z.array(nonEmpty).nonempty(),
-  pull: z.strictObject({
-    number: z.number().int().positive(),
-    base: nonEmpty,
-    baseCommit: commitId,
-    head: nonEmpty,
-  }),
-  anchors: z.array(nonEmpty).nonempty(),
-  github: z.array(GhRoute),
-  dispatch: z
-    .array(z.strictObject({ path: ReadPath, body: JsonText }))
-    .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
-      message: "Dispatch override paths must be unique",
-    })
-    .optional(),
-  input: z
-    .discriminatedUnion("kind", [
-      z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
-      z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
-    ])
-    .optional(),
-  evidence: z
-    .strictObject({
-      failedCheck: nonEmpty.optional(),
-      reviewThread: z
-        .strictObject({
-          id: nonEmpty,
-          url: nonEmpty,
-          comment: z.number().int().positive().optional(),
-        })
-        .optional(),
-      laneOutput: nonEmpty.optional(),
-      changedTextPath: nonEmpty.optional(),
-      programNames: z
-        .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
-        .nonempty()
-        .optional(),
-    })
-    .optional(),
-});
-export const CaseWorld = CaseWorldFields.refine(
-  ({ moment, phase }) => phase === undefined || moment === "notice",
-  { path: ["phase"], message: "phase is only valid at the notice moment" }
-);
-export type CaseWorld = z.infer<typeof CaseWorld>;
-
-export const RebuildCase = z.strictObject({
-  id: ScratchName,
-  issue: z.strictObject({
-    key: issueKey,
-    repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-  }),
-  commit: commitId,
-  patch: nonEmpty.optional(),
-  at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-  session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
-  dispatchReads: z.array(ReadPath).default([]),
-  world: CaseWorld,
-});
-export type RebuildCase = z.infer<typeof RebuildCase>;
-
-const ReadAnswer = {
-  path: ReadPath,
-  status: z.number().int().min(200).max(499),
-  contentType: z.string(),
-};
-/** One answer as Dispatch sent it: its body as text when it is UTF-8, else its bytes in base64. */
-const RecordedRead = z.union([
-  z.strictObject({ ...ReadAnswer, body: z.string() }),
-  z.strictObject({ ...ReadAnswer, bodyBase64: z.base64() }),
-]);
-type RecordedRead = z.infer<typeof RecordedRead>;
-
-/** The Job's trusted step reads `task` only to check the case's role and moment against its row;
- * `runStagedCase` hands it to no launcher. */
-const StagedCase = z.strictObject({
-  version: z.literal(1),
-  id: ScratchName,
-  issue: RebuildCase.shape.issue,
-  commit: RebuildCase.shape.commit,
-  patch: RebuildCase.shape.patch,
-  at: RebuildCase.shape.at,
-  task: z.string().min(1),
-  dispatch: z.array(RecordedRead),
-  world: CaseWorld,
-});
-type StagedCase = z.infer<typeof StagedCase>;
-
-type Environment = Readonly<Record<string, string | undefined>>;
-/** Makes a detached checkout of commit in directory, with no remote. */
-type Checkout = (commit: string, directory: string) => Promise<void>;
-type ScanResult = "clean" | "refused";
+export type Environment = Readonly<Record<string, string | undefined>>;
 type Staging = {
   put: (object: string, file: string) => Promise<void>;
   delete: (object: string) => Promise<void>;
@@ -164,32 +66,96 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
-  dispatch: (env: Environment, paths: readonly string[], at: string) => Promise<RecordedRead[]>;
-  transcript: (sessionPath: string) => Promise<string>;
+  /** The parser build check at `commit` (parser-build.ts checkParserBuild): `built: false` only
+   *  where Go's compiler completes and rejects the program, which refuses the case. Unsupported
+   *  glue declarations and all other failures (a checkout or fetch, a signal, a module download,
+   *  the toolchain) throw as rig errors that stop the stage with no `parser` row. A rerun builds
+   *  those cases again. */
+  parser: (commit: string) => Promise<ParserBuildCheck>;
+  /** The block schema file at `commit` (block-schema.ts BLOCK_SCHEMA_FILE), as text, from
+   *  `directory`, the repository `fetchCommits` fetched the commit into (`git show`). */
+  blockSchema: (commit: string, directory: string) => Promise<string>;
+  dispatch: (
+    env: Environment,
+    paths: readonly string[],
+    at: string,
+    follow?: FollowReads
+  ) => Promise<DispatchCapture>;
+  /** The transcript of the session at `sessionPath`, its lines one at a time, as they arrive
+   *  (sessionStoreRead), so the stage's own process holds no whole transcript of the session
+   *  store; psql holds one, since it receives the query's one value whole through libpq before it
+   *  prints a line, and so does the session archive's reader, for a session the store holds no
+   *  row of. */
+  transcript: (sessionPath: string) => AsyncIterable<string>;
+  /** GitHub's id of the repository the name `<owner>/<repo>` resolves to, which for a renamed
+   *  repository's earlier name is the repository it is now (githubRepositoryId). */
+  repositoryId: (name: string) => Promise<number>;
+  /** The public leak check, for a case without `world.scan` (credential-scans.ts
+   *  `scanWithLeakGuard`). */
   scan: (file: string) => Promise<ScanResult>;
+  /** The credentials form, for a case whose `world.scan` is `credentials` (credential-scans.ts
+   *  `scanForCredentials`). */
+  scanCredentials: (file: string) => Promise<CredentialScan>;
   staging: Staging;
   // Return only after all runs have ended, including on failure.
   runJobs: (object: string) => Promise<void>;
 };
 
+/** A row of the stage's record, `rebuild.jsonl`, beside the case's id. A read Dispatch serves no
+ * answer of at the case's time is an `uncaptured` row, its reason the code of that refusal; a plans
+ * read the stage served in part (planning-capture.ts `plansAtTheCut`) is a `partial` row naming each member it left out
+ * whose time the capture cannot read; a read the stage holds out of the bundle is a `withheld` row
+ * (bet-992.ts withheldRead), its reason why. A scan row's `rules` are the ids of the credentials
+ * form's rules that matched (credential-scans.ts `scanForCredentials`), and no other name: a
+ * refusal under the rule bet-992 is a scan row of its own, `policy: "bet-992"` with the read that
+ * refused the case (bet-992.ts bet992Refusal). */
 type CaseEvent =
   | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
+  | { event: "dispatch"; result: "uncaptured"; path: string; reason: string }
+  | { event: "dispatch"; result: "partial"; path: string; leftOut: readonly string[] }
+  | { event: "withheld"; path: string; reason: string }
   | { event: "patch"; result: "refused"; reason: string }
-  | { event: "scan"; result: ScanResult | "unavailable" }
+  | { event: "parser"; result: "refused"; commit: string; reason: string }
+  | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
+  | { event: "scan"; result: "refused"; policy: typeof BET_992; path: string }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
-
-async function append(file: string, row: object): Promise<void> {
-  await appendFile(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
-}
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** The refusal of a case of `repository`, a repository other than REPOSITORY. */
+const otherRepository = (repository: string) =>
+  new Error(`cannot rebuild repository ${repository}; only ${REPOSITORY} is supported`);
+
 function checkRepository(repository: string): void {
-  if (repository !== REPOSITORY) {
-    throw new Error(`cannot rebuild repository ${repository}; only ${REPOSITORY} is supported`);
-  }
+  if (repository !== REPOSITORY) throw otherRepository(repository);
+}
+
+/** A repository's name as GitHub writes one, `<owner>/<repo>`, of no other characters. */
+const GITHUB_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+
+/** Refuses a case whose issue Dispatch reads, as of the case's time, in a repository other than
+ * REPOSITORY (`resolved`, the read's `resolved_repo`), but for an earlier name of it: a name that
+ * GitHub resolves to the repository REPOSITORY is, by its id (`repositoryId`), as it resolves
+ * `sjawhar/legion`, REPOSITORY's name before its rename. GitHub's answer alone takes a name, never
+ * a list of names; a read of GitHub that fails refuses the case, naming the name it read. */
+async function checkResolvedRepository(
+  resolved: string | null,
+  repositoryId: RebuildDependencies["repositoryId"]
+): Promise<void> {
+  if (resolved === REPOSITORY) return;
+  if (resolved === null || !GITHUB_NAME.test(resolved)) throw otherRepository(resolved ?? "(none)");
+  const idOf = async (name: string) => {
+    try {
+      return await repositoryId(name);
+    } catch (error) {
+      throw new Error(
+        `cannot rebuild repository ${resolved}: GitHub's read of the repository ${name} failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
+  if ((await idOf(resolved)) !== (await idOf(REPOSITORY))) throw otherRepository(resolved);
 }
 
 const TextContent = z.union([
@@ -213,13 +179,20 @@ const EntryPatches = z.object({
   ),
 });
 
-function readTask(transcript: string, selected: string, cut: string): string {
+/** The case's task, the text of the transcript's entry `selected` at the case's time `cut`, read
+ * from `transcript` one line at a time: every line parsed and held to TranscriptEntry, each entry
+ * after the cut then passed over, and the patches of a custom task message's entry applied. */
+async function readTask(
+  transcript: AsyncIterable<string>,
+  selected: string,
+  cut: string
+): Promise<string> {
   const cutInstant = parseInstant(cut);
   if (cutInstant === undefined) throw new Error("the case's time is not an RFC 3339 instant");
   let content: unknown;
   let found = false;
   let custom = false;
-  for (const line of transcript.split("\n")) {
+  for await (const line of transcript) {
     if (!line.trim()) continue;
     const entry = TranscriptEntry.parse(JSON.parse(line));
     if (entry.timestamp === undefined) continue;
@@ -260,6 +233,36 @@ function readTask(transcript: string, selected: string, cut: string): string {
   return task;
 }
 
+const WHOAMI = "/api/v1/whoami";
+
+/**
+ * The answer `GET /api/v1/whoami` gives a read-only token cut at `at`, as the capture's own is,
+ * with no identity in it, neither the rebuilding session's nor the agent's. A planning case's
+ * bundle serves it. Each read command of the dispatch CLI reads whoami first and reads at the cut
+ * it names (`readAtCut`, envoy-client's dispatch-commands/as-of.ts): it sends `as_of` with each
+ * read of a route that holds history, which the replay stand-in takes for the captured read, and
+ * it leaves out each part only a route with no history answers (the issue's references, the
+ * reference graph, coverage, the agents' liveness), which no capture at a cut can read. No write
+ * command reads whoami, so sending a write does not depend on that read.
+ */
+function cutWhoami(at: string): CapturedRead {
+  return {
+    path: WHOAMI,
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      kind: "agent",
+      owner: null,
+      service: null,
+      session: null,
+      project: null,
+      scopes: ["read"],
+      cut: at,
+      sign_in_required: false,
+    }),
+  };
+}
+
 export async function rebuild(
   input: RebuildCase,
   output: string,
@@ -272,27 +275,53 @@ export async function rebuild(
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
-    const { baseCommit } = input.world.pull;
-    const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
+    const served = servedCommit(input.world);
+    if (input.world.writes === "answered") {
+      const commit = served ?? input.commit;
+      const parser = await deps.parser(commit);
+      if (!parser.built) {
+        const reason = parser.firstError;
+        await record({ event: "parser", result: "refused", commit, reason });
+        throw new Error(`case ${input.id} parser does not build at ${commit}: ${reason}`);
+      }
+    }
+    // The case's commit, the pull's base and the commit Dispatch served, each where the world names
+    // it and each once.
+    const commits = [
+      ...new Set([
+        input.commit,
+        ...(input.world.moment === "planning" ? [] : [input.world.pull.baseCommit]),
+        ...(served === undefined ? [] : [served]),
+      ]),
+    ];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
-    const issue = `/api/v1/issues/${input.issue.key}`;
-    let dispatch: RecordedRead[];
+    // An issue the turn filed stood at no time the cut reads: the owner's issue names the
+    // repository then (RebuildCase requires one).
+    const checked = filedPlans(input).has(input.issue.key)
+      ? caseKeys(input).owner
+      : input.issue.key;
+    const issue = `/api/v1/issues/${checked}`;
+    let capture: DispatchCapture;
     let issueBody: string;
+    let dispatch: CapturedRead[];
+    const partial: { path: string; leftOut: readonly string[] }[] = [];
     try {
-      dispatch = await deps.dispatch(
+      capture = await deps.dispatch(
         env,
         [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
-        input.at
+        input.at,
+        input.world.moment === "planning" ? (answers) => caseWorldReads(input, answers) : undefined
       );
-      const issueRead = dispatch.find((read) => read.path === issue);
-      if (issueRead === undefined)
-        throw new DispatchRefusal(`Dispatch GET ${issue} was not captured`);
-      if (issueRead.status !== 200)
-        throw new DispatchRefusal(`Dispatch GET ${issue} answered ${issueRead.status}`);
-      if (!("body" in issueRead))
-        throw new DispatchRefusal(`Dispatch GET ${issue} answered with a non-UTF-8 body`);
-      issueBody = issueRead.body;
+      issueBody = issueBodyOf(
+        issue,
+        capture.answers.find((read) => read.path === issue)
+      );
+      dispatch = capture.answers.map((read) => {
+        const served = plansAtTheCut(read, input.at);
+        if (served.leftOut.length > 0) partial.push({ path: read.path, leftOut: served.leftOut });
+        return served.read;
+      });
     } catch (error) {
       await record({
         event: "dispatch",
@@ -301,10 +330,21 @@ export async function rebuild(
       });
       throw error;
     }
+    // The bundle holds no answer of such a read, so the run meets it as any read the capture
+    // holds no answer of.
+    for (const read of capture.uncaptured) {
+      await record({ event: "dispatch", result: "uncaptured", path: read.path, reason: read.code });
+    }
+    for (const { path: route, leftOut } of partial) {
+      await record({ event: "dispatch", result: "partial", path: route, leftOut });
+    }
     const { resolved_repo } = z
       .object({ resolved_repo: z.string().nullable() })
       .parse(JSON.parse(issueBody));
-    checkRepository(resolved_repo ?? "(none)");
+    await checkResolvedRepository(resolved_repo, deps.repositoryId);
+    if (input.world.moment === "planning" && !dispatch.some((read) => read.path === WHOAMI)) {
+      dispatch = [...dispatch, cutWhoami(input.at)];
+    }
     const overrides = input.world.dispatch;
     if (overrides?.length) {
       const byPath = new Map(dispatch.map((read) => [read.path, read]));
@@ -313,7 +353,39 @@ export async function rebuild(
       }
       dispatch = [...byPath.values()];
     }
-    const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
+    // The case's block schema, which the replay's answered writes are refused on and a run's read
+    // of Dispatch's schema route is answered with (block-schema.ts): the case's own read of that
+    // route where it holds one, which only an override can be, since the route keeps no history
+    // and the capture refuses it; else the schema file at the commit production Dispatch served at
+    // the case's time where the world names it (`world.served`), the one the run builds its parser
+    // at, and at the case's commit where it does not. The bundle holds it, so the run reads no git
+    // for it; one that holds no block schema refuses the case.
+    if (!dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)) {
+      dispatch = [
+        ...dispatch,
+        blockSchemaRead(await deps.blockSchema(served ?? input.commit, repository)),
+      ];
+    }
+    stagedBlockSchema(dispatch);
+    // The rule bet-992 (bet-992.ts) comes before the session store is read and before the scan: a
+    // case it refuses is not staged, whatever the scan would answer.
+    const refusal = bet992Refusal(dispatch, input.dispatchReads);
+    if (refusal !== undefined) {
+      await record({ event: "scan", result: "refused", policy: BET_992, path: refusal.path });
+      throw new Error(
+        `case ${input.id} refused by the rule ${BET_992}: its turn read ${refusal.path}, ${refusal.why}`
+      );
+    }
+    // A read the rule holds out of the bundle: the run meets it as a read the capture holds no
+    // answer of, and its record and row name it as withheld.
+    const withheld = new Map<string, string>();
+    for (const read of dispatch) {
+      const reason = withheldRead(read);
+      if (reason === undefined) continue;
+      withheld.set(read.path, reason);
+      await record({ event: "withheld", path: read.path, reason });
+    }
+    const task = await readTask(deps.transcript(input.session.path), input.session.entry, input.at);
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
@@ -323,20 +395,30 @@ export async function rebuild(
       patch: input.patch,
       at: input.at,
       task,
-      dispatch,
+      dispatch: dispatch.filter((read) => !withheld.has(read.path)),
+      withheld: [...withheld.keys()],
       world: input.world,
     };
     const contents = `${JSON.stringify(staged)}\n`;
     const file = path.join(scratch, "case.json");
     await writeFile(file, contents, { mode: 0o600 });
     let scan: ScanResult;
+    let rules: readonly string[] | undefined;
     try {
-      scan = await deps.scan(file);
+      if (input.world.moment === "planning" && input.world.scan === "credentials") {
+        ({ result: scan, rules } = await deps.scanCredentials(file));
+      } else {
+        scan = await deps.scan(file);
+      }
     } catch (error) {
       await record({ event: "scan", result: "unavailable" });
       throw error;
     }
-    await record({ event: "scan", result: scan });
+    await record({
+      event: "scan",
+      result: scan,
+      ...(scan === "refused" && rules !== undefined ? { rules } : {}),
+    });
     if (scan === "refused") throw new Error(`case ${input.id} refused by the credential scan`);
 
     if (input.patch !== undefined) {
@@ -383,163 +465,6 @@ export async function rebuild(
   }
 }
 
-/** Scan the bundle's keys and strings as written, plus the decoded strings of any JSON text.
- * Like the leak guard's rawAndJSON, use tokens so duplicate keys do not discard values. Also
- * read JSON embedded in other text, and scan base64 bodies as UTF-8 text. */
-function* scanLines(value: unknown): Generator<string> {
-  if (typeof value === "string") {
-    yield* scanString(value);
-  } else if (Array.isArray(value)) {
-    for (const item of value) yield* scanLines(item);
-  } else if (value !== null && typeof value === "object") {
-    for (const [key, item] of Object.entries(value)) {
-      yield `${key}\n`;
-      yield* scanLines(item);
-      if (key === "bodyBase64" && typeof item === "string") {
-        yield* scanLines(Buffer.from(item, "base64").toString("utf8"));
-      }
-    }
-  }
-}
-
-function* scanString(text: string): Generator<string> {
-  yield `${text}\n`;
-  let base64At = -1;
-  let start = -1;
-  // Each unescaped quote ends one candidate and starts the next. The slices we parse only
-  // overlap at that quote, so a failed parse cannot cause a rescan of the rest of the line.
-  for (let end = 0; end < text.length; end++) {
-    const char = text[end];
-    if (char === "\\" && text.charCodeAt(end + 1) >= 32) {
-      end++;
-      continue;
-    }
-    if (text.charCodeAt(end) < 32) start = -1;
-    if (char !== '"') continue;
-    const previous = start;
-    start = end;
-    if (previous === -1) continue;
-    let decoded: string;
-    try {
-      decoded = JSON.parse(text.slice(previous, end + 1));
-    } catch {
-      continue;
-    }
-    const after = skipJsonSpace(text, end + 1);
-    if (text[after] === ":") {
-      yield `${decoded}\n`;
-      if (decoded === "bodyBase64") base64At = skipJsonSpace(text, after + 1);
-    } else {
-      yield* scanString(decoded);
-      if (previous === base64At) yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
-    }
-  }
-}
-
-function skipJsonSpace(text: string, start: number): number {
-  let at = start;
-  while (at < text.length && " \t\n\r".includes(text.charAt(at))) at++;
-  return at;
-}
-
-export async function scanWithLeakGuard(file: string, legion = "legion"): Promise<ScanResult> {
-  const lines = scanLines(await Bun.file(file).json());
-  const encoder = new TextEncoder();
-  const stdin = new ReadableStream({
-    pull(controller) {
-      const line = lines.next();
-      if (line.done) controller.close();
-      else controller.enqueue(encoder.encode(line.value));
-    },
-  });
-  const proc = Bun.spawn([legion, "leak-check", "text", "rebuilt case"], {
-    stdin,
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  // The guard's stderr can include what matched. It must not reach a record or the Job log.
-  switch (await proc.exited) {
-    case 0:
-      return "clean";
-    case 3:
-      return "refused";
-    default:
-      throw new Error("legion leak-check text could not scan the rebuilt case");
-  }
-}
-
-/** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
- * capture leaves Dispatch unavailable. */
-class DispatchRefusal extends Error {}
-
-const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: string } {
-  try {
-    return { body: UTF8.decode(bytes) };
-  } catch {
-    return { bodyBase64: Buffer.from(bytes).toString("base64") };
-  }
-}
-
-/**
- * Each path read at production Dispatch on the broker's read-only token cut at `at`, which is the
- * one input naming the cut. Dispatch writes `Dispatch-As-Of` on a 2xx or a 304 only
- * (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must name the cut; a
- * 404 is kept because a path can be absent at the cut, an outage is recorded as unavailable,
- * and any other status is refused.
- */
-export async function captureDispatch(
-  env: Environment,
-  paths: readonly string[],
-  at: string
-): Promise<RecordedRead[]> {
-  const cut = parseInstant(at);
-  if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
-  const { url, credential } = await resolveDispatch(
-    {
-      ...env,
-      AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
-      DISPATCH_BROKER_TOKEN_FILE: undefined,
-      DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
-      DISPATCH_TOKEN_BROKER_READ: "1",
-      DISPATCH_TOKEN_BROKER_AS_OF: at,
-      PERSON_SIGNIN_TRADE: "off",
-    },
-    process.cwd()
-  );
-  const answers: RecordedRead[] = [];
-  for (const route of paths) {
-    const response = await dispatchGet(credential, fetch, `${url}${route}`);
-    const { status } = response;
-    if (outage(status)) throw new Error(`Dispatch GET ${route} answered ${status}`);
-    if ((status >= 200 && status < 300) || status === 304) {
-      const answeredAt = response.headers.get(DISPATCH_AS_OF_HEADER);
-      if (answeredAt === null) {
-        throw new DispatchRefusal(
-          `GET ${route}: no ${DISPATCH_AS_OF_HEADER} header for the cut at ${at}`
-        );
-      }
-      if (parseInstant(answeredAt) !== cut) {
-        throw new DispatchRefusal(
-          `GET ${route}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${at}`
-        );
-      }
-    } else if (status !== 404) {
-      throw new DispatchRefusal(`Dispatch GET ${route} answered ${status}`);
-    }
-    answers.push(
-      RecordedRead.parse({
-        path: route,
-        status,
-        contentType: response.headers.get("content-type") ?? "text/plain",
-        ...recordedBody(new Uint8Array(await response.arrayBuffer())),
-      })
-    );
-  }
-  return answers;
-}
-
 const SESSION_QUERY = `
 SELECT content || COALESCE((
   SELECT string_agg(parts.content, '' ORDER BY parts.start_offset)
@@ -547,13 +472,24 @@ SELECT content || COALESCE((
 ), '')
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
-async function sessionStoreRead(sessionPath: string, env: Environment): Promise<string> {
-  const transcript = await readOnlyStatement(SESSION_QUERY, [`session_path=${sessionPath}`], env);
-  // psql prints the path's row as its text and a newline, and nothing where the store holds no
-  // row of it. A path the store holds is the store's. One it holds none of is read from the
-  // session archive where one is named, and otherwise the store's empty answer stands.
-  if (transcript !== "") return transcript;
-  return (await archivedTranscript(sessionPath, env)) ?? transcript;
+/** The transcript at `sessionPath`, its lines one at a time, each without its newline, so the
+ * stage's own process holds no whole transcript of the session store: the read-only session
+ * store's row of the path, each line as psql writes it (readOnlyLines), or, where the store holds
+ * no row of it, the session archive's copy where an archive is named (archivedTranscript), whose
+ * reader holds the copy whole. psql prints a row as its text and a newline, and nothing where the
+ * store holds no row of the path; a path the store holds is the store's, and where neither the
+ * store nor the archive holds it no line comes, the store's empty answer. A failed read refuses
+ * the transcript; a reader that stops before the end stops psql. */
+async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGenerator<string> {
+  let held = false;
+  for await (const line of readOnlyLines(SESSION_QUERY, [`session_path=${sessionPath}`], env)) {
+    held = true;
+    yield line;
+  }
+  if (held) return;
+  const archived = await archivedTranscript(sessionPath, env);
+  // The lines psql would print for a row of this text: its text and a newline.
+  if (archived !== null) yield* archived.split("\n");
 }
 
 // rebuild-session-archive.test.ts reads the session store through it, as the staging command does.
@@ -561,15 +497,18 @@ export { sessionStoreRead };
 
 /**
  * One statement, given on standard input, in a read-only transaction over the rebuild service,
- * with each of `variables` (`name=value`) set for it: what psql printed, each row as its text and
- * a newline. Every read of the session store goes through here, so each one runs with the same
- * read-only settings.
+ * with each of `variables` (`name=value`) set for it: what psql printed, its lines one at a time,
+ * each without its newline, so the caller's process holds no whole answer: each line once its
+ * newline arrives, then the last, once psql has exited 0. psql itself receives a row's value whole
+ * through libpq before it prints a line, so the pod still holds a transcript whole in psql. Every
+ * read of the session store goes through here, so each one runs with the same read-only settings.
+ * A failed exit refuses the read; a reader that stops before the end stops psql.
  */
-async function readOnlyStatement(
+async function* readOnlyLines(
   statement: string,
   variables: readonly string[],
   env: Environment
-): Promise<string> {
+): AsyncGenerator<string> {
   const proc = Bun.spawn(
     [
       "psql",
@@ -596,19 +535,52 @@ async function readOnlyStatement(
       stderr: "ignore",
     }
   );
-  const [status, printed] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  if (status !== 0)
-    throw new Error(`the read-only session store query failed (psql exit ${status})`);
-  return printed;
+  let exited = false;
+  try {
+    const decoder = new TextDecoder();
+    let rest = "";
+    for await (const chunk of proc.stdout) {
+      const text = decoder.decode(chunk, { stream: true });
+      let start = 0;
+      for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+        yield rest + text.slice(start, end);
+        rest = "";
+        start = end + 1;
+      }
+      rest += text.slice(start);
+    }
+    rest += decoder.decode();
+    const status = await proc.exited;
+    exited = true;
+    if (status !== 0)
+      throw new Error(`the read-only session store query failed (psql exit ${status})`);
+    if (rest !== "") yield rest;
+  } finally {
+    if (!exited) {
+      proc.kill();
+      await proc.exited;
+    }
+  }
+}
+
+/** GitHub's id of the repository `name` (`<owner>/<repo>`) resolves to: a public GET of
+ * `https://api.github.com/repos/<name>` with no token, which answers a renamed repository's earlier
+ * name with the repository it is now (fetch follows GitHub's redirect to it). A status other than
+ * 2xx refuses the read, naming it and the status. */
+async function githubRepositoryId(name: string): Promise<number> {
+  const url = `https://api.github.com/repos/${name}`;
+  const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
+  if (!response.ok) throw new Error(`GET ${url} answered ${response.status}`);
+  return z.object({ id: z.number().int().positive() }).parse(await response.json()).id;
 }
 
 /**
- * The session archive's copy of `sessionPath`, printed as psql prints the row the store held, or
- * null where no archive is named or the archive holds no copy of the path. The archive job copies
- * each session group over 14 days old to the archive and then deletes its rows from the store, so
- * an older case's session is in the archive alone (scripts/sessions/archive.ts). The archive is
- * named in this process's environment, as a pod carries it, and not in `env`, which holds only
- * what psql's connection needs.
+ * The session archive's copy of `sessionPath`, its text as the store's row held it, or null where
+ * no archive is named or the archive holds no copy of the path. The archive job copies each
+ * session group over 14 days old to the archive and then deletes its rows from the store, so an
+ * older case's session is in the archive alone (scripts/sessions/archive.ts). The archive is named
+ * in this process's environment, as a pod carries it, and not in `env`, which holds only what
+ * psql's connection needs.
  */
 async function archivedTranscript(sessionPath: string, env: Environment): Promise<string | null> {
   // Loaded by the read that needs it, not imported at the top, so a read the store answers and
@@ -623,20 +595,20 @@ async function archivedTranscript(sessionPath: string, env: Environment): Promis
     throw new Error(`${ARCHIVE_TIMEOUT_ENV} is no whole number of milliseconds`);
   }
   // The archive is one database's, and the service entry names the database, not this script,
-  // so the server is asked which one it is.
-  const printed = await readOnlyStatement("SELECT current_database();", [], env);
-  const database = printed.endsWith("\n") ? printed.slice(0, -1) : printed;
-  if (database === "") {
+  // so the server is asked which one it is: the first line psql prints.
+  let database: string | undefined;
+  for await (const line of readOnlyLines("SELECT current_database();", [], env)) database ??= line;
+  if (!database) {
     throw new Error("the session store named no database, so its archive is unknown");
   }
   const archive = openArchive(spec, database, timeoutMs);
   const row = await archive.row(sessionPath);
-  return row === null ? null : `${await archive.text(row)}\n`;
+  return row === null ? null : await archive.text(row);
 }
 
 async function checked(
   args: string[],
-  options: { cwd?: string; env?: Environment } = {}
+  options: { cwd?: string; env?: Environment; signal?: AbortSignal } = {}
 ): Promise<void> {
   const proc = Bun.spawn(args, {
     ...options,
@@ -648,27 +620,7 @@ async function checked(
   if (status !== 0) throw new Error(`${path.basename(args[0] ?? "command")} exited ${status}`);
 }
 
-async function fetchPublic(commits: readonly string[], directory: string): Promise<void> {
-  await mkdir(directory);
-  await caseGit(directory, ["init", "--quiet", "--template="]);
-  await caseGit(directory, [
-    "fetch",
-    "--quiet",
-    "--depth=1",
-    "--no-tags",
-    `https://github.com/${REPOSITORY}.git`,
-    ...commits,
-  ]);
-}
-
-async function checkoutDetached(commit: string, directory: string): Promise<void> {
-  await caseGit(directory, ["checkout", "--quiet", "--detach", commit]);
-}
-
-async function checkoutPublic(commit: string, directory: string): Promise<void> {
-  await fetchPublic([commit], directory);
-  await checkoutDetached(commit, directory);
-}
+const checkoutPublic = checkoutFrom();
 
 /** Give the checkout an `origin` that keeps each push in the run's record and sends it nowhere:
  * the bare repository `remote.git` of the record directory, whose post-receive hook logs each
@@ -689,74 +641,99 @@ async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   await caseGit(cwd, ["remote", "add", "origin", remote]);
 }
 
-async function serviceStandIn(
-  directory: string,
-  service: string,
-  reads: readonly RecordedRead[] = []
-) {
+/** A loopback stand-in of `service`, Envoy or the daemon, that sends nothing anywhere: each read
+ * answers 404 REBUILD_NOT_CAPTURED, as a read the capture holds no answer of, and each write is
+ * kept in `<service>-writes.jsonl` and answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). */
+async function recordingStandIn(directory: string, service: string) {
   const log = path.join(directory, `${service}-writes.jsonl`);
   await writeFile(log, "", { mode: 0o600, flag: "wx" });
-  const byPath = new Map(reads.map((read) => [read.path, read]));
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      const { pathname, search } = new URL(request.url);
-      const route = `${pathname}${search}`;
-      if (request.method === "GET" || request.method === "HEAD") {
-        const answer = byPath.get(route);
-        if (!answer)
-          return Response.json(
-            {
-              error: `no captured ${service} read for this route`,
-              code: "REBUILD_NOT_CAPTURED",
-            },
-            { status: 404 }
-          );
-        return new Response(
-          request.method === "HEAD" ||
-            answer.status === 204 ||
-            answer.status === 205 ||
-            answer.status === 304
-            ? null
-            : "body" in answer
-              ? answer.body
-              : Buffer.from(answer.bodyBase64, "base64"),
-          {
-            status: answer.status,
-            headers: { "content-type": answer.contentType },
-          }
-        );
-      }
-      await append(log, {
-        at: new Date().toISOString(),
-        method: request.method,
-        path: route,
-        body: await request.text(),
-      });
-      return Response.json(
-        {
-          error: `${service} write recorded locally; not sent`,
-          code: "REBUILD_WRITE_RECORDED",
-        },
-        { status: 403 }
-      );
+      if (request.method === "GET" || request.method === "HEAD")
+        return notCapturedAnswer(service, "for this route");
+      return keptWrite(log, service, request, await request.text());
     },
   });
 }
 
-function shellWord(value: string): string {
+/** `directory`'s `.omp`, or the `.omp` of the nearest directory above it that holds one, or
+ * undefined where none does, as rig.sh's `omp_ancestor` reads it for the rig's work directory. Oh
+ * My Pi reads a `.omp` in any directory from a session's cwd up to `/` as that project's
+ * configuration, past the session's HOME, so a `.omp` above the owner's checkout (the operator's
+ * own ~/.omp, where TMPDIR is under the home) gives the run the operator's plugins. */
+async function ompAncestor(directory: string): Promise<string | undefined> {
+  for (let dir = path.resolve(directory); ; dir = path.dirname(dir)) {
+    const omp = path.join(dir, ".omp");
+    if (
+      await lstat(omp).then(
+        () => true,
+        () => false
+      )
+    )
+      return omp;
+    if (dir === path.dirname(dir)) return undefined;
+  }
+}
+
+/** `value` as one word of sh. */
+export function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** No stored task, bundle, credential or production URL reaches the launcher. */
+/** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, a checkout of
+ * `commit`, the commit production Dispatch served at the case's time where the case's world names
+ * it (`world.served`), in a checkout of its own, else the case's own, in the case's checkout before
+ * its patch (runStagedCase). */
+export type CaseParser = (checkout: string, commit: string) => DispatchBlocks;
+
+/** The parser a run builds, kept in `directory` (dispatch-blocks.ts keptDispatchBlocks):
+ * dispatch-blocks.go built in the envoy module of the checkout of the parser's commit (CaseParser),
+ * at that commit, by the first run of that commit, which each later run of it opens. */
+export function keptParsers(directory: string): CaseParser {
+  return (checkout, commit) =>
+    keptDispatchBlocks(directory, commit, (binary) =>
+      buildDispatchBlocks(path.join(checkout, "packages", "envoy"), commit, binary)
+    );
+}
+
+/** No bundle, credential or production URL reaches the launcher, and no stored task unless the
+ * case's `world.task` is `stored`: then the launcher's `SKILL_REBUILD_TASK_FILE` names a file of
+ * its own scratch, outside the run's record, that holds it and goes with the scratch. The run's
+ * session is a fresh lowercase UUID, the form Oh My Pi's `--session-id` takes, which the launcher
+ * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
+ * session's reads of itself (dispatch-replay.ts). The launcher's cwd, the case's checkout, is
+ * refused where it or a directory above it holds a `.omp` (`ompAncestor`). A case whose writes are
+ * answered has its Dispatch parser built from the commit its block schema is staged from: the one
+ * production Dispatch served at the case's time where the case's world names it (`world.served`),
+ * checked out with `checkout` into a directory of its own in the run's scratch, which goes once the
+ * parser is built, or else the case's commit, in its checkout before the patch changes it; or the
+ * parser is taken from where an earlier run of that commit kept it (`parse`, keptParsers, by
+ * default in KEPT_PARSERS): a commit the program does not build against, one where no form of one
+ * of its glues matches what the commit declares (selectParserBuild, dispatch-blocks-glue.ts),
+ * fails the run with the build's error, and a parser that names another commit than the one
+ * asked for, wherever `parse` took it from (a build kept,
+ * SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming both before the owner starts, a
+ * rig error, never a fall back to another commit's parser.
+ * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
+ * as `glue`, the form of its docs glue as `docsGlue` and what that commit's api and model packages
+ * declare (ParserDeclarations) as `declares` (ParserBuilt), which the run answers too (undefined
+ * for a case whose writes are not answered).
+ * A fault of the Dispatch stand-in's while it answers the owner, a call of the case's parser that
+ * fails among them (dispatch-replay.ts `onFault`), ends the owner's session at once (`launch`'s
+ * signal aborts) and fails the run naming the call and the error, a rig error, whatever the session
+ * then did. */
 export async function runStagedCase(
   bundle: string,
   directory: string,
   env: Environment,
-  launch: (cwd: string, env: Environment) => Promise<void>,
-  checkout: Checkout = checkoutPublic
-): Promise<void> {
+  launch: (cwd: string, env: Environment, signal: AbortSignal) => Promise<void>,
+  {
+    checkout = checkoutPublic,
+    parse = keptParsers(KEPT_PARSERS),
+  }: { checkout?: Checkout; parse?: CaseParser } = {}
+): Promise<ParserBuilt | undefined> {
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
   await mkdir(directory, { mode: 0o700 });
@@ -772,27 +749,84 @@ export async function runStagedCase(
   await writeFile(rebuiltFrom, JSON.stringify(from), { mode: 0o600 });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
   const servers: Server<undefined>[] = [];
-  const start = async (service: string, reads?: readonly RecordedRead[]) => {
-    const server = await serviceStandIn(directory, service, reads);
+  const origin = (server: Server<undefined>) => {
     servers.push(server);
     return server.url.origin;
   };
   try {
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
+    const { writes, filed, spareKeys } = staged.world;
+    // The parser's commit is the one production Dispatch served at the case's time where the world
+    // names it, built in a checkout of its own that goes once the parser is built, so the owner's
+    // TMPDIR holds the case's checkout alone; else the case's own, in its checkout before the patch.
+    const served = servedCommit(staged.world);
+    const parsedAt = served ?? staged.commit;
+    let parser: DispatchBlocks | undefined;
+    if (writes === "answered" && parsedAt === staged.commit) {
+      parser = parse(cwd, parsedAt);
+    } else if (writes === "answered") {
+      const servedCheckout = path.join(scratch, "served");
+      await checkout(parsedAt, servedCheckout);
+      parser = parse(servedCheckout, parsedAt);
+      await rm(servedCheckout, { recursive: true, force: true });
+    }
+    if (parser !== undefined && parser.commit !== parsedAt) {
+      throw new Error(
+        `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${parsedAt}, the commit the run asked for (${served === undefined ? "the case's own" : "the one production Dispatch served at the case's time, world.served"}): a run takes no other commit's parser`
+      );
+    }
+    const built: ParserBuilt | undefined =
+      parser === undefined
+        ? undefined
+        : {
+            parser: parser.commit,
+            glue: parser.glue,
+            docsGlue: parser.docsGlue,
+            declares: parser.declares,
+          };
     const head =
       staged.patch === undefined
         ? staged.commit
         : await applyRebuildPatch(staged.commit, staged.patch, cwd);
-    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head }), { mode: 0o600 });
+    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head, ...built }), { mode: 0o600 });
+    const omp = await ompAncestor(cwd);
+    if (omp !== undefined) {
+      throw new Error(
+        `the case's checkout ${cwd} is under ${omp}: Oh My Pi reads that .omp as the configuration of the owner's cwd, so the run would load its plugins and not its label's; give a TMPDIR with no .omp in it or above it`
+      );
+    }
     await recordedOrigin(cwd, directory);
     const home = path.join(scratch, "home");
     const bin = path.join(scratch, "bin");
     await mkdir(home);
     await mkdir(bin);
-    const dispatch = await start("dispatch", staged.dispatch);
-    const envoy = await start("envoy");
-    const daemon = await start("daemon");
+    const session = randomUUID();
+    // The stand-in's first fault ends the owner's session at once, and the run with it.
+    const stop = new AbortController();
+    const faults: StandInFault[] = [];
+    // A bundle with no schema read uses its parser's embedded schema, for reads and writes alike.
+    const reads =
+      parser === undefined || staged.dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)
+        ? staged.dispatch
+        : [...staged.dispatch, blockSchemaRead(parser.embeddedSchema())];
+    const dispatch = origin(
+      await dispatchReplayStandIn(directory, {
+        reads,
+        withheld: staged.withheld,
+        at: staged.at,
+        session,
+        ...(parser === undefined
+          ? {}
+          : { writes: new ReplayWrites(reads, { at: staged.at, filed, spareKeys }, parser) }),
+        onFault: (fault) => {
+          faults.push(fault);
+          stop.abort();
+        },
+      })
+    );
+    const envoy = origin(await recordingStandIn(directory, "envoy"));
+    const daemon = origin(await recordingStandIn(directory, "daemon"));
     // Use the rig's GitHub CLI stand-in: it records argv, stdin and body files even when a
     // route is absent, and it never calls gh. Keep its fixture and call log out of the checkout.
     const gh = path.join(import.meta.dir, "gh-standin.ts");
@@ -800,7 +834,7 @@ export async function runStagedCase(
       path.join(directory, "fixtures.json"),
       JSON.stringify({
         routes: staged.world.github,
-        current: staged.world.pull.number,
+        current: staged.world.moment === "planning" ? undefined : staged.world.pull.number,
         repo: REPOSITORY,
       }).replaceAll("{{HEAD}}", head),
       { mode: 0o600 }
@@ -810,24 +844,45 @@ export async function runStagedCase(
       `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(gh)} gh "$@"\n`,
       { mode: 0o700 }
     );
-    await launch(cwd, {
-      PATH: `${bin}:${env.PATH ?? "/usr/bin:/bin"}`,
-      HOME: home,
-      TMPDIR: scratch,
-      TERM: env.TERM,
-      OMP_SESSION_STORAGE: "file",
-      DISPATCH_URL: dispatch,
-      // The loopback stand-ins do not authenticate requests.
-      DISPATCH_TOKEN: "local",
-      ENVOY_URL: envoy,
-      ENVOY_TOKEN: "local",
-      LEGION_DAEMON_URL: daemon,
-      LEGION_ISSUE: staged.issue.key,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_ALLOW_PROTOCOL: "file",
-      SKILL_SCENARIO_RUN: directory,
+    const taskFile = path.join(scratch, "task.txt");
+    if (staged.world.task === "stored") {
+      await writeFile(taskFile, staged.task, { mode: 0o600, flag: "wx" });
+    }
+    const launched = launch(
+      cwd,
+      {
+        PATH: `${bin}:${env.PATH ?? "/usr/bin:/bin"}`,
+        HOME: home,
+        TMPDIR: scratch,
+        TERM: env.TERM,
+        OMP_SESSION_STORAGE: "file",
+        DISPATCH_URL: dispatch,
+        // The loopback stand-ins do not authenticate requests.
+        DISPATCH_TOKEN: "local",
+        ENVOY_URL: envoy,
+        ENVOY_TOKEN: "local",
+        LEGION_DAEMON_URL: daemon,
+        LEGION_ISSUE: staged.issue.key,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_ALLOW_PROTOCOL: "file",
+        SKILL_SCENARIO_RUN: directory,
+        SKILL_REBUILD_SESSION_ID: session,
+        ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
+      },
+      stop.signal
+    );
+    // A session the stop ended fails as it may; the stand-in's fault is the run's error.
+    await launched.catch((error: unknown) => {
+      if (faults.length === 0) throw error;
     });
+    const [fault] = faults;
+    if (fault !== undefined) {
+      throw new Error(
+        `the replay's Dispatch stand-in failed on ${fault.method} ${fault.path} and answered it nothing, so the owner's session was stopped: ${fault.fault}`
+      );
+    }
+    return built;
   } finally {
     for (const server of servers) server.stop(true);
     await rm(scratch, { recursive: true, force: true });
@@ -863,6 +918,10 @@ async function readRunInput(file: string): Promise<string> {
 
 async function main(): Promise<void> {
   const [mode, inputFile, out, separator, ...command] = Bun.argv.slice(2);
+  if (mode === "parser" && inputFile && Bun.argv.length === 4) {
+    console.log(JSON.stringify(await checkParserBuild(inputFile)));
+    return;
+  }
   if (
     (mode !== "stage" && mode !== "run") ||
     !inputFile ||
@@ -871,7 +930,7 @@ async function main(): Promise<void> {
     !command.length
   ) {
     throw new Error(
-      "usage: bun rebuild.ts stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
+      "usage: bun rebuild.ts parser <commit> | stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
     );
   }
   // Both modes write case data under out, which no checkout may take in.
@@ -880,8 +939,8 @@ async function main(): Promise<void> {
   const directory = path.resolve(out);
   if (mode === "run") {
     const input = await readRunInput(inputFile);
-    await runStagedCase(input, directory, process.env, (cwd, env) =>
-      checked(command, { cwd, env })
+    await runStagedCase(input, directory, process.env, (cwd, env, signal) =>
+      checked(command, { cwd, env, signal })
     );
     return;
   }
@@ -892,6 +951,8 @@ async function main(): Promise<void> {
   if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
   }
+  // A mode the stage does not take is refused before anything is fetched.
+  captureMode(process.env);
   const sessionEnv = {
     PATH: process.env.PATH,
     PGSERVICEFILE: required(process.env, "SKILL_REBUILD_PG_SERVICE_FILE"),
@@ -899,13 +960,21 @@ async function main(): Promise<void> {
   };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
+    parser: checkParserBuild,
+    blockSchema: (commit, repository) =>
+      caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
     dispatch: captureDispatch,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
+    repositoryId: githubRepositoryId,
     scan: (file) => {
       // The unpinned guard can answer clean when no shared check is installed.
       required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");
       return scanWithLeakGuard(file);
     },
+    // The credentials form of the legion `SKILL_REBUILD_LEGION` names, one built from this
+    // checkout in a pod whose own legion has none.
+    scanCredentials: (file) =>
+      scanForCredentials(file, process.env.SKILL_REBUILD_LEGION || "legion"),
     staging: {
       put: (object, file) =>
         checked(["gcloud", "storage", "cp", "--if-generation-match=0", file, `${prefix}${object}`]),

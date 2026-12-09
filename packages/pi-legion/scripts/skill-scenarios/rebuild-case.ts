@@ -1,0 +1,313 @@
+/**
+ * The shapes of a case the stage rebuilds (rebuild.ts `rebuild`) and of the bundle it stages for a
+ * run (rebuild.ts `runStagedCase`): the case (`RebuildCase`), its world by its moment (`CaseWorld`,
+ * and the commit Dispatch served that only a planning world names, `servedCommit`), and the staged
+ * bundle (`StagedCase`).
+ */
+import { isCut } from "@legion/envoy-client/dispatch-config";
+import { z } from "zod";
+import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
+import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
+import { filedPlans } from "./planning-capture";
+import { commitId, issueKey, nonEmpty } from "./record-values";
+import { GhRoute } from "./scored-runs-contracts";
+
+const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
+
+function isJsonText(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Text that is one JSON value, as Dispatch's API answers. */
+const JsonText = z.string().refine(isJsonText, { message: "must be JSON text" });
+
+export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
+export const CASE_MOMENTS = [
+  "retro",
+  "merging",
+  "notice",
+  "accepting",
+  "implementing",
+  "reviewing",
+  "retro-closed",
+  "retro-merged",
+  "child-status",
+  "planning",
+] as const;
+
+/** Issue keys, at least one, each named once, else refused with `message`. */
+function eachOnce(message: string) {
+  return z
+    .array(issueKey)
+    .nonempty()
+    .refine((keys) => new Set(keys).size === keys.length, { message });
+}
+
+/** The members every moment's world takes (CaseWorld). */
+const WORLD_MEMBERS = {
+  role: z.enum(CASE_ROLES),
+  steps: z.array(nonEmpty).nonempty(),
+  /** `stored` hands the launcher the stored task text (rebuild.ts `runStagedCase`); absent hands
+   * it none. */
+  task: z.literal("stored").optional(),
+  /** The one fact a rebuilt case changed, in one sentence: data for the judge's input. */
+  fact: nonEmpty.optional(),
+  /** The issue whose architect the owner is, where that is not `issue.key`. */
+  owner: issueKey.optional(),
+  /** The issues whose first plan the real turn wrote; `[issue.key]` when absent. */
+  plans: eachOnce("world.plans must name each issue once").optional(),
+  /** `answered` has the Dispatch stand-in answer the agent's writes as Dispatch does, keep each in
+   * the run's record and send none (replay-writes.ts); absent answers each 403. */
+  writes: z.literal("answered").optional(),
+  /** The keys the real turn's filings got, in order: the stand-in gives the n-th filing the n-th. */
+  filed: z
+    .array(issueKey)
+    .refine((keys) => new Set(keys).size === keys.length, {
+      message: "world.filed must name each key once",
+    })
+    .optional(),
+  /** Keys no issue holds, which the stand-in gives each filing past `filed`. */
+  spareKeys: eachOnce("world.spareKeys must name each key once").optional(),
+  github: z.array(GhRoute),
+  dispatch: z
+    .array(z.strictObject({ path: ReadPath, body: JsonText }))
+    .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
+      message: "Dispatch override paths must be unique",
+    })
+    .optional(),
+  input: z
+    .discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
+      z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
+    ])
+    .optional(),
+  evidence: z
+    .strictObject({
+      failedCheck: nonEmpty.optional(),
+      reviewThread: z
+        .strictObject({
+          id: nonEmpty,
+          url: nonEmpty,
+          comment: z.number().int().positive().optional(),
+        })
+        .optional(),
+      laneOutput: nonEmpty.optional(),
+      changedTextPath: nonEmpty.optional(),
+      programNames: z
+        .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
+        .nonempty()
+        .optional(),
+    })
+    .optional(),
+};
+
+const CaseMoment = z.enum(CASE_MOMENTS);
+
+/** A member a world requires at every moment but planning, refused naming it where it is absent. */
+const requiredButAtPlanning = (member: string) => (issue: z.core.$ZodRawIssue) =>
+  issue.code === "invalid_type" && issue.input === undefined
+    ? `world.${member} is required at every moment but planning`
+    : undefined;
+
+/** The members a world requires at every moment but planning: an owner's turn before its first
+ * plan has no pull request yet. */
+const PULL_MEMBERS = {
+  pull: z.strictObject(
+    {
+      number: z.number().int().positive(),
+      base: nonEmpty,
+      baseCommit: commitId,
+      head: nonEmpty,
+    },
+    { error: requiredButAtPlanning("pull") }
+  ),
+  anchors: z.array(nonEmpty, { error: requiredButAtPlanning("anchors") }).nonempty(),
+};
+
+/** The refusal of a world's members its moment does not take, naming each and the moment, and
+ *  the moments that take it (CaseWorld's variants). */
+function memberRefusal(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "unrecognized_keys") return undefined;
+  const { moment } = z.looseObject({ moment: z.unknown() }).parse(issue.input);
+  return issue.keys
+    .map((key) => {
+      const takers = WORLDS.filter((world) => Object.hasOwn(world.shape, key)).flatMap(
+        (world) => world.shape.moment.options
+      );
+      return takers.length === 0
+        ? `world.${key} is no member of a case's world`
+        : `world.${key} is not valid at the ${moment} moment, only at ${takers.join(", ")}`;
+    })
+    .join("; ");
+}
+
+/** An owner's turn just before it wrote the first version of its issue's plan: no pull request
+ * and no anchors yet, and the members only such a turn takes. */
+const PlanningWorld = z.strictObject(
+  {
+    ...WORLD_MEMBERS,
+    moment: CaseMoment.extract(["planning"]),
+    /** The issues the real turn sent a write to, each once: an upload or an edit of a document, a
+     * comment, a filing under it, an approval request, a change of its status or of a field. An
+     * issue the turn filed is one of `filed`, never of these. The planning capture reads each at
+     * the cut as it reads an issue of `plans` (planning-capture.ts planningReads). */
+    wrote: eachOnce("world.wrote must name each issue once").optional(),
+    /** `credentials` has the stage scan the case for credentials and private keys alone, by
+     * gitleaks' default rules and the rule of Dispatch's agent token (credential-scans.ts
+     * `scanForCredentials`); absent runs the public leak check, as for every other case. Every
+     * case is held to the rule bet-992 first (bet-992.ts). */
+    scan: z.literal("credentials").optional(),
+    /** The cybermonklabs/legion commit production Dispatch served at the case's time: the stage
+     * stages the case's block schema from it, and a run builds its Dispatch parser at it
+     * (rebuild.ts runStagedCase), while the owner still works in a checkout of `commit`. Absent,
+     * both come from `commit`. */
+    served: commitId.optional(),
+    /** The roles the deployment defines beyond Legion's own, each once by name: the one fact a
+     * case of B3 changes (owner-cases.ts), which `fact` names. The stage stages them with the rest
+     * of the world, and a run of owner-cases gives the owner's launch each role, its prompt in a
+     * file of the run's own (owner-cases-run.ts). */
+    roles: DeploymentRoles.optional(),
+  },
+  { error: memberRefusal }
+);
+
+/** An owner's turn at a notice: a pull request, its anchors, and the issue's phase. */
+const NoticeWorld = z.strictObject(
+  {
+    ...WORLD_MEMBERS,
+    ...PULL_MEMBERS,
+    moment: CaseMoment.extract(["notice"]),
+    phase: z.enum(["retro", "merging"]).optional(),
+  },
+  { error: memberRefusal }
+);
+
+/** An owner's turn at every other moment: a pull request and its anchors. */
+const PullWorld = z.strictObject(
+  {
+    ...WORLD_MEMBERS,
+    ...PULL_MEMBERS,
+    moment: CaseMoment.exclude(["planning", "notice"]),
+  },
+  { error: memberRefusal }
+);
+
+const WORLDS = [PlanningWorld, NoticeWorld, PullWorld] as const;
+
+/** A case's world, by its moment: each moment's world holds the members that moment takes and no
+ * other, so a planning world holds no pull request and every other world holds one, and a member
+ * its moment does not take is refused naming it and the moment (memberRefusal). */
+export const CaseWorld = z
+  .discriminatedUnion("moment", WORLDS, {
+    error: (issue) =>
+      issue.code === "invalid_union"
+        ? `world.moment must be one of ${CASE_MOMENTS.join(", ")}`
+        : undefined,
+  })
+  .superRefine((world, context) => {
+    const { filed, spareKeys } = world;
+    if (spareKeys?.some((key) => filed?.includes(key))) {
+      context.addIssue({
+        code: "custom",
+        path: ["spareKeys"],
+        message: "world.spareKeys must hold no key of world.filed",
+      });
+    }
+    if (world.moment === "planning" && world.wrote?.some((key) => filed?.includes(key))) {
+      context.addIssue({
+        code: "custom",
+        path: ["wrote"],
+        message: "world.wrote must hold no key of world.filed",
+      });
+    }
+    // A world names no set, so the rule of B3's roles and fact asks of it only that it give the
+    // fact wherever it gives roles (owner-cases-contracts.ts rolesAndFactFaults).
+    if (
+      world.moment === "planning" &&
+      rolesAndFactFaults(undefined, {
+        roles: world.roles !== undefined,
+        fact: world.fact !== undefined,
+      }).lacks.length > 0
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["fact"],
+        message:
+          "world.fact must name the one fact the case changed where world.roles gives the deployment's roles: each role, its type and the part of the issue it checks",
+      });
+    }
+  });
+export type CaseWorld = z.infer<typeof CaseWorld>;
+
+/** The commit production Dispatch served at the case's time, which only a planning world names
+ * (`served`): the one the stage stages the case's block schema from and a run builds its Dispatch
+ * parser at; undefined where the world names none, and both come from the case's commit. */
+export function servedCommit(world: CaseWorld): string | undefined {
+  return world.moment === "planning" ? world.served : undefined;
+}
+
+/** The roles the deployment defines beyond Legion's own, which only a planning world gives
+ * (`roles`), or undefined where the world gives none. */
+export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined {
+  return world.moment === "planning" ? world.roles : undefined;
+}
+
+export const RebuildCase = z
+  .strictObject({
+    id: ScratchName,
+    issue: z.strictObject({
+      key: issueKey,
+      repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    }),
+    commit: commitId,
+    patch: nonEmpty.optional(),
+    at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
+    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+    dispatchReads: z.array(ReadPath).default([]),
+    world: CaseWorld,
+  })
+  .refine(({ issue, world }) => world.plans === undefined || world.plans.includes(issue.key), {
+    path: ["world", "plans"],
+    message: "world.plans must hold issue.key",
+  })
+  .refine(
+    (input) => {
+      const filed = filedPlans(input);
+      return (
+        !filed.has(input.issue.key) ||
+        (input.world.owner !== undefined && !filed.has(input.world.owner))
+      );
+    },
+    {
+      path: ["world", "owner"],
+      message:
+        "world.owner must name an issue that stood at the case's time when issue.key is filed in the turn",
+    }
+  );
+export type RebuildCase = z.infer<typeof RebuildCase>;
+
+/** The Job's trusted step reads `task` to check the case's role and moment against its row;
+ * rebuild.ts `runStagedCase` hands it to the launcher only when `world.task` is `stored`.
+ * `withheld` names each read the stage held out of `dispatch` under the rule bet-992 (bet-992.ts
+ * withheldRead), which the replay answers as uncaptured and logs as withheld. `dispatch` holds the
+ * case's block schema as the answer of `GET /api/v1/schema/blocks` (block-schema.ts): the case's
+ * own read of that route, else the schema file at `world.served` where the world names it, the
+ * commit the run builds its parser at, else at `commit`. */
+export const StagedCase = z.strictObject({
+  version: z.literal(1),
+  id: ScratchName,
+  issue: RebuildCase.shape.issue,
+  commit: RebuildCase.shape.commit,
+  patch: RebuildCase.shape.patch,
+  at: RebuildCase.shape.at,
+  task: z.string().min(1),
+  dispatch: z.array(CapturedRead),
+  withheld: z.array(ReadPath).default([]),
+  world: CaseWorld,
+});
+export type StagedCase = z.infer<typeof StagedCase>;

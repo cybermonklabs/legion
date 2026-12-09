@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+    `legion leak-check credentials <kind>` checks the text on its standard input with gitleaks' own
+    default rule set, one rule of its own for Dispatch's agent token, and three allowlists, and
+    nothing else: no shared public leak check, no private-name rule file and no visibility read. A
+    customer's name, a private name or private code passes it. A credential or a private key does
+    not. The rule `dispatch-agent-token` refuses a Dispatch agent token, `dsp_` and 43 URL-safe
+    base64 characters, which gitleaks' `generic-api-key` matches only after a keyword and an
+    assignment. The allowlists clear three shapes `generic-api-key` matches and no secret has: a
+    Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits after the word `token`;
+    a personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`, as JSON writes
+    it or with its name, its colon and the UUID each on a line of its own, as the rebuild stage's
+    scan feeds it; and an SSH key's fingerprint after the word `key`, `key SHA256:` and 43 base64
+    characters. Each allows a
+    match that is that shape and nothing more, so a UUID as the value of any other name (a share
+    link's `?token=<uuid>`) and any other secret on the same line are still refused. It scans the
+    text in fragments of whole lines of at most 256 KiB
+    that overlap by at least 32 KiB, and reports each match once at its line in the whole text. It
+    exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan, as
+    `legion leak-check text` does. A refusal prints on standard error the line and the id of each
+    rule that matched, to 40 lines, then the line `rules: <id>,<id>` with the id of every rule that
+    matched, never the matched text or its line. The rebuild tool's stage
+    (`packages/pi-legion/scripts/skill-scenarios/rebuild.ts`) runs it for a planning case that sets
+    `world.scan: "credentials"`.
+time: 2026-12-04T07:15:56Z
+custom:
+    Issue: pr7129

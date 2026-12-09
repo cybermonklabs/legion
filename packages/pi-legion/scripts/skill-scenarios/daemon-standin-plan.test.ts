@@ -1,15 +1,17 @@
 // register_plan of daemon-standin.ts as the rig runs it: a real process on a port of its own, with a
 // stub Dispatch and a planted label checkout whose `label-texts.sh` is a stub of the entry. Each row
 // starts its own stand-in and reads what it answered and what it wrote to its log.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LegionErrorResponse } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
+import { z } from "zod";
+import { blockSchemaRead } from "./block-schema";
 import {
   grant,
   lineOf,
@@ -23,10 +25,26 @@ import {
   type Standin,
   withStandin,
 } from "./daemon-standin-harness";
+import { type DispatchBlocks, isRefusal } from "./dispatch-blocks";
+import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
+import { dispatchReplayStandIn } from "./dispatch-replay";
+import type { StandInFault } from "./owner-cases-contracts";
+import { ReplayWrites } from "./replay-writes";
 import { worldIssueKey } from "./rig-world";
 import { PlanRequest } from "./scored-runs-contracts";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 setDefaultTimeout(60_000);
+
+/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
+ *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
+ *  A run that selects no row of this file builds nothing. */
+let parser: DispatchBlocks;
+beforeAll(
+  ...rowWithLimit(() => {
+    parser = repositoryParser();
+  }, PARSER_BUILD)
+);
 
 const freshDir = temporaryDirectories("daemon-standin-plan");
 
@@ -216,6 +234,124 @@ test("register_plan reads the version from Dispatch and answers what the label's
   } finally {
     dispatch.server.stop(true);
   }
+});
+
+// Catches: a register_plan of a plan the run itself wrote answered 502 PLAN_UNREADABLE because
+// the replay's Dispatch answered the version read with `?blocks=true` without its blocks, where
+// Legion's daemon hands the label's check the blocks Dispatch's own route lists; or a check handed
+// other blocks than the case's parser program lists of that version. The run's Dispatch here is
+// the owner-cases replay stand-in, over a capture of the plan's issue, with the tests' parser.
+test("register_plan of a plan the run wrote through the replay's Dispatch is answered by the label's check", async () => {
+  const dir = freshDir();
+  const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
+  const planted = {
+    status: 409,
+    body: JSON.stringify({ code: "PLAN_REFUSED", error: `planted refusal ${randomUUID()}` }),
+  };
+  writeFileSync(path.join(entryDir, "planted-answer.json"), JSON.stringify(planted));
+  const at = "2026-01-01T00:00:00Z";
+  const reads = [
+    capturedAnswer(
+      `/api/v1/issues/${worldIssueKey(8)}`,
+      dispatchIssue(worldIssueKey(8), worldIssueKey(7), { created_at: at })
+    ),
+    blockSchemaRead(parser.embeddedSchema()),
+  ];
+  const writes = new ReplayWrites(reads, { at }, parser);
+  const replayDir = path.join(dir, "replay");
+  mkdirSync(replayDir);
+  const faults: StandInFault[] = [];
+  const replay = await dispatchReplayStandIn(replayDir, {
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes,
+    onFault: (fault) => faults.push(fault),
+  });
+  const tokenFile = path.join(dir, "dispatch-token");
+  writeFileSync(tokenFile, `${fixtureSecret("dsp")}\n`, { mode: 0o600 });
+  try {
+    const uploaded = await fetch(
+      new URL(`/api/v1/issues/${worldIssueKey(8)}/artifacts`, replay.url),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "plan.md",
+          content:
+            '# Plan\n\nIntro — é.\n\n:::plan_task{#build steps="implementer reviewer"}\nBuild it.\n:::\n',
+          actor: { kind: "session", id: "ses-owner" },
+        }),
+      }
+    );
+    expect(uploaded.status).toBe(201);
+    const artifactId = z
+      .object({ artifact: z.object({ id: z.string() }) })
+      .parse(await uploaded.json()).artifact.id;
+    const version = writes.memory.read(
+      `/api/v1/artifacts/${artifactId}/versions/1`,
+      new URLSearchParams()
+    );
+    const stored = z
+      .object({ markdown: z.string() })
+      .parse(JSON.parse(String(version?.body))).markdown;
+    const listed = writes.memory.parser().versionBlocks(stored);
+    if (listed === undefined || isRefusal(listed))
+      throw new Error("the tests' parser lists no blocks of the plan's version");
+    expect(listed.blocks.map(({ id, type }) => [id, type])).toEqual([["build", "plan_task"]]);
+    await withStandin(
+      dir,
+      [
+        PROJECT,
+        worldIssueKey(7),
+        "architect",
+        ...REPO,
+        "admitted",
+        ...plannedIssue(dir),
+        "--label",
+        label,
+        "--dispatch",
+        replay.url.origin,
+        tokenFile,
+      ],
+      async (standin) => {
+        const claim = await register(standin);
+        const body = {
+          grantId: await grant(standin, claim),
+          issue: worldIssueKey(8),
+          artifactId,
+          version: 1,
+        };
+        const response = await post(standin, "/legion/v1/plans/register", body);
+        expect([response.status, await response.text()]).toEqual([planted.status, planted.body]);
+        expect(lineOf(standin, "/legion/v1/plans/register")).toMatchObject({
+          status: planted.status,
+          body,
+        });
+        expect(
+          PlanRequest.parse(
+            JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8"))
+          )
+        ).toEqual({
+          artifactId,
+          version: 1,
+          latestVersion: 1,
+          blocks: [
+            {
+              id: "build",
+              type: "plan_task",
+              attributes: { steps: "implementer reviewer" },
+              text: "Build it.",
+            },
+          ],
+        });
+      }
+    );
+  } finally {
+    await replay.stop(true);
+  }
+  expect(faults).toEqual([]);
 });
 
 // Catches: a stand-in that answers a failed check with a status of its own choosing or a 200, that

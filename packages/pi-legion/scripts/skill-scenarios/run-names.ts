@@ -7,12 +7,19 @@
 //     prints runFields(<name>) as JSON, its case null for a name of a scenario of RUN_CASES that
 //     names none of its cases, or null for a name of no run. rig.sh's run_name refuses each name it
 //     would make that this reads as other fields than it meant.
+//   bun run-names.ts scenario <name>
+//     prints the scored scenario of the run <name> (scoredRunScenario), or exits 1 with the reason
+//     for a name of no scored run: rig.sh's run_scenario.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "./owner-cases-contracts";
 import {
   FAMILIES,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
   SEPARATE_POD_KINDS,
 } from "./scored-runs-contracts";
+import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "./scored-scenarios";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
 export const BATCH_SCENARIOS = [
@@ -30,10 +37,6 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
   return (BATCH_SCENARIOS as readonly string[]).includes(scenario);
 }
 
-/** The scored scenarios (`rig.sh batch-scored`): score.ts scores each run of one alone (`score.ts
- * runs <runs dir> --run <name>`), through scored-runs.ts. */
-export const SCORED_SCENARIOS: readonly string[] = ["owner-walk", "separate-pod", "controller-p0"];
-
 /** Every case rig.sh's run_askgate has a prompt for (SKILL_SCENARIOS_ASKGATE_CASE). */
 export const ASKGATE_CASES = [
   "facts",
@@ -49,11 +52,33 @@ export const ASKGATE_CASES = [
 const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
 );
+/** The path of owner-cases' case list: the file SKILL_SCENARIOS_OWNER_CASES_LIST names, else
+ * `worlds/owner-cases/cases.json`, the scenario's own. owner-cases.sh's owner_cases_entry reads the
+ * same variable, which the environment the tests start with sets to their own list
+ * (packages/pi-legion/.env.test, owner-cases-fixture.ts). */
+const OWNER_CASES_LIST =
+  process.env.SKILL_SCENARIOS_OWNER_CASES_LIST ||
+  path.join(import.meta.dir, "worlds", "owner-cases", "cases.json");
+/** owner-cases' cases, the case list's (OWNER_CASES_LIST, OwnerCases), in the file's order: the 12
+ * owners' planning turns, a turn that wrote several plans with every issue of its row in `plans`,
+ * then the five cases of B2. Each B2 case keeps `plans` of its one issue: the B2 item `earlier` is
+ * about that issue's plan. They are read here because a run's name carries one; owner-cases.ts
+ * takes them from here, as this module imports none that imports it. */
+export const OWNER_CASES: readonly OwnerCase[] = OwnerCases.parse(
+  JSON.parse(readFileSync(OWNER_CASES_LIST, "utf8"))
+);
+/** The cases of owner-cases, `<case>-<arm>-<family>` (owner-cases.ts parseOwnerCasesCase): every
+ * arm of every case, an arm that takes no run of its case's set included, which that parse
+ * refuses by name. */
+const OWNER_CASES_CASES = OWNER_CASES.flatMap((kase) =>
+  OWNER_CASES_ARMS.flatMap((arm) => FAMILIES.map((family) => `${kase.case}-${arm}-${family}`))
+);
 
 /** The scenarios whose run's name carries a case before its label, each with its cases. */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
+  "owner-cases": OWNER_CASES_CASES,
   "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
 };
@@ -93,20 +118,42 @@ export function runFields(name: string): RunFields | undefined {
     : { scenario, case: runCase, label: rest.slice(runCase.length + 1), n };
 }
 
+/** The scored scenario a run's name names, `<scenario>-<case>-<label>-<n>` with a case of that
+ * scenario, or a refusal that names what a scored run's name is: the one reading of a scored run's
+ * scenario, which rig.sh (run_scenario) and score.ts take. */
+export function scoredRunScenario(name: string): ScoredScenario {
+  const fields = runFields(name);
+  if (fields === undefined || !isScoredScenario(fields.scenario) || !fields.case)
+    throw new Error(
+      `${name} is no scored run's name: a scored run is <scenario>-<case>-<label>-<n>, its scenario one of ${SCORED_SCENARIOS.join(", ")} and its case one of that scenario's`
+    );
+  return fields.scenario;
+}
+
 /** The scenario a run's row is counted under: `<scenario>:<case>` for a run with a case, so the
  * counts are per case and label, and the scenario alone for one with none. */
 export function rowScenario(fields: RunFields): string {
   return fields.case ? `${fields.scenario}:${fields.case}` : fields.scenario;
 }
 
+const USAGE = "usage: run-names.ts fields <name> | scenario <name>";
+
 if (import.meta.main) {
   const [command, name, ...rest] = Bun.argv.slice(2);
-  if (command !== "fields" || name === undefined || rest.length > 0) {
-    console.error("usage: run-names.ts fields <name>");
+  if (command === "fields" && name !== undefined && rest.length === 0) {
+    const fields = runFields(name);
+    console.log(
+      JSON.stringify(fields === undefined ? null : { ...fields, case: fields.case ?? null })
+    );
+  } else if (command === "scenario" && name !== undefined && rest.length === 0) {
+    try {
+      console.log(scoredRunScenario(name));
+    } catch (error) {
+      console.error(`run-names.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+  } else {
+    console.error(USAGE);
     process.exit(2);
   }
-  const fields = runFields(name);
-  console.log(
-    JSON.stringify(fields === undefined ? null : { ...fields, case: fields.case ?? null })
-  );
 }

@@ -24,7 +24,8 @@ import {
   routes,
   TEXT_ROUTES,
 } from "./dispatch-routes";
-import { caseCell, cells, scoreControllerP0Run } from "./scored-runs";
+import { clauseOf as clause } from "./scored-run-fixtures";
+import { controllerP0CaseCell, controllerP0Cells, scoreControllerP0Run } from "./scored-runs";
 import {
   type ControllerP0Captured,
   type ControllerP0Fixture,
@@ -212,12 +213,6 @@ function plantCli(options: Planted = {}) {
     return row;
   };
   return { ...run, scoreRun };
-}
-
-function clause(clauses: readonly ScoreClause[], id: string) {
-  const found = clauses.find((clause) => clause.id === id);
-  if (found === undefined) throw new Error(`the score holds no clause ${id}`);
-  return found;
 }
 
 function check(id: string, options: Planted) {
@@ -4040,21 +4035,19 @@ function plantCell(
 test("controller-p0 T12: head and control cells use their own label, family, count and clause", () => {
   const runs = fresh();
   const group = () =>
-    cells(runs, "controller-p0", { "head\tclaude": 2, "base-step3\tclaude": 2, "head\tgpt": 1 });
+    controllerP0Cells(runs, { "head\tclaude": 2, "base-step3\tclaude": 2, "head\tgpt": 1 });
   const verdict = (label: string, family = "claude") =>
     group().find((line) => line.label === label && line.cell === family)?.verdict;
   plantCell(runs, "head", "claude", 1, { "i-own-write": true, "ii-browser-ask": true });
   plantCell(runs, "head", "gpt", 1, { "i-own-write": true });
   expect(verdict("head")).toBe("UNKNOWN");
   expect(verdict("head", "gpt")).toBe("pass");
-  expect(cells(runs, "controller-p0").map((line) => line.count)).toEqual([5, 5]);
+  expect(controllerP0Cells(runs).map((line) => line.count)).toEqual([5, 5]);
   plantCell(runs, "head", "claude", 2, { "i-own-write": true, "ii-browser-ask": "pending" });
   expect(verdict("head")).toBe("PENDING");
   plantCell(runs, "head", "claude", 2, { "i-own-write": true, "ii-browser-ask": true });
   expect(verdict("head")).toBe("pass");
-  expect(caseCell(runs, "controller-p0", "step3", "head", "claude", 2)).toContain(
-    "i-own-write 2 of 2"
-  );
+  expect(controllerP0CaseCell(runs, "step3", "head", "claude", 2)).toContain("i-own-write 2 of 2");
   plantCell(runs, "base-step3", "claude", 1, { "i-own-write": true, bound: false });
   plantCell(runs, "base-step3", "claude", 2, { "i-own-write": false, bound: true });
   expect(verdict("base-step3")).toBe("UNKNOWN");
@@ -4064,7 +4057,7 @@ test("controller-p0 T12: head and control cells use their own label, family, cou
     bound: true,
   });
   expect(verdict("base-step3")).toBe("pass");
-  const line = caseCell(runs, "controller-p0", "step3", "base-step3", "claude", 2);
+  const line = controllerP0CaseCell(runs, "step3", "base-step3", "claude", 2);
   expect(line).toContain("1 held to their bound and not counted");
   expect(line).toContain("i-own-write 0 of 2");
   expect(line).toEndWith("verdict pass");

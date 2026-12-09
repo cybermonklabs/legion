@@ -1,0 +1,198 @@
+/**
+ * Why Legion's daemon refuses a whole plan, as `plan.FromBlocks`
+ * (packages/daemon/internal/plan/blocks.go) refuses one: the rig's copy of each early return of
+ * FromBlocks, read over a plan's typed blocks in document order, which the owner-cases scorer
+ * counts as a run that wrote no plan (owner-cases.ts refusedPlans). Each cause and its order are
+ * FromBlocks's: for each `plan_task` or `plan_role` block, no id, then an id an earlier such block
+ * holds, then, for a task block alone, an id outside the task form (`steprecord.TaskIDHolds`), a
+ * `parent` that `ParentOf` cannot read and a `steps` word outside `ParseSteps`'s grammar; once
+ * every block is read, task blocks whose parents make a cycle (`Places`). The answer is the first
+ * cause FromBlocks meets, as its error names that one alone.
+ *
+ * packages/contracts/fixtures/whole-plan-refusals.json holds this copy to the Go it copies: each of
+ * its plans names the cause FromBlocks refuses it for, or none, which
+ * TestFromBlocksHoldsTheRigsPlanRefusals (packages/daemon/internal/plan/rig_refusals_test.go) holds
+ * FromBlocks to, and plan-refusal.test.ts holds this copy to. That Go test also counts the refusing
+ * returns of FromBlocks's own body against the causes the table names, so a refusing return that
+ * body gains fails it until the table and this copy name its cause. A refusal gained inside a
+ * function FromBlocks calls, ParentOf, taskOf (in its own body, or in ParseSteps, which it calls)
+ * or Places, leaves FromBlocks through a return the count already holds, and fails the Go test
+ * only where a plan of the table holds it. This file copies ParentOf, ParseSteps and Places as
+ * parentOf, stepRoles and standInCycle; taskOf's own body refuses only what ParseSteps refuses,
+ * so it has no copy of its own.
+ *
+ * The step grammar has its one home here: STEP_WORD and stepRoles read the words of a task's
+ * `steps` for `malformed-steps` below and for the role credit of both scorers (owner-walk.ts
+ * planTaskBlocks), so what a scorer credits and what the table holds to ParseSteps are one reading.
+ */
+import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import type { StoredText } from "./plan-tasks";
+import type { PlanRefusalCause } from "./scored-runs-contracts";
+
+/** The two types of block a plan holds (plan.TaskBlockType, plan.RoleBlockType). FromBlocks skips
+ * every other block. */
+const TASK_BLOCK = "plan_task";
+const ROLE_BLOCK = "plan_role";
+
+/** One block of a plan's version as FromBlocks reads it (plan.Block): its id, its type, and the two
+ * attributes a refusal reads, each value decoded, null or absent where the block names none. */
+export interface PlanBlock {
+  readonly id: string;
+  readonly type: string;
+  readonly steps?: string | null;
+  readonly parent?: string | null;
+}
+
+/** A word of `steps` as plan.ParseSteps's strings.Fields cuts one, and of `parent` as
+ * plan.ParentOf's does: a run of characters outside Unicode White_Space, which is the set Go's
+ * unicode.IsSpace reports. It differs from JavaScript's `\s` on U+0085 and U+FEFF
+ * (packages/contracts/src/go-blank.ts). */
+export const STEP_WORD = /\P{White_Space}+/gu;
+/** A role of a step and its key (plan.nameWord). */
+const NAME_WORD = /^[a-z][a-z0-9-]*$/;
+/** The pin `@v<N>` of a reference (plan.pin). */
+const PIN = /^v[1-9][0-9]*$/;
+
+/** The role of each of `words`, a task's step words (STEP_WORD) in their order, as plan.ParseSteps
+ * reads a word: `role` or `role:key`, cut at its first colon, the role and the key each a
+ * NAME_WORD, so no word names two roles; undefined where any word is neither, as ParseSteps then
+ * refuses the whole `steps`. */
+export function stepRoles(words: readonly string[]): string[] | undefined {
+  const roles: string[] = [];
+  for (const word of words) {
+    const colon = word.indexOf(":");
+    const role = colon < 0 ? word : word.slice(0, colon);
+    if (!NAME_WORD.test(role) || (colon >= 0 && !NAME_WORD.test(word.slice(colon + 1))))
+      return undefined;
+    roles.push(role);
+  }
+  return roles;
+}
+
+/** url.PathUnescape of `encoded`: each percent escape, `%` and two hexadecimal digits, decoded to
+ * its byte, the bytes read as UTF-8; undefined where a `%` starts no escape, which PathUnescape
+ * refuses. A byte that reads as no UTF-8 is read as U+FFFD, which no task id holds, so a parent it
+ * names stays a block no task block holds, as in Go. */
+function pathUnescape(encoded: string): string | undefined {
+  // split keeps each escape it cuts at, so the escapes are the odd parts and the rest the even.
+  const parts = encoded.split(/(%[0-9A-Fa-f]{2})/);
+  if (parts.some((part, index) => index % 2 === 0 && part.includes("%"))) return undefined;
+  return Buffer.concat(
+    parts.map((part, index) =>
+      index % 2 === 1
+        ? Buffer.from([Number.parseInt(part.slice(1), 16)])
+        : Buffer.from(part, "utf8")
+    )
+  ).toString("utf8");
+}
+
+/** The id a reference names (plan.neededID): what follows its last `#b-`, its pin (PIN) cut off,
+ * percent-decoded (pathUnescape); the word itself where it holds no `#b-`; "" for a malformed pin
+ * or an escape that does not decode. */
+function neededId(word: string): string {
+  const at = word.lastIndexOf("#b-");
+  if (at < 0) return word;
+  let encoded = word.slice(at + "#b-".length);
+  const pinned = encoded.indexOf("@");
+  if (pinned >= 0) {
+    if (!PIN.test(encoded.slice(pinned + 1))) return "";
+    encoded = encoded.slice(0, pinned);
+  }
+  return pathUnescape(encoded) ?? "";
+}
+
+/** What plan.ParentOf reads of a task block's `parent` value against `document`, the plan's
+ * document as a reference to one of its blocks names it (FromBlocks's `document`): "" for a value
+ * of no word, or for one reference that names no block of `document`; the id of the block of
+ * `document` that one reference names; undefined where ParentOf errs, for a value that is not one
+ * `dispatch://` reference or that names a block of `document` by an id that does not decode.
+ * `document` null is a document whose reference the record does not hold: a value that needs it
+ * calls `unknown`, which throws. */
+function parentOf(
+  value: string,
+  document: string | null,
+  unknown: () => never
+): string | undefined {
+  const words = value.match(STEP_WORD) ?? [];
+  const [word] = words;
+  if (word === undefined) return "";
+  if (words.length > 1 || !word.startsWith("dispatch://")) return undefined;
+  if (document === null) unknown();
+  if (!word.startsWith(`${document}#b-`)) return "";
+  const id = neededId(word);
+  return id === "" ? undefined : id;
+}
+
+/** Whether the task blocks `tasks`, in document order, stand under each other in a cycle, each
+ * under the block `parents` names for it, as plan.Places finds one (cycleOf): a walk up from each
+ * task block, through task blocks alone, stops at a block an earlier walk settled, and a walk that
+ * meets a block of its own closes a cycle. A task block under itself is a cycle of one. */
+function standInCycle(tasks: readonly string[], parents: ReadonlyMap<string, string>): boolean {
+  const isTask = new Set(tasks);
+  const settled = new Set<string>();
+  for (const start of tasks) {
+    const walk = new Set<string>();
+    for (let id: string | undefined = start; id !== undefined && !settled.has(id); ) {
+      if (walk.has(id)) return true;
+      walk.add(id);
+      const above = parents.get(id);
+      id = above !== undefined && isTask.has(above) ? above : undefined;
+    }
+    for (const id of walk) settled.add(id);
+  }
+  return false;
+}
+
+/**
+ * The cause for which FromBlocks refuses the plan whose typed blocks are `blocks`, in document
+ * order, read against `document` (parentOf), the first it meets; undefined for a plan it takes.
+ * Where a task block's `parent` is one `dispatch://` reference and `document` is null, whether
+ * that reference names a block of the plan's document is unknown, so it throws an error that
+ * names `named`, the block and its parent, rather than guess.
+ */
+export function planRefusal(
+  blocks: readonly PlanBlock[],
+  document: string | null,
+  named: string
+): PlanRefusalCause | undefined {
+  const held = new Set<string>();
+  const parents = new Map<string, string>();
+  const tasks: string[] = [];
+  for (const block of blocks) {
+    if (block.type !== TASK_BLOCK && block.type !== ROLE_BLOCK) continue;
+    if (block.id === "") return "no-id";
+    if (held.has(block.id)) return "id-on-two-blocks";
+    held.add(block.id);
+    if (block.type === ROLE_BLOCK) continue;
+    if (!STEP_TASK_PATTERN.test(block.id)) return "task-id-form";
+    const parent = parentOf(block.parent ?? "", document, () => {
+      throw new Error(
+        `${named} names no reference of its document, so whether task ${block.id}'s parent ${JSON.stringify(block.parent)} names a block of it, as Legion's daemon reads a parent (plan.ParentOf), is unknown`
+      );
+    });
+    if (parent === undefined) return "unreadable-parent";
+    if (parent !== "") parents.set(block.id, parent);
+    if (stepRoles((block.steps ?? "").match(STEP_WORD) ?? []) === undefined)
+      return "malformed-steps";
+    tasks.push(block.id);
+  }
+  return standInCycle(tasks, parents) ? "parent-cycle" : undefined;
+}
+
+/** The cause for which FromBlocks refuses `plan`, a document's stored state (StoredText), read
+ * from its task blocks (`planTasks`) against its `reference` (planRefusal); undefined for a plan it
+ * takes. The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served
+ * by creates a `plan_role` block (pmdoc/schema/blocks.json creates it from block schema version 15,
+ * above every such build's), so the case's parser stores no text that holds one. */
+export function storedPlanRefusal(plan: StoredText): PlanRefusalCause | undefined {
+  return planRefusal(
+    plan.planTasks.map((task) => ({
+      id: task.id,
+      type: TASK_BLOCK,
+      steps: task.steps,
+      parent: task.parent,
+    })),
+    plan.reference,
+    `${plan.issue}'s ${plan.name} (${plan.artifact})`
+  );
+}

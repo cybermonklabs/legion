@@ -37,6 +37,7 @@ legion launcher role-init	hidden	--fixed-root string	--generation uint64	--home 
 legion launcher volume-trim-delete	hidden	--fixed-root string	--home string	--home-mounts string	--microvm bool	--roles-dir string
 legion launcher workspace-read	hidden	--all-heads bool	--budget-ms int64	--fixed-root string	--home string	--home-mounts string	--issue string	--merged-head stringArray	--microvm bool	--roles-dir string	--workspace string
 legion leak-check	hidden
+legion leak-check credentials	hidden
 legion leak-check pre-push	hidden
 legion leak-check text	hidden
 legion legions	--json bool

@@ -33,7 +33,7 @@ var legionBuildDir string
 // links leakguardtest.NoCurl as its guards' curl (leakguardtest.NoCurlLinked), as TestMain gives
 // this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
 // guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
-// REST read through a stand-in gh fails on its connection or is stopped by its bound (INFRA-3904).
+// REST read through a stand-in gh fails on its connection or is stopped by its bound.
 // It links the same path as its record's curl and tlsTimeoutStamps as its record's stamps
 // directory, so no record of a TLS handshake timeout it makes probes a host or keeps a stamp of the
 // machine's, as TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its
@@ -103,7 +103,7 @@ var legionHidden = [][]string{
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
-	{"leak-check"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
+	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
 // The conformance case's two lists are newRoot's commands, split by Hidden, cobra's own help and

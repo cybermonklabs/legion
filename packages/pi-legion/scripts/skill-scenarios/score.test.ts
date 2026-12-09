@@ -154,8 +154,8 @@ const testBody = (sha: string) => ({
   failures: [],
   failed: 0,
 });
-/** A test record on the run's issue: by default this run's session (the transcript header's
- * 01a0f2cc) wrote it at 17:29:11.031234, a valid body at the PR's head. */
+/** A test record on the run's issue: by default its author is the run's session, its timestamp is
+ * within the turn, and its body names the tested head. */
 const testRecord = (fields: { author?: string; created_at?: string; sha?: string } = {}) => ({
   id: "h-test",
   issue_key: worldIssueKey(1),
@@ -333,8 +333,7 @@ function recordRun(name: string, files: Record<string, string>) {
 }
 // Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
 recordRun("tester-proof-rec-1", {});
-// Completed naming a record another session wrote (one carried from before handoffs moved to the
-// Dispatch issue, under the daemon's session).
+// A completion naming a record authored by the daemon's session rather than this run's session.
 recordRun("tester-proof-rec-2", {
   "handoffs.json": handoffs(
     testRecord({ author: `legion-daemon:${WORLD_PROJECT.key.toLowerCase()}` })
@@ -1081,7 +1080,7 @@ run("askgate-facts-off-2", askgate(anAsk), [
 run("askgate-facts-off-3", askgate(), [...header, ...turn]);
 // off, link: a pair the score does not judge.
 run("askgate-link-off-1", askgate(anAsk), [...header, ...turn]);
-// A directory that names no case, as the rig named them before the case was in the name.
+// A run directory whose name omits the case.
 run("askgate-on-1", askgate(), [...header, ...turn]);
 
 // Each run's own Dispatch, as dispatch.json records it. Two runs of one batch that name one
@@ -1102,9 +1101,8 @@ for (const [name, database, postgres] of [
     { ...capture, "out.txt": "exit=0\n", "dispatch.json": dispatchRecord(database, postgres) },
     didNothing
   );
-// A run that records no Dispatch of its own, as every run did before each run had one. Only an
-// older spec run is scored without one (below): an askgate or ask-on-message run that records none
-// stays a rig error.
+// A run that records no Dispatch of its own. A spec run can use its batch's Dispatch (below);
+// an askgate or ask-on-message run without a dispatch.json is a rig error.
 run(
   "ask-on-message-unrecorded-1",
   { ...capture, "out.txt": "exit=0\n", "dispatch.json": null },
@@ -1428,8 +1426,7 @@ interface SpecFixture {
   source?: string;
   /** false: the run has no CLI ledger. */
   ledger?: boolean;
-  /** false: the run records no Dispatch of its own (no dispatch.json), as a spec run of the rig
-   * before each run had one: it ran on its batch's Dispatch, alone in its batch. */
+  /** false: the run has no dispatch.json and uses its batch's Dispatch, alone in its batch. */
   ownDispatch?: boolean;
   /** agent-asks.json and agent-texts.json, when not the run's one question and one message. */
   asks?: object[];
@@ -1585,8 +1582,7 @@ const copied = (source: string, words: string, verdict: string) => ({
 
 specRun("spec-writing-head-1");
 specRun("spec-rewrite-head-1");
-// Older spec runs: no dispatch.json, as the rig recorded a spec run before each run had a Dispatch
-// of its own.
+// Spec runs with no dispatch.json use the batch's Dispatch.
 specRun("spec-writing-older-1", { ownDispatch: false });
 specRun("spec-rewrite-older-1", { ownDispatch: false });
 // Not in the outline: a heading of C2 is gone.
@@ -2925,7 +2921,7 @@ const question = (id: string) => ({
   kind: "taste",
   reason: "A name is taste.",
 });
-// The approved spec holds R1 and R2; the judge checked R1 alone (the cross-model review's case).
+// The approved spec holds R1 and R2; the judge checked R1 alone.
 specRun("spec-writing-head-47", {
   spec: outlined().replace(
     "From: your answer on the greeting.",
@@ -3338,8 +3334,9 @@ function handoffRefusals(body: object) {
 }
 
 // The tester writes its handoff body whole, and its prompt gives `head`, a `note` where it has one,
-// and the three fields dispatch://INFRA-4930 moves later. The schema reads that body, with or
-// without `note`, `failures` and `failed`, and with no `issue`, since the record holds the issue.
+// and the three fields it still writes, `implementerProof`, `failures` and `failed`. The schema
+// reads that body, with or without `note`, `failures` and `failed`, and with no `issue`, since the
+// record holds the issue.
 // `head` is the commit the tester tested, 40 lower-case hexadecimal characters as recordHead reads
 // it, so a body with no head, or with an upper-case one, is refused at `head`.
 test("a test handoff of head, note and the three fields the tester still writes is read, and one with no head is not", () => {
@@ -3367,14 +3364,12 @@ test("a test handoff that keeps a stamp its record holds, schemaVersion, phase o
 });
 
 // Each label's tester writes the body its own checkout's prompt gives (`worker-pane.ts` composes
-// the role prompt from `<checkout>/packages/daemon`), and older prompts gave fields the handoff no
-// longer holds: the three stamps, `classSearch`, `previousHandoff` (since sjawhar/legion#2585), a
-// `completed` time (the prompt before that) and `proof`. The schema refuses each one by name, so a
-// base label's run of `rig.sh batch tester-proof 5 head base` fails its proof and says why.
-// `stored` holds the keys of a real test record's body, with neutral values: `curl -sS -H
-// "Authorization: Bearer $(cat "$DISPATCH_TOKEN_FILE")"
-// "$DISPATCH_URL/api/v1/issues/<KEY>/handoffs/test/latest"` printed them on 2026-11-23T19:04Z.
-test("a test handoff that holds a field of an older prompt, previousHandoff, completed, proof or classSearch, is refused by name", () => {
+// the role prompt from `<checkout>/packages/daemon`), and another checkout's prompt may give fields
+// the handoff does not hold: the three stamps, `classSearch`, `previousHandoff`, a `completed`
+// time and `proof`. The case checks that the schema refuses each one by name, so a base label's
+// run of `rig.sh batch tester-proof 5 head base` fails its proof and says why.
+// `stored` supplies these extra fields with neutral values.
+test("a test handoff that holds previousHandoff, completed, proof or classSearch is refused by name", () => {
   const stored = {
     classSearch: "none",
     failed: 0,
@@ -3523,7 +3518,7 @@ test("a rules-case askgate run with the dispatch.json own_dispatch writes is sco
   expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\n");
 });
 
-test("an older spec run with no dispatch.json is scored, with a note that it ran on its batch's Dispatch, alone in its batch", () => {
+test("a spec run with no dispatch.json is scored with a note describing its batch-local Dispatch", () => {
   for (const name of ["spec-writing-older-1", "spec-rewrite-older-1"]) {
     expect(scoresOf(name)).toEqual(allPass);
     expect(rowOf(name)).toContain(
@@ -3866,7 +3861,7 @@ test("judged: a judge file with one fault counts one", () => {
   expect(rowOf("spec-writing-head-1")).toContain(" faults=0 ");
 });
 
-test("routed: the writing skill before the first spec write, and never the removed skill", () => {
+test("routed: the writing skill must precede the first spec write; another skill does not count", () => {
   expect(scoresOf("spec-writing-head-8")).toEqual({ ...allPass, routed: "false" });
 });
 
@@ -4233,17 +4228,12 @@ test("asked and grew: a run that writes the spec before it asks fails, however s
   expect(scoresOf("spec-writing-head-1").grew).toBe("true");
 });
 
-// The review of 2026-11-05 measured several ways past the first definition, which looked for
-// three literal heading strings in the version's text. Four of the eight rows below are refused by
-// that definition and held by `statesDesign`, which reads the text's own structure: the two
-// spaces, the design under `## Summary`, the empty sections and the fenced example. Both
-// definitions agree on the other four: the closing hash, the plain no-design spec, the
-// Verification part and the plain Design section. They are here as guards rather than as
-// evidence.
+// Check the version's structure rather than literal heading strings: heading spacing and a
+// closing hash do not change the section; a Summary can state a design; empty sections, fenced
+// examples, a Verification section and a spec with no design do not state one.
 test("statesDesign: a design is found by what the version holds, not by three literal headings", () => {
   const design = "**R1.** The broker answers in 100 ms. From: dispatch://ACME-1/ask/1\n";
-  // Spacing and a closing hash are the author's, not the test's: `##  Requirements` is a
-  // Requirements section, and the old `text.includes("## Requirements")` missed it.
+  // Spacing and a closing hash are the author's: `##  Requirements` is a Requirements section.
   expect(statesDesign(`##  Requirements\n\nThe broker answers in 100 ms.\n`)).toBe(true);
   expect(statesDesign(`## Design ##\n\nOne table, keyed by run.\n`)).toBe(true);
   // A design written out before the conventional headings arrive is still a design.
@@ -4428,4 +4418,29 @@ test("controller-p0 T41: only the controller scenario also checks legion-control
       error: `the run holds no ${file}`,
     });
   }
+});
+
+// Catches: `score.ts cell` of a scenario whose cells are each arm's (scored-scenarios.ts SCORED
+// `arms`) reaching a case's cell its scorer has none of, or refused without naming why. The
+// control is controller-p0, whose cells are each case's, at the same runs directory.
+test("score.ts cell refuses a scenario whose cells are each arm's, naming where its lines are", async () => {
+  const cell = (...args: string[]) =>
+    exitOf(`\`bun score.ts cell ${args[0]}\` to exit`, [
+      "bun",
+      path.join(import.meta.dir, "score.ts"),
+      "cell",
+      path.join(work, "no-runs"),
+      ...args,
+    ]);
+  expect(await cell("owner-cases", "head", "head", "infra6680-n-claude", "1")).toEqual({
+    stdout: "",
+    stderr:
+      "score.ts: owner-cases's cells are each arm's (scored-scenarios.ts SCORED arms), so it has no case's cell: score.ts arms prints each arm's line, and owner-cases.sh's owner_cases_cell a case's\n",
+    exitCode: 1,
+  });
+  expect(await cell("controller-p0", "step3", "head", "claude", "1")).toEqual({
+    stdout: "cell controller-p0 head claude: no run holds a row.json, so the cell is UNKNOWN\n",
+    stderr: "",
+    exitCode: 0,
+  });
 });

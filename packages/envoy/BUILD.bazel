@@ -1248,8 +1248,9 @@ go_srcs(
     deps = ["//packages/envoy/cmd/merge-window"],
 )
 
-# What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
-# reader, and, through packages/dispatch/e2e/run-server.sh, the Dispatch server.
+# What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, connections reader
+# and, through packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid
+# parser, whose imports are in cmd/dispatch's transitive source closure.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",

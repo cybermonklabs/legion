@@ -35,11 +35,20 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
+import { itemsOf } from "./owner-cases";
+import type { OwnerCasesArm } from "./owner-cases-contracts";
+import {
+  OWNER_CASES_FIXTURE,
+  OWNER_CASES_ROW_FIXTURE,
+  RUN_FEATURES_FIXTURE,
+} from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
-import { SCORED_SCENARIOS } from "./run-names";
-import { BOUND_CLAUSE, modelProblem, SEPARATE_POD_CLAUSES, transcriptModels } from "./scored-runs";
+import { BOUND_CLAUSE } from "./run-files";
+import { sha256 } from "./scored-run-fixtures";
+import { modelProblem, SEPARATE_POD_CLAUSES, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
+import { SCORED_SCENARIOS } from "./scored-scenarios";
 import { SEPARATE_POD_NEED } from "./separate-pod";
 import {
   JUDGE_IMAGE,
@@ -73,7 +82,11 @@ const withoutDocker = skipWithout("docker");
 // rig.sh's install_model_route, run with the checkout's real installers: the route a label's
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
-const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+/** The definition of the function `name`: rig.sh's, or owner-cases.sh's, which rig.sh sources. */
+const fn = scriptFunctions(
+  path.join(import.meta.dir, "rig.sh"),
+  path.join(import.meta.dir, "owner-cases.sh")
+);
 /**
  * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
  * a tmpfs there, unless its real path holds a character other than letters, digits and `/._-`, or
@@ -148,11 +161,13 @@ const miseData =
  * directories for the processes it starts for the same reason, and base_env passes MISE_DATA_DIR
  * to every agent. A caller that names neither variable gets neither: the developer's own home
  * decides nothing here. A Bun process started under that HOME keeps no transpiler cache there
- * (`bunCacheOff`). */
+ * (`bunCacheOff`). Each owner-cases case a child reads is of the tests' case list
+ * (owner-cases-fixture.ts). */
 const childEnv = {
   ...bunCacheOff,
   PATH: callerPath,
   HOME: operatorHome,
+  SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
   ...(miseData === undefined ? {} : { MISE_DATA_DIR: miseData }),
   ...(process.env.XDG_CONFIG_HOME === undefined
     ? {}
@@ -1858,8 +1873,8 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
     const top = freshDir("judge-root");
     const scripts = path.join(top, "packages/pi-legion/scripts/skill-scenarios");
     mkdirSync(scripts, { recursive: true });
-    // rig.sh reads rig-world.json and sources rpc.sh beside it.
-    for (const file of ["rig.sh", "rig-world.json", "rpc.sh"])
+    // rig.sh reads rig-world.json and sources rpc.sh and owner-cases.sh beside it.
+    for (const file of ["rig.sh", "rig-world.json", "rpc.sh", "owner-cases.sh"])
       writeFileSync(path.join(scripts, file), readFileSync(path.join(import.meta.dir, file)));
     for (const file of [
       ".omp-pin",
@@ -2495,11 +2510,11 @@ describe("services_up", () => {
 // each run's arguments, which cmd_batch hands to `rig.sh run` through xargs.
 describe("cmd_batch", () => {
   /** A directory standing in for rig.sh's own: a rig.sh that records each run's arguments, and
-   * links to run-names.ts and the file it imports, which run_name reads each run's name with. */
+   * links to run-names.ts and the files it imports, which run_name reads each run's name with. */
   function batchHere(name: string): string {
     const here = freshDir(name);
     writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
-    for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
+    for (const file of ["run-names.ts", "scored-runs-contracts.ts", "scored-scenarios.ts"])
       symlinkSync(path.join(import.meta.dir, file), path.join(here, file));
     return here;
   }
@@ -2513,6 +2528,8 @@ describe("cmd_batch", () => {
       [
         fn("fail"),
         fn("run_name"),
+        fn("scored_scenarios"),
+        fn("is_scored_scenario"),
         fn("cmd_batch"),
         "load_label() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
@@ -2546,6 +2563,8 @@ describe("cmd_batch", () => {
       fn("fail"),
       fn("map_run"),
       fn("run_name"),
+      fn("scored_scenarios"),
+      fn("is_scored_scenario"),
       fn("cmd_run"),
       'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
       "on_exit() { :; }",
@@ -2592,6 +2611,8 @@ describe("cmd_batch", () => {
         fn("fail"),
         fn("map_run"),
         fn("run_name"),
+        fn("scored_scenarios"),
+        fn("is_scored_scenario"),
         fn("cmd_run"),
         'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
         "on_exit() { :; }",
@@ -2622,6 +2643,8 @@ describe("cmd_batch", () => {
       [
         fn("fail"),
         fn("run_name"),
+        fn("scored_scenarios"),
+        fn("is_scored_scenario"),
         fn("cmd_batch"),
         "load_label() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
@@ -3442,8 +3465,6 @@ const scenarios = import.meta.dir;
 const assignment = scriptAssignments(path.join(scenarios, "rig.sh"));
 /** rig.sh's definitions of NAMES, one after another. */
 const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
-/** The sha256 of a file's bytes, in hex. */
-const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** An Oh My Pi release fakeRelease made: `base` the file:// address SKILL_SCENARIOS_OMP_RELEASES
  * takes, `archive` the file of its linux-x64 archive, `pin` the .omp-pin that names it, `digest`
  * the archive's sha256 (the ARG OMP_SHA256 that pins it), and `omp` the bin/omp it was packed
@@ -3638,7 +3659,7 @@ function fakeLabel(
     writeFileSync(path.join(profile, file), text);
 }
 
-test("controller-p0 T35: base-step3 replaces only step 3 and reproduces #6622's base file byte for byte", () => {
+test("controller-p0 T35: base-step3 replaces only step 3 and reproduces the recorded base file (controls/pr-6622-base) byte for byte", () => {
   const repo = freshDir("pr-6622");
   const work = freshDir("pr-6622-work");
   const controls = path.join(scenarios, "controls");
@@ -4170,14 +4191,15 @@ describe("a label older than its entry", () => {
           "launch_request",
           "label_texts",
           "map_run",
+          "run_scenario",
           "scored_rig_error"
         ),
-        "R=$1 co=$2 work=$3 maps=$3/maps P=$3/profiles/0123456789abcdef services_env=$4 pg_url=postgres://127.0.0.1:1/postgres",
+        "R=$1 co=$2 work=$3 maps=$3/maps P=$3/profiles/0123456789abcdef services_env=$4 here=$5 pg_url=postgres://127.0.0.1:1/postgres",
         'launch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1 "$R/guidance.md" >"$R/launch-request.json"',
         'if (label_texts launch "$R/launch-request.json" "$R/launch-answer.json") 2>"$R/err"; then exit 9; fi',
-        'scored_rig_error owner-walk owner-walk-root-A-claude-head-1 head root-A-claude "$(grep "^skill-scenarios: " "$R/err" | tail -n 1)"',
+        'scored_rig_error owner-walk-root-A-claude-head-1 head root-A-claude "$(grep "^skill-scenarios: " "$R/err" | tail -n 1)"',
       ].join("\n"),
-      [R, co, work, services]
+      [R, co, work, services, scenarios]
     );
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(
@@ -4909,7 +4931,7 @@ echo "the pod's omp ran"
   });
 });
 
-describe("scored_case owner-walk", () => {
+describe("owner_walk_case", () => {
   // Catches: an owner-walk run with no case, or one owner-walk.ts does not know, which would run
   // a world no cell counts.
   test("SKILL_SCENARIOS_OWNER_WALK_CASE is refused when unset or unknown, naming its values", () => {
@@ -4926,7 +4948,7 @@ describe("scored_case owner-walk", () => {
     expect(cases).toContain("root-B-claude");
     const pick = (value?: string) =>
       bash(
-        `${defs("fail", "scored_case_variable", "scored_case")}\nhere=$1\nscored_case owner-walk`,
+        `${defs("fail", "owner_walk_case")}\nhere=$1\nowner_walk_case`,
         [scenarios],
         value === undefined ? {} : { SKILL_SCENARIOS_OWNER_WALK_CASE: value }
       );
@@ -4990,8 +5012,8 @@ describe("batch_scored", () => {
     ].join("\n");
     const cell = (work: string, count: number, scoredFrom?: number, launches?: string) =>
       bash(
-        `${defs("fail", "next_run", "scored_count", "batch_scored_cell")}\n${attempt}\nwork=$1 maps=$1/maps\nbatch_scored_cell owner-walk head root-B-claude "$2"`,
-        [work, String(count)],
+        `${defs("fail", "next_run", "run_rows", "scored_count", "scored_scenario", "batch_scored_cell")}\n${attempt}\nwork=$1 maps=$1/maps here=$3\nbatch_scored_cell owner-walk head root-B-claude "$2"`,
+        [work, String(count), scenarios],
         {
           ...(scoredFrom === undefined ? {} : { SCORED_FROM: String(scoredFrom) }),
           ...(launches === undefined ? {} : { SKILL_SCENARIOS_LAUNCHES: launches }),
@@ -5288,6 +5310,44 @@ function plantControllerCell(
   return name;
 }
 
+/** One scored run of the owner-cases run case KASE (`<case>-<arm>-<family>`, a case of the set
+ * twelve) under LABEL, under the map's name: its row passes every item its arm holds, with empty
+ * replay records, and its transcript's one turn ends with no model error, so no 429 is counted. */
+function plantOwnerCasesRun(work: string, label: string, kase: string): string {
+  const name = `owner-cases-${kase}-${label}-1`;
+  const dir = path.join(work, "maps", "runs", name);
+  mkdirSync(path.join(dir, "sessions"), { recursive: true });
+  const arm = kase.split("-")[1] as OwnerCasesArm;
+  const clauses = itemsOf(arm, "twelve").map((item) => ({
+    id: item.id,
+    clause: item.sentence,
+    pass: true,
+    evidence: `${item.id}: planted`,
+    counts: {},
+  }));
+  const row = RunRow.parse({
+    ...OWNER_CASES_ROW_FIXTURE,
+    run: name,
+    label,
+    case: kase,
+    pass: true,
+    clauses,
+    reach: [],
+  });
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+  writeFileSync(
+    path.join(dir, "sessions", "s.jsonl"),
+    [
+      { type: "session", id: "s" },
+      { type: "message", message: { role: "user", content: [{ type: "text", text: "Plan it." }] } },
+      { type: "message", message: { role: "assistant", content: [], stopReason: "stop" } },
+    ]
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join("")
+  );
+  return name;
+}
+
 describe("rig.sh cell", () => {
   /** The twelve owners of form D under a label, three runs of each kind and family, in that order;
    * owner `i` passes read when `passes(i)`. */
@@ -5410,6 +5470,20 @@ esac
     }
     return `${lines.join("\n")}\n`;
   }
+  /** `rig.sh check-stored BUCKET LOG` in WORK, LOG written to hold TEXT: its exit code and output. */
+  function checkStored(work: string, bucket: string, log: string, text: string) {
+    writeFileSync(log, text);
+    const result = childSpawn(
+      { ...RIG_STEP, part: "rig.sh check-stored" },
+      ["bash", path.join(scenarios, "rig.sh"), "check-stored", bucket, log],
+      { SKILL_SCENARIOS_WORK: work }
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  }
   /** The stand-ins scored_attempt runs from $here: rig.sh's `run`, which makes the run's directory
    * as a run leaves it, under a random name in <work>/runs with the map's link to it under the
    * run's name and its label's built-from in the map (map_run, cmd_run; a world.json naming its
@@ -5454,13 +5528,17 @@ const [, , , runs, , name] = process.argv;
 writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scored", run: name }) + "\n");
 `
     );
+    // The scenarios' table the rig reads each scored scenario's facts from (scored_scenario), and
+    // the grammar it reads a run's scenario with (run_scenario).
+    for (const file of ["scored-scenarios.ts", "run-names.ts"])
+      symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }
   /** batch_scored_cell's cell of COUNT runs of root-B-claude under head, in WORK, launched through
    * the stand-ins in HERE. */
   const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
     bash(
-      `${defs("fail", "note", "next_run", "map_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_case_variable", "scored_attempt", "batch_scored_cell")}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+      `${defs("fail", "note", "next_run", "map_run", "run_rows", "scored_count", "run_scenario", "scored_scenario", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
@@ -6679,7 +6757,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       code: 1,
       stdout: [
         `UNKNOWN: notes.row.json in ${nothing}/runs is no run's object: it is left out`,
-        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name a run of a scored scenario (${SCORED_SCENARIOS.join(" ")}): nothing was checked`,
+        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name a run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): nothing was checked`,
       ],
       stderr: "",
     });
@@ -6801,9 +6879,12 @@ controller_session "$3" "$R/fixed"
       const attempt = bash(
         [
           "set -euo pipefail",
-          defs("map_run", "scored_rig_error", "scored_case_variable", "scored_attempt"),
+          defs("map_run", "scored_rig_error", "scored_attempt"),
           "work=$1 maps=$1/maps here=$2 start=0 scored_index=0",
           "score_scored_run() { :; }; store_scored_run() { :; }",
+          // The launcher is a planted rig.sh beside no scored-scenarios.ts: controller-p0's row of
+          // the scenarios' table (scored-scenarios.ts SCORED).
+          "scored_scenario() { case_var=SKILL_SCENARIOS_FAMILY gateway_429=no; }",
           'scored_attempt controller-p0 head claude "$3"',
         ].join("\n"),
         [work, launcher, String(n + 1)],
@@ -6996,12 +7077,23 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       const kase =
         scenario === "owner-walk"
           ? "root-B-claude"
-          : scenario === "separate-pod"
-            ? "tester"
-            : "claude";
+          : scenario === "owner-cases"
+            ? "infra5690-n-claude"
+            : scenario === "separate-pod"
+              ? "tester"
+              : "claude";
       const name = `${scenario}-${kase}-head-1`;
+      // An owner-cases run's case needs its staged bundle (owner_cases_inputs reads that it is
+      // there); arm n takes no guidance file.
+      const bundles = freshDir("owner-cases-bundles");
+      writeFileSync(path.join(bundles, "infra5690.json"), "{}\n");
+      const { labelCommit, labelTree, features } = RUN_FEATURES_FIXTURE;
+      const featureRecord = { labelCommit, labelTree, features };
+      writeFileSync(path.join(work, "feature-answer.json"), JSON.stringify(featureRecord));
       if (scenario === "owner-walk") {
         plantScored(work, "head", { kind: "root", form: "B", family: "claude" }, 1, { read: true });
+      } else if (scenario === "owner-cases") {
+        plantOwnerCasesRun(work, "head", kase);
       } else if (scenario === "separate-pod") {
         plantPod(work, "head", "tester", 1);
       } else {
@@ -7013,6 +7105,8 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
         SKILL_SCENARIOS_WORK: work,
         SKILL_SCENARIOS_OWNER_WALK_CASE: "root-B-claude",
         SKILL_SCENARIOS_FAMILY: "claude",
+        SKILL_SCENARIOS_OWNER_CASES_CASE: kase,
+        SKILL_SCENARIOS_OWNER_CASES_BUNDLES: bundles,
         SKILL_SCENARIOS_SEPARATE_POD_KIND: "tester",
         RT_STORE: store.bin,
       };
@@ -7034,38 +7128,54 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
         [
           defs(
             "fail",
-            "is_scored_scenario",
-            "scored_case_variable",
-            "scored_case",
+            "owner_walk_case",
+            "separate_pod_case",
             "controller_p0_case",
+            "owner_cases_case",
+            "owner_cases_arm",
+            "owner_cases_inputs",
             "run_name",
             "cmd_batch_scored",
+            "read_label_features",
             "batch_scored_cell",
+            "scored_scenario",
+            "run_rows",
             "scored_count"
           ),
-          assignment("scored_scenarios"),
           "work=$1 maps=$1/maps here=$2",
-          "load_label() { :; }; require_label_texts() { :; }; co=$here",
+          "load_label() { P=$work; }; require_label_texts() { :; }; co=$here",
           "lock_services() { echo locked; }; on_exit() { :; }; services_up() { echo services:$*; }",
           "label_texts() { echo texts:$*; }; scored_attempt() { fail 'relaunched a filled cell'; }",
+          'bun() { case $1 in */label-features.ts) printf "%s\\n" "$work/feature-answer.json" ;; *) command bun "$@" ;; esac; }',
           'cmd_batch_scored "$3" 1 head',
         ].join("\n"),
         [work, scenarios, scenario],
         env
       );
-      expect(batch).toEqual({ code: 0, stdout: "locked\nservices:1\ntexts:build\n", stderr: "" });
+      const featureLine =
+        scenario === "owner-cases" ? `label head features ${JSON.stringify(featureRecord)}\n` : "";
+      expect(batch).toEqual({
+        code: 0,
+        stdout: `locked\nservices:1\ntexts:build\n${featureLine}`,
+        stderr: "",
+      });
       const rows = cli("rows", scenario);
       expect(rows.code).toBe(0);
       expect(JSON.parse(rows.stdout.slice(4))).toMatchObject({ run: name, scenario });
       const cell = cli("cell", scenario, "head", kase, "1");
       expect({ code: cell.code, stderr: cell.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(cell.stdout).toContain(`cell ${scenario} head ${kase}: 1 runs, 1 scored`);
+      // owner-cases counts its items by arm, so its case's line names its launches and their 429s.
+      expect(cell.stdout).toContain(
+        scenario === "owner-cases"
+          ? `cell owner-cases head ${kase}: 1 launches, 0 of them ended on a gateway 429; 1 scored, 0 rig errors, count 1; verdict counted, in arm n's cells (score.ts arms)`
+          : `cell ${scenario} head ${kase}: 1 runs, 1 scored`
+      );
       const evidence = cli("evidence", scenario);
       expect(evidence.code).toBe(0);
       expect(evidence.stdout).toContain(`### ${name}`);
 
       const score = bash(
-        `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
+        `${defs("note", "fail", "cmd_rows", "scored_scenarios", "is_scored_scenario", "scored_scenario", "cmd_score")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
         [work, scenarios, scenario]
       );
       expect(score.code).toBe(0);
@@ -7093,8 +7203,21 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
         readFileSync(path.join(work, "maps", "runs", name, "row.json"), "utf8")
       );
       const checked = cli("check-stored", store.bucket, log);
-      expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
       expect(checked.stdout).toContain(`checked ${name}: as stored`);
+      if (scenario === "owner-cases") {
+        // An owner-cases arm's cells are of the run cases the Job ran, at the counts its cell
+        // lines name: this Job ran one run case of arm n, so its cells are n's two items of that
+        // case, each filled by its one run.
+        const cells = checked.stdout
+          .split("\n")
+          .filter((line) => line.startsWith("{"))
+          .map((line) => JSON.parse(line));
+        expect(cells).toEqual([
+          expect.objectContaining({ cell: "item:n/read", count: 1, scored: 1, verdict: "pass" }),
+          expect.objectContaining({ cell: "item:n/choices", count: 1, scored: 1, verdict: "pass" }),
+        ]);
+      }
+      expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
     }
   );
 
@@ -7108,29 +7231,73 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       "scored-job controller-p0 pair gpt, label head: 1 runs, 1 scored, 0 rig errors, count 1; verdict pass\n";
     const base = head.replace("label head:", "label base-step3:");
     const other = head.replace("controller-p0 pair", "owner-walk head");
-    const check = (lines: string) => {
-      writeFileSync(log, stored + lines);
-      return childSpawn(
-        { ...RIG_STEP, part: "rig.sh check-stored" },
-        ["bash", path.join(scenarios, "rig.sh"), "check-stored", store.bucket, log],
-        { SKILL_SCENARIOS_WORK: work }
-      );
-    };
-    const checked = check(head + base + other.replace("count 1", "count 5"));
+    const checked = checkStored(
+      work,
+      store.bucket,
+      log,
+      stored + head + base + other.replace("count 1", "count 5")
+    );
     expect({
-      code: checked.exitCode,
-      stderr: checked.stderr.toString(),
-      failure: checked.exitCode === 0 ? "" : checked.stdout.toString(),
+      code: checked.code,
+      stderr: checked.stderr,
+      failure: checked.code === 0 ? "" : checked.stdout,
     }).toEqual({ code: 0, stderr: "", failure: "" });
-    const lines = checked.stdout.toString().trim().split("\n");
+    const lines = checked.stdout.trim().split("\n");
     expect(lines.filter((line) => line.startsWith("checked "))).toHaveLength(2);
     expect(lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line))).toEqual([
       expect.objectContaining({ label: "base-step3", count: 1, verdict: "pass" }),
       expect.objectContaining({ label: "head", count: 1, verdict: "pass" }),
     ]);
-    const missing = check(base + other);
-    expect(missing.exitCode).toBe(1);
-    expect(missing.stdout.toString()).toContain("the Job's logs name no count for head gpt");
+    const missing = checkStored(work, store.bucket, log, stored + base + other);
+    expect(missing.code).toBe(1);
+    expect(missing.stdout).toContain("the Job's logs name no count for head gpt");
+  });
+
+  // Catches: a store of an owner-cases Job that ran some cases or one family checked against
+  // arms' cells over every case and both families, so each cell is UNKNOWN and an honest partial
+  // Job never passes; or a log whose count runs a case past the runs its arm takes, whose runs
+  // past it the cells would drop with nothing said.
+  test("check-stored checks an owner-cases Job on the cells of the run cases it ran, and refuses a count above an arm's runs", () => {
+    const work = freshDir("owner-cases-store");
+    const store = plantStore();
+    const names = ["infra5690-n-claude", "infra4570-h-claude"].map((kase) =>
+      plantOwnerCasesRun(work, "head", kase)
+    );
+    const stored = plantDownload(work, store.bucket, names);
+    const log = path.join(work, "head.log");
+    const cellLine = (kase: string, count: number) =>
+      `scored-job owner-cases head ${kase}, label head: 1 launches, 0 of them ended on a gateway 429; 1 scored, 0 rig errors, count ${count}; verdict counted\n`;
+    const checked = checkStored(
+      work,
+      store.bucket,
+      log,
+      stored + cellLine("infra5690-n-claude", 1) + cellLine("infra4570-h-claude", 1)
+    );
+    expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
+    const cells = checked.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line));
+    expect(cells.map((cell) => [cell.cell, cell.count, cell.verdict])).toEqual([
+      ["item:h/read", 1, "pass"],
+      ["item:h/review-step", 1, "pass"],
+      ["item:h/families", 1, "pass"],
+      ["item:h/answer-families", 1, "pass"],
+      ["item:h/choices", 1, "pass"],
+      ["item:h/cites", 1, "pass"],
+      ["item:n/read", 1, "pass"],
+      ["item:n/choices", 1, "pass"],
+    ]);
+    const above = checkStored(
+      work,
+      store.bucket,
+      log,
+      stored + cellLine("infra5690-n-claude", 2) + cellLine("infra4570-h-claude", 1)
+    );
+    expect(above.code).toBe(1);
+    expect(above.stderr).toContain(
+      "score.ts: the counts run infra5690-n-claude to 2 runs, above the 1 arm n takes of a case of twelve"
+    );
   });
 
   test("controller-p0 batch quota: a held control consumes a launch but does not fill the cell", () => {
@@ -7142,7 +7309,14 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
     const batch = (...commands: string[]) =>
       bash(
         [
-          defs("fail", "next_run", "scored_count", "batch_scored_cell"),
+          defs(
+            "fail",
+            "next_run",
+            "run_rows",
+            "scored_count",
+            "scored_scenario",
+            "batch_scored_cell"
+          ),
           "here=$1 maps=$2/maps staged=$3/maps/runs",
           `scored_attempt() {
   local name=$1-$3-$2-$4
@@ -8497,9 +8671,10 @@ describe("the reach lines", () => {
         .split("\n")
         .filter((line) => line.startsWith("row "))
     ).toHaveLength(2);
-    // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
+    // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in;
+    // the scored scenarios' table (scored-scenarios.ts) is read as it is.
     const score = bash(
-      `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "cmd_rows", "scored_scenarios", "is_scored_scenario", "scored_scenario", "cmd_score")}\nscore_scored_run() { :; }\nbun() { case $1 in */scored-scenarios.ts) command bun "$@" ;; esac; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);
@@ -8557,6 +8732,7 @@ esac
       String.raw`#!/bin/sh
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
+*"/scored-scenarios.ts "*) shift && exec '${process.execPath}' '${path.join(scenarios, "scored-scenarios.ts")}' "$@" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
 *"/separate-pod.ts cases") printf 'root 5\nchild 5\nimplementer 5\ntester 5\n' ;;
 *"/controller-p0.ts cases")
@@ -9172,7 +9348,7 @@ describe("separate-pod", () => {
   test("SKILL_SCENARIOS_SEPARATE_POD_KIND is refused when unset or unknown, naming its kinds", () => {
     const pick = (value?: string) =>
       bash(
-        `${defs("fail", "scored_case_variable", "scored_case")}\nhere=$1\nscored_case separate-pod`,
+        `${defs("fail", "separate_pod_case")}\nhere=$1\nseparate_pod_case`,
         [scenarios],
         value === undefined ? {} : { SKILL_SCENARIOS_SEPARATE_POD_KIND: value }
       );
@@ -9207,7 +9383,7 @@ describe("separate-pod", () => {
     );
     expect(scored.exitCode).toBe(1);
     expect(scored.stderr.toString()).toContain(
-      `batch-scored runs a scored scenario, ${SCORED_SCENARIOS.join(" ")}, not 'step-order'`
+      `step-order is no scored scenario; the scored scenarios are ${SCORED_SCENARIOS.join(", ")}`
     );
     expect(existsSync(path.join(work, "services"))).toBe(false);
   });

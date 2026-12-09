@@ -1,7 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { rowScenario, runFields, SCORED_SCENARIOS } from "./run-names";
+import { rowScenario, runFields, scoredRunScenario } from "./run-names";
+import { SCORED_SCENARIOS } from "./scored-scenarios";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI row runs run-names.ts as a bun process of its own, a start a loaded machine stretches:
@@ -94,38 +95,71 @@ test("rowScenario counts a run with a case under <scenario>:<case>, and one with
   expect(rowScenario(fields("owner-walk-root-B-claude-head-1"))).toBe("owner-walk:root-B-claude");
 });
 
+/** run-names.ts's command line with ARGS: its exit code and output. */
+function cli(...args: string[]) {
+  const result = spawnWithin(
+    { ...SCRIPT_RUN, part: "run-names.ts" },
+    [process.execPath, path.join(import.meta.dir, "run-names.ts"), ...args],
+    { env: process.env }
+  );
+  return {
+    code: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+}
+
 // Catches: a run name rig.sh makes that this grammar reads as other fields than rig.sh meant (under
 // case nochange the label block-x reads as case nochange-block and label x). rig.sh's run_name
 // reads each name it makes through this CLI, so the grammar has this one home.
 test("`run-names.ts fields <name>` prints the name's fields as JSON, a case that names none as null, and null for no run", () => {
-  const fields = (...args: string[]) => {
-    const result = spawnWithin(
-      { ...SCRIPT_RUN, part: "run-names.ts" },
-      [process.execPath, path.join(import.meta.dir, "run-names.ts"), ...args],
-      { env: process.env }
-    );
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-    };
-  };
-  expect(fields("fields", "askgate-nochange-block-x-1")).toEqual({
+  expect(cli("fields", "askgate-nochange-block-x-1")).toEqual({
     code: 0,
     stdout: '{"scenario":"askgate","case":"nochange-block","label":"x","n":1}\n',
     stderr: "",
   });
-  expect(fields("fields", "askgate-on-1").stdout).toBe(
+  expect(cli("fields", "askgate-on-1").stdout).toBe(
     '{"scenario":"askgate","case":null,"label":"on","n":1}\n'
   );
-  expect(fields("fields", "tester-proof-ablate-head-12").stdout).toBe(
+  expect(cli("fields", "tester-proof-ablate-head-12").stdout).toBe(
     '{"scenario":"tester-proof","case":"","label":"ablate-head","n":12}\n'
   );
-  expect(fields("fields", "frobnicate-head-1")).toEqual({ code: 0, stdout: "null\n", stderr: "" });
-  for (const args of [[], ["fields"], ["names", "askgate-on-1"], ["fields", "a-1", "b-2"]])
-    expect(fields(...args)).toEqual({
+  expect(cli("fields", "frobnicate-head-1")).toEqual({ code: 0, stdout: "null\n", stderr: "" });
+  for (const args of [
+    [],
+    ["fields"],
+    ["names", "askgate-on-1"],
+    ["fields", "a-1", "b-2"],
+    ["scored", "owner-cases"],
+  ])
+    expect(cli(...args)).toEqual({
       code: 2,
       stdout: "",
-      stderr: "usage: run-names.ts fields <name>\n",
+      stderr: "usage: run-names.ts fields <name> | scenario <name>\n",
     });
+});
+
+// Catches: a scored run whose scenario is read by a branch that takes owner-walk for a name it does
+// not know, so a third scenario's run, or a batch scenario's, is written and scored as owner-walk's.
+test("one helper names a scored run's scenario and refuses any other name", () => {
+  expect(scoredRunScenario("owner-walk-root-B-claude-head-1")).toBe("owner-walk");
+  expect(scoredRunScenario("owner-cases-infra5690-h-claude-head-2")).toBe("owner-cases");
+  expect(scoredRunScenario("controller-p0-gpt-base-step3-1")).toBe("controller-p0");
+  for (const name of [
+    "owner-planning-infra5690-h-claude-head-1",
+    "askgate-facts-on-1",
+    "owner-walk-root-Z-claude-head-1",
+    "owner-cases-head-1",
+  ])
+    expect(() => scoredRunScenario(name)).toThrow(
+      `${name} is no scored run's name: a scored run is <scenario>-<case>-<label>-<n>, its scenario one of owner-walk, owner-cases, separate-pod, controller-p0`
+    );
+  expect(cli("scenario", "owner-cases-infra5690-h-claude-head-2")).toEqual({
+    code: 0,
+    stdout: "owner-cases\n",
+    stderr: "",
+  });
+  const refused = cli("scenario", "owner-planning-infra5690-h-claude-head-1");
+  expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: "" });
+  expect(refused.stderr).toStartWith("run-names.ts: owner-planning");
 });
