@@ -17,6 +17,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/shellquote",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nkeys//:nkeys",
     ],

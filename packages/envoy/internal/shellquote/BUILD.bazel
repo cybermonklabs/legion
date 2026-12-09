@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "shellquote",
+    srcs = ["shellquote.go"],
+    importpath = "github.com/sjawhar/envoy/internal/shellquote",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "shellquote_test",
+    srcs = ["shellquote_test.go"],
+    deps = [
+        ":shellquote",
+        "@com_github_stretchr_testify//require",
+    ],
+)
