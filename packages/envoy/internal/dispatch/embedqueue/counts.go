@@ -237,8 +237,10 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 //
 // The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
 // protocol, which takes a statement list, and Postgres bounds each statement of a list by the
-// statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names the two together.
+// statement_timeout in force when it starts, so the lock waits under the bound set before it in
+// one round trip. The lock is the registry's, embedded in that list (advisorystore.Take.Embed),
+// which no statement of the registry's goes around. The error of a failed Exec names the two
+// together.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -249,14 +251,14 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup := store.StatementTimeoutSetting(deadline.Sub(c.Now()))
+	left := deadline.Sub(c.Now())
 	if locked {
 		lock := advisorystore.LockSearchCoverageCounts()
 		fragment, _ := lock.SQL()
-		if _, err := lock.Embed(setup+"; "+fragment).Exec(ctx, tx); err != nil {
+		if _, err := lock.Embed(store.StatementTimeoutSetting(left)+"; "+fragment).Exec(ctx, tx); err != nil {
 			return fmt.Errorf("bound the statements and take the counts lock: %w", err)
 		}
-	} else if _, err := tx.Exec(ctx, setup); err != nil {
+	} else if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
 		return fmt.Errorf("bound the statements: %w", err)
 	}
 	if err := fn(tx); err != nil {

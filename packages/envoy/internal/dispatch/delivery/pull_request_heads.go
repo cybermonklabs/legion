@@ -320,7 +320,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		}
 		return nil
 	}
-	if _, err := advisorystore.LockPullRequestLinkRead(head.Repo, head.Number).Exec(ctx, tx); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		return markHeadNotStored(err)
 	}
 	var left *string
@@ -649,10 +649,16 @@ const insertHeadForAttribution = `
 		event_at, checked_at, attribution_rule)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
 
-// The head write and the park use the same transaction advisory lock even when no head or
-// owed row exists (advisorystore.PullRequestLinkRead: the lowercased repository and number,
-// hashed in a namespace reserved for this lock, as lockDeployProgram hashes a repository and
-// program). Read in a statement after taking it.
+// lockHeadLinkReadOf takes, for the rest of tx, the link read's lock of repo's pull request number
+// (advisorystore.PullRequestLinkRead). The head write and the park use the same lock even when no
+// head or owed row exists; read in a statement after taking it. Another head write of that pull
+// request, or the window's park of its owed link read (parkLinkReads), holds it to its commit.
+// The wait lifts the session's default statement_timeout while keeping any bound the transaction
+// set of its own, as every registry take that waits does (advisorystore's lockwait.go).
+func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	_, err := advisorystore.LockPullRequestLinkRead(repo, number).Exec(ctx, tx)
+	return err
+}
 
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`

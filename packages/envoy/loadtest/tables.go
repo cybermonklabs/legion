@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -76,14 +77,27 @@ func runTables(args []string) error {
 	return nil
 }
 
+// readStep reads a step's summary.json. One that an older loadgen wrote holds commit_order_lock,
+// the retired commit-order lock probe's field: it is still read, with a warning that names the key
+// and its replacement, advisory_locks, and records would_refuse=true. The retired field stays in
+// this reader alone, not in the summary writer.
 func readStep(dir string) (stepData, error) {
 	st := stepData{name: filepath.Base(filepath.Clean(dir))}
-	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	path := filepath.Join(dir, "summary.json")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return st, fmt.Errorf("step %s: %w", dir, err)
 	}
-	if err := json.Unmarshal(b, &st.sum); err != nil {
+	file := struct {
+		*summary
+		CommitOrderLock json.RawMessage `json:"commit_order_lock"`
+	}{summary: &st.sum}
+	if err := json.Unmarshal(b, &file); err != nil {
 		return st, fmt.Errorf("step %s: summary.json: %w", dir, err)
+	}
+	if len(file.CommitOrderLock) > 0 {
+		slog.Warn("loadgen: commit_order_lock is retired. Read advisory_locks for per-lock waits and holds. To record them, rerun the step against a Dispatch build that has the advisory-lock registry. A step on an older Dispatch build, or without two working /metrics scrapes, records none.",
+			"file", path, "field", "commit_order_lock", "replacement", "advisory_locks", "would_refuse", true)
 	}
 	if st.sum.Config.Step != "" {
 		st.name = st.sum.Config.Step

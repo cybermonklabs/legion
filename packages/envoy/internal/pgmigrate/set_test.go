@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func file(sql string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(sql)} }
@@ -470,5 +471,74 @@ func TestLoadReadsAVerticalTabInACensusAsSpace(t *testing.T) {
 	}
 	if _, err := Load(set, "migrations"); err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+}
+
+// A migration declares the statement bound its statements need on a line of its own before its
+// first statement, as a Go duration (Migration.StatementTimeout), and Load and LoadBuilt read it:
+// after the header's other comments, after a non-transactional marker, and on a line that ends in
+// a carriage return. A file that declares none, and one whose declaration stands after its first
+// statement, declare nothing: Postgres has read a statement by then. A value that is not a
+// positive Go duration Postgres takes whole as a statement_timeout, a comment that reads as a
+// declaration but is not written as one, and a second declaration refuse the whole set, naming
+// the file and the line: the runner would otherwise run the migration under a bound its author
+// did not write, or under none (500us would be 0, which turns the bound off).
+func TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused(t *testing.T) {
+	t.Parallel()
+	const index = "create index concurrently if not exists things_kind on things (kind)"
+	for name, row := range map[string]struct {
+		sql  string
+		want time.Duration
+	}{
+		"two seconds":               {"-- pgmigrate:statement-timeout 2s\nselect pg_sleep(1)", 2 * time.Second},
+		"five minutes":              {"-- pgmigrate:statement-timeout 5m\nselect 1", 5 * time.Minute},
+		"after the header":          {"-- 0001_slow.up.sql\n--\n-- Why it is slow.\n-- pgmigrate:statement-timeout 1m30s\r\nselect 1", 90 * time.Second},
+		"after the marker":          {nonTransactionalMarker + "\n-- pgmigrate:statement-timeout 20m\n" + index, 20 * time.Minute},
+		"none":                      {"-- a header\nselect 1", 0},
+		"after the first statement": {"select 1;\n-- pgmigrate:statement-timeout 2s\nselect 2", 0},
+		"inside a literal":          {"select '\n-- pgmigrate:statement-timeout 2s\n'", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := fstest.MapFS{"migrations/0001_slow.up.sql": file(row.sql)}
+			for load, read := range map[string]func(fs.FS, string) ([]Migration, error){"Load": Load, "LoadBuilt": LoadBuilt} {
+				migrations, err := read(set, "migrations")
+				if err != nil {
+					t.Fatalf("%s: %v", load, err)
+				}
+				if got := migrations[0].StatementTimeout; got != row.want {
+					t.Errorf("%s read the statement timeout %v, want %v", load, got, row.want)
+				}
+			}
+		})
+	}
+	for name, row := range map[string]struct {
+		sql  string
+		want string
+	}{
+		"zero":                     {"-- pgmigrate:statement-timeout 0\nselect 1", `migration 0001_slow.up.sql line 1 declares the statement timeout "0"`},
+		"negative":                 {"-- pgmigrate:statement-timeout -1s\nselect 1", `migration 0001_slow.up.sql line 1 declares the statement timeout "-1s"`},
+		"not a duration":           {"-- header\n-- pgmigrate:statement-timeout soon\nselect 1", `migration 0001_slow.up.sql line 2 declares the statement timeout "soon"`},
+		"under a millisecond":      {"-- pgmigrate:statement-timeout 500us\nselect 1", `migration 0001_slow.up.sql line 1 declares the statement timeout "500us"`},
+		"past what Postgres takes": {"-- pgmigrate:statement-timeout 2147483648ms\nselect 1", `migration 0001_slow.up.sql line 1 declares the statement timeout "2147483648ms"`},
+		"no value":                 {"-- pgmigrate:statement-timeout\nselect 1", `migration 0001_slow.up.sql line 1: "-- pgmigrate:statement-timeout" is not a statement timeout declaration`},
+		"not alone on its line":    {"/* x */ -- pgmigrate:statement-timeout 2s\nselect 1", `migration 0001_slow.up.sql line 1: "-- pgmigrate:statement-timeout 2s" is not a statement timeout declaration`},
+		"misspelt":                 {"--pgmigrate:Statement-Timeout 2s\nselect 1", `migration 0001_slow.up.sql line 1: "--pgmigrate:Statement-Timeout 2s" is not a statement timeout declaration`},
+		"declared twice":           {"-- pgmigrate:statement-timeout 2s\n-- pgmigrate:statement-timeout 3s\nselect 1", "migration 0001_slow.up.sql declares its statement timeout on line 1 and again on line 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := fstest.MapFS{"migrations/0001_slow.up.sql": file(row.sql)}
+			for load, read := range map[string]func(fs.FS, string) ([]Migration, error){"Load": Load, "LoadBuilt": LoadBuilt} {
+				migrations, err := read(set, "migrations")
+				if err == nil {
+					t.Fatalf("%s accepted the set and returned %+v", load, migrations)
+				}
+				if migrations != nil {
+					t.Errorf("%s refused the set but returned %+v; want no migration", load, migrations)
+				}
+				if !strings.Contains(err.Error(), row.want) {
+					t.Errorf("%s error = %q, want it to contain %q", load, err, row.want)
+				}
+			}
+		})
 	}
 }

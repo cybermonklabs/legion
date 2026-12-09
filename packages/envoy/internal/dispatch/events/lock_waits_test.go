@@ -1,0 +1,58 @@
+package events
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// An append of an owned event in a transaction that took no lock of that owner before it waits
+// for the owner's lock past the role's default statement_timeout: the append's own owner lock
+// (store.QueueOwnerRow, through store.QueueLockOwner) is then that transaction's first wait for
+// the lock, and another writer of the owner holds it to its commit. Request writers append so: a
+// project's spec and architecture sources (api/spec_source.go putSpecSource and
+// deleteSpecSource, api/architecture_source.go), a decision's keep on its issue (api/decisions.go
+// writeDecisionKeep), and the architecture importer's synced and failed events
+// (architecture/importer.go) (storetest.RequireLockWaitsPastTheRolesDefault).
+func TestAnOwnedEventsAppendWaitsForItsOwnersLockPastTheRolesDefault(t *testing.T) {
+	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PP', 'Project', 'alice')`); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('PP-1', 'PP', 1, 'Issue', '{"kind":"user","id":"alice"}', 'U')
+	`); err != nil {
+		t.Fatalf("seed issue: %v", err)
+	}
+	broker := NewBroker()
+	holdOwner := func(owner store.Owner) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, owner) }
+	}
+	appendEvent := func(e model.Event) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := broker.Append(ctx, tx, e)
+			return err
+		}
+	}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{
+			Name: "an issue's event (decision.kept)",
+			Hold: holdOwner(store.IssueOwner("PP-1")),
+			Wait: appendEvent(model.Event{IssueKey: new("PP-1"), Type: "decision.kept", Actor: actor, Payload: map[string]any{}}),
+		},
+		{
+			Name: "a project's event (settings.spec_source.updated)",
+			Hold: holdOwner(store.ProjectOwner("PP")),
+			Wait: appendEvent(model.Event{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: actor, Payload: map[string]any{}}),
+		},
+	})
+}

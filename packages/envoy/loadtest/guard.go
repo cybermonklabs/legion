@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -51,7 +52,10 @@ import (
 // Postgres directly (ports.postgres, database dispatch), never through the proxy, and loadgen
 // reaches the listener directly (ports.listener), never through envoy_proxy. ports.proxy_stats
 // is the proxy's wire counts (proxy.go); a stack.json from before it has none, and a step on it
-// reports its round trips as not measured.
+// reports its round trips as not measured. A stack.json from before the stack lost its metrics
+// port still records ports.metrics, which stack.sh setup keeps for this release and nothing
+// listens on: loadgen reads only that the key is there, to warn (warnRetiredStackKeys), and
+// scrapes /metrics on ports.dispatch.
 type stackFile struct {
 	Name          string     `json:"name"`
 	Root          string     `json:"root"`
@@ -72,6 +76,8 @@ type stackPorts struct {
 	Listener    int `json:"listener"`
 	Dispatch    int `json:"dispatch"` // its API port, which also serves /metrics
 	Pprof       int `json:"pprof"`
+	// Metrics is the retired metrics port's key, read for its presence alone (above).
+	Metrics json.RawMessage `json:"metrics,omitempty"`
 }
 
 type stackPIDs struct {
@@ -118,6 +124,18 @@ func loadStack(path string) (*stackFile, error) {
 		return nil, fmt.Errorf("stack file %s lacks %s", path, strings.Join(missing, ", "))
 	}
 	return &st, nil
+}
+
+// warnRetiredStackKeys warns on initial command reads of stack.json with the
+// retired ports.metrics key. Otherwise valid files with that key remain readable.
+// The warning names ports.metrics and its replacement ports.dispatch and records
+// would_refuse=true. PID refreshes use loadStack without repeating the warning.
+func warnRetiredStackKeys(path string, st *stackFile) {
+	if st == nil || len(st.Ports.Metrics) == 0 {
+		return
+	}
+	slog.Warn("loadgen: ports.metrics is retired. Read ports.dispatch instead. Dispatch serves /metrics on its API port.",
+		"file", path, "field", "ports.metrics", "replacement", "ports.dispatch", "would_refuse", true)
 }
 
 // endpoints is every address and credential a seed or a step uses.
@@ -629,6 +647,7 @@ func (f endpointFlags) resolve() (endpoints, error) {
 			return endpoints{}, fmt.Errorf("read stack: %w", err)
 		}
 	}
+	warnRetiredStackKeys(path, st)
 	e, err := resolveEndpoints(f, st)
 	e.stack = path
 	return e, err

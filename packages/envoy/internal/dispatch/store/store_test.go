@@ -972,10 +972,11 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 // so the next parameterized query on that connection prepares again rather than naming a statement
 // the server dropped. The runner still sends some statements in pgx's cache mode on a pooled
 // connection that holds its key: Pin's set_config, its prepare's read of the version table's
-// columns, and the unlock (migrationUnlock), which runs last before the reset, so every connection
-// the runner used held the unlock in its cache when the reset ran. The try for the key, the
-// recheck's reads of the version table and the record go with pgx.QueryExecModeExec and are cached
-// nowhere. After migrate the unlock's own text succeeds on every connection the pool can give.
+// columns, and the unlock (advisorystore.LockMigration's Unlock), which runs last before the
+// reset, so every connection the runner used held the unlock in its cache when the reset ran. The
+// try for the key, the recheck's reads of the version table and the record go with
+// pgx.QueryExecModeExec and are cached nowhere. After migrate the unlock's own text succeeds on
+// every connection the pool can give.
 //
 // Control: remove the DeallocateAll call from pgmigrate.ResetSession, keeping DISCARD ALL, and this
 // fails with SQLSTATE 26000 ("prepared statement ... does not exist"): migrate itself fails at the
@@ -997,9 +998,9 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The runner sent migrationUnlock in pgx's cache mode on each connection it held the key on,
-	// last before that connection's reset, so pgx held it in that connection's statement cache
-	// until the reset cleared it.
+	// The runner sent the migration row's unlock in pgx's cache mode on each connection it held the
+	// key on, last before that connection's reset, so pgx held it in that connection's statement
+	// cache until the reset cleared it.
 	var held []*pgxpool.Conn
 	for i := range poolSize {
 		conn, err := store.Pool.Acquire(ctx)
@@ -1010,8 +1011,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	}
 	for _, conn := range held {
 		// No connection holds the key now, so the unlock answers false, which says nothing here.
-		var freed bool
-		if err := conn.QueryRow(ctx, migrationUnlock, migrationLockKey).Scan(&freed); err != nil {
+		if _, err := advisorystore.LockMigration().Unlock().Try(ctx, conn); err != nil {
 			t.Errorf("the unlock the runner sent in pgx's cache mode failed on a connection it reset: %v", err)
 		}
 	}

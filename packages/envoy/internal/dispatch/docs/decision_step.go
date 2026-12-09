@@ -233,14 +233,26 @@ func (s *DecisionStep) log() *slog.Logger {
 	return logTo(s.logger)
 }
 
-// decisionStepLock is the session key the step's first two phases take, defined in advisorystore.
+// decisionStepLock is the session key the step's first two phases take ("DDECISNS").
 // kept for one release: decisions-step
 const decisionStepLock = advisorystore.DecisionStepKey
 
-// decisionRestoreLock is the session key the step's third phase takes, apart from the key a
+// decisionRestoreLock is the session key the step's third phase takes ("DRESTORE"), apart from
+// decisionStepLock: a pass of the third phase holds it, and never the step's own lock, which a
 // booting process waits for while phase 1 owes a row (Boot).
 // kept for one release: decisions-step
 const decisionRestoreLock = advisorystore.DecisionRestoreKey
+
+// kept for one release: decisions-step
+func stepTake(key int64, mode advisorystore.Mode) advisorystore.Take {
+	switch key {
+	case decisionStepLock:
+		return advisorystore.LockDecisionStep(mode)
+	case decisionRestoreLock:
+		return advisorystore.LockDecisionRestore(mode)
+	}
+	panic(fmt.Sprintf("dispatch: the decisions step takes no session lock %#x", key))
+}
 
 // stepConn is the connection the step holds its session locks on, one of the shared pool's, so it
 // is one store.ConnectionsPerProcess already counts, and held names the lock it may hold there
@@ -267,19 +279,27 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 }
 
 // lock takes key, waiting for it where wait and otherwise trying it once, and reports whether the
-// connection holds it. It counts as held from before the statement, so a failure
+// connection holds it. key counts as held from before the statement, so a statement that fails
 // leaves release to unlock it, or to close the connection where Postgres does not answer that the
 // unlock freed it.
+//
+// A wait lifts the session's default statement_timeout while keeping any bound the session set of
+// its own: the lock's holder is another process running the step, a booting one among them, which
+// may rightly hold it past the role's default, and a wait that bound cut would fail this process's
+// boot during a roll. The take sends the statements around its wait and the lock as one pipeline
+// on a connection that holds no transaction (advisorystore's lockwait.go), so Postgres runs them
+// in one implicit transaction of their own, and the settings, transaction-local, end with the
+// wait: the connection's later statements run under the bound it had.
 // kept for one release: decisions-step
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if _, err := c.take(advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
+		if _, err := stepTake(key, advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	locked, err := c.take(advisorystore.Tried).Try(ctx, c.conn)
+	locked, err := stepTake(key, advisorystore.Tried).Try(ctx, c.conn)
 	if err != nil {
 		return false, err
 	}
@@ -287,14 +307,6 @@ func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error)
 		c.held = 0
 	}
 	return locked, nil
-}
-
-// take is the registry take for the phase whose key c may hold.
-func (c *stepConn) take(mode advisorystore.Mode) advisorystore.Take {
-	if c.held == decisionRestoreLock {
-		return advisorystore.LockDecisionRestore(mode)
-	}
-	return advisorystore.LockDecisionStep(mode)
 }
 
 // release gives the connection back to the pool: at once where it holds no lock, and otherwise
@@ -307,7 +319,7 @@ func (c *stepConn) release(logger *slog.Logger) {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, c.take(advisorystore.Exclusive).Unlock())
+	err := duty.FreeSessionLock(c.conn, stepTake(c.held, advisorystore.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -435,7 +447,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 // otherwise tries once, reporting whether it took it, as a tick does.
 // kept for one release: decisions-step
 func (c *stepConn) takeRestoreLock(ctx context.Context, wait bool) (bool, error) {
-	if _, err := c.take(advisorystore.Exclusive).Unlock().Try(ctx, c.conn); err != nil {
+	if _, err := advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock().Try(ctx, c.conn); err != nil {
 		return false, fmt.Errorf("release the decision step's lock: %w", err)
 	}
 	c.held = 0

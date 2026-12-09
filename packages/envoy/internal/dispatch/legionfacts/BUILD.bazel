@@ -46,6 +46,7 @@ go_test(
         "golden_parts_test.go",
         "join_test.go",
         "later_page_loss_test.go",
+        "lock_waits_test.go",
         "main_pass_oracle_test.go",
         "narrow_read_test.go",
         "parent_standing_flip_test.go",

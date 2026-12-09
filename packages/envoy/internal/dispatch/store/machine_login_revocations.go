@@ -61,7 +61,10 @@ type OwedMachineLoginRevocation struct {
 // of the person from an access list that may owe the revocation of their machine logins takes it
 // before the project's owner lock (access.LockForAccessWrite, the person it removes), so its wait
 // for an approve the broker has not answered holds up no other write of the project; the runbook's
-// block for a broker restored alone takes it too. Taking it again in tx returns at once.
+// block for a broker restored alone takes it too. Taking it again in tx returns at once. The wait
+// lifts the session's default statement_timeout while keeping any bound the transaction set of its
+// own, as every registry take that waits does (advisorystore's lockwait.go): an approve the broker
+// is slow to answer holds the lock past the role's default.
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
 	if _, err := advisorystore.LockMachineLoginApprovals(email, advisorystore.Exclusive).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)

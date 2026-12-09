@@ -400,7 +400,7 @@ func TestTheHoldTable(t *testing.T) {
 			lock := LockMigration()
 			start := time.Now()
 			for range 2 {
-				granted, err := lock.PollTry(r.ctx, conn, start)
+				granted, err := lock.PollTry(r.ctx, conn.Conn(), start)
 				must(r.t, err)
 				if granted {
 					r.t.Fatal("poll granted the lock before its holder committed")
@@ -409,7 +409,7 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&Migration, 0, 0)
 			must(r.t, holder.Commit(r.ctx))
 			beforeGrant := time.Since(start)
-			granted, err := lock.PollTry(r.ctx, conn, start)
+			granted, err := lock.PollTry(r.ctx, conn.Conn(), start)
 			must(r.t, err)
 			if !granted {
 				r.t.Fatal("third try did not grant the lock")

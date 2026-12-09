@@ -155,6 +155,9 @@ func normalizeIssueBlockers(targets []string) ([]string, error) {
 
 // lockProjectIssueDependencies takes one project lock of the earlier protocol. Its second
 // key is hashtext of the project key, so callers take projects in docs.ProjectsInLockOrder's order.
+// Every dependency lock wait lifts the session's default statement_timeout while keeping any bound
+// the transaction set of its own, as every registry take that waits does (advisorystore's
+// lockwait.go), since another dependency write holds it through its walk.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)

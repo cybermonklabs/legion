@@ -103,7 +103,9 @@
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
 # LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT
 # and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
-# into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
+# into stack.json (`stack.sh status` prints them); LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR,
+# which named the retired metrics listener, set nothing and draw a warning
+# (warn_retired_metrics_variables); LOADTEST_PROXY_RTT (1ms);
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -238,10 +240,11 @@ port() {
   jq -er --arg n "$1" '.ports[$n]' "$STACK"
 }
 
-# recorded_ports: the ports stack.json records, "KEY PORT" a line, as stack_ports prints them.
+# recorded_ports: the ports stack.json records, "KEY PORT" a line, as stack_ports prints them. A
+# retired ports.metrics that setup keeps (write_stack_json) is no active port, and is not among them.
 recorded_ports() {
   need_stack
-  jq -r '(.ports // {}) | to_entries[] | "\(.key) \(.value)"' "$STACK"
+  jq -r '(.ports // {}) | del(.metrics) | to_entries[] | "\(.key) \(.value)"' "$STACK"
 }
 
 stack_name() { jq -er .name "$STACK"; }
@@ -270,10 +273,11 @@ set_pid() { stack_set '.pids[$n] = $p' --arg n "$1" --argjson p "$2"; }
 # variable this environment sets, and those inside the ephemeral range (port_in_ephemeral), which a
 # stack recorded before its blocks moved below that range holds: those take this root's default. So
 # a rerun with no port variable set keeps the stack's ports. It adds a port key that stack.json
-# lacks (one that a newer stack.sh added) even while the stack runs, but
-# refuses to move or drop a port stack.json holds while the stack runs (a stack.json that still
-# holds the retired metrics port drops it once the stack is stopped). The name, tokens and pids are
-# kept.
+# lacks (one that a newer stack.sh added) even while the stack runs, but refuses to move or drop a
+# port stack.json holds while the stack runs. A stack.json that still records ports.metrics, the
+# retired metrics listener's port, keeps it for this release, with a warning
+# (warn_retired_metrics_port): it is no active port, so it is neither moved, dropped nor checked,
+# whether or not the stack runs, and a new stack.json has none. The name, tokens and pids are kept.
 write_stack_json() {
   local ports k p var defaults args=()
   defaults=$(stack_ports "$ROOT") || die "no block of the stack's ports fits below this machine's ephemeral range (common.sh, port_base, says why above)"
@@ -292,6 +296,7 @@ write_stack_json() {
   fi
   local -A recorded=()
   while read -r k p; do recorded[$k]=$p; done < <(jq -r '(.ports // {}) | to_entries[] | "\(.key) \(.value)"' "$STACK")
+  [ -z "${recorded[metrics]+set}" ] || warn_retired_metrics_port
   while read -r k p; do
     var=${PORT_VAR[$k]}
     if [ -n "${!var:-}" ]; then
@@ -303,18 +308,40 @@ write_stack_json() {
     fi
   done <<<"$defaults"
   ports=$(jq -n "${args[@]}" '$ARGS.named')
-  if [ "$(jq -c .ports "$STACK")" != "$(jq -c . <<<"$ports")" ]; then
+  if [ "$(jq -c '.ports | del(.metrics)' "$STACK")" != "$(jq -c . <<<"$ports")" ]; then
     local moved
-    moved=$(jq -r --argjson ports "$ports" '.ports | to_entries | map(select($ports[.key] != .value) | .key) | join(", ")' "$STACK")
+    moved=$(jq -r --argjson ports "$ports" '.ports | del(.metrics) | to_entries | map(select($ports[.key] != .value) | .key) | join(", ")' "$STACK")
     if [ -n "$moved" ]; then
       for k in "${PROCESSES[@]}"; do
         running "$k" && die "the port variables in the environment, or the ephemeral range, move ports of $STACK ($moved) while $k is running; stack.sh stop first"
       done
     fi
-    stack_set '.ports = $ports' --argjson ports "$ports"
+    stack_set '.ports = $ports + ((.ports // {}) | if has("metrics") then {metrics} else {} end)' --argjson ports "$ports"
     note "ports in $STACK updated from the environment and the ephemeral range ($(ephemeral_range)): $(jq -c . <<<"$ports")"
   fi
   stack_set '.root = $root' --arg root "$ROOT"
+}
+
+warn_retired_metrics_port() {
+  note "WARNING: $STACK records ports.metrics. Read ports.dispatch instead. Dispatch serves /metrics on its API port. The old key remains unused (field=ports.metrics replacement=ports.dispatch would_refuse=true)"
+}
+
+# warn_retired_metrics_variable NAME [FILE]: FILE is the LOADTEST_DISPATCH_ENV file that holds a
+# NAME line. No value is printed, since that file holds Dispatch's keys.
+warn_retired_metrics_variable() {
+  if [ -n "${2:-}" ]; then
+    note "WARNING: $2 holds a $1 line. $1 is retired. Remove that line from $2. Use ports.dispatch for /metrics (variable=$1 file=$2 replacement=ports.dispatch would_refuse=true)"
+  else
+    note "WARNING: $1 is retired. Unset it and use ports.dispatch for /metrics (variable=$1 replacement=ports.dispatch would_refuse=true)"
+  fi
+}
+
+warn_retired_metrics_variables() {
+  local var
+  for var in LOADTEST_METRICS_PORT DISPATCH_METRICS_ADDR; do
+    [ -n "${!var+set}" ] || continue
+    warn_retired_metrics_variable "$var"
+  done
 }
 
 # ---- processes ---------------------------------------------------------------------------------------
@@ -694,6 +721,9 @@ launch_dispatch() {
     while IFS= read -r line; do
       case $line in '' | '#'*) continue ;; esac
       [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
+      case ${line%%=*} in
+        DISPATCH_METRICS_ADDR | LOADTEST_METRICS_PORT) warn_retired_metrics_variable "${line%%=*}" "$LOADTEST_DISPATCH_ENV" ;;
+      esac
       dispatch_env+=("$line")
     done <"$LOADTEST_DISPATCH_ENV"
   fi
@@ -817,6 +847,7 @@ install_btree_gin() {
 
 cmd_setup() {
   local commit=""
+  warn_retired_metrics_variables
   if [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ]; then
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
@@ -1176,6 +1207,7 @@ esac
 case ${1:-} in
   start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
     [ ! -f "$STACK" ] || server_cpus_check "stack.sh $1"
+    warn_retired_metrics_variables
     ;;
 esac
 case ${1:-} in

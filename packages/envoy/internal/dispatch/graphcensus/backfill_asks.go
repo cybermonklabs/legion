@@ -184,8 +184,8 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 	for index, row := range batch {
 		read[index] = row.askID
 	}
-	if _, err := tx.Exec(ctx, askRowsLock, read); err != nil {
-		return 0, 0, 0, fmt.Errorf("lock the asks naming no node: %w", err)
+	if err := lockOwedAsks(ctx, tx, read); err != nil {
+		return 0, 0, 0, err
 	}
 	rows, err := tx.Query(ctx, askRowsRead, read, graphstore.NoEvent)
 	if err != nil {
@@ -275,6 +275,18 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 		return 0, 0, 0, fmt.Errorf("commit an ask batch: %w", err)
 	}
 	return int64(len(ids)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
+}
+
+// lockOwedAsks locks, in tx, the rows of the asks of ids that still name no node (askRowsLock), a
+// wait that lifts the session's default statement_timeout and keeps any bound the transaction set
+// of its own (store.ExecLockWait): an answer of one of them ahead (asks.Settle) holds its row
+// through its whole transaction. The rows are not read back: askRowsRead reads them under the
+// locks.
+func lockOwedAsks(ctx context.Context, tx pgx.Tx, ids []string) error {
+	if err := store.ExecLockWait(ctx, tx, askRowsLock, ids); err != nil {
+		return fmt.Errorf("lock the asks naming no node: %w", err)
+	}
+	return nil
 }
 
 // askFollowerRowsOwed is the ask_followers rows the follower pass states (writeAskFollowerBatch):

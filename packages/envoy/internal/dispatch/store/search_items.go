@@ -360,6 +360,10 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 //
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
 // row and waits on nothing of the table's.
+//
+// The wait lifts the session's default statement_timeout and keeps any bound the transaction set
+// of its own, as every registry take that waits does (advisorystore's lockwait.go): a fill batch
+// or a worker batch ahead holds the lock through its whole transaction.
 func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 	if _, err := advisorystore.LockSearchItems().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the search items lock: %w", err)

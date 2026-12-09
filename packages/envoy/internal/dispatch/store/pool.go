@@ -789,7 +789,7 @@ const outboxPoolSize = 2
 // pools above, so it is counted here rather than by a method of Pool.
 const registryPoolSize = 1
 
-// listenerConnections is how many connections the listener pool dials and hands off at once in
+// ListenerConnections is how many connections the listener pool dials and hands off at once in
 // production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
 // (outbox/lease.go) and the document rooms' two (Dedicated) - the shared listener hub that room
 // sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY sender, which
@@ -802,15 +802,23 @@ const registryPoolSize = 1
 // inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
 // fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
 // production never sets, so it is not counted here.
-const listenerConnections = 5
+const ListenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
 // room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
-// pool (processes.Register) and the event horizon's (Horizon) - and one connection per listener it
-// may hold at once, which the listener pool dials and hands off rather than holds. A test process
-// given a connection budget opens at most that budget instead (ScaledPoolSizes).
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
+// pool (processes.Register) and the event horizon's (Horizon) - and the listener connections it may
+// hold at once (ListenerConnections), which the listener pool dials and hands off rather than
+// holds. A test process given DISPATCH_TEST_POOL_BUDGET opens at most that budget instead
+// (ScaledPoolSizes). The server's start check multiplies the production ceiling by
+// DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, resolveConnectionBudget). One connection is not in it:
+// while a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials
+// a connection of its own beside the migration's, to read what the migration's backend waits for,
+// and closes it when the migration's statement returns. So the infra component's connection
+// budget counts the lock watch as a process kind of its own, of one connection, beside the
+// server's processes.
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
@@ -859,9 +867,10 @@ var productionPoolSizes = PoolSizes{
 var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
-// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
+// ListenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
 // (api/test_hooks_fanout.go). No deployment sets the hooks, so ConnectionsPerProcess leaves it out;
-// a connection budget is only ever a test process's, which runs with them, so a budget counts it.
+// DISPATCH_TEST_POOL_BUDGET applies only to a test process, which runs with the hooks, so its
+// budget counts this connection.
 const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
@@ -874,7 +883,7 @@ const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConne
 // unscaledConnections is what a process given a connection budget opens outside PoolSizes,
 // whatever its budget: the health probe's pool, the registry's, and one connection per listener
 // it may hold at once, the test hooks' included.
-const unscaledConnections = healthPoolSize + registryPoolSize + listenerConnections + testHooksListenerConnections
+const unscaledConnections = healthPoolSize + registryPoolSize + ListenerConnections + testHooksListenerConnections
 
 // MinBudget is the fewest connections a test process can be given (OpenWithin): every pool at its
 // minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
@@ -1120,6 +1129,44 @@ func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
+
+// PoolStats is one open pool's connection counts.
+type PoolStats struct {
+	Name string
+	Stat *pgxpool.Stat
+}
+
+// Stats reports the shared pool's and every opened separate pool's connection counts, in one fixed
+// order. An unopened separate pool is omitted and never opened by reading Stats, so scraping it
+// opens no connection.
+func (p *Pool) Stats() []PoolStats {
+	p.mu.Lock()
+	entries := [...]struct {
+		name string
+		pool *pgxpool.Pool
+	}{
+		{"requests", p.pool},
+		{"rooms", p.rooms},
+		{"room-appends", p.roomAppends},
+		{"health", p.health},
+		{"listen", p.listen},
+		{"leases", p.leases},
+		{"outbox", p.outbox},
+		{"compaction", p.compaction},
+		{"horizon", p.horizon},
+		{"text-trees", p.textTrees},
+	}
+	p.mu.Unlock()
+
+	stats := make([]PoolStats, 0, len(entries))
+	for _, entry := range entries {
+		if entry.pool == nil {
+			continue
+		}
+		stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat()})
+	}
+	return stats
+}
 
 // ConnectionUse is how many connections of the shared, document-rooms and room-appends pools are
 // in use, and how many those pools have taken back since they opened, whether returned or

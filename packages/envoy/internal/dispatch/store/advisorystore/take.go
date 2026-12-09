@@ -10,25 +10,41 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Execer, RowSender and Querier are what a take's Exec, Scan and Query run on: a transaction, a
+// savepoint of one, a connection or a pool. Each also sends a batch (BatchSender), since a take
+// that waits goes out in one, between the statements around its wait (lockwait.go).
 type Execer interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	BatchSender
 }
 
+// RowQuerier is what a try and an unlock run on: neither waits, so each goes out alone.
 type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+type RowSender interface {
+	RowQuerier
+	BatchSender
+}
+
 type Querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
+	BatchSender
 }
 
 // Take is one fully bound statement. Its constructors supply the row identity independently of
 // SQL text, so the tracer can distinguish two uses of the same text without inspecting it.
 // A transaction-scoped take may use a transaction, savepoint, connection or pool. For a session
 // scope, pass a dedicated or checked-out connection and keep it until unlocking or closing.
-// All Go acquisitions go through these typed takes or their batch forms. Statement
-// text stays private to the registry; the take binds the declared key and exact
-// statement so every caller, including a different serving build, meets on that key.
+//
+// Each Go call takes its lock through its row's take: alone (Exec, Scan, Query, Try), in a Batch
+// beside other takes and the read they guard, or tracked on a write phase's batch
+// (store.WriteBatch). A take carries its row's statement text and keys, which are those the build
+// before the registry took (TestEveryRowTakesItsKeyAtTheBase), so a build with the registry and a
+// build without it share every lock. The registry keeps each statement's text unexported, so
+// outside it a lock is taken only through a take; code that needs the text, such as an embed, a
+// tracked batch or a test's wait in pg_stat_activity, reads it from the take (SQL).
 type Take struct {
 	row       *Row
 	statement Statement
@@ -36,6 +52,7 @@ type Take struct {
 	key       string
 	keys      []string
 	owners    bool
+	embedded  bool // Embed gave it a statement of the caller's
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -48,16 +65,17 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 }
 
 // Embed times a statement that uses the take's SQL as a fragment. Bind the full statement's args
-// in their original order. The fragment's keys, mode and scope must be unchanged.
+// in their original order. The fragment's keys, mode and scope must be unchanged. The statement
+// goes out alone, as the caller wrote it, under the statement_timeout in force: it does work of
+// its own beside the lock, or sets the bound its lock waits under, so its bound is the caller's,
+// and no statement of the registry's goes around it (Take.waits).
 func (t Take) Embed(sql string, args ...any) Take {
-	t.statement.sql, t.args = sql, args
+	t.statement.sql, t.args, t.embedded = sql, args, true
 	return t
 }
 
-// SQL returns the bound statement and its args for embedding, a test's statement
-// observation, or a batch that tracks the queued query through Batch.Track.
-// It is the public route to the registry's private SQL; embedding keeps the same
-// key, mode, scope and parameter order rather than spelling another lock call.
+// SQL returns the bound statement and its args, for embedding or for a batch that tracks the
+// corresponding queued query through Batch.Track.
 func (t Take) SQL() (string, []any) { return t.statement.sql, t.args }
 
 func OwnerLocks(mode Mode, keys []string, legacySeconds, markSeconds float64) Take {
@@ -139,6 +157,10 @@ func LockIssueRank(project string) Take {
 
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
 
+// LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads
+// whether it holds that id (graphstore.AddLensKind).
+func LockLensKind(id string) Take { return take(&LensKind, Exclusive, Transaction, id, id) }
+
 func LockPersonMarks(login string, mode Mode) Take {
 	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
 }
@@ -147,12 +169,24 @@ func LockTestHook(conn *pgx.Conn) Take {
 	return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
 }
 
+// LockStoretestTemplateBuild takes the build lock of class, a storetest template scheme's, on a
+// connection to the server's postgres database.
+func LockStoretestTemplateBuild(class string) Take {
+	return take(&StoretestTemplateBuild, Exclusive, Session, class, class)
+}
+
+// LockStoretestTemplateHold takes the hold key of template under class, shared (a test process's
+// hold) or tried (a sweep's), on a connection to the server's postgres database.
+func LockStoretestTemplateHold(class, template string, mode Mode) Take {
+	return take(&StoretestTemplateHold, mode, Session, class+":"+template, class, template)
+}
+
 func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
 
 func LockDeployProgram(repo, program string) Take {
-	return take(&DeployRepository, Exclusive, Transaction, repo+":"+program, repo, program)
+	return take(&DeployProgram, Exclusive, Transaction, repo+":"+program, repo, program)
 }
 
 func LockDeliverySessionGroups() Take {
@@ -169,8 +203,8 @@ func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64
 	return moved, err
 }
 
-// DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in
-// SQL, untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
+// DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
+// untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
 // expression for the function's parameter in that position. A statement embeds the call to log a change
 // as a write of the changed row would log it.
 func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
@@ -199,10 +233,6 @@ func LockDecisionRestore(mode Mode) Take {
 	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
 }
 
-func LockLensKind(kind string) Take {
-	return take(&LensKind, Exclusive, Transaction, kind, kind)
-}
-
 func LockProjectArtifacts(project string) Take {
 	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
 }
@@ -227,15 +257,9 @@ func LockProcessRegistry() Take {
 
 func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "", BuildAnnounceKey) }
 
-// LockRepoRename binds the repository-rename pass's own registry key. That pass
-// writes issues.repo and projects.default_repo without taking their owner locks.
 func LockRepoRename() Take { return take(&RepoRename, Exclusive, Transaction, "", RepoRenameNamespace) }
 
-func LockMigration() Take {
-	// The try also runs on unprepared migration connections. Keep it out of every statement
-	// cache, and retain this argument slice for an uncached unlock on a connection being closed.
-	return take(&Migration, Tried, Session, "", pgx.QueryExecModeExec, MigrationKey)
-}
+func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
@@ -255,8 +279,8 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 	return t
 }
 
-// LockPriorityMembers takes the lock every writer of priority_members takes before it reads a
-// source row, through the function that spells its key.
+// LockPriorityMembers takes the lock every writer of priority_members and issue_resolved takes
+// before it reads a source row, through the function that spells its key.
 func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Transaction, "") }
 
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
@@ -264,7 +288,18 @@ func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
 }
 
+// Exec runs the take. One that waits goes out in a batch of its own, between the statements
+// around its wait (lockwait.go), all in one round trip; a try, or a statement of the caller's
+// that embeds the take (Embed), goes out alone.
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
+	if t.waits() {
+		item, results := t.sendWaiting(ctx, q)
+		tag, err := item.Exec(results)
+		if err := closeResults(results, err); err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		return tag, nil
+	}
 	a := newAttempt(t)
 	tag, err := q.Exec(a.context(ctx), t.statement.sql, t.args...)
 	a.untraced()
@@ -272,11 +307,33 @@ func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 }
 
 // Scan consumes a blocking take's one-row result, or the other fields of a statement that embeds
-// a take. For a conditional take returning a boolean, call Try instead.
-func (t Take) Scan(ctx context.Context, q RowQuerier, dest ...any) error {
+// a take. For a conditional take returning a boolean, call Try instead. A take that waits goes out
+// as Exec sends it.
+func (t Take) Scan(ctx context.Context, q RowSender, dest ...any) error {
+	if t.waits() {
+		item, results := t.sendWaiting(ctx, q)
+		return closeResults(results, item.scan(results, dest...))
+	}
 	a := newAttempt(t)
 	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(dest...)
 	a.untraced()
+	return err
+}
+
+// sendWaiting sends t, a take that waits, in a batch of its own on q, and answers its item and the
+// batch's results, which the caller reads through the item and closes.
+func (t Take) sendWaiting(ctx context.Context, q BatchSender) (QueuedTake, pgx.BatchResults) {
+	var locks Batch
+	batch := &pgx.Batch{}
+	item := locks.Queue(batch, t)
+	return item, locks.Send(ctx, q, batch)
+}
+
+// closeResults closes results and answers err, or else Close's failure.
+func closeResults(results pgx.BatchResults, err error) error {
+	if closeErr := results.Close(); err == nil {
+		err = closeErr
+	}
 	return err
 }
 
@@ -284,23 +341,40 @@ func (t Take) Try(ctx context.Context, q RowQuerier) (bool, error) {
 	return t.try(ctx, q, time.Time{})
 }
 
-// PollTry tries once in a caller's polling loop, which owns its schedule and logs. False
-// answers do not emit separate waits: the grant is timed from started (before the first try).
-func (t Take) PollTry(ctx context.Context, q RowQuerier, started time.Time) (bool, error) {
-	return t.try(ctx, q, started)
+// PollTry tries once in a caller's polling loop, which owns its schedule and logs, on conn with
+// pgx.QueryExecModeExec: one round trip that names no prepared statement, for a connection whose
+// statement cache a reset empties. False answers do not emit separate waits: the grant is timed
+// from started (before the first try).
+func (t Take) PollTry(ctx context.Context, conn *pgx.Conn, started time.Time) (bool, error) {
+	return t.try(ctx, conn, started, pgx.QueryExecModeExec)
 }
 
-func (t Take) try(ctx context.Context, q RowQuerier, started time.Time) (bool, error) {
+func (t Take) try(ctx context.Context, q RowQuerier, started time.Time, options ...any) (bool, error) {
 	a := newAttempt(t)
 	a.pollStarted = started
-	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(&a.granted)
+	err := q.QueryRow(a.context(ctx), t.statement.sql, withOptions(options, t.args)...).Scan(&a.granted)
 	a.untraced()
 	return a.granted, err
 }
 
+// withOptions is args after pgx's query options, such as a query exec mode, which pgx reads off
+// the front of a statement's arguments: args itself where there are none.
+func withOptions(options, args []any) []any {
+	if len(options) == 0 {
+		return args
+	}
+	return append(options, args...)
+}
+
 // Query returns the owner statement's rows. Consume or close them as with pgx.Query. For a try,
-// the returned locked_key column tells the tracker which keys were granted.
+// the returned locked_key column tells the tracker which keys were granted. A take that waits goes
+// out as Exec sends it: its rows read the answer of the statement after it, and free the batch's
+// connection, once they end (Next or Close).
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
+	if t.waits() {
+		item, results := t.sendWaiting(ctx, q)
+		return item.query(results, true)
+	}
 	a := newAttempt(t)
 	rows, err := q.Query(a.context(ctx), t.statement.sql, t.args...)
 	if err != nil {
@@ -313,44 +387,44 @@ func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 // Unlock is the inverse of a session take. Run it before returning the connection to the pool.
 // If the unlock fails, close the connection instead and call ReportClosed after closing it.
 type Unlock struct {
-	row      *Row
-	key      string
-	args     []any
-	uncached []any
+	row  *Row
+	key  string
+	args []any
 }
 
+func (t Take) unlocks() bool {
+	return t.statement.Scope == Session && t.statement.Mode != Shared && t.row.unlockSQL != ""
+}
+
+// Unlock answers the unlock of a session take. A shared session take has none: a row's unlock
+// statement frees an exclusive hold, which a shared hold is not, so a shared hold ends at the close
+// of its connection.
 func (t Take) Unlock() Unlock {
-	if t.statement.Scope != Session || t.row.unlockSQL == "" {
+	if !t.unlocks() {
 		panic("advisorystore: no session unlock for " + t.row.Name)
 	}
-	u := Unlock{row: t.row, key: t.key, args: t.args}
-	if t.row == &Migration {
-		u.args, u.uncached = t.args[1:], t.args
-	}
-	return u
+	return Unlock{row: t.row, key: t.key, args: t.args}
 }
 
 func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }
 
 // Try executes the existing unlock statement, returns its boolean and stops the hold timer only
 // on a true answer. The connection remains owned by the caller.
-func (u Unlock) Try(ctx context.Context, q RowQuerier) (bool, error) {
+func (u Unlock) Try(ctx context.Context, q RowQuerier) (bool, error) { return u.try(ctx, q) }
+
+// TryInExecMode is Try sent on conn with pgx.QueryExecModeExec, for a connection its caller closes
+// next, where a cached statement would be prepared for one use.
+func (u Unlock) TryInExecMode(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	return u.try(ctx, conn, pgx.QueryExecModeExec)
+}
+
+func (u Unlock) try(ctx context.Context, q RowQuerier, options ...any) (bool, error) {
 	var freed bool
 	sql, args := u.SQL()
 	// Pass the result to the tracer by reference: pgx sets it before the end callback.
 	ctx = context.WithValue(ctx, unlockKey{}, unlockResult{unlock: u, freed: &freed})
-	err := q.QueryRow(ctx, sql, args...).Scan(&freed)
+	err := q.QueryRow(ctx, sql, withOptions(options, args)...).Scan(&freed)
 	return freed, err
-}
-
-// TryUncached releases a migration connection's key without preparing a statement on a
-// connection the runner closes next. Pooled unlocks keep their ordinary cached mode (Try).
-func (u Unlock) TryUncached(ctx context.Context, q RowQuerier) (bool, error) {
-	if u.row != &Migration {
-		panic("advisorystore: uncached unlock is only used for migration connections")
-	}
-	u.args = u.uncached
-	return u.Try(ctx, q)
 }
 
 type unlockKey struct{}

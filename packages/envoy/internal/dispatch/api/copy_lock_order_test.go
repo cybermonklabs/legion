@@ -302,6 +302,13 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Runfiles can be real directories whose source files are symlinks. Host Go refuses
+	// embedded input symlinks, so both Go and source reads need the physical module root.
+	moduleFile, err := filepath.EvalSymlinks(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil, fmt.Errorf("resolve the Dispatch module's go.mod: %w", err)
+	}
+	root = filepath.Dir(moduleFile)
 	command := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module", "./cmd/dispatch")
 	command.Dir = root
 	var stderr strings.Builder

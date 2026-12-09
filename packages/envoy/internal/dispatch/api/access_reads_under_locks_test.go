@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// A write that reads an access fact before its locks reads it again under them,
-// and the second read decides. Each test holds the lock before that second read,
-// starts the write, sees it wait, changes the fact in the holder's transaction,
-// commits, and sees the write refused. A write trusting its first read would pass.
+// A write that reads an access fact before its locks reads it again under them, and the second
+// read decides (internal/dispatch/store/advisorystore/README.md names each one). Each test holds
+// the lock the write takes before its second read, starts the write, sees it wait, makes the fact
+// refuse the write in the holder's transaction, commits, and sees the write refused: a write that
+// stood on its first read would have gone through.
 
 // scopedRig is a test server with two projects, ALPHA and BETA, and a token that names BETA.
 type scopedRig struct {

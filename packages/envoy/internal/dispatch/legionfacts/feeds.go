@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // feeds.go holds the three feeds one page of a pass reads and the cursors it reads them from: a
@@ -971,10 +972,12 @@ func advanceCursors(ctx context.Context, tx pgx.Tx, cursors feedCursors, ran tim
 // lock of CursorAge's read, so the board's header is never held by a write. The statement waits
 // for a reset that has deleted the rows and not committed, and a reset that comes after it waits
 // for the write's commit: no reset commits between the read resetSinceRead makes after it and the
-// write's commit. It is the first statement of the write, before any row of the facts is written,
-// so a write that waits holds nothing else of the facts' tables.
+// write's commit. It is the write's first lock, taken before any row of the facts is written, so
+// a write that waits holds nothing else of the facts' tables. Its wait lifts the session's
+// default statement_timeout and keeps any bound the transaction set of its own
+// (store.ExecLockWait): the write or the reset ahead holds the lock through its whole transaction.
 func lockCursors(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `lock table issue_facts_cursor in share row exclusive mode`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `lock table issue_facts_cursor in share row exclusive mode`); err != nil {
 		return fmt.Errorf("lock the Legion facts' cursors: %w", err)
 	}
 	return nil

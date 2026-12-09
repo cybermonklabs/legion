@@ -6,6 +6,8 @@ import (
 	"maps"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,9 +117,30 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
+	// These explains compare shared buffers, not time. Disable the role default around them because
+	// the deliberately slow reference query can exceed it on a busy machine.
+	buffers := func(mode, name, text string) (float64, json.RawMessage) {
+		t.Helper()
+		var read float64
+		var plan json.RawMessage
+		explain := func(tx pgx.Tx) error {
+			read, plan = planBuffers(t, ctx, tx, tx, mode, name, text, types, literals, args...)
+			return nil
+		}
+		var err error
+		if mode == "generic" {
+			err = storetest.WithoutStatementTimeout(ctx, connection, explain)
+		} else {
+			err = storetest.WithoutStatementTimeout(ctx, database.Pool, explain)
+		}
+		if err != nil {
+			t.Fatalf("explain %s under its %s plan with the statement_timeout off: %v", name, mode, err)
+		}
+		return read, plan
+	}
 	for _, mode := range []string{"custom", "generic"} {
-		read, plan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count", statement, types, literals, args...)
-		atMain, atMainPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_main", mainStatement, types, literals, args...)
+		read, plan := buffers(mode, "issue_count", statement)
+		atMain, atMainPlan := buffers(mode, "issue_count_main", mainStatement)
 		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",

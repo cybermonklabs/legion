@@ -159,6 +159,17 @@ const inboxReadLockThreads = `
 	order by thread_id
 	for no key update`
 
+// lockInboxThreads takes login's user_threads rows of threads in tx (inboxReadLockThreads), a wait
+// that lifts only the session's default statement_timeout and so keeps the Inbox transaction's
+// own bound (boundInboxStatements, store.ExecLockWait): another mark of the caller's, or a write
+// whose trigger moves the row, ahead holds it through its whole transaction.
+func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, threads []string) error {
+	if err := store.ExecLockWait(ctx, tx, inboxReadLockThreads, login, threads); err != nil {
+		return fmt.Errorf("lock the caller's threads: %w", err)
+	}
+	return nil
+}
+
 // inboxReadMarkThreads moves the caller's mark on every Reply thread it was given, and answers
 // the project of each row it moved. Every row it reaches is one inboxReadLockThreads has just
 // taken, so the order its own plan scans them in decides nothing. read_through is cast by
@@ -190,20 +201,22 @@ const inboxReadMarkAgentReplies = `
 	on conflict do nothing
 	returning session_id, reply_id::text`
 
-// inboxReadStatementTimeout bounds every statement of the mark-all's transaction. One request
-// marking the acceptance seed - 600 unread Reply threads and 20 Agent threads for one login -
-// takes 30 to 43 ms end to end on the test database, of which the ordered lock pass is 7 to 10
-// (the same seed takes 24 to 33 ms without it), so ten seconds leaves better than two orders of
-// magnitude of headroom for a busier server and cuts no honest request off. The ceiling
-// matters because this transaction holds its owners' locks in shared mode: every comment, answer and
-// issue message on those owners waits behind a statement that hangs, so one that cannot finish
-// is better killed, which rolls the transaction back and frees them. The dismissal's transaction
-// (dismissInboxThreads) holds the same locks and takes the same bound.
+// inboxReadStatementTimeout bounds every statement of the mark-all's transaction, its lock waits
+// included (the registry's owner takes and store.ExecLockWait keep any bound the transaction set
+// of its own). One request marking the acceptance seed - 600 unread Reply threads and 20 Agent threads
+// for one login - takes 30 to 43 ms end to end on the test database, of which the ordered lock
+// pass is 7 to 10 (the same seed takes 24 to 33 ms without it), so ten seconds leaves better than
+// two orders of magnitude of headroom for a busier server and cuts no honest request off. The
+// ceiling matters because this transaction holds its owners' locks in shared mode: every comment,
+// answer and issue message on those owners waits behind a statement that hangs, so one that cannot
+// finish is better killed, which rolls the transaction back and frees them. The dismissal's
+// (dismissInboxThreads) and the marks' (writeMarksIn) transactions hold the same locks and take
+// the same bound.
 const inboxReadStatementTimeout = 10 * time.Second
 
-// boundInboxStatements is the statement the mark-all's and the dismissal's transactions open with:
-// every statement after it is bounded by inboxReadStatementTimeout, unless a test set a bound of
-// its own (server.inboxStatementBound).
+// boundInboxStatements is the statement the mark-all's, the dismissal's and the marks'
+// transactions open with: every statement after it, each lock wait included, is bounded by
+// inboxReadStatementTimeout, unless a test set a bound of its own (server.inboxStatementBound).
 func (s *server) boundInboxStatements() string {
 	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.inboxStatementBound, inboxReadStatementTimeout).Milliseconds())
 }
@@ -524,11 +537,11 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //     lockArtifactOwner (docs/service.go), as it does for every other writer above: the advisory
 //     lock, taken before the read phase reads what the write phase writes, and so before any
 //     row of the store is taken. A write that stands under several owners takes all of their
-//     locks first, in one call that takes each once in ascending lock key (store.LockOwners,
-//     which store.LockOwnerRows and events.Broker.LockOwners call). The owner's row is taken
-//     later, in the write phase, where an event the writer appends takes it; while an earlier
-//     build, which serialises on the row, is in the fleet, the row is taken right after the
-//     advisory lock (store.LockOwners);
+//     locks first, in one call that takes each once, documents no issue owns before issues and
+//     then by hash within each kind (store.LockOwners, which store.LockOwnerRows and
+//     events.Broker.LockOwners call). The owner's row is taken later, in the write phase, where an
+//     event the writer appends takes it; while an earlier build, which serialises on the row, is
+//     in the fleet, the row is taken right after the advisory lock (store.LockOwners);
 //  2. a node's graph_nodes row is written before any projection row whose foreign key names it
 //     (document_blocks, block_refs and comments, migration 20261109022248), so the write that
 //     makes a node and the write that points at it never meet in the opposite order;
@@ -869,8 +882,8 @@ func writeInboxThreadMarks(
 	moved := inboxReadMarked{}
 	// Step 3 of that order: the update below locks what its plan reaches in the order it
 	// reaches it, which is not one order across two presses (markInboxReadThreads).
-	if _, err := tx.Exec(ctx, inboxReadLockThreads, login, threads); err != nil {
-		return moved, fmt.Errorf("lock the caller's threads: %w", err)
+	if err := lockInboxThreads(ctx, tx, login, threads); err != nil {
+		return moved, err
 	}
 	rows, err := tx.Query(ctx, query, inboxMarkArgs(login, mark, threads, seen...)...)
 	if err != nil {

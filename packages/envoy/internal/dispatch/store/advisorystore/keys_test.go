@@ -87,7 +87,6 @@ type fixture struct {
 	input      map[string]string
 	lock       lockSnapshot
 	capturedAt string
-	keySQL     string // the exact key expression at a later main source, evaluated by Postgres
 }
 
 func readFixture(t *testing.T) map[fixtureKey]fixture {
@@ -193,13 +192,19 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
 		return LockSpecTerms(in["root"])
+	case &LensKind:
+		return LockLensKind(in["id"])
 	case &PersonMarks:
 		return LockPersonMarks(in["login"], mode)
 	case &TestHook:
 		return LockTestHook(conn)
+	case &StoretestTemplateBuild:
+		return LockStoretestTemplateBuild(in["class"])
+	case &StoretestTemplateHold:
+		return LockStoretestTemplateHold(in["class"], in["template"], mode)
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
-	case &DeployRepository:
+	case &DeployProgram:
 		return LockDeployProgram(in["repo"], in["program"])
 	case &DeliverySessionGroups:
 		return LockDeliverySessionGroups()
@@ -211,8 +216,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockDecisionStep(mode)
 	case &DecisionRestore:
 		return LockDecisionRestore(mode)
-	case &LensKind:
-		return LockLensKind(in["kind"])
 	case &ProjectArtifacts:
 		return LockProjectArtifacts(in["project"])
 	case &DocumentRoom:
@@ -262,30 +265,17 @@ func scopeName(s Scope) string {
 	return map[Scope]string{Transaction: "transaction", Session: "session"}[s]
 }
 
-// TestEveryRowTakesItsKeyAtTheBase compares every supported take with the
-// PostgreSQL key fixture or the declared source expression for its capture.
-// It keeps the registry's key compatibility explicit rather than inferring it
-// from the SQL statement's spelling.
+// TestEveryRowTakesItsKeyAtTheBase holds each row's key to the one the build before the registry
+// took, so a build with the registry and a build without it share every lock. Each row, in each
+// mode and scope it is taken in - each statement of its take, each mode of a row that a
+// migration's SQL reaches (ReachedBy), the change log's SQL take beside its Go take, and each SQL
+// mode's function (SQLModes) - takes the one advisory key that testdata/keys_at_base.txt records
+// for it, read from pg_locks at the commit the file names for it (KeyCapturedAt, empty for the
+// registry's original base). A key the file records that no take reaches fails too.
 func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, true)
 	fixtures := readFixture(t)
-	// These keys changed or appeared after the original capture. Keep that capture intact and
-	// compare their takes with the exact expressions at main f6e96953 instead of invented
-	// pg_locks output. PostgreSQL evaluates each expression on this test's database.
-	fixtures[fixtureKey{DeployRepository.Name, "exclusive", "transaction"}] = fixture{
-		input: map[string]string{"repo": "example/acme", "program": "dispatch"}, capturedAt: "f6e96953",
-		keySQL: `hashtextextended('deploy:' || 'example/acme' || ':' || 'dispatch', 0)`,
-	}
-	for _, mode := range []string{"exclusive", "tried"} {
-		fixtures[fixtureKey{DecisionRestore.Name, mode, "session"}] = fixture{
-			capturedAt: "f6e96953", keySQL: `0x44524553544F5245::bigint`,
-		}
-	}
-	fixtures[fixtureKey{LensKind.Name, "exclusive", "transaction"}] = fixture{
-		input: map[string]string{"kind": "review"}, capturedAt: "f6e96953",
-		keySQL: `hashtext('lens-kind:' || 'review')::bigint`,
-	}
 	for _, row := range Rows {
 		seen := make(map[fixtureKey]bool)
 		statements := row.Statements
@@ -301,24 +291,47 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 			// The Go take must match the existing SQL take, not replace its check.
 			statements = append(slices.Clone(statements), Statement{Mode: Exclusive, Scope: Transaction})
 		}
+		// A statement's case is at the row's capture commit; a mode that only SQL takes is taken
+		// through its function, at that mode's own capture commit.
+		type baseCase struct {
+			statement            Statement
+			function, capturedAt string
+		}
+		cases := make([]baseCase, 0, len(statements)+len(row.SQLModes))
 		for _, statement := range statements {
-			key := fixtureKey{row.Name, modeName(statement.Mode), scopeName(statement.Scope)}
+			cases = append(cases, baseCase{statement, "", row.KeyCapturedAt})
+		}
+		for _, m := range row.SQLModes {
+			cases = append(cases, baseCase{Statement{Mode: m.Mode, Scope: Transaction}, m.Function, m.KeyCapturedAt})
+			if row == &PriorityMembers && m.Mode == Shared {
+				// In a transaction marked dispatch.dependency_locks = 'tree', the Go take's own
+				// function, priority_members_lock, takes the same key shared (migration
+				// 20261209070044), so its case reads the shared mode's fixture key.
+				cases = append(cases, baseCase{Statement{Mode: Shared, Scope: Transaction}, "", m.KeyCapturedAt})
+			}
+		}
+		for _, c := range cases {
+			key := fixtureKey{row.Name, modeName(c.statement.Mode), scopeName(c.statement.Scope)}
 			want, exists := fixtures[key]
 			if !exists {
 				t.Errorf("no key fixture for %+v", key)
 				continue
 			}
 			seen[key] = true
-			if want.capturedAt != row.KeyCapturedAt {
-				t.Errorf("%+v: fixture capture commit %q, row capture commit %q (empty means the original base)", key, want.capturedAt, row.KeyCapturedAt)
+			if want.capturedAt != c.capturedAt {
+				t.Errorf("%+v: fixture capture commit %q, the mode's capture commit in the registry %q (empty means the original base)", key, want.capturedAt, c.capturedAt)
 			}
 			name := key.row + "/" + key.mode + "/" + key.scope
-			if statement.sql == ownerWriteLock {
+			if c.function != "" {
+				name += "/sql-function"
+			} else if c.statement.sql == ownerWriteLock {
 				name += "/write"
-			} else if row == &DeliveryChangeLog && statement.sql == "" {
+			} else if row == &DeliveryChangeLog && c.statement.sql == "" {
 				name += "/trigger-function"
+			} else if row == &PriorityMembers && c.statement.sql == "" {
+				name += "/tree-marker"
 			}
-			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
+			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, c.statement, c.function, want) })
 		}
 		for key := range seen {
 			delete(fixtures, key)
@@ -335,7 +348,7 @@ type fixtureRunner interface {
 	Querier
 }
 
-func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, want fixture) {
+func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
 	t.Helper()
 	ctx := t.Context()
 	pooled, err := pool.Acquire(ctx)
@@ -351,13 +364,12 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		q = tx
 		defer func() { _ = tx.Rollback(context.Background()) }()
 	}
-	if want.keySQL != "" {
-		want.lock = lockSnapshot{Kind: "advisory", Sub: 1, Mode: "ExclusiveLock"}
-		must(t, q.QueryRow(ctx, `select (key >> 32)::bit(32)::bigint, key::bit(32)::bigint from
-			(select `+want.keySQL+` as key) baseline`).Scan(&want.lock.Class, &want.lock.Object))
-	}
 	var take Take
 	switch {
+	case function != "":
+		// The transaction is fresh, so it set no dispatch.priority_members_exclusive.
+		_, err = q.Exec(ctx, `select public.`+function+`()`)
+		must(t, err)
 	case row == &OwnerLockGate:
 		if statement.Mode == Tried {
 			var legacy bool
@@ -428,7 +440,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	if !slices.Equal(got, []lockSnapshot{want.lock}) {
 		t.Errorf("locks: %+v, want %+v", got, want.lock)
 	}
-	if statement.Scope == Session && row.unlockSQL != "" {
+	if take.unlocks() {
 		freed, err := take.Unlock().Try(ctx, conn)
 		must(t, err)
 		if !freed {
@@ -463,8 +475,9 @@ func duplicateKeys(rows []*Row, hash func(string) (int64, error)) ([]string, err
 	return problems, nil
 }
 
-// TestNoTwoRowsGiveOneKey rejects duplicate key families, comparing declared
-// forms and PostgreSQL's values of constant hash expressions.
+// TestNoTwoRowsGiveOneKey refuses two rows with one key form, each hashed name (HashLiteral)
+// replaced by its hashtext as Postgres computes it, so a hashed name that equals another row's
+// literal key is refused too (duplicateKeys).
 func TestNoTwoRowsGiveOneKey(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)

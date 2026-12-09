@@ -325,6 +325,8 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		if err := detached.Close(closeCtx); err != nil {
 			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
 		}
+		// A hijacked session leaves the pool, so its BeforeClose never ends the lease's hold.
+		advisorystore.ReportClosed(detached)
 	}()
 	// Shutdown came while the lease was being taken: the period read would only delay giving the
 	// lease back.

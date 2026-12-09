@@ -4,6 +4,7 @@ go_library(
     name = "advisorystore",
     srcs = [
         "batch.go",
+        "lockwait.go",
         "order.go",
         "recorder.go",
         "rows.go",
@@ -16,6 +17,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -24,14 +26,19 @@ go_test(
     name = "advisorystore_test",
     srcs = [
         "keys_test.go",
+        "lockwait_test.go",
         "migrations_test.go",
         "order_listed_edge_test.go",
+        "order_note_test.go",
         "order_test.go",
         "recorder_test.go",
         "rows_test.go",
         "timers_test.go",
     ],
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    data = glob(["testdata/**"]) + [
+        "README.md",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
     embed = [":advisorystore"],
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
@@ -40,6 +47,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

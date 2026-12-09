@@ -93,15 +93,16 @@ type asset struct {
 // commit (the image's stamped commit, or empty), and the build's link to each file, in one
 // transaction that holds the dashboard assets lock shared, so publishes run together and a prune
 // waits for them. A build already stored with all its files only has its last start renewed, and
-// no file of it is read or sent, so a restart writes no bytes. A file another build stored first is
-// linked, not written; one stored with other bytes than this build's is a content-hash collision,
-// logged at ERROR naming its path, and the stored bytes are kept. Two files named for an asset
-// rather than their own bytes are exceptions when that asset is stored with this build's bytes
-// (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes differ by compressor,
-// and a source map (sourceMapOf), whose line mappings can differ even when the chunk's code does
-// not; both keep the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the
-// whole publish, naming it, since that is the most memory the router reserves for one store read.
-// Every time is the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
+// no file of it is read or sent, so a restart writes no bytes. A file another build stored first
+// is linked, not written; one stored with other bytes than this build's is a content-hash
+// collision, logged at ERROR naming its path, and the stored bytes are kept. Two files named for
+// an asset rather than their own bytes are exceptions when that asset is stored with this build's
+// bytes (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes differ by
+// compressor, and a source map (sourceMapOf), whose line mappings can differ even when the
+// chunk's code does not; both keep the stored bytes with no log. A file over
+// routes.MaxRetainedAssetSize refuses the whole publish, naming it, since that is the most memory
+// the router reserves for one store read. Every time is the database's clock. A dist with no
+// index.html is ErrNoBuild and stores nothing.
 // The build row records store.DependencyLockProtocol (1) beside OwnerLockProtocol.
 // A protocol-0 build omits that column and its BEFORE INSERT arrival trigger,
 // including on an upsert, takes the dependency gate and stamps the arrival mark.
@@ -123,8 +124,8 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 		return Published{}, fmt.Errorf("begin the dashboard publish: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := advisorystore.LockDashboardAssets(advisorystore.Shared).Exec(ctx, tx); err != nil {
-		return Published{}, fmt.Errorf("lock the dashboard assets: %w", err)
+	if err := lockAssetsShared(ctx, tx); err != nil {
+		return Published{}, err
 	}
 	rows, err := tx.Query(ctx, `select path from dashboard_build_assets where build = $1`, build)
 	if err != nil {
@@ -322,8 +323,8 @@ func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error)
 		return Pruned{}, fmt.Errorf("begin the dashboard prune: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := advisorystore.LockDashboardAssets(advisorystore.Exclusive).Exec(ctx, tx); err != nil {
-		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
+	if err := lockAssets(ctx, tx); err != nil {
+		return Pruned{}, err
 	}
 	builds, err := tx.Exec(ctx, `
 		delete from dashboard_builds
@@ -343,6 +344,27 @@ func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error)
 		return Pruned{}, fmt.Errorf("commit the dashboard prune: %w", err)
 	}
 	return Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}, nil
+}
+
+// lockAssetsShared takes the dashboard assets lock shared in tx, as a publish holds it, a wait that
+// lifts the session's default statement_timeout and keeps any bound the transaction set of its own,
+// as every registry take that waits does (advisorystore's lockwait.go): a prune ahead holds the
+// lock through its whole transaction, which deletes every build and asset it prunes.
+func lockAssetsShared(ctx context.Context, tx pgx.Tx) error {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Shared).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("lock the dashboard assets: %w", err)
+	}
+	return nil
+}
+
+// lockAssets takes the dashboard assets lock exclusive in tx, as a prune holds it, a wait that
+// lifts the default as lockAssetsShared's does: each publish in flight holds the lock shared
+// through its whole transaction, which stores a build's every missing asset.
+func lockAssets(ctx context.Context, tx pgx.Tx) error {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Exclusive).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("lock the dashboard assets: %w", err)
+	}
+	return nil
 }
 
 // Store is the router's asset store (routes.AssetStore) over the published assets.

@@ -309,9 +309,10 @@ setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel te
 builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
-ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no Go family), and
-dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+whose ceiling step and twobuild test step build out of it too, the dispatch-memory and
+dispatch-lock-order jobs of ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which
+restores no Go family), and dispatch-multiprocess;
+.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -1048,7 +1049,8 @@ Its sparse checkout therefore names only that directory.
 
 ## Priority fetch
 
-`.github/scripts/merge-group-entries.sh#base_seconds` bounds the priority check's base fetch, as the changes job's base step is bounded.
+On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's fetch at 180 seconds, as the changes job's base step is bounded.
+The bound leaves the rest of the job's 10 minutes for the step's other reads.
 
 ## What the priority-conflicts job's scopes are for
 
@@ -2236,6 +2238,13 @@ dispatch-browser and dispatch-browser-pr, and its jobs carry no `if: inputs.job 
 lane input and the caller's units in `bazel_units` decide which of them run, and the caller's id,
 its `job` input, names its artifacts, its read of its own jobs and its report
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
+ci-job-dispatch-memory.yaml holds one more job, dispatch-memory-cistore, which runs beside
+dispatch-memory under the same caller
+(.github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own). It
+carries `if: inputs.job == 'dispatch-memory'` and reports ci-ok under dispatch-memory, so a
+dispatch-lock-order call skips it. Named for no caller, it is read as every caller's
+(ci_filter_coverage.py's called_job_owners), so dispatch-lock-order's filter also matches what it
+reads.
 
 ## What the tooling-checks job runs
 
@@ -3193,7 +3202,7 @@ list beside it can drift. The tests are the access package's, the API's, events'
 prioritystore's, the packages a pull request to the Dispatch server changes, and the job compiles
 five test binaries of them, and the order tests' own, and runs some ninety tests, so it runs on
 the pull request rather than being held back for the
-queue. It shares ci-job-dispatch-memory.yaml with dispatch-memory
+queue. It shares ci-job-dispatch-memory.yaml with dispatch-memory and dispatch-memory-cistore
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and restores go-envoy-test, as that job does
 (.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test).
 The job declares `//.github/scripts:dispatch_lock_order` and
@@ -3729,7 +3738,10 @@ is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
-On a merge group, `pr-title-check.sh` checks the entries ahead of the group's own entry too, and the step fails when any entry fails.
+`pr-title-check.sh` checks the text of every pull request the run merges, including the entries ahead of the merge group's own pull request.
+`merge-group-entries.sh` lists those entries with the base script's fetch bounded at 180 seconds by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes job's base step is bounded.
+The bound leaves the rest of the job's 10 minutes for the step's other reads.
+The step fails when any pull request fails its checks.
 
 The step maps no secret: a merge group and a pull request's own events run that pull request's
 workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's

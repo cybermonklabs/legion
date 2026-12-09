@@ -238,11 +238,8 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	defer tx.Rollback(ctx)
 	// Every attempt is opened, resumed and accepted under this lock, so what the checks below
-	// read cannot move before the update. It is FOR NO KEY UPDATE, which serialises it against
-	// the claim's, and not FOR UPDATE: the session's reply takes the attempt row first and then,
-	// through its insert's foreign key, this row FOR KEY SHARE, which FOR UPDATE would wait for
-	// while this transaction waits for the attempt row the reply holds.
-	if _, err := tx.Exec(ctx, `select 1 from messages where id = $1 for no key update`, message.ID); err != nil {
+	// read cannot move before the update.
+	if err := lockDeliveredMessage(ctx, tx, message.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -349,6 +346,25 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	s.publish(ctx, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+}
+
+// lockDeliveredMessage takes message id's row in tx, the lock every attempt of the message is
+// opened, resumed and accepted under, a wait that lifts the session's default statement_timeout
+// and keeps any bound the transaction set of its own (store.ExecLockWait): a claim or an accept
+// ahead holds it through its whole transaction. It is FOR NO KEY UPDATE, which serialises it
+// against the claim's, and not FOR UPDATE: the session's reply takes the attempt row first and
+// then, through its insert's foreign key, this row FOR KEY SHARE, which FOR UPDATE would wait for
+// while this transaction waits for the attempt row the reply holds.
+func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from messages where id = $1 for no key update`, id)
+}
+
+// lockWithdrawnMessages takes the rows of the messages a stop withdraws, ids, in tx, in id order,
+// a wait that lifts only the session's default statement_timeout (store.ExecLockWait). It is FOR
+// NO KEY UPDATE, as lockDeliveredMessage's lock is, because a session reply can hold its attempt
+// and need KEY SHARE on the message through its FK.
+func lockWithdrawnMessages(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, ids)
 }
 
 // pendingMessageDelivery is the attempt one targeted send owns: committed as pending under

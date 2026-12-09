@@ -241,15 +241,18 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 }
 
 // ExecNonTransactional builds the index with lock_timeout at IndexBuildLockTimeout, five minutes,
-// the build's bound and not LockTimeout's five seconds, each text setting at its value
-// (textSettings), and session_authorization, role and search_path at the values that RESET gives
-// them (resetSettings), whatever the session set, and gives the session each setting back after,
-// its own lock_timeout of 123ms among them. The event trigger fails the build where one of them
-// differs: it compares search_path, role, current_user and session_user with what the connection
-// read when it was new, before the session set all seven to other values. The session sets
-// session_authorization to the role other and role to group, a role that other is a member of.
-// Each role takes the name of the test's own database, which is random, since a role spans the
-// cluster that every test shares.
+// the build's bound and not LockTimeout's five seconds, statement_timeout at the build's own bound
+// (IndexBuildStatementTimeout, ten minutes, or the bound the migration declares, 20 minutes on the
+// second call), each text setting at its value (textSettings), and session_authorization, role and
+// search_path at the values that RESET gives them (resetSettings), whatever the session set, and
+// gives the session each setting back after, its own lock_timeout of 123ms and statement_timeout of
+// 45s among them. The event trigger fails the build where one of them differs: it compares
+// search_path, role, current_user and session_user with what the connection read when it was new,
+// before the session set all eight to other values, and statement_timeout with the bound the
+// session names for the call in pgmigrate_test.build_statement_timeout, a setting that
+// ExecNonTransactional neither sets nor restores. The session sets session_authorization to the
+// role other and role to group, a role that other is a member of. Each role takes the name of the
+// test's own database, which is random, since a role spans the cluster that every test shares.
 func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -277,6 +280,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 			execute format($f$create function check_build_settings() returns event_trigger language plpgsql as $fn$
 			begin
 				if current_setting('lock_timeout') <> '5min' or current_setting('standard_conforming_strings') <> 'on'
+					or current_setting('statement_timeout') <> current_setting('pgmigrate_test.build_statement_timeout')
 					or current_setting('backslash_quote') <> 'safe_encoding' or current_setting('client_encoding') <> 'UTF8'
 					or current_setting('search_path') <> %L or current_setting('role') <> %L
 					or current_user <> %L or session_user <> %L then
@@ -287,6 +291,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 		end $do$;
 		create event trigger check_build_settings on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_settings();
 		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		set statement_timeout = '45s'; set pgmigrate_test.build_statement_timeout = '10min';
 		set session authorization `+other+`; set role `+group+`; set search_path = x`); err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +299,11 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The retry declares a bound of its own, which its build runs under in place of ten minutes.
+	if _, err := conn.Exec(ctx, "set pgmigrate_test.build_statement_timeout = '20min'"); err != nil {
+		t.Fatal(err)
+	}
+	migration.StatementTimeout = 20 * time.Minute
 	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 		t.Fatalf("idempotent retry: %v", err)
 	}
@@ -304,6 +314,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	}
 	for _, restored := range []setting{
 		{"lock_timeout", "123ms"},
+		{"statement_timeout", "45s"},
 		{"standard_conforming_strings", "off"},
 		{"backslash_quote", "off"},
 		{"client_encoding", "SJIS"},
@@ -785,13 +796,14 @@ func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T
 }
 
 // ExecNonTransactional runs a marked concurrent drop under the settings it runs a build under and
-// gives the session each of them back. The session sets search_path to x, which holds no
-// things_kind, so a drop that resolved its name under the session's search_path would drop
-// nothing: the index is gone only because the drop ran under the search_path that RESET gives
-// (resetSettings). A drop builds nothing, so the session's maintenance_work_mem and
-// max_parallel_maintenance_workers are its own on return as well. The second run is the retry
-// after a version record that failed: IF EXISTS finds no index of that name, so it drops nothing
-// and returns nil, and things_other, the table's other index, stands through both runs.
+// gives the session each of them back, its statement_timeout of 45s included. The event trigger
+// refuses a drop outside its own default bound of ten minutes or its declared bound of twenty.
+// The session sets search_path to x, which holds no things_kind, so a drop that resolved its name
+// under the session's search_path would drop nothing: the index is gone only because the drop
+// ran under the search_path that RESET gives (resetSettings). A drop builds nothing, so the
+// session's maintenance_work_mem and max_parallel_maintenance_workers are its own on return too.
+// The second run is the retry after a version record that failed: IF EXISTS finds no index of
+// that name, so it drops nothing and returns nil, and things_other stands through both runs.
 func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -799,23 +811,44 @@ func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 	if _, err := conn.Exec(ctx, `create table things (kind text, other text);
 		create index things_kind on things (kind); create index things_other on things (other);
 		create schema x;
-		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		create function check_drop_timeout() returns event_trigger language plpgsql as $fn$
+		begin
+			if current_setting('statement_timeout') <> current_setting('pgmigrate_test.drop_statement_timeout') then
+				raise exception 'drop ran with statement_timeout %, want %',
+					current_setting('statement_timeout'), current_setting('pgmigrate_test.drop_statement_timeout');
+			end if;
+		end $fn$;
+		create event trigger check_drop_timeout on ddl_command_start when tag in ('DROP INDEX') execute function check_drop_timeout();
+		set statement_timeout = '45s'; set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
 		set maintenance_work_mem = '7MB'; set max_parallel_maintenance_workers = 3; set search_path = x`); err != nil {
 		t.Fatal(err)
 	}
 	other := indexState(t, ctx, conn, "things_other")
-	for _, run := range []string{"the drop", "the drop again, once the index is gone"} {
-		if err := ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {
-			t.Fatalf("%s: ExecNonTransactional = %v, want nil", run, err)
+	for _, run := range []struct {
+		name    string
+		bound   time.Duration
+		setting string
+	}{
+		{"the drop", 0, "10min"},
+		{"the drop again, once the index is gone", 20 * time.Minute, "20min"},
+	} {
+		if _, err := conn.Exec(ctx, `select set_config('pgmigrate_test.drop_statement_timeout', $1, false)`, run.setting); err != nil {
+			t.Fatal(err)
+		}
+		migration := dropMigration()
+		migration.StatementTimeout = run.bound
+		if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+			t.Fatalf("%s: ExecNonTransactional = %v, want nil", run.name, err)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
-			t.Errorf("after %s things_kind is %+v, want no relation of that name", run, got)
+			t.Errorf("after %s things_kind is %+v, want no relation of that name", run.name, got)
 		}
 		if got := indexState(t, ctx, conn, "things_other"); got.OID == 0 || got != other {
-			t.Errorf("after %s things_other is %+v, want it untouched (%+v)", run, got, other)
+			t.Errorf("after %s things_other is %+v, want it untouched (%+v)", run.name, got, other)
 		}
 		for _, restored := range []setting{
 			{"lock_timeout", "123ms"},
+			{"statement_timeout", "45s"},
 			{"standard_conforming_strings", "off"},
 			{"backslash_quote", "off"},
 			{"client_encoding", "SJIS"},
@@ -825,7 +858,7 @@ func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 		} {
 			var value string
 			if err := conn.QueryRow(ctx, "select current_setting($1)", restored.name).Scan(&value); err != nil || value != restored.value {
-				t.Errorf("after %s %s = %q, %v; want %q, as the session set it", run, restored.name, value, err, restored.value)
+				t.Errorf("after %s %s = %q, %v; want %q, as the session set it", run.name, restored.name, value, err, restored.value)
 			}
 		}
 	}

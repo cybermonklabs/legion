@@ -20,7 +20,10 @@ go_library(
 
 go_test(
     name = "prioritystore_test",
-    srcs = ["prioritystore_test.go"],
+    srcs = [
+        "lock_waits_test.go",
+        "prioritystore_test.go",
+    ],
     embed = [":prioritystore"],
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [

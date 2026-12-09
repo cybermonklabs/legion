@@ -1898,6 +1898,17 @@ const parkableLinkReads = `
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
+// lockParkableLinkReadsOf takes, for the rest of tx, the link read's lock of each pull request of
+// repo that numbers names, each key once and in lock-key order
+// (advisorystore.LockPullRequestLinkReads). A head write of any of them (UpsertPullRequestHead)
+// holds its lock to its commit. The wait lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own, as every registry take that waits does
+// (advisorystore's lockwait.go).
+func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	_, err := advisorystore.LockPullRequestLinkReads(repo, numbers).Exec(ctx, tx)
+	return err
+}
+
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
 // that committed first. If the park commits first, the head writer can see the parked entry.
@@ -1918,7 +1929,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := advisorystore.LockPullRequestLinkReads(repo.full, numbers).Exec(ctx, tx); err != nil {
+		if err := lockParkableLinkReadsOf(ctx, tx, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `

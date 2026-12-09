@@ -624,7 +624,7 @@ func (s *server) createStoredMessage(
 			queueReplyParentMessageLock(b, parent.ID)
 		}
 		if dismissal == dismissAgent {
-			b.Queue("lock the Agent thread root", ownAgentDismissalLockRoot, root)
+			queueOwnAgentDismissalRootLock(b, root)
 		}
 		if block != nil {
 			parentRepair.Queue(b)

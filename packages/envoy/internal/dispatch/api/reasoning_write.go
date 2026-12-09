@@ -67,7 +67,7 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 }
 
 // lockReasoningOwners takes every owner lock a reasoning write stands under, in one
-// store.LockOwnerRows call, so once each and in ascending lock key, before the write reads a
+// store.LockOwnerRows call, so once each and in store.LockOwners order, before the write reads a
 // node: the issue's own, and the owner of the document of each check a prevented_by of the write
 // asserts, which checks names by the dispatch:// addresses the request gave, none for a write that
 // asserts no prevented_by. A retirement of a document (docs.RetireDocument) and an index pass that

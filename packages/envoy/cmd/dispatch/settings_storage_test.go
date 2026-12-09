@@ -19,6 +19,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("census with an unreachable DATABASE_URL: exit %d, stderr %q, want a connect failure", code, stderr.String())
 		}
 	},
+	"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
+		connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_BUDGET")
+	},
+	"DISPATCH_CONNECTION_PROCESSES": func(t *testing.T) {
+		connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_PROCESSES")
+	},
 	"DISPATCH_FILE_STORE_BUCKET": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": " example-files-bucket "}); boot.FileStoreBucket != "example-files-bucket" {
 			t.Errorf("FileStoreBucket = %q, want the trimmed bucket name", boot.FileStoreBucket)

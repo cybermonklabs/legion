@@ -92,7 +92,10 @@ const ObservationsLockKey = advisorystore.ObservationsLockKey
 
 // QueueLockObservations queues the observations' lock (ObservationsLockKey) into batch, so the
 // insert queued after it runs under it in the batch's one round trip and holds it to the commit of
-// the transaction the batch is sent in.
+// the transaction the batch is sent in, which sends it through locks (advisorystore.Batch.Send).
+// Its wait lifts the session's default statement_timeout and keeps any bound the transaction set
+// of its own, as every registry take that waits does (advisorystore's lockwait.go): another write
+// of observations ahead holds the lock to its commit.
 func QueueLockObservations(batch *pgx.Batch, locks *advisorystore.Batch) {
 	take := advisorystore.LockLegionObservations()
 	sql, args := take.SQL()

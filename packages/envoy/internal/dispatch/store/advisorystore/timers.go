@@ -11,12 +11,19 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// The two timers of each lock that the server's Go code takes, in this process, each labelled by
+// the lock's row name alone (lock, observe): waitMetric is the time of the lock statement, and
+// holdMetric runs from the grant to the end of its transaction, to the rollback of the savepoint
+// it was taken under, to the unlock of a session lock, or to the close of its connection. stateKey
+// is where a traced connection keeps the holds it has not ended (tracked).
 const (
 	waitMetric = "envoy_dispatch_advisory_lock_wait_seconds"
 	holdMetric = "envoy_dispatch_advisory_lock_hold_seconds"
 	stateKey   = "dispatch.advisory.holds"
 )
 
+// buckets are both timers' bounds, in seconds, from 1 ms to an hour, with 20 ms and 50 ms among
+// them.
 var buckets = []float64{0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60, 300, 1800, 3600}
 
 type histograms struct{ wait, hold *metrics.Histogram }
@@ -25,13 +32,6 @@ var activeMetrics atomic.Pointer[histograms]
 
 // Instrument registers the lock timers. Call it with the server's registry before opening its
 // store so that startup takes (including migrations) are timed too.
-// envoy_dispatch_advisory_lock_wait_seconds measures the lock statement;
-// envoy_dispatch_advisory_lock_hold_seconds measures grant to transaction end,
-// rollback of the savepoint that took it, session unlock, or connection close.
-// The only label is lock, the registry row's name, never an entity key. Histogram
-// buckets include 20 ms and 50 ms so the wait bound can be read directly.
-// PoolConfig and ConnConfig install the pgx tracers that track these lifetimes;
-// TracePool also ends holds when a pool destroys a connection.
 func Instrument(m *metrics.Registry) {
 	activeMetrics.Store(&histograms{
 		wait: m.NewHistogram(waitMetric, "Time to take a Dispatch advisory lock.", buckets),
@@ -77,6 +77,12 @@ func (a *attempt) untraced() {
 	if !a.traced && a.metrics != nil && !a.started.IsZero() {
 		a.finish(context.Background(), nil, nil, time.Now(), true, false)
 	}
+}
+
+// abandon ends an attempt whose statement never answered, as one behind a statement of its batch
+// that failed: it timed no wait and took nothing, so nothing later may finish it.
+func (a *attempt) abandon() {
+	a.done = true
 }
 
 func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
@@ -447,7 +453,8 @@ func TracePool(config *pgxpool.Config) {
 
 // Tracer marks a pgx connection as tracked and ends its transaction holds at transaction and
 // savepoint boundaries. Install it on every Dispatch connection configuration; a pool's through
-// TracePool.
+// TracePool. store.PoolConfig installs it through TracePool and store.ConnConfig installs it
+// itself, so the connections either configures time their takes.
 func Tracer() interface {
 	pgx.QueryTracer
 	pgx.BatchTracer
@@ -525,8 +532,16 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	}
 }
 
-func (tracer) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
 	s := tracked(conn)
+	if b, _ := ctx.Value(batchKey{}).(*Batch); b != nil && s.batch != nil && s.batchIndex < s.batch.Len() {
+		// A take that has not answered by the batch's end never will: a statement before it failed.
+		for _, q := range s.batch.QueuedQueries[s.batchIndex:] {
+			if a := b.takes[q]; a != nil {
+				a.abandon()
+			}
+		}
+	}
 	s.batch = nil
 	s.reconcile(conn)
 }

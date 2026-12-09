@@ -26,7 +26,6 @@ person-marks|shared|transaction|login=alice|advisory|1296126539|791529341|2|Shar
 test-hook|tried|session|pid=27724|advisory|1213157195|27724|2|ExclusiveLock
 dashboard-assets|shared|transaction||advisory|4294967295|4083964795|1|ShareLock
 dashboard-assets|exclusive|transaction||advisory|4294967295|4083964795|1|ExclusiveLock
-deploy-repository|exclusive|transaction|repo=example/acme|advisory|1612981276|3702359805|1|ExclusiveLock
 delivery-session-groups|exclusive|transaction||advisory|4294967295|4073764988|1|ExclusiveLock
 conditional-edit-queue|exclusive|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1364542805|3631464925|2|ExclusiveLock
 project-copies|exclusive|transaction|project=ACME|advisory|1129271385|3154950384|2|ExclusiveLock
@@ -63,4 +62,19 @@ pull-request-link-read|exclusive|transaction|repo=example/acme;number=7|advisory
 merge-window-post-budget|exclusive|transaction|installation=4711|advisory|1297568340|3745095703|2|ExclusiveLock
 # captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)
 priority-members|exclusive|transaction||advisory|263301502|0|2|ExclusiveLock
+# captured at dd5508d2 (internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:72)
 priority-members|shared|transaction||advisory|263301502|0|2|ShareLock
+# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,276)
+decision-restore|exclusive|session||advisory|1146242387|1414484549|1|ExclusiveLock
+# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,282)
+decision-restore|tried|session||advisory|1146242387|1414484549|1|ExclusiveLock
+# captured at 87ea56b8 (internal/dispatch/delivery/deploys.go:78)
+deploy-program|exclusive|transaction|repo=example/acme;program=renderer|advisory|4224784523|382799515|1|ExclusiveLock
+# captured at e957641d (internal/dispatch/store/storetest/server_template.go:368)
+storetest-template-build|exclusive|session|class=envoy dispatch storetest template build|advisory|2549977867|0|2|ExclusiveLock
+# captured at e957641d (internal/dispatch/store/storetest/server_template.go:262)
+storetest-template-hold|shared|session|class=envoy dispatch storetest template hold;template=dispatch_shared_v1_0123456789abcdef_0123456789ab|advisory|4188066835|3699877334|2|ShareLock
+# captured at e957641d (internal/dispatch/store/storetest/server_template.go:513)
+storetest-template-hold|tried|session|class=envoy dispatch storetest template hold;template=dispatch_shared_v1_0123456789abcdef_0123456789ab|advisory|4188066835|3699877334|2|ExclusiveLock
+# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)
+lens-kind|exclusive|transaction|id=fixture-kind|advisory|4294967295|3708521622|1|ExclusiveLock

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -259,8 +260,8 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 	}
 	name = s.templateName(digest, login)
 	if !c.held[name] {
-		if _, err := c.conn.Exec(ctx, "select pg_advisory_lock_shared(hashtext($1), hashtext($2))", s.holdClass, name); err != nil {
-			return "", false, nil, fmt.Errorf("take the hold on the template %s, pg_advisory_lock_shared(hashtext('%s'), hashtext('%s')): %w", name, s.holdClass, name, err)
+		if _, err := advisorystore.LockStoretestTemplateHold(s.holdClass, name, advisorystore.Shared).Exec(ctx, c.conn); err != nil {
+			return "", false, nil, fmt.Errorf("take the hold on the template %s (hold class %q): %w", name, s.holdClass, err)
 		}
 		c.held[name] = true
 	}
@@ -356,22 +357,13 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	return true, nil
 }
 
-// buildLock is the statement that takes s's build lock, as an error names the build lock.
 func buildLock(s scheme) string {
-	return "pg_advisory_lock(hashtext('" + s.buildClass + "'), 0)"
+	return fmt.Sprintf("class %q", s.buildClass)
 }
-
-// buildLockTake and buildLockRelease take and release a scheme's build lock, whose class is their
-// one parameter: the build's (waitForBuildLock, releaseBuildLock), and a row's that holds the build
-// lock itself.
-const (
-	buildLockTake    = "select pg_advisory_lock(hashtext($1), 0)"
-	buildLockRelease = "select pg_advisory_unlock(hashtext($1), 0)"
-)
 
 // releaseBuildLock releases s's build lock on c.
 func (c *templateConn) releaseBuildLock(s scheme) error {
-	if _, err := c.conn.Exec(context.Background(), buildLockRelease, s.buildClass); err != nil {
+	if _, err := advisorystore.LockStoretestTemplateBuild(s.buildClass).Unlock().Try(context.Background(), c.conn); err != nil {
 		return fmt.Errorf("release the template build lock %s: %w", buildLock(s), err)
 	}
 	return nil
@@ -395,7 +387,7 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 		}
 	}
 	began := time.Now()
-	_, err := c.conn.Exec(ctx, buildLockTake, s.buildClass)
+	_, err := advisorystore.LockStoretestTemplateBuild(s.buildClass).Exec(ctx, c.conn)
 	waited := time.Since(began)
 	if bounded {
 		if _, resetErr := c.conn.Exec(ctx, "reset lock_timeout"); resetErr != nil && err == nil {
@@ -509,8 +501,9 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		if !s.namesTemplate(other, key) || c.held[other] {
 			continue
 		}
-		var free bool
-		if err := c.conn.QueryRow(ctx, "select pg_try_advisory_lock(hashtext($1), hashtext($2))", s.holdClass, other).Scan(&free); err != nil {
+		hold := advisorystore.LockStoretestTemplateHold(s.holdClass, other, advisorystore.Tried)
+		free, err := hold.Try(ctx, c.conn)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: take its hold key: %v\n", other, err)
 			return swept
 		}
@@ -518,7 +511,7 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 			continue
 		}
 		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
-		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
+		_, unlockErr := hold.Unlock().Try(ctx, c.conn)
 		var pgError *pgconn.PgError
 		switch {
 		case errors.As(dropErr, &pgError) && pgError.Code == "3D000":

@@ -1,7 +1,8 @@
 # Dispatch store
 
 `advisorystore` names and times the advisory locks Go takes, including the delivery change log's explicit take in a session-group write.
-The delivery triggers and outbox drain take that same key inside PostgreSQL; their takes and the SQL-only owner-lock and dependency-arrival gates are not timed.
+The delivery triggers and outbox drain take that same key inside PostgreSQL; those takes and the SQL-only owner-lock gate are not timed.
+Each take that waits for its lock goes out between the statements that lift the session's default `statement_timeout` for its wait alone and give the bound in force back after it (`advisorystore/lockwait.go`), the statements `statement_timeout.go` re-exports for the waits on a row's or a table's lock.
 The key fixture records keys read from PostgreSQL at the registry's original base and names the capture commit for each row added later.
 
 `20261209070044_priority_members_tree_lock_mode` makes the three projection lock entry points choose shared mode first for a transaction marked `dispatch.dependency_locks = 'tree'`.

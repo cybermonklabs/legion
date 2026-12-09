@@ -17,7 +17,7 @@ on:
       job:
         description: >-
           The id of ci.yaml's job that calls this file, `dispatch-memory` or `dispatch-lock-order`:
-          the job of this file of that id runs, and the other is skipped.
+          the jobs of this file for that id run, and the others are skipped.
         type: string
         required: true
       ci-ok-changes:
@@ -185,7 +185,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        # The same Postgres image the memory job uses, including pg_textsearch.
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
         image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
@@ -267,7 +267,7 @@ jobs:
           retention-days: 7
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

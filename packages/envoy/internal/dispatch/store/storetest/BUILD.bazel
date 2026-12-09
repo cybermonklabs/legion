@@ -10,6 +10,7 @@ go_library(
         "leases.go",
         "lockorder.go",
         "locks.go",
+        "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
         "ownerlock.go",
@@ -19,6 +20,7 @@ go_library(
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "statement_timeout.go",
         "storetest.go",
         "traced.go",
         "xidwindow.go",
@@ -98,6 +100,7 @@ go_test(
     embed = [":storetest"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",

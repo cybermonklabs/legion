@@ -145,7 +145,10 @@ func getSessionGroup(ctx context.Context, q Querier, id string) (SessionGroup, e
 //
 // It is the first thing each group write does in its transaction, before its reads; the change
 // log's lock comes after every read, with the writes (writeSessionGroup). No other transaction
-// takes this lock, so none can hold the change log's lock and wait for it.
+// takes this lock, so none can hold the change log's lock and wait for it. The wait lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own, as
+// every registry take that waits does (advisorystore's lockwait.go), since the group write ahead
+// holds the lock to its commit.
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 	if _, err := advisorystore.LockDeliverySessionGroups().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock session groups: %w", err)

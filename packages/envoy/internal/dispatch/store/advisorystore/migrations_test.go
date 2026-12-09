@@ -4,6 +4,7 @@ package advisorystore
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -195,7 +196,7 @@ type sqlUnit struct {
 	function   bool
 }
 
-func liveLockProblems(migrations []migration) []string {
+func liveLockProblems(migrations []migration, functions map[string][]*Row) []string {
 	var statements []sqlUnit
 	live := make(map[string]sqlUnit)
 	for _, migration := range migrations {
@@ -268,7 +269,7 @@ func liveLockProblems(migrations []migration) []string {
 			if !ok {
 				continue
 			}
-			rows := SQLFunctions[unit.name]
+			rows := functions[unit.name]
 			if !unit.function || len(rows) == 0 {
 				problems = append(problems, fmt.Sprintf("%s: %s takes %s with no row in SQLFunctions", unit.file, unit.name, tok.text))
 				continue
@@ -280,14 +281,17 @@ func liveLockProblems(migrations []migration) []string {
 				if sqlOnly := row.sqlOnlyModes(); sqlOnly != 0 && !goStatementsCall(row.Statements, unit.name) {
 					modes = sqlOnly
 				}
-				if row.Scopes&scope == 0 || modes&mode == 0 || !matchesLockKey(unit.name, row.Key, args) {
-					problems = append(problems, fmt.Sprintf("%s: %s takes %s with mode, scope or key arguments that do not match %s", unit.file, unit.name, tok.text, row.Name))
+				switch {
+				case modes&mode == 0:
+					problems = append(problems, fmt.Sprintf("%s: %s takes %s in a mode that %s does not list", unit.file, unit.name, tok.text, row.Name))
+				case row.Scopes&scope == 0 || !matchesLockKey(unit.name, row.Key, args):
+					problems = append(problems, fmt.Sprintf("%s: %s takes %s with scope or key arguments that do not match %s", unit.file, unit.name, tok.text, row.Name))
 				}
 			}
 		}
 	}
 	// A registry entry with no live lock is a stale name, not an exemption for an unrelated body.
-	for name := range SQLFunctions {
+	for name := range functions {
 		if !seen[name] {
 			problems = append(problems, name+" names rows in SQLFunctions but takes no live lock")
 		}
@@ -381,13 +385,14 @@ func readMigrations(t *testing.T) []migration {
 	return migrations // filepath.Glob orders the versioned names
 }
 
-// TestEveryMigrationLockNamesARow checks live migration functions and top-level
-// acquisitions against SQLFunctions and the registry's key, mode and scope.
-// This includes every projection entry point: priority_members_lock,
-// priority_members_lock_shared and priority_members_trigger_lock.
+// TestEveryMigrationLockNamesARow refuses an advisory lock in a migration's SQL that SQLFunctions
+// does not name (liveLockProblems): each live function that takes one is listed there with its
+// rows, in a mode each row lists and with a scope and key arguments that match it; a lock outside
+// a function, in a top-level statement or a DO block, is refused; and a name SQLFunctions lists
+// whose function takes no live lock is refused as stale.
 func TestEveryMigrationLockNamesARow(t *testing.T) {
 	t.Parallel()
-	for _, problem := range liveLockProblems(readMigrations(t)) {
+	for _, problem := range liveLockProblems(readMigrations(t), SQLFunctions) {
 		t.Error(problem)
 	}
 }
@@ -396,20 +401,30 @@ func TestTheMigrationScanSeesAPlantedFunction(t *testing.T) {
 	t.Parallel()
 	migrations := readMigrations(t)
 	const planted = `create function public.planted() returns void as $tag$ select pg_advisory_xact_lock(4242, 0); $tag$ language sql;`
-	for _, tc := range []struct{ name, sql, want string }{
-		{"unlisted function", planted, "planted takes pg_advisory_xact_lock with no row"},
-		{"wrong key", `create or replace function public.owner_lock_fleet(legacy_window_secs double precision, mark_window_secs double precision) returns boolean language sql as $$ select pg_try_advisory_xact_lock_shared(4242, 0); $$;`, "owner_lock_fleet takes pg_try_advisory_xact_lock_shared with mode, scope or key arguments that do not match owner-lock-gate"},
-		{"Go mode in an arrival trigger", `create or replace function public.dependency_lock_earlier_arrival() returns trigger language plpgsql as $$ begin perform pg_try_advisory_xact_lock_shared(1145393223, 0); return new; end $$;`, "dependency_lock_earlier_arrival takes pg_try_advisory_xact_lock_shared with mode, scope or key arguments that do not match dependency-lock-gate"},
-		{"dropped function", planted + `drop function public.planted();`, ""},
-		{"replaced function", planted + `create or replace function public.planted() returns void as $$ begin end; $$ language plpgsql;`, ""},
-		{"overload stays live", planted + `create function public.planted(n integer) returns void as $$ begin end; $$ language plpgsql; drop function public.planted(integer);`, "planted takes pg_advisory_xact_lock with no row"},
-		{"comments and strings", "-- select pg_advisory_lock(0);\n/* /* x */ pg_advisory_lock(1); */ select 'pg_advisory_lock(2)', $tag$pg_advisory_lock(3)$tag$;", ""},
-		{"top level", `select pg_catalog.pg_advisory_xact_lock(4242, 0);`, "top-level select takes pg_advisory_xact_lock with no row"},
-		{"anonymous block", `do $tag$ begin perform pg_advisory_xact_lock(4242, 0); end; $tag$;`, "DO block takes pg_advisory_xact_lock with no row"},
+	for _, tc := range []struct {
+		name, sql, want string
+		listed          *Row // the row SQLFunctions lists planted under, in a clone; nil lists none
+	}{
+		{"unlisted function", planted, "planted takes pg_advisory_xact_lock with no row", nil},
+		{"wrong key", `create or replace function public.owner_lock_fleet(legacy_window_secs double precision, mark_window_secs double precision) returns boolean language sql as $$ select pg_try_advisory_xact_lock_shared(4242, 0); $$;`, "owner_lock_fleet takes pg_try_advisory_xact_lock_shared with scope or key arguments that do not match owner-lock-gate", nil},
+		{"mode the row does not list", `create function public.planted(p_project text) returns void as $$ select pg_advisory_xact_lock_shared(hashtext('issue-rank:' || p_project)); $$ language sql;`, "planted takes pg_advisory_xact_lock_shared in a mode that issue-rank does not list", &IssueRank},
+		{"Go mode in an arrival trigger", `create or replace function public.dependency_lock_earlier_arrival() returns trigger language plpgsql as $$ begin perform pg_try_advisory_xact_lock_shared(1145393223, 0); return new; end $$;`, "dependency_lock_earlier_arrival takes pg_try_advisory_xact_lock_shared in a mode that dependency-lock-gate does not list", nil},
+		{"dropped function", planted + `drop function public.planted();`, "", nil},
+		{"replaced function", planted + `create or replace function public.planted() returns void as $$ begin end; $$ language plpgsql;`, "", nil},
+		{"overload stays live", planted + `create function public.planted(n integer) returns void as $$ begin end; $$ language plpgsql; drop function public.planted(integer);`, "planted takes pg_advisory_xact_lock with no row", nil},
+		{"comments and strings", "-- select pg_advisory_lock(0);\n/* /* x */ pg_advisory_lock(1); */ select 'pg_advisory_lock(2)', $tag$pg_advisory_lock(3)$tag$;", "", nil},
+		{"top level", `select pg_catalog.pg_advisory_xact_lock(4242, 0);`, "top-level select takes pg_advisory_xact_lock with no row", nil},
+		{"anonymous block", `do $tag$ begin perform pg_advisory_xact_lock(4242, 0); end; $tag$;`, "DO block takes pg_advisory_xact_lock with no row", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A planted entry goes in a clone: the package's SQLFunctions is shared by parallel tests.
+			functions := SQLFunctions
+			if tc.listed != nil {
+				functions = maps.Clone(SQLFunctions)
+				functions["planted"] = []*Row{tc.listed}
+			}
 			input := append(slices.Clone(migrations), migration{"planted.up.sql", tc.sql})
-			problems := liveLockProblems(input)
+			problems := liveLockProblems(input, functions)
 			if tc.want == "" && len(problems) == 0 || tc.want != "" && len(problems) == 1 && strings.Contains(problems[0], tc.want) {
 				return
 			}

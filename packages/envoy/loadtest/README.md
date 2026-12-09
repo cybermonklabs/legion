@@ -237,10 +237,19 @@ them with the path of that file. A later `setup` keeps the ports the file record
 those whose variable the environment sets and those inside the ephemeral range, and it refuses to
 move or drop a port while a stack process runs. It adds a port that `stack.json` lacks even then,
 while the stack keeps running. A `stack.json` that still holds `ports.metrics`, the retired port
-of `DISPATCH_METRICS_ADDR`, drops it at the next `setup` once the stack is stopped. `start`
-refuses a port that another process holds: it names the process when this
-PID namespace can see it, and says that it cannot see one when another Legion role of the pod, in
-its own PID namespace, holds the port.
+of `DISPATCH_METRICS_ADDR`, keeps it in this release, unused: `setup` warns, naming the key and
+`ports.dispatch`, and keeps it whether or not the stack runs. It is no active port, so no move, no
+ephemeral-range check and no `start` reads it, and a new `stack.json` has none. `loadgen` reads
+such a file with one warning per command, never one per sample, and scrapes `/metrics` on
+`ports.dispatch`. `LOADTEST_METRICS_PORT` and `DISPATCH_METRICS_ADDR` set nothing: `setup` and
+every command that starts a stack process warn of each one set, naming the variable and
+`ports.dispatch` and not its value, and nothing listens at it. A `LOADTEST_DISPATCH_ENV` line that
+sets either still reaches Dispatch's environment: each start of Dispatch warns of it, naming the
+variable, the file and `ports.dispatch` and not the value, and says to remove that line from the
+file. Each of these warnings records
+`would_refuse=true`. `start` refuses a port that another process holds: it names the process
+when this PID namespace can see it, and says that it cannot see one when another Legion role of
+the pod, in its own PID namespace, holds the port.
 
 Every stack process starts under `env -i` with an explicit environment. The `DISPATCH_URL`,
 `ENVOY_URL`, `ENVOY_NATS_URL`, `AWS_*`, `HOME` and `XDG_*` of your shell never reach the stack or
@@ -853,10 +862,11 @@ the head's, and it holds the run lock for its whole run (One run at a time, abov
 | `verdicts.txt` | One line a step |
 
 This tree's Dispatch serves `/metrics` on its HTTP port (`cmd/dispatch` `dispatchHandler`) and
-reads no `DISPATCH_METRICS_ADDR`, so the stack's metrics port (`LOADTEST_METRICS_PORT`) refuses
-every connection and the 5 s sampler skips every metrics sample. `polls-limits.sh` reads the
-cache's two gauges at `http://127.0.0.1:<dispatch port>/metrics` instead, a read that writes no
-request line.
+reads no `DISPATCH_METRICS_ADDR`; the stack has no metrics port of its own, and the 5 s sampler
+scrapes that HTTP port (Pools and admission, below). A `stack.json` from before keeps its
+`ports.metrics` in this release, unused and warned of (Environment, above), and the sampler never
+reads it. `polls-limits.sh` reads the cache's two
+gauges at `http://127.0.0.1:<dispatch port>/metrics` too, a read that writes no request line.
 
 ### The server's time per route (`server-latency`)
 
@@ -3406,7 +3416,12 @@ The table reads, for each lock whose waits or holds moved, the deltas of the two
 the first to the latest in-window scrape that worked, which the sampler keeps apart from its
 samples, as the Pools and admission table reads its deltas, and needs two such scrapes. A series
 that the first scrape lacks counts from 0. A step with no lock series in its scrapes (a Dispatch
-build before the registry, or every scrape skipped) has one row of `-`.
+build before the registry, or every scrape skipped) has one row of `-`. A `summary.json` that a
+`loadgen` before the registry wrote holds `commit_order_lock`, the reading of its commit-order lock
+probe, which is gone with the lock it watched: `tables`, `curves` and `step-check` read the step
+and warn, naming the key and `advisory_locks`, with `would_refuse=true` and nothing of that
+reading, which no table shows. The warning says to rerun the step against a Dispatch build with
+the registry.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |

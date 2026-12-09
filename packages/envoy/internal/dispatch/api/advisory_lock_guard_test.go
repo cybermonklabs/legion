@@ -23,10 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-// TestNoAdvisoryLockOutsideTheRegistry rejects PostgreSQL advisory-lock calls
-// and calls of SQLFunctions' lock-taking functions in non-test server Go files
-// outside advisorystore and its storetest fixture. The text-checks job runs it
-// by name; typed takes keep both direct and SQL-function acquisitions registered.
+// TestNoAdvisoryLockOutsideTheRegistry refuses, in a Go file of the Dispatch server
+// (internal/dispatch and cmd/dispatch, test files aside) outside the registry
+// (internal/dispatch/store/advisorystore), a string literal that names a Postgres advisory lock
+// function (pg_advisory_*, pg_try_advisory_*) or calls a lock-taking SQL function that
+// advisorystore.SQLFunctions names (advisoryLockSpelling), so every advisory lock goes through
+// its registry row's take.
 func TestNoAdvisoryLockOutsideTheRegistry(t *testing.T) {
 	t.Parallel()
 	for _, source := range moduleSources(t) {
@@ -53,8 +55,7 @@ var advisoryLockSpelling = func() *regexp.Regexp {
 func advisoryLockOffences(path string, source moduleSource) []string {
 	if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
 		(!strings.HasPrefix(path, "internal/dispatch/") && !strings.HasPrefix(path, "cmd/dispatch/")) ||
-		strings.HasPrefix(path, "internal/dispatch/store/advisorystore/") ||
-		strings.HasPrefix(path, "internal/dispatch/store/storetest/") {
+		strings.HasPrefix(path, "internal/dispatch/store/advisorystore/") {
 		return nil
 	}
 
@@ -140,7 +141,6 @@ func TestTheAdvisoryLockGuardSeesWhatItGuards(t *testing.T) {
 		{"comment", handler, `// exec("select pg_advisory_xact_lock(42)")`, 0, "", ""},
 		{"test source", "internal/dispatch/api/handler_test.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},
 		{"registry source", "internal/dispatch/store/advisorystore/rows.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},
-		{"test database infrastructure", "internal/dispatch/store/storetest/server_template.go", `const lock = "select pg_advisory_lock(42)"`, 0, "", ""},
 		{"unrelated source", "cmd/dispatch-seed/main.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

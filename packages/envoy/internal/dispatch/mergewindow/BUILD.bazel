@@ -49,6 +49,7 @@ go_test(
         "evaluator_requests_test.go",
         "evaluator_test.go",
         "export_test.go",
+        "lock_waits_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
         "publication_observation_test.go",

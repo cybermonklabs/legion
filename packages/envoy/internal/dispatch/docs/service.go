@@ -2577,12 +2577,13 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
 // most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
 // lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
-// and the settlement leaves the document to resume, as one that finds its lock held has always
-// done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
-// lock_timeout, read before the wait, is set again first: a setting made with set_config's local
-// flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the rest of the
-// settlement runs under the timeout it had.
+// to the savepoint undoes the statement, the timeout and the lift of the session's default
+// statement_timeout the registry sends around the wait (advisorystore's lockwait.go), so the
+// transaction stays usable, and the settlement leaves the document to resume, as one that finds
+// its lock held has always done. Taken, the lock moves to the transaction as the savepoint is
+// released, and the previous lock_timeout, read before the wait, is set again first: a setting
+// made with set_config's local flag outlives a released savepoint (as SET LOCAL does,
+// writeAdvice), and the rest of the settlement runs under the timeout it had.
 //
 // The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
 // is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
