@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -241,6 +242,52 @@ func TestLegionSimBuildWritesAWindowAndPrintsSha256AndSize(t *testing.T) {
 	}
 	if w.Project != "ACME" || w.Format != window.Format {
 		t.Fatalf("built window has project=%q format=%d", w.Project, w.Format)
+	}
+}
+
+func TestLegionSimBuildRequiresAndChecksItsReleaseRecordDigest(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	record := filepath.Join(dir, "releases.json")
+	content := []byte(`{"format":1,"project":"ACME","applies":[],"boots":[],"gaps":[],"spans":[]}`)
+	if err := os.WriteFile(record, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(content))
+	rawDir := filepath.Join("..", "..", "internal", "sim", "raw", "testdata", "raw", "r2-complete")
+	for _, row := range []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{"missing digest", []string{"--release-record", record}, "required together"},
+		{"missing file", []string{"--release-record-sha256", digest}, "required together"},
+		{"mismatch", []string{"--release-record", record, "--release-record-sha256", strings.Repeat("0", 64)}, "SHA-256 mismatch"},
+		{"recorded digest", []string{"--release-record", record, "--release-record-sha256", digest}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "window.json.gz")
+			var stdout bytes.Buffer
+			cmd := newBuildCommand(&stdout)
+			cmd.SetArgs(append([]string{"--raw", rawDir, "--out", out}, row.flags...))
+			err := cmd.Execute()
+			if row.want != "" {
+				if err == nil || !strings.Contains(err.Error(), row.want) {
+					t.Fatalf("build error = %v; want %q", err, row.want)
+				}
+				if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+					t.Fatalf("refused record wrote a window: %v", statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, _, err := window.Read(out, "")
+			if err != nil || w.RawFiles["release-record"] != digest {
+				t.Fatalf("release record digest = %q, read error = %v; want %s", w.RawFiles["release-record"], err, digest)
+			}
+		})
 	}
 }
 

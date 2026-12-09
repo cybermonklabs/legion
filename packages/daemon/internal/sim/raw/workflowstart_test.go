@@ -213,6 +213,7 @@ func TestSelfReadmissionQueuedHistoryRequiresTheEarlierHandoverToBeCleared(t *te
 			lines := []string{
 				bootLine,
 				`{"time":"2001-03-05T09:10:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+				`{"time":"2001-03-05T09:14:00Z","msg":"workflow: rejected stale hand-over event","issue":"ACME-1","tree":"ACME-9","linger":1}`,
 				`{"time":"2001-03-05T09:15:00Z","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`,
 			}
 			if cleared {
@@ -239,22 +240,28 @@ func TestSelfReadmissionQueuedHistoryRequiresTheEarlierHandoverToBeCleared(t *te
 				t.Fatal(err)
 			}
 			in := w.Issues["ACME-1"].Timeline
-			if len(in.Entries) != 2 || in.Entries[1].Generation != 2 ||
+			// Accepted hand-over calls readmit, raising 1 to 2 (v22.14.1
+			// admit/admit.go:1171-1172,1336-1358). The native leave and
+			// later todo raise it again to 3. The rejected line raises none.
+			if len(in.Entries) != 2 || in.Entries[1].Generation != 3 ||
 				len(in.Handovers) != 1 || !in.Handovers[0].RunningBy.IsZero() || len(in.QueuedDecisions) != 1 {
 				t.Fatalf("fixture lost its self-readmission, zero running bound or queued decision: %+v", in)
+			}
+			if len(in.Entries[0].Trees) != 1 || in.Entries[0].Trees[0].Generation != 2 {
+				t.Errorf("accepted/stale hand-over generation facts = %+v; want only the accepted move at generation 2", in.Entries[0].Trees)
 			}
 			want := window.WorkflowUnknown
 			if cleared {
 				want = window.WorkflowPreStart
 			}
 			if !slices.ContainsFunc(in.Workflow, func(span window.WorkflowSpan) bool {
-				return span.Generation == 2 && span.State == want && span.From.Equal(in.Entries[1].At) &&
+				return span.Generation == 3 && span.State == want && span.From.Equal(in.Entries[1].At) &&
 					span.To.Equal(mustAt(t, "2001-03-05T10:30:00Z"))
 			}) {
 				t.Errorf("second generation lacks %s before its first work: %+v", want, in.Workflow)
 			}
 			unknownAnchor := slices.ContainsFunc(in.Workflow, func(span window.WorkflowSpan) bool {
-				return span.Generation == 2 && span.State == window.WorkflowAnchorUnknown
+				return span.Generation == 3 && span.State == window.WorkflowAnchorUnknown
 			})
 			if unknownAnchor == cleared {
 				t.Errorf("unknown first-run anchor = %v after earlier clear=%v: %+v", unknownAnchor, cleared, in.Workflow)

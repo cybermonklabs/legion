@@ -146,7 +146,7 @@ func newRulesCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 // reads a raw window directory into a gzip-compressed window file of the format window.Format
 // names and prints its sha256 and size in bytes.
 func newBuildCommand(stdout io.Writer) *cobra.Command {
-	var rawDir, removalReasons, outPath string
+	var rawDir, removalReasons, releaseRecord, releaseRecordSHA256, outPath string
 	cmd := &cobra.Command{
 		Use:   "build",
 		Short: "build a compressed window input file from a raw directory",
@@ -160,7 +160,11 @@ func newBuildCommand(stdout io.Writer) *cobra.Command {
 			if outPath == "" {
 				return usageError{errors.New("--out is required")}
 			}
-			w, err := raw.Build(rawDir, raw.BuildOptions{RemovalReasonsPath: removalReasons})
+			if (releaseRecord == "") != (releaseRecordSHA256 == "") {
+				return usageError{errors.New("--release-record and --release-record-sha256 are required together")}
+			}
+			w, err := raw.Build(rawDir, raw.BuildOptions{RemovalReasonsPath: removalReasons,
+				ReleaseRecordPath: releaseRecord, ReleaseRecordSHA256: releaseRecordSHA256})
 			if err != nil {
 				return err
 			}
@@ -174,6 +178,8 @@ func newBuildCommand(stdout io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&rawDir, "raw", "", "path to the raw window directory")
 	cmd.Flags().StringVar(&removalReasons, "removal-reasons", "", "optional JSON file of GraphQL merge queue removal reasons")
+	cmd.Flags().StringVar(&releaseRecord, "release-record", "", "optional JSON release record with historical daemon spans")
+	cmd.Flags().StringVar(&releaseRecordSHA256, "release-record-sha256", "", "required SHA-256 of --release-record, checked before decoding")
 	cmd.Flags().StringVar(&outPath, "out", "", "path to write the gzip-compressed window file")
 	return cmd
 }

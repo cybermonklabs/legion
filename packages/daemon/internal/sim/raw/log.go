@@ -528,6 +528,32 @@ type RootJoined struct {
 	Generation  uint64
 }
 
+// NativeRunObservation is a daemon line of a msg the reader keeps no kind of that names an issue:
+// the trace reads it as native activity of that issue, and reads Generation, the issue's run then,
+// only from the msgs of runGenerationAttrs, else zero. Only the trace's own reading of the raw log
+// makes these (parseTraceLogLine); ParseLogLine, which the collector filters by, never does.
+type NativeRunObservation struct {
+	LineHead
+	Issue, Tree string
+	Generation  uint64
+}
+
+// runGenerationAttrs is each unkept msg whose attribute, read in the source that writes it, is
+// the issue's own run at the line, with that attribute. Every other generation an unkept line
+// carries is read as none: a launch count (supervise:), an obsolete row's or start's own
+// generation (`admission: finished a held start whose issue has moved past it`, v19.57.3
+// admit/admit.go:2226-2250, v22.16.2 :3341-3365), or a superseded catch-up's.
+var runGenerationAttrs = map[string]string{
+	// issue.Generation of the released root: v19.57.3 admit/admit.go:1749, v22.16.2 :2357.
+	"admission: released a root no tree of which runs and nothing would ever start": "generation",
+	// stall.root.Generation: v22.16.2 admit/architect_stall.go:293-295.
+	"admission: the controller was told a root's architect has stalled": "generation",
+	// current is issue.Generation; generation is the obsolete row's: v19.57.3
+	// daemon/outbox.go:1254-1255 and 2307-2308, v22.16.2 :2351-2352 and 3810-3811.
+	"outbox supervise row serves an earlier generation; finished without acting": "current",
+	"outbox issue branch serves an earlier generation; finished without acting":  "current",
+}
+
 // PodStarted is a `supervise: started a role's process in its issue pod` line: a claim's role
 // process started in the issue pod Pod, by the pod's name, at the claim's generation. The release
 // that writes it writes it of every start, right after the Launched line of the same process,
@@ -586,7 +612,15 @@ type PodGone struct {
 //
 // A line of a shape no release wrote — step or gated_steps without the other, or the two without
 // changes_requested — is refused as any line lacking a member it reads is.
-func ParseLogLine(line []byte) (LogLine, error) {
+func ParseLogLine(line []byte) (LogLine, error) { return parseLogLine(line, false) }
+
+// parseTraceLogLine is ParseLogLine for the trace's own reading of the raw log: it also reads the
+// kinds of traceLogKinds, and a line of a msg it keeps no kind of that names an issue is a
+// NativeRunObservation instead of nil. Such an observation is never refused for an attribute: one
+// that is not what runGenerationAttrs reads is no number.
+func parseTraceLogLine(line []byte) (LogLine, error) { return parseLogLine(line, true) }
+
+func parseLogLine(line []byte, observe bool) (LogLine, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(line, &raw); err != nil || raw == nil {
 		return nil, fmt.Errorf("a log line is not one JSON object: %s", line)
@@ -597,8 +631,27 @@ func ParseLogLine(line []byte) (LogLine, error) {
 		return nil, fmt.Errorf("the log line %s %w", line, attrs.err)
 	}
 	kind := logKindOf(msg)
+	if kind == nil && observe {
+		if i := slices.IndexFunc(traceLogKinds, func(k logKind) bool { return k.msg == msg }); i >= 0 {
+			kind = &traceLogKinds[i]
+		}
+	}
 	if kind == nil {
-		return nil, nil
+		if !observe {
+			return nil, nil
+		}
+		var observation NativeRunObservation
+		if json.Unmarshal(raw["issue"], &observation.Issue) != nil || observation.Issue == "" {
+			return nil, nil
+		}
+		observation.LineHead = LineHead{Msg: msg, Time: at}
+		if tree, ok := raw["tree"]; ok && json.Unmarshal(tree, &observation.Tree) != nil {
+			observation.Tree = ""
+		}
+		if name, ok := runGenerationAttrs[msg]; ok && json.Unmarshal(raw[name], &observation.Generation) != nil {
+			observation.Generation = 0
+		}
+		return observation, nil
 	}
 	parsed := kind.read(LineHead{Msg: msg, Time: at}, attrs)
 	if attrs.err != nil {
@@ -799,6 +852,17 @@ var logKinds = []logKind{
 	{msg: "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed", read: readRoundPodGone},
 	{msg: "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it", read: readRoundPodGone},
 	{msg: "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over", read: readRoundPodGone},
+}
+
+// traceLogKinds is each kind of daemon log line only the trace's own read of the raw log reads
+// (parseTraceLogLine). The collector keeps none of them: ParseLogLine reads each as nil, Routes
+// holds none and no captured file does, so a collection's log.jsonl holds none, and what it keeps,
+// discovers and refreshes is as it was. A raw directory written otherwise can hold one.
+var traceLogKinds = []logKind{
+	// Engine.AdoptMember: v20.42.5 workflow/adopt.go:341-342, the same call at v22.14.1 and v22.16.2.
+	{msg: "workflow: a closed tree's member joined a live tree", read: func(h LineHead, a *lineAttrs) LogLine {
+		return RootJoined{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), Generation: a.generation("generation")}
+	}},
 }
 
 // readPassMovedSlots reads an `admission: a pass moved slots` line. The daemon's JSON handler

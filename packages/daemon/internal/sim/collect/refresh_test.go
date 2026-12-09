@@ -352,6 +352,42 @@ func TestARefreshOfTheLogsRefusesWhatIsNoPodLineAndLeavesTheDirectory(t *testing
 	}
 }
 
+// The collector keeps no `workflow: a closed tree's member joined a live tree` line: raw's
+// ParseLogLine reads it as nil, and only the reader's own read of log.jsonl reads it. A gathered
+// file that holds one collects the log the collection holds without it, and a refresh of the logs
+// given that file leaves the log as it stands.
+func TestAClosedTreesMemberLineChangesNoCollectedLog(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	log := readRaw(t, out, raw.RawLogFile)
+	member := writeInput(t, t.TempDir(), "member.jsonl", `{"time":"2001-03-05T10:05:00Z","level":"INFO",`+
+		`"msg":"workflow: a closed tree's member joined a live tree","issue":"ACME-1","tree":"ACME-9","from":"ACME-3","generation":2}`+"\n")
+	logs := append(slices.Clone(fixture.cfg.Logs), member)
+
+	fresh := fixture.cfg
+	fresh.Out, fresh.Logs = filepath.Join(t.TempDir(), "raw"), logs
+	if _, err := Collect(context.Background(), fresh); err != nil {
+		t.Fatalf("the collection given the member's line: %v", err)
+	}
+	if got := readRaw(t, fresh.Out, raw.RawLogFile); !bytes.Equal(got, log) {
+		t.Errorf("the collection given the member's line wrote %s\n%s\nwant\n%s", raw.RawLogFile, got, log)
+	}
+
+	refresh := fixture.cfg
+	refresh.Logs = logs
+	refresh.Resume, refresh.RefreshLogs = true, true
+	if _, err := Collect(context.Background(), refresh); err != nil {
+		t.Fatalf("the refresh given the member's line: %v", err)
+	}
+	if got := readRaw(t, out, raw.RawLogFile); !bytes.Equal(got, log) {
+		t.Errorf("the refresh given the member's line wrote %s\n%s\nwant\n%s", raw.RawLogFile, got, log)
+	}
+}
+
 // writeInput writes one file an operator gathered into dir, and answers its path.
 func writeInput(t *testing.T, dir, name, content string) string {
 	t.Helper()

@@ -986,16 +986,19 @@ func treeAt(w window.Window, key string, at time.Time) string {
 }
 
 // workflowUnknownAt reads only an applicable generation's unresolved evidence.
-// A leave settles liveness even if a source span was retained with an open end.
+// A leave settles liveness even if a source span was retained with an open end,
+// but not an undecided re-entry after it (window.WorkflowReentryField): whether
+// the issue came back is what that span leaves unknown.
 func workflowUnknownAt(in *window.Issue, at time.Time) *window.WorkflowSpan {
-	if in == nil || leftByRecord(in, at) {
+	if in == nil {
 		return nil
 	}
+	left := leftByRecord(in, at)
 	entry := entryAt(in, at)
 	for place := range in.Timeline.Workflow {
 		span := &in.Timeline.Workflow[place]
 		if span.State == window.WorkflowUnknown && standing(span.From, span.To, at) &&
-			(entry == nil || span.Generation == entry.Generation) {
+			(entry == nil || span.Generation == entry.Generation) && (!left || span.Field == window.WorkflowReentryField) {
 			return span
 		}
 	}

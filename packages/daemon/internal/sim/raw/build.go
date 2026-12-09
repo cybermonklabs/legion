@@ -26,12 +26,30 @@ type BuildOptions struct {
 	// RemovalReasonsPath is an optional path to a JSON array of RemovalReasonEntry objects
 	// read from GitHub's GraphQL API outside collection.
 	RemovalReasonsPath string
+	// ReleaseRecord supplies independently evidenced historical deployment spans.
+	// The optional file and its required digest are the CLI's form of that input.
+	ReleaseRecord       []ReleaseSpan
+	ReleaseRecordPath   string
+	ReleaseRecordSHA256 string
 }
 
 // Build reads the raw window directory rawDir, checks every file against raw.json's sha256
 // manifest, rebuilds the recorded timeline, resolved priorities, merge queue stays and git
 // verdicts, and returns the resulting Window, of the format window.Format names.
 func Build(rawDir string, opts BuildOptions) (window.Window, error) {
+	if opts.ReleaseRecordPath != "" || opts.ReleaseRecordSHA256 != "" {
+		if len(opts.ReleaseRecord) > 0 {
+			return window.Window{}, errors.New("raw.Build: release record supplied both as spans and a file")
+		}
+		var err error
+		opts.ReleaseRecord, err = readReleaseRecord(opts.ReleaseRecordPath, opts.ReleaseRecordSHA256)
+		if err != nil {
+			return window.Window{}, fmt.Errorf("raw.Build: %w", err)
+		}
+	}
+	if err := validateReleaseRecord(opts.ReleaseRecord); err != nil {
+		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
+	}
 	data, err := readRawDir(rawDir)
 	if err != nil {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
@@ -56,7 +74,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
 
-	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.carriedPhases, data.events)
+	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.carriedPhases, data.events, opts.ReleaseRecord)
 	data.events = nil // the trace took them
 	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
 
@@ -101,6 +119,12 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 			w.RawFiles = make(map[string]string, 1)
 		}
 		w.RawFiles[RemovalReasonsInput] = removalReasonsSum
+	}
+	if opts.ReleaseRecordSHA256 != "" {
+		if w.RawFiles == nil {
+			w.RawFiles = make(map[string]string, 1)
+		}
+		w.RawFiles["release-record"] = opts.ReleaseRecordSHA256
 	}
 
 	// Settings events -> DefaultAssignees course.

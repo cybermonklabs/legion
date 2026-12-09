@@ -192,3 +192,5 @@ Read with `--freshness=30d` on 2026-12-01 over the daemon's own lines, each retu
 - `supervise: the session store could not answer this start; …`
 - `supervise: the role's system prompt is too large to launch; …`
 - `workflow: a memory guard kill names an issue the daemon does not record, so no role is told`
+
+The reader's trace alone reads the first of them where a raw log holds it (`traceLogKinds` in `log.go`); no collection keeps it.

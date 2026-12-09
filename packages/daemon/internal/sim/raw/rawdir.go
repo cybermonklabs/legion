@@ -434,7 +434,7 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 	switch name {
 	case RawLogFile:
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
-			parsed, err := ParseLogLine(line)
+			parsed, err := parseTraceLogLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}

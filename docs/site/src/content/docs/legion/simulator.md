@@ -56,7 +56,7 @@ The collection reads the daemon's lines from local files, one JSON object a line
 Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
 Include the earlier gate history, physical phase observations, lifecycle exits, and slot grants and releases of issues that already exist when the reach begins.
 For each tree's current generation, the collection keeps the last registration of each design step and its later gate changes.
-A root's generation starts at a `todo` that is its first status and at each `todo` written over a status out of the workflow (`triage`, `backlog`, `icebox` or `done`); a `todo` written over a status in the workflow, the retry of a held root among them, starts none.
+Collection fences older carry at a root's first `todo` and each `todo` after a Dispatch status outside the workflow (`triage`, `backlog`, `icebox` or `done`); `build` separately reconstructs native re-entry and refuses unproved generation counts as described in step 7.
 It writes those original lines with their source digests in `carried/gates.jsonl`, apart from `log.jsonl`.
 For each issue, it also keeps the latest pre-reach slot grant with no later pre-reach release, in recorded time order.
 Canonical slot lines and the grants and releases of each admission pass count; candidates passed over do not.
@@ -656,6 +656,62 @@ An established earlier or carried start remains valid after its slot is released
 Unestablished start or lifecycle history is incomplete input, not a started or unstarted default.
 Only dependent numeric readings are omitted and written as null; independently valid work can continue.
 An admission judgement that needs the missing lifecycle state refuses the run with the field and interval.
+
+Before the log reach, `build` reads each saved Dispatch observation in sequence under the source build established by a separate release record.
+A status move out of the workflow ends that run unless a later daemon write proves it was set back, or retained native activity contradicts the exit before the next status change.
+A carried slot grant or physical phase stands at the reach, so it contradicts an exit that no later status change fences.
+A child moved to `todo` under a live tree starts its next generation even without an earlier leave.
+A lingering or done root re-enters when a newer observation shows `todo` and the `legion` label; adding that label can supply the observation.
+The same status or label arrival makes a child whose tree is no longer live a root of its own.
+Under a read build, a move to `in_progress` and a `todo` on a root that neither lingers nor stands done open no generation.
+A daemon can start a root's linger without writing a Dispatch status, so after an active status only a carried physical phase of the root's run standing at the `todo` shows that; without one, the `todo` stays incomplete.
+Native adoption records the member's new generation beside the tree move in `timeline.entries[].trees`, without adding a workflow entry or moving its work records.
+
+Supply the independent release record with both flags:
+
+```sh
+"$TMPDIR/legion-sim" build --raw raw/w1 --out w1.json.gz \
+  --release-record releases.json --release-record-sha256 <expected-sha256>
+```
+
+The file is a JSON object whose `spans` array has the following shape; other top-level fields can hold the deployment audit.
+Fields inside a span and its builds are checked strictly.
+
+```json
+{
+  "spans": [{
+    "from": "2001-03-05T06:00:00Z",
+    "to": "2001-03-05T09:00:00Z",
+    "daemon": "running",
+    "builds": [{
+      "commit": "958173da0ea4cd03290a1964edf9eb92e6685200",
+      "release": "legion-v20.42.5",
+      "image": "example/daemon:build"
+    }],
+    "evidence": ["deployment record citation"]
+  }]
+}
+```
+
+Spans are half-open, ordered and non-overlapping.
+Only a full source commit selects a read transition table; a tag or image is descriptive.
+A running span with no builds, an uncovered instant or an unread build leaves the release unknown.
+All candidate builds must agree on the transition.
+A stopped span instead sets `"daemon": "stopped"` and `"catchUp": "replay"`, `"snapshot"` or `"unknown"`.
+Replay applies its events in order at the next running span's start, under that span's builds; a snapshot applies only the final issue observation there.
+An unknown catch-up path remains incomplete, and so does a snapshot under a build whose boot-listing path was not read.
+A span with `"daemon": "unknown"` is one no record bounds: every transition in it remains incomplete, whatever image candidates its `builds` list for its readers.
+The SHA-256 is checked before the file is decoded and retained as `rawFiles["release-record"]`.
+The record changes no window part, manifest or saved event.
+Without the record, historical releases remain unknown; the first window part is never extended backward to fill them.
+
+Missing labels, tree liveness, actors, session claims, historical releases or catch-up paths remain unreadable inputs, as do candidate-build disagreements.
+A native generation belongs only to the issue named by its `issue` field, apart from the tree's own linger lines, which number that root.
+A member's `tree` field does not number the root, and a supervisor's generation counts launches rather than issue runs.
+Counting between numbered runs requires complete status, observation, hand-over, orphan and adoption history.
+Otherwise the generation is `0` with `generationState: "unanchored"`; conflicting native numbers or counts use `"error"` and choose no number.
+Dispatch-reconstructed entries and leaves retain their source and event sequence; entries also count the native generation lines that confirm them.
+
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
 An approval alone never becomes a registration.
 A built merge-state read describes the move that ends its stretch.

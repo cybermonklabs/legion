@@ -73,6 +73,7 @@ go_test(
         "rebuiltspan_test.go",
         "recordaccounting_test.go",
         "redchecks_test.go",
+        "reentry_run_test.go",
         "registry_test.go",
         "report_test.go",
         "runtime_repairs_test.go",

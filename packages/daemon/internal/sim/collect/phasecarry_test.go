@@ -203,6 +203,9 @@ func TestPreReachPhasesUseRecordedTimeAndStableDuplicateOrder(t *testing.T) {
 	}
 }
 
+// The retry is held to the reader's rule before the reach: a read build in force at each move,
+// and, for the todo over in_progress, the carried phase of the root's run that stands at 08:00,
+// the evidence that the root neither lingers nor stands done there.
 func TestAHeldRootRetryKeepsItsCarriedPhysicalPhase(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
@@ -213,7 +216,9 @@ func TestAHeldRootRetryKeepsItsCarriedPhysicalPhase(t *testing.T) {
 	if _, err := Collect(context.Background(), f.cfg); err != nil {
 		t.Fatal(err)
 	}
-	w, err := raw.Build(out, raw.BuildOptions{})
+	record := []raw.ReleaseSpan{{From: at(t, "2001-03-05T06:00:00Z"), To: at(t, "2001-03-05T12:00:00Z"), Daemon: "running",
+		Builds: []raw.ReleaseBuild{{Commit: "958173da0ea4cd03290a1964edf9eb92e6685200"}}, Evidence: []string{"synthetic deployment record"}}}
+	w, err := raw.Build(out, raw.BuildOptions{ReleaseRecord: record})
 	if err != nil {
 		t.Fatal(err)
 	}

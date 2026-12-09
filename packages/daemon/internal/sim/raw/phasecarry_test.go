@@ -162,7 +162,11 @@ func TestCarriedPhysicalPhaseBindsToTheRetainedGeneration(t *testing.T) {
 			if got := segmentOf(w.Issues["ACME-1"], "implementing"); (got != nil) != row.want {
 				t.Fatalf("generation binding = %+v; want carried work %t", in, row.want)
 			}
-			if row.name == "new generation" && (len(in.Entries) != 2 || in.Entries[1].Generation != 2 || !in.Entries[1].At.Equal(mustAt(t, "2001-03-05T08:00:00Z"))) {
+			// readmit increments (v20.42.5 admit/admit.go:1328-1350),
+			// but no release record or own generation line covers this
+			// pre-reach path. A carried phase is not a generation anchor.
+			if row.name == "new generation" && (len(in.Entries) != 2 || in.Entries[1].Generation != 0 ||
+				in.Entries[1].GenerationState != "unanchored" || !in.Entries[1].At.Equal(mustAt(t, "2001-03-05T08:00:00Z"))) {
 				t.Errorf("carry was attached to the old lifecycle: %+v", in.Entries)
 			}
 		})
@@ -188,9 +192,15 @@ func TestACarriedPhaseDoesNotStartTheNextGenerationFromAnArchitectTurn(t *testin
 		t.Errorf("carry escaped its lifecycle or dropped the later turn: %+v", in)
 	}
 	if !slices.ContainsFunc(in.Workflow, func(span window.WorkflowSpan) bool {
-		return span.Generation == 2 && span.State == window.WorkflowUnknown
+		// The pre-reach history cannot exclude adoption/hand-over, whose
+		// readmit increments at v20.42.5 admit/admit.go:1350. The turn's
+		// number is a launch count, not that missing issue-run anchor.
+		return span.Generation == 0 && span.State == window.WorkflowUnknown && span.Field == "workflow-run start"
 	}) {
 		t.Errorf("later architect turn silently became a workflow start: %+v", in.Workflow)
+	}
+	if !reentryUnread(w, "ACME-1", "unanchored") {
+		t.Errorf("the unproved count has no explicit refusal: %+v", w.Unreadable)
 	}
 }
 
@@ -379,7 +389,10 @@ func TestCarriedPromotionProofDoesNotClearLaterOrUnprovedHandovers(t *testing.T)
 			}
 			if row.name == "old generation phase" {
 				in := w.Issues["ACME-1"].Timeline
-				if len(in.Entries) != 2 || in.Entries[1].Generation != 2 ||
+				// The earlier pre-reach path has no build or own native
+				// number; readmit (v20.42.5 admit/admit.go:1328-1350)
+				// and adoption can increment without a retained status.
+				if len(in.Entries) != 2 || in.Entries[1].Generation != 0 || in.Entries[1].GenerationState != "unanchored" ||
 					!in.Entries[1].At.Equal(mustAt(t, "2001-03-05T09:00:00Z")) ||
 					in.Entries[1].TreeAt(mustAt(t, "2001-03-05T09:05:00Z")) != "ACME-1" ||
 					in.Entries[1].TreeAt(w.From) != "ACME-1" || len(in.Moves) != 0 {

@@ -236,6 +236,15 @@ body: |-
     A reach-inferred slot ends at a later merger-ready mark when the rule returns it there.
     Observed turns belong only to the run containing their original start, even across a reopen.
     Reading git wants still validates each gathered daemon source and its manifest digest.
+    Before the log reach, `build` reads Dispatch leaves and re-entries under the source commits
+    established by an independent release record. `--release-record` requires its
+    `--release-record-sha256`; the digest is checked before decoding and retained in the window.
+    Candidate builds must agree, stopped-daemon history follows its recorded replay or snapshot
+    path, and no window part extends backward to supply a missing release. Root and orphan
+    label arrivals, live-tree child todos and native adoption retain their own generation
+    transitions. A member's line never numbers its root, and a supervisor's launch count never
+    numbers a run. Unproved generation gaps and disagreements remain incomplete, without dropping
+    work records or choosing a gate registration, opening or grant as a start.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

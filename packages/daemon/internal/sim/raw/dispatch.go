@@ -119,9 +119,12 @@ type DispatchIssueState struct {
 	// Parent is the key of the issue's Dispatch parent; "" for an issue under none.
 	Parent string
 	// Rank is Dispatch's fractional key of the issue, compared as bytes.
-	Rank     string
-	Labels   []string
-	Priority Priority
+	Rank   string
+	Labels []string
+	// LabelsMissing distinguishes an older event without labels from a saved
+	// empty list, which proves that admission's legion label was absent.
+	LabelsMissing bool
+	Priority      Priority
 	// Resolved is the priority Dispatch resolved for the issue (resolved_priority): its own, else
 	// that of the nearest issue above it on its parent chain that has one. ShowsResolved says the
 	// event carries it: an event of a Dispatch release before resolved_priority carries none, and
@@ -270,7 +273,7 @@ func (e *DispatchEvent) readIssue(raw json.RawMessage) error {
 		BlockedBy    []string        `json:"blocked_by"`
 		Parent       *string         `json:"parent"`
 		Rank         *string         `json:"rank"`
-		Labels       []string        `json:"labels"`
+		Labels       json.RawMessage `json:"labels"`
 		Priority     json.RawMessage `json:"priority"`
 		Resolved     json.RawMessage `json:"resolved_priority"`
 		PriorityFrom *string         `json:"priority_from"`
@@ -282,8 +285,14 @@ func (e *DispatchEvent) readIssue(raw json.RawMessage) error {
 	if payload.Status == nil {
 		return errors.New("its payload has no status")
 	}
-	state := &DispatchIssueState{Changed: payload.Changed, Status: *payload.Status, BlockedBy: payload.BlockedBy, Labels: payload.Labels,
-		Parent: deref(payload.Parent), Rank: deref(payload.Rank), ResolvedFrom: deref(payload.PriorityFrom)}
+	state := &DispatchIssueState{Changed: payload.Changed, Status: *payload.Status, BlockedBy: payload.BlockedBy,
+		Parent: deref(payload.Parent), Rank: deref(payload.Rank), ResolvedFrom: deref(payload.PriorityFrom),
+		LabelsMissing: payload.Labels == nil || isNull(payload.Labels)}
+	if payload.Labels != nil {
+		if err := json.Unmarshal(payload.Labels, &state.Labels); err != nil {
+			return err
+		}
+	}
 	var err error
 	if payload.Priority != nil {
 		if state.Priority, err = decodePriority(payload.Priority); err != nil {

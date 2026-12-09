@@ -296,17 +296,29 @@ type IssueTimeline struct {
 // stood, in time order, such as the tree a queued root joins or the tree of its own a handed-over
 // child becomes the root of. The tree the entry stands in at a moment is TreeAt's.
 type Entry struct {
-	At         time.Time `json:"at"`
-	Tree       string    `json:"tree"`
-	Trees      []TreeAt  `json:"trees,omitempty"`
-	Generation uint64    `json:"generation"`
-	Reopen     bool      `json:"reopen,omitempty"`
+	At    time.Time `json:"at"`
+	Tree  string    `json:"tree"`
+	Trees []TreeAt  `json:"trees,omitempty"`
+	// Generation is the entry's initial run number. Zero with
+	// GenerationState unanchored/error is no number, not a real generation.
+	Generation uint64 `json:"generation"`
+	Reopen     bool   `json:"reopen,omitempty"`
+	// Source and EventSeq identify a reconstructed Dispatch entry. NativeLines counts
+	// issue-subject generation lines confirming it; no tree-only member line counts.
+	Source          string `json:"source,omitempty"`
+	EventSeq        int64  `json:"eventSeq,omitempty"`
+	NativeLines     uint64 `json:"nativeLines,omitempty"`
+	GenerationState string `json:"generationState,omitempty"`
 }
 
 // TreeAt is a tree an entry stands in from At on.
 type TreeAt struct {
 	At   time.Time `json:"at"`
 	Tree string    `json:"tree"`
+	// Adoption changes the member's generation without another workflow entry.
+	Generation      uint64 `json:"generation,omitempty"`
+	NativeLines     uint64 `json:"nativeLines,omitempty"`
+	GenerationState string `json:"generationState,omitempty"`
 }
 
 // TreeAt is the tree the entry stands in at at: the last tree the daemon's lines moved it into at
@@ -322,6 +334,22 @@ func (e Entry) TreeAt(at time.Time) string {
 		tree = moved.Tree
 	}
 	return tree
+}
+
+// GenerationAt is the issue's run number at at, including a native membership
+// transition that made no new workflow entry. Zero remains explicitly unknown
+// or erroneous in the corresponding entry's or tree move's GenerationState.
+func (e Entry) GenerationAt(at time.Time) uint64 {
+	generation := e.Generation
+	for _, moved := range e.Trees {
+		if moved.At.After(at) {
+			break
+		}
+		if moved.Generation > 0 || moved.GenerationState != "" {
+			generation = moved.Generation
+		}
+	}
+	return generation
 }
 
 // PreviousEntry is the last entry before at, or nil where none precedes it.
@@ -421,6 +449,11 @@ const (
 	WorkflowUnknown       = "unknown"
 	WorkflowAnchorUnknown = "unknown-run-anchor"
 )
+
+// WorkflowReentryField is the Field of an unknown span the reader adds where it could not decide
+// a run's transitions or number before the reach: a re-entry after a leave it applied among them,
+// so the leave settles nothing about that span.
+const WorkflowReentryField = "run generation and transition history"
 
 // QueuedDecision retains the identities of a native WaitsForSlot observation.
 // The issue an answer is on need not be the root whose queued state it proves.
@@ -539,8 +572,11 @@ type PodSpan struct {
 
 // Leave is an issue leaving the workflow at Status.
 type Leave struct {
-	At     time.Time `json:"at"`
-	Status string    `json:"status"`
+	At       time.Time `json:"at"`
+	Status   string    `json:"status"`
+	Source   string    `json:"source,omitempty"`
+	Rule     string    `json:"rule,omitempty"`
+	EventSeq int64     `json:"eventSeq,omitempty"`
 }
 
 // Linger is a tree's linger period after its work completes.

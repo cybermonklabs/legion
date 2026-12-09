@@ -776,9 +776,12 @@ func TestNativeQueuedRootGrantStaysClearedAcrossSelfReadmission(t *testing.T) {
 		}, "\n"),
 	})
 	root := w.Issues["ACME-1"]
-	if root == nil || len(root.Timeline.Entries) != 2 || root.Timeline.Entries[1].Generation != 2 ||
+	// The accepted hand-over at 09:15 runs readmit, which raises generation 1 to 2 (v22.14.1
+	// admit/admit.go:1171-1172 and 1336-1358), and the 09:45 orphan's readmit after the 09:30
+	// leave raises 2 to 3. The second workflow entry is that third run.
+	if root == nil || len(root.Timeline.Entries) != 2 || root.Timeline.Entries[1].Generation != 3 ||
 		len(root.Timeline.Handovers) != 1 || !root.Timeline.Handovers[0].RunningBy.IsZero() {
-		t.Fatalf("fixture lost its two generations or acquired a phase-move proof: %+v", root)
+		t.Fatalf("fixture lost its two entries or acquired a phase-move proof: %+v", root)
 	}
 	slots := root.Timeline.Slots
 	if len(slots) != 2 || slots[0].Kind != "queued_root" || !slots[0].Start.Equal(at(t, "09:20")) ||
@@ -792,7 +795,7 @@ func TestNativeQueuedRootGrantStaysClearedAcrossSelfReadmission(t *testing.T) {
 	}
 	preStart := false
 	for _, span := range root.Timeline.Workflow {
-		if span.Generation != 2 {
+		if span.Generation != root.Timeline.Entries[1].Generation {
 			continue
 		}
 		if span.State != window.WorkflowPreStart || !span.From.Equal(root.Timeline.Entries[1].At) ||

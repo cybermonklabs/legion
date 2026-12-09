@@ -190,6 +190,20 @@ type readEvent struct {
 	repo         string
 	linked       map[string]int
 	conflictPost bool
+	// applyAt differs only for explicitly recorded stopped-daemon catch-up.
+	// event.At keeps Dispatch's original timestamp in the published history.
+	applyAt    time.Time
+	historical bool
+	snapshot   bool
+	ignored    bool
+	incomplete string
+}
+
+func (e readEvent) at() time.Time {
+	if !e.applyAt.IsZero() {
+		return e.applyAt
+	}
+	return e.event.At
 }
 
 type turnAt struct {
@@ -252,14 +266,38 @@ type traceBuilder struct {
 	reentering    map[string]reentry
 	shown         map[string]shownStates
 	posts         map[string][]time.Time
+	history       *reentryHistory
 }
 
 // buildTrace reads the window's parts, the daemon's lines and each issue's Dispatch events into
 // one trace, in the order of time. rawEvents is the trace's to take: the events of each issue
 // are merged into one list and the issue's own list is released as it is merged, so that the
 // events of a window of any size are held once and not twice.
-func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, rawEvents map[string][]readEvent) traceResult {
+func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, rawEvents map[string][]readEvent, releaseRecord ...[]ReleaseSpan) traceResult {
 	start := manifest.From.Add(-time.Duration(manifest.Before))
+	var spans []ReleaseSpan
+	if len(releaseRecord) > 0 {
+		spans = releaseRecord[0]
+	}
+	history := newReentryHistory(manifest, rawEvents, lines, carried, slots, phases, spans)
+	// Catch-up can defer an issue's first saved observation until after the
+	// reach. It still identifies the issue whose earlier physical state is
+	// carried; deferring its status must not discard that state.
+	var deferredPhaseProjects map[string]string
+	for _, phase := range phases {
+		for _, read := range rawEvents[phase.Issue] {
+			if read.event.Issue == nil || read.ignored {
+				continue
+			}
+			if read.historical && read.at().After(start) {
+				if deferredPhaseProjects == nil {
+					deferredPhaseProjects = make(map[string]string)
+				}
+				deferredPhaseProjects[phase.Issue] = read.event.Project
+			}
+			break
+		}
+	}
 
 	held := make(map[string]bool)
 	if len(manifest.Lines) > 0 {
@@ -300,7 +338,13 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		delete(rawEvents, key)
 	}
 	slices.SortStableFunc(events, func(a, b readEvent) int {
-		return cmp.Or(a.event.At.Compare(b.event.At), cmp.Compare(a.event.ID, b.event.ID))
+		if order := a.at().Compare(b.at()); order != 0 {
+			return order
+		}
+		if a.at().Before(start) || a.historical || b.historical {
+			return 0 // stable merge retains each issue's Dispatch sequence.
+		}
+		return cmp.Compare(a.event.ID, b.event.ID)
 	})
 
 	b := traceBuilder{
@@ -322,6 +366,10 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		awaitingLeave: make(map[string]awaitedLeave),
 		reentering:    make(map[string]reentry),
 		posts:         make(map[string][]time.Time),
+		history:       history,
+	}
+	for key, project := range deferredPhaseProjects {
+		b.issue(key).project = project
 	}
 	for _, line := range carried {
 		if held[line.Head().Msg] {
@@ -331,12 +379,12 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 
 	seeded := len(phases) == 0
 	for i, j := 0, 0; i < len(events) || j < len(filteredLines); {
-		if !seeded && (i == len(events) || events[i].event.At.After(start)) &&
+		if !seeded && (i == len(events) || events[i].at().After(start)) &&
 			(j == len(filteredLines) || !filteredLines[j].Head().Time.Before(start)) {
 			b.seedCarriedPhases(phases)
 			seeded = true
 		}
-		if i < len(events) && (j == len(filteredLines) || !events[i].event.At.After(filteredLines[j].Head().Time)) {
+		if i < len(events) && (j == len(filteredLines) || !events[i].at().After(filteredLines[j].Head().Time)) {
 			b.onEvent(events[i])
 			i++
 			continue
@@ -455,7 +503,11 @@ func (b *traceBuilder) handedOver(iss *issueTrace, l RootHandedOver, at time.Tim
 	if from != "" && from != iss.key {
 		iss.handovers = append(iss.handovers, window.RootHandover{At: at, From: from})
 	}
-	iss.movedInto(iss.key, at)
+	if !newEntry && from != "" && from != iss.key {
+		b.generationMoved(iss, iss.key, at, 0, false)
+	} else {
+		iss.movedInto(iss.key, at)
+	}
 }
 
 // formerTree reads the membership before this native admission. newEntry says the current
@@ -549,6 +601,9 @@ func (iss *issueTrace) entry() *window.Entry {
 
 func (iss *issueTrace) generation() uint64 {
 	if e := iss.entry(); e != nil {
+		if len(e.Trees) > 0 {
+			return e.GenerationAt(e.Trees[len(e.Trees)-1].At)
+		}
 		return e.Generation
 	}
 	return 0
@@ -741,6 +796,10 @@ func (b *traceBuilder) onEvent(read readEvent) {
 	b.reenter(iss)
 	iss.project = ev.Project
 	iss.dispatch = append(iss.dispatch, ev)
+	ev.At = read.at()
+	if read.snapshot {
+		ev.Actor = Actor{Kind: "system", ID: "boot-listing"}
+	}
 	switch {
 	case ev.Issue != nil:
 		if iss.repo == "" && read.repo != "" {
@@ -753,7 +812,20 @@ func (b *traceBuilder) onEvent(read readEvent) {
 			iss.linkedPullRequests[r] = n
 		}
 		b.childFiled(iss, ev)
-		b.maybeEnter(iss, ev)
+		if !b.beforeReach(iss, ev, read) {
+			b.maybeEnter(iss, ev)
+		} else if !read.ignored && !b.history.setBack[historicalEvent{iss.key, ev.Seq}] {
+			// A pre-reach inference never displaces the old native leave
+			// resolution path. A delayed native leave can still confirm this
+			// todo after its Dispatch write, at the daemon's application time.
+			if ev.Issue.Status != "todo" {
+				delete(b.awaitingLeave, iss.key)
+			} else if iss.openVisit() != nil && iss.entry() != nil && !iss.entry().At.Equal(ev.At) {
+				if status, out := takenOutBefore(iss); out {
+					b.awaitingLeave[iss.key] = awaitedLeave{todo: ev, status: status}
+				}
+			}
+		}
 	case ev.Attribution != nil:
 		iss.attributions = append(iss.attributions, *ev.Attribution)
 	// The post is the merger's own, of a move a conflict made: the line it was read from
@@ -971,7 +1043,9 @@ func (b *traceBuilder) boot(at time.Time) {
 // instead of the trace's inferred beginning of reach.
 func (b *traceBuilder) readBoot(line LogLine) {
 	switch line.(type) {
-	case StartFailure, GuardKill, MergeStateRead:
+	// An observation of an unkept line is no process's own line: it moves no boot (b.last,
+	// b.starting), so it changes no down span or collapsed start marker.
+	case StartFailure, GuardKill, MergeStateRead, NativeRunObservation:
 		return
 	}
 	at := line.Head().Time
@@ -1066,13 +1140,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case SlotBackWaitEnded:
 		b.backKind[l.Issue] = "waiting_on_issue"
 	case RootJoined:
-		iss := b.issue(l.Issue)
-		if iss.openVisit() == nil && l.Generation > 0 {
-			iss.noteTree(l.Tree, at)
-			b.parked[l.Issue] = l.Generation
-		} else {
-			iss.movedInto(l.Tree, at)
-		}
+		b.adopted(l, at)
 	case RootHandedOver:
 		b.handedOver(b.issue(l.Issue), l, at)
 	case QueuedDecision:
@@ -1087,7 +1155,8 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case WaitsForChildren:
 		iss := b.issue(l.Issue)
 		b.reenter(iss)
-		if e := iss.entry(); e != nil && (at.Before(e.At) || l.Generation > 0 && l.Generation < e.Generation) {
+		if e := iss.entry(); e != nil && (at.Before(e.At) ||
+			l.Generation > 0 && l.Generation < e.Generation && l.Tree != e.TreeAt(at)) {
 			break
 		}
 		b.generationIs(iss, l.Generation)
@@ -1131,9 +1200,11 @@ func (b *traceBuilder) onLine(line LogLine) {
 		b.leaveGoesOn(l.Tree, at)
 		root := b.issue(l.Tree)
 		b.generationIs(root, l.Generation)
+		b.history.closed[l.Tree] = true
 		root.lingers = append(root.lingers, window.Linger{At: at, Until: l.Until})
 	case LingerClosed:
 		root := b.issue(l.Tree)
+		b.history.closed[l.Tree] = true
 		b.generationIs(root, l.Generation)
 		if n := len(root.lingers); n > 0 && root.lingers[n-1].Closed.IsZero() {
 			root.lingers[n-1].Closed = at
@@ -1175,6 +1246,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 			b.issue(l.Claim.Issue).podStarted(at, l.Pod)
 		}
 	case PodReleased:
+		b.numberRun(b.issue(l.Issue), l.Generation, at)
 		if open := b.issue(l.Issue).openPod(); open != nil {
 			open.End, open.Released = at, true
 		}
@@ -1193,14 +1265,13 @@ func (b *traceBuilder) onLine(line LogLine) {
 			b.issue(l.Claim.Issue).podLaunched(at, uid)
 		}
 	case ProcessStart, BootStage:
+	case NativeRunObservation:
+		b.numberRun(b.issue(l.Issue), l.Generation, at)
 	}
 }
 
 func (b *traceBuilder) generationIs(iss *issueTrace, generation uint64) {
-	if e := iss.entry(); e != nil && generation > 0 {
-		e.Generation = generation
-		b.named[entryRef{issue: iss.key, index: len(iss.entries) - 1}] = true
-	}
+	b.numberRun(iss, generation, b.last)
 }
 
 func (iss *issueTrace) ownTreePhase(tree string, to Phase) bool {
@@ -1491,6 +1562,7 @@ func (b *traceBuilder) finish() {
 		b.reenter(b.t.issues[key])
 	}
 	b.childGenerations()
+	b.reconcileRunNumbers()
 	b.t.slots = append(b.t.slots, b.buffered...)
 	b.buffered = nil
 	slices.SortStableFunc(b.t.slots, func(x, y slotMove) int { return x.at.Compare(y.at) })
@@ -1524,6 +1596,7 @@ func (b *traceBuilder) finish() {
 		b.forWait(iss)
 		b.segments(iss)
 		b.workflowHistory(iss)
+		b.unreadRunInterval(iss)
 	}
 }
 
