@@ -250,6 +250,17 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 	}
 	var proof liveProof
 	if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
+		// CI's step-models-chain job runs this test through Bazel before TestStepModelsLive, with
+		// LEGION_E2E_DAEMON_LOG in that test's evidence directory, which only that test makes. This
+		// proof's daemon, Dispatch and pane logs, which go beside the daemon log, get a directory of
+		// their own inside it, made before any of them opens a file.
+		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
+			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
+			if err := os.MkdirAll(evidence, 0o700); err != nil {
+				t.Fatalf("make the late-completion evidence directory: %v", err)
+			}
+			t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
+		}
 		proof = newLiveProofOn(t, workflowNATS(t))
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
