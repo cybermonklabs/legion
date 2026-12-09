@@ -1230,10 +1230,15 @@ cmd_payload() {
       native=$(jq -er '.biome_native' "$payload_spec")
       export BIOME_BINARY="$payload_root/$native"
       "$bun" --version
-      # The retained wrapper executes the actual patched launcher with Node.
+      # The retained wrapper executes the actual patched launcher with Node. Its interpreter line
+      # names the configured platform shell by its own path, which fits the about 125 bytes of a
+      # #! line gVisor reads; the runfiles path of bin/bash in a sandbox does not.
+      local system_shell
+      system_shell=$(jq -er '.system_shell | select(type == "string" and startswith("/"))' "$payload_spec") ||
+        die "biome preparation: the spec names no absolute platform shell"
       mkdir -p node_modules/.bin
       rm -f node_modules/.bin/biome
-      printf '#!%s\nexec %q %q "$@"\n' "$payload_shell" "$node" "$biome" > node_modules/.bin/biome
+      printf '#!%s\nexec %q %q "$@"\n' "$system_shell" "$node" "$biome" > node_modules/.bin/biome
       chmod +x node_modules/.bin/biome
       "$payload_shell" .github/scripts/check-biome-tree.sh
       ;;

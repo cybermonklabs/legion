@@ -611,6 +611,10 @@ def _native_payload_impl(ctx):
         "schema": 1,
         "check": ctx.attr.check,
         "shell": runtime.programs["bash"].path,
+        # A generated wrapper's interpreter line: the configured platform shell's own path, as
+        # native_posix_receipt names it, since gVisor reads at most about 125 bytes of a #! line and
+        # the runfiles path of bin/bash in a sandbox is longer.
+        "system_shell": runtime.system_shell,
         "files": {_input_path(file): file.path for file in ctx.files.inputs + ctx.files.data},
         "tools": {role: file.path for role, file in tools.items()},
         "resolutions": {role: target[DefaultInfo].files.to_list()[0].path for role, target in resolutions.items()},
