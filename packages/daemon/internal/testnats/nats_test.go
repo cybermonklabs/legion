@@ -19,10 +19,9 @@ import (
 // on a fresh address and ports (start), and the server the retry runs is the one its caller
 // configured: an nkey server refuses a client with no credential and admits its user there, as at
 // a first start. Each attempt copies the caller's configuration into the container it created
-// (Container.run), so a retry carries the same configuration as the first; a retry that reused a
-// configuration an earlier attempt had used up started a server that admits anyone, as one did
-// under testcontainers-go, which read a configuration file's reader to its end as it created the
-// container. The row takes the first probe's client port at its address once the probe lets it go,
+// (Container.run), so a retry carries the same configuration as the first. A retry that copied an
+// empty configuration would start a server that admits anyone. The row takes the first probe's
+// client port at its address once the probe lets it go,
 // as another program can, and requires the start to have been tried again: a first start Docker
 // did not refuse checks no retry. Docker refuses only where this process can hold the port it
 // publishes: on a daemon on this machine. On a daemon on another machine the row fails as UNKNOWN,

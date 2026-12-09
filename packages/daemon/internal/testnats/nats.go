@@ -311,12 +311,9 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 // run, so t leaves the server as URL handed it over: with no stream, consumer or message on it.
 // On the package's containers no other program sees what a test leaves, since URL empties a
 // server before each test and Main removes the containers. An external server outlives the test
-// binary, and whatever runs on it next is handed what the last test left: in a pod whose Bun tests
-// run after the Go tests on one server, a stream ENVOY_NOTIFICATIONS on `notifications.>` that a
-// daemon test made answered each relay frame of pi-legion's relay row with its publish ack, and
-// the row failed in 12 ms. t.Context is cancelled before cleanups run, so this one dials and
-// empties on a context of its own, bounded by readinessTimeout, and reports a failure with
-// t.Errorf, the other cleanups still to run.
+// binary, and whatever runs on it next is handed what the last test left. t.Context is cancelled
+// before cleanups run, so this one dials and empties on a context of its own, bounded by
+// readinessTimeout, and reports a failure with t.Errorf, the other cleanups still to run.
 func leaveEmpty(t testing.TB, s *server) {
 	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
 	defer cancel()
@@ -452,7 +449,7 @@ func drained(t testing.TB, s *server) {
 	t.Helper()
 	deadline := time.Now().Add(readinessTimeout)
 	for {
-		connections, err := readConnections(s)
+		connections, err := connectionsAt(s.monitor)
 		if err == nil && len(connections) == 0 {
 			return
 		}
@@ -487,7 +484,7 @@ func Connections(t testing.TB) []Connection {
 	if s == nil {
 		t.Fatalf("testnats: %s holds no NATS server of the package: take one through URL or JetStream first", t.Name())
 	}
-	connections, err := readConnections(s)
+	connections, err := connectionsAt(s.monitor)
 	if err != nil {
 		t.Fatalf("read the NATS server's connections: %v", err)
 	}
@@ -510,12 +507,8 @@ func (c Connection) String() string { return fmt.Sprintf("%d %q", c.CID, c.Name)
 // drain's own bound.
 var monitorClient = &http.Client{Timeout: 5 * time.Second}
 
-// readConnections lists s's open client connections (connectionsAt its monitoring endpoint).
-func readConnections(s *server) ([]Connection, error) { return connectionsAt(s.monitor) }
-
 // connectionsAt lists the open client connections of the server whose monitoring endpoint's base
-// URL is monitor, each by id and name, by reading its /connz: a pooled server's
-// (readConnections) or a test's own (armServerLeakCheck).
+// URL is monitor, each by id and name, by reading its /connz.
 func connectionsAt(monitor string) ([]Connection, error) {
 	response, err := monitorClient.Get(monitor + "/connz")
 	if err != nil {
@@ -636,11 +629,9 @@ func JetStream(t testing.TB) jetstream.JetStream {
 // than dialling itself because the name is what the leak check prints when a connection outlives
 // the test that opened it, and because the fixture closes what it opened, so the test owes that
 // close to nobody. The fixture gives the client its name and its close and leaves the dial's own
-// budget to nats.go's default or to a caller that passes one: of the fifteen sites that moved to
-// this helper ten dialled with nats.Timeout(time.Second) and five dialled with no timeout at all,
-// which is nats.go's two-second default, so a second of the fixture's own would shorten those
-// five. The caller's own options come after the fixture's, so a caller wanting another name or a
-// timeout passes one and wins.
+// budget to nats.go's two-second default or to a caller that passes one; a shorter timeout of the
+// fixture's own would shorten that choice. The caller's own options come after the fixture's, so a
+// caller wanting another name or a timeout passes one and wins.
 func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	conn, err := nats.Connect(url, append([]nats.Option{nats.Name(t.Name())}, options...)...)

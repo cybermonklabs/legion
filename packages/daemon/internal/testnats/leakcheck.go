@@ -1,8 +1,6 @@
 // The leak check: the fixture reads a pooled server's client connections when a test takes the
 // server and again when that test ends, so a connection that was not there at the start and is
-// still there at the end fails the test that left it. Before this check the drain found such a
-// connection at the start of the next test to take the server, failed that test after a
-// thirty-second wait, and named nobody (dispatch://INFRA-1964).
+// still there at the end fails the test that left it.
 //
 // The check holds each pooled server, and each server a test starts for itself
 // (StartNkeyAuthorized, StartNkeyAuthorizedUsers) as well (armServerLeakCheck): such a server is
@@ -83,7 +81,7 @@ func cids(open []Connection) map[uint64]bool {
 // every test pass, so the check refuses to arm unless it can see its own client.
 func armLeakCheck(t testing.TB, s *server) {
 	t.Helper()
-	open, err := readConnections(s)
+	open, err := connectionsAt(s.monitor)
 	if err != nil {
 		t.Fatalf("read the NATS server's connections to arm the leak check: %v", err)
 	}
@@ -99,7 +97,7 @@ func armLeakCheck(t testing.TB, s *server) {
 // the test registered afterwards — the closes of its own clients among them — has run by the time
 // it is called, cleanups running in reverse order of their registration.
 func leakCheck(t testing.TB, s *server, armed map[uint64]bool) {
-	read := func() ([]Connection, error) { return readConnections(s) }
+	read := func() ([]Connection, error) { return connectionsAt(s.monitor) }
 	left, err := settled(t, read, armed)
 	if err != nil {
 		t.Errorf("read the NATS server's connections at the end of %s: %v", t.Name(), err)
@@ -111,7 +109,7 @@ func leakCheck(t testing.TB, s *server, armed map[uint64]bool) {
 	// Recorded here, before the close below narrows it, because the read after that close can
 	// fail: a record cleared by such a failure costs the next test the drain's whole
 	// thirty-second bound and a failure that names nobody, which is the fault this check exists
-	// to end (dispatch://INFRA-1964). The record holds the fixture's own clients as well as the
+	// to end. The record holds the fixture's own clients as well as the
 	// others until the read below narrows it, and that is what leftByTheLastTest is written
 	// for: it asks only that every connection the next test finds is one of the recorded ids,
 	// and the fixture's own are closed by then, so the next test does not find them.
