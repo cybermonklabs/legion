@@ -2754,7 +2754,8 @@ test("a role in words whose read sent no reading reads as its token and links to
  *  gives for it. */
 function layOut(
   height: number,
-  words: (element: HTMLElement) => number = () => height
+  words: (element: HTMLElement) => number = () => height,
+  top: () => number = () => 0
 ): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
@@ -2764,8 +2765,8 @@ function layOut(
     },
   });
   // On Element, which owns the method, for the reason the press case above gives.
-  const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, top(), 600, height)
   );
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -2917,6 +2918,62 @@ test("a row in view whose words arrive after it is drawn cut before the page is 
     `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
   );
   expect(drawn.maxHeight).toBe("144px");
+});
+
+// A statement can be measured without its words before an item's landing scrolls it far away.
+// Its words' arrival must still cut it; an ordinary far redraw keeps the earlier measurement.
+test("an omitted statement's words are cut in the next batch after arriving far away, unlike an ordinary redraw", async () => {
+  for (const omitted of [true, false]) {
+    const reference = "dispatch://CORE-2/spec#b-next";
+    const first = omitted ? "" : "Words already measured.";
+    let top = 0;
+    const restore = layOut(
+      9600,
+      (element) => ((element.textContent ?? "").includes("word1") ? 9600 : 120),
+      () => top
+    );
+    const near = installIntersectionObserver();
+    const frames: FrameRequestCallback[] = [];
+    const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const statement = { id: "spec#b-r1", type: "requirement" } as const;
+    const row = renderRow(
+      node({
+        ...statement,
+        text: first,
+        tree: displayTree(first),
+        ...(omitted ? { wordsOmitted: true } : {}),
+      }),
+      { body: false, published: publishedNames(new Map(), { asked: [reference] }) }
+    );
+    try {
+      await act(async () => {});
+      expect(row.container.querySelector("[data-node-more]")).toBeNull();
+      top = -20000;
+      await act(async () => {
+        const text = omitted ? LONG_WORDS : `${LONG_WORDS} Read ${reference} first.`;
+        row.redraw(node({ ...statement, text, tree: displayTree(text) }));
+      });
+      expect(row.container.querySelector("[data-node-more]")).toBeNull();
+      expect(frames).toHaveLength(omitted ? 1 : 0);
+      if (omitted) {
+        act(() => frames.shift()?.(0));
+        expect(row.container.querySelector("[data-node-more]")?.textContent).toBe(
+          `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
+        );
+        expect(row.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe(
+          "144px"
+        );
+      }
+    } finally {
+      row.unmount();
+      frame.mockRestore();
+      near.restore();
+      restore();
+    }
+  }
 });
 
 // Decision 261: a row in view keeps its length unless it draws other words. A new comment on the

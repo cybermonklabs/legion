@@ -1,5 +1,13 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
+import { clampRedrawn } from "./clamp-measurer";
 import { MoreWords, useClamp } from "./NodeRow";
 import { FOCUSABLE, useOutOfTabOrder } from "./RowText";
 
@@ -23,9 +31,11 @@ export function CutWords({
   drawnFrom,
   tabStops = false,
   whole,
+  wordsOmitted = false,
 }: {
-  /** The words, drawn as the node's own text is (`RowText`). */
-  children: ReactNode;
+  /** The words, drawn as the node's own text is (`RowText`). A text whose reference names can
+   *  change receives the callback to pass to its `onRedrawn`. */
+  children: ReactNode | ((onRedrawn: () => void) => ReactNode);
   /** The words' type and colour. */
   className: string;
   /** Value whose change means the drawn words changed and the cut must be measured again. */
@@ -34,9 +44,15 @@ export function CutWords({
   tabStops?: boolean;
   /** Whether the words are drawn whole whatever their length. */
   whole: boolean;
+  /** Whether this draw leaves the row's own words out until a later read brings them. */
+  wordsOmitted?: boolean;
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
-  const clamp = useClamp(words, true, drawnFrom);
+  const clamp = useClamp(words, true, drawnFrom, wordsOmitted);
+  const redrawn = useCallback(() => {
+    const element = words.current;
+    if (element !== null) clampRedrawn(element, true);
+  }, []);
   useOutOfTabOrder(words, !tabStops);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !whole;
@@ -49,7 +65,7 @@ export function CutWords({
         ref={words}
         style={clamped ? { maxHeight: clamp.height } : undefined}
       >
-        {children}
+        {typeof children === "function" ? children(redrawn) : children}
         {clamped && !clamp.pictures ? (
           <span
             aria-hidden="true"

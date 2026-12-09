@@ -251,17 +251,17 @@ export function NodeRow({
     (node.type === "ask"
       ? node.state === "answered" && !node.waiting
       : author.kind !== "person" && node.type !== "issue" && node.type !== "child_issue");
-  // What `RowText` draws the words from: a later read that brings other words - a statement's,
-  // which its document's blocks draw before the coverage read brings them - draws them cut, and
-  // one that brings the same words in new objects leaves the row as it stands (`useClamp`).
-  const clamp = useClamp(words, cuttable, node.tree ?? node.text);
+  // A statement can be drawn while the narrowed coverage read leaves its words out. Remember
+  // that omission: when the batched names read brings the words, even a row the item's landing
+  // scrolled far away needs a fresh measurement (`useClamp`).
+  const clamp = useClamp(words, cuttable, node.tree ?? node.text, node.wordsOmitted === true);
   // A reference in the words takes its name after they are first drawn - the page's batched
   // read answers last, and a party's own read after it - and its words can run longer or shorter
   // than the words written: the row measures its cut again, as for words of another value
   // (`useClamp`), so no word is cut short of the room or drawn past it (issue page decision 350).
   const redrawn = useCallback(() => {
     const element = words.current;
-    if (cuttable && element !== null) clampRedrawn(element);
+    if (cuttable && element !== null) clampRedrawn(element, true);
   }, [cuttable]);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !body;
@@ -1625,21 +1625,32 @@ export function MoreWords({
  * a row drawn from them draws nothing new, so it keeps its length. A caller that cannot say what
  * its words are drawn from passes nothing. Undefined where the words are drawn whole, or not
  * measured yet; a row the reader scrolled away from keeps the cut it last had, save one measured
- * on the fallback face, which is measured again once the typeface arrives.
+ * on the fallback face, one measured with its own words left out (`wordsOmitted`) that now draws
+ * them, or one whose reference takes another name. Those stale measurements are taken again in
+ * the next batch wherever the row is laid out.
  */
 export function useClamp(
   words: RefObject<HTMLElement | null>,
   cuttable: boolean,
-  drawnFrom?: unknown
+  drawnFrom?: unknown,
+  wordsOmitted = false
 ): Clamp | undefined {
   const [clamp, setClamp] = useState<Clamp | undefined>(undefined);
+  const omitted = useRef(wordsOmitted);
+  useLayoutEffect(() => {
+    omitted.current = wordsOmitted;
+  }, [wordsOmitted]);
   useLayoutEffect(() => {
     const element = words.current;
     if (!cuttable || element === null) {
       setClamp(undefined);
       return;
     }
-    return watchClamp(element, (next) => setClamp((held) => (sameClamp(held, next) ? held : next)));
+    return watchClamp(
+      element,
+      (next) => setClamp((held) => (sameClamp(held, next) ? held : next)),
+      () => omitted.current
+    );
   }, [cuttable, words]);
   // After the watch above: in a commit that watches the words anew, the measurer has not
   // measured them yet, and leaves them to the mount's own pass.
