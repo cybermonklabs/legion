@@ -29,6 +29,19 @@ type scopedToken struct {
 // ErrNoChecksWrite means the installation has not granted the merge window Checks write.
 var ErrNoChecksWrite = errors.New("the installation lacks Checks: write")
 
+// ErrNoContentsWrite means the installation has not granted Contents write.
+var ErrNoContentsWrite = errors.New("the installation lacks Contents: write")
+
+// RepositoryContentsWriteToken is the repository-scoped staging writer's token.
+func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	return "", time.Time{}, errors.ErrUnsupported
+}
+
+// RepositoryActionsWriteToken is the repository-scoped CI starter's token.
+func (c *Client) RepositoryActionsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	return "", time.Time{}, errors.ErrUnsupported
+}
+
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
 func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "read", nil)

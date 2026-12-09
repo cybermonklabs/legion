@@ -11,7 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // GitHubReads is every read of GitHub the bot makes, and all it holds of GitHub: no method of it
@@ -34,6 +36,13 @@ type GitHubReads interface {
 	// pull request whose head is no longer head answers Truncated, since its files now are not
 	// the change GitHub's merge group held.
 	Changes(ctx context.Context, repo string, number int, head string) (MemberChange, error)
+	StagingRuns(ctx context.Context, repo, sha string) ([]StagingRun, error)
+	RunJobs(ctx context.Context, repo string, run int64) ([]RunJob, error)
+	ExecutedTargets(ctx context.Context, repo string, run int64) ([]ExecutedTarget, error)
+	CommitTree(ctx context.Context, repo, sha string) (string, error)
+	AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error)
+	IntentRuns(ctx context.Context, repo, sha, intent string) ([]StagingRun, error)
+	CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error)
 }
 
 // PullRequestState is a pull request as GitHub holds it now: its head, and whether it merged and
@@ -83,6 +92,27 @@ type BotStore interface {
 	// ClaimOutcomeStep uses the database clock to allow at most one claim per
 	// interval across pods. It holds no connection while the outcome step runs.
 	ClaimOutcomeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	StartStaging(ctx context.Context, s Staging) (bool, error)
+	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
+	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
+	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
+	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
+	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
+	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
+	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error)
+	NextHalf(ctx context.Context, repo string) (split Staging, members []int, ok bool, err error)
+	LastEndedStaging(ctx context.Context, repo string) (Staging, bool, error)
+	ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error)
+	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
+	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
+	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
+	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (FailureContext, error)
+	NewMergeGroups(ctx context.Context, repo string, limit int) ([]MergeGroup, error)
+	StartTreeCheck(ctx context.Context, c TreeCheck) (bool, error)
+	UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
+	AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from TreeCheckState, to TreeCheck) (bool, error)
+	QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error)
 }
 
 // The bot's bounds.
@@ -129,6 +159,11 @@ type Bot struct {
 	Results    func(ctx context.Context, issueKey, head string) (IssueResults, error)
 	Log        *slog.Logger
 	Now        func() time.Time
+	Builder    StagingBuilder
+	Tokens     StagingTokens
+	Teller     Teller
+	Flaky      FlakyRecord
+	Writes     LandWrites
 
 	once sync.Once
 	wake chan struct{}
@@ -144,6 +179,46 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+}
+
+// StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
+type StagingBuilder interface {
+	Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error)
+	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
+}
+
+// StagingTokens mints a contents-write token for one repository.
+type StagingTokens interface {
+	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+}
+
+// Teller tells the issue why a member left a staging, once per staging and head.
+type Teller interface {
+	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
+}
+
+// FailureContext is the staging's first red run, stored once and kept across retries.
+// StartedAt is GitHub's start of that attempt, or its created_at when no start is given.
+type FailureContext struct {
+	Run       int64
+	Attempt   int
+	StartedAt time.Time
+}
+
+// FlakyRecord reads confirmations of flaky targets at complete input keys.
+type FlakyRecord interface {
+	// Confirmed admits only evidence proved at a recorded main commit, with every proving run's
+	// GitHub id, attempt and completion time present. Each completion must precede failure's
+	// GitHub start, and none of the proving runs may be failure.Run. Missing, unreadable or
+	// unsupported records answer false and an error.
+	Confirmed(ctx context.Context, repo, target, key string, failure FailureContext) (bool, error)
+}
+
+// LandWrites posts the tested-tree check and starts its CI; only land mode calls it.
+type LandWrites interface {
+	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error
+	StartCI(ctx context.Context, repo, ref, migrationBase, intent string) error
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.

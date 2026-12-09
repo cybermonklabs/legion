@@ -98,9 +98,10 @@ type FailedTargetsFile struct {
 
 // FailedTarget is one failed target of a FailedTargetsFile.
 type FailedTarget struct {
-	Label  string   `json:"label"`
-	Status string   `json:"status"`
-	Inputs []string `json:"inputs"`
+	Label           string   `json:"label"`
+	Status          string   `json:"status"`
+	Inputs          []string `json:"inputs"`
+	FailedInputKeys []string `json:"failed_input_keys,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -143,6 +144,7 @@ type CauseTarget struct {
 	Label   string
 	Status  string
 	Members []int
+	Keys    []string
 }
 
 // Cause is what the failed-target files of one failed run say of a group. Unknown says why they

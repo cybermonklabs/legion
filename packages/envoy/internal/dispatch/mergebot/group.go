@@ -30,6 +30,7 @@ type Input struct {
 	Evaluation mergewindow.Evaluation
 	Results    map[int]IssueResults
 	Size       int
+	Excluded   map[int][]string // number -> excluded heads
 }
 
 // Build is the group the bot would build at this pass: the first Size ready pull requests of the

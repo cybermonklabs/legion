@@ -6,6 +6,7 @@ go_library(
         "completed_attempts.go",
         "reads.go",
         "removal_event.go",
+        "staging_reads.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -7,6 +7,7 @@ go_library(
         "gitrepo.go",
         "method.go",
         "packs.go",
+        "stage.go",
         "stats.go",
         "worker.go",
     ],
