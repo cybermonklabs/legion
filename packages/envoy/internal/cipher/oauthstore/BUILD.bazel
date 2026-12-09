@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "oauthstore",
+    srcs = [
+        "approve_grants.go",
+        "client.go",
+        "exchange.go",
+        "minted.go",
+        "result_grants.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/oauthstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "@com_authelia_provider_oauth2//:oauth2",
+        "@com_authelia_provider_oauth2//handler/oauth2",
+        "@com_authelia_provider_oauth2//handler/rfc8628",
+        "@com_authelia_provider_oauth2//handler/rfc8693",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
+        "@com_authelia_provider_oauth2//storage",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "oauthstore_test",
+    srcs = [
+        "access_lifetime_test.go",
+        "exchange_test.go",
+        "export_test.go",
+        "pod_session_test.go",
+        "result_grants_test.go",
+        "store_test.go",
+    ],
+    embed = [":oauthstore"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/testpool",
+        "@com_authelia_provider_oauth2//:oauth2",
+        "@com_authelia_provider_oauth2//handler/rfc8693",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
