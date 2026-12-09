@@ -64,6 +64,9 @@ const (
 	// gives its slot back for the wait, whatever rule it runs under; blockers' waitsOf adds
 	// each open child of record.LineFacts.ChildWaits with no field to read.
 	alwaysChildrenWaitGivesBack = true
+	// alwaysRootWaitKeepsSlot: native waitsOf excludes person resumes, admitted
+	// own-root architects before their gate ever opened, and queued carried roots.
+	alwaysRootWaitKeepsSlot = true
 	// alwaysChildrenWaitStopsPhase: an open Dispatch child of a parent whose phases have started
 	// stops the phase under way and moves the parent into awaiting_children, which keeps no
 	// slot, in place of each start the child holds, of planning through accepting
@@ -166,9 +169,11 @@ type slotRule struct {
 	// waits on its open children does.
 	linkWaitGivesBack     bool
 	childrenWaitGivesBack bool
-	// rootWaitKeepsSlot preserves the exclusions before waitsOf gathers links or children:
-	// a person resume, the own-root architect before every required gate has ever opened,
-	// and a queued root carrying its old tree's row. Release 19.57.3 had no waitsOf and
+	// rootWaitKeepsSlot enables native root-wait and carried-root promotion state:
+	// person resumes, own-root architects before every required gate has ever opened,
+	// and queued roots carrying their old tree's row keep their slots through waits.
+	// It also enables promotion, native status writes, handover and label wakes, and
+	// refusal of missing initial handover history. Release 19.57.3 had no waitsOf and
 	// gave no slot back for either wait; its hypothetical waits override keeps that distinction.
 	rootWaitKeepsSlot bool
 	// childrenWaitStopsPhase says whether a started parent's wait on its open children stops
@@ -525,6 +530,7 @@ func windowTwoRule() slotRule {
 		bindsPastReview:          false,
 		linkWaitGivesBack:        false,
 		childrenWaitGivesBack:    false,
+		rootWaitKeepsSlot:        false,
 		childrenWaitStopsPhase:   false,
 		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
@@ -617,7 +623,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		bindsPastReview:          main.BindsPastReview,
 		linkWaitGivesBack:        main.LinkWaitGivesBack,
 		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,
-		rootWaitKeepsSlot:        true,
+		rootWaitKeepsSlot:        alwaysRootWaitKeepsSlot,
 		childrenWaitStopsPhase:   alwaysChildrenWaitStopsPhase,
 		criteriaJoinsGate:        alwaysCriteriaJoinsGate,
 		openChildHoldsAcceptance: alwaysOpenChildHoldsAcceptance,

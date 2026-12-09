@@ -13,7 +13,7 @@ import (
 // through that link. The slot becomes available at the gate's first opening, not at the link.
 func TestNativeDesignLinkWaitRetainsSlotWithoutChangingWaitsOrEligibility(t *testing.T) {
 	t.Parallel()
-	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+	for _, admission := range recordedReleases[1:] {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
 			root := fixtureIssue(t, "ACME-1", "09:00",
@@ -172,7 +172,7 @@ func TestNativeWaitReleaseExclusionsKeepActualCapacity(t *testing.T) {
 
 func TestNativeDesignWaitReleaseResetsAtReadmission(t *testing.T) {
 	t.Parallel()
-	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+	for _, admission := range recordedReleases[1:] {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
 			w := readmittedFixture(t, "14:00")
@@ -200,7 +200,7 @@ func TestNativeDesignWaitReleaseResetsAtReadmission(t *testing.T) {
 // Once the architect actually resumes, a new link gives that row back normally.
 func TestNativePersonWaitKeepsSlotThroughAnswerUntilResume(t *testing.T) {
 	t.Parallel()
-	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+	for _, admission := range recordedReleases[1:] {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
 			root := fixtureIssue(t, "ACME-1", "09:00",

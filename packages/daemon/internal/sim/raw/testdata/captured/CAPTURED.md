@@ -92,13 +92,15 @@ Each of these three files was written from the release's own log call, in `relea
 | `log/outbox-idle-pod-released-recorded-releases.json` | `outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake` | `legion-v19.57.3` line 1899, `legion-v20.42.5` line 2682, `legion-v22.14.1` line 3244 |
 | `log/outbox-pod-no-role-can-use-released.json` | `outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake` | `legion-v19.57.3` line 1886, `legion-v20.42.5` line 2669, `legion-v22.14.1` line 3231 |
 | `log/outbox-pod-no-role-can-use-released-later.json` | `outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod` | `main` at `c8826048`, line 4962 |
+| `log/admission-handover.json` | `admission hand-over` | `legion-v22.14.1`, `packages/daemon/internal/admit/admit.go:1171` (`Admission.applyObservation`) |
+| `log/admission-orphan.json` | `admission orphan` | `legion-v22.14.1`, `packages/daemon/internal/admit/admit.go:1187` (`Admission.applyObservation`) |
 
 The idle release's line carries `issue`, `tree`, `generation` and `bundle`, the bytes of the workspace bundle it saved.
 The other two carry `issue`, `tree`, `generation`, `sandbox`, the Sandbox the teardown deleted, and `claims`, each claim's role and state as the text `store.ClaimStates` marshals to (`role=state`, space separated).
 Each is a one-entry array of `{jsonPayload}` with no timestamp, as the lines above that no log store took in are.
 
-The handover samples are also written from the frozen releases' native calls, not captured from a log store.
-`log/admission-handover.json` follows `admit/admit.go:1171` and `log/admission-orphan.json` follows `:1187` at `legion-v22.14.1` (`bafd3618eb58722419c77f34174c1b77525c891b`).
+The two handover samples were also written from the native calls, not captured from a log store.
+The table's line numbers match `legion-v22.14.1` (`bafd3618eb58722419c77f34174c1b77525c891b`).
 They retain the messages, attribute names and types, with neutral issue keys and a fixture timestamp.
 The handover sets `Issue.HandedOverFrom` in `readmit`; promotion clears it without necessarily logging a fresh slot grant.
 A later own-tree phase move establishes only that promotion has already occurred, not its exact time.

@@ -12,10 +12,9 @@
 // reader gave, the branch of the earliest merge it read, where this reader gives the
 // repository's default branch (Repository.BaseBranch).
 //
-// IssueTimeline.Handovers preserves native handover evidence and a later bound proving that
-// its own-tree run had begun. An absent handover list supplies no missing handover history:
-// ownership changes alone cannot establish whether a carried row's root was promoted.
-// A release judgement that needs that unknown initial state reports incomplete input.
+// IssueTimeline.Handovers preserves native handover evidence and a later bound proving
+// promotion cleared its mark. Ownership changes alone cannot establish that clear, so a
+// judgement that needs it is incomplete input (UnknownInitialHandover).
 //
 // IssueTimeline.Workflow separates positive pre-workflow history, unknown
 // start/lifecycle intervals, and unknown first-run anchors, without executable segments.

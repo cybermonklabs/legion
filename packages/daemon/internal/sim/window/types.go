@@ -1,6 +1,7 @@
 package window
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
@@ -321,6 +322,66 @@ func (e Entry) TreeAt(at time.Time) string {
 		tree = moved.Tree
 	}
 	return tree
+}
+
+// PreviousEntry is the last entry before at, or nil where none precedes it.
+// Entries follow the recorded generation order.
+func PreviousEntry(entries []Entry, at time.Time) *Entry {
+	var previous *Entry
+	for place := range entries {
+		if each := &entries[place]; each.At.Before(at) {
+			previous = each
+		}
+	}
+	return previous
+}
+
+// OwnershipHandover identifies a possible legacy handover from membership alone.
+// It establishes neither a native mark nor when promotion cleared that mark.
+func OwnershipHandover(subject string, entries []Entry, entry *Entry, until time.Time) RootHandover {
+	var handover RootHandover
+	if previous := PreviousEntry(entries, entry.At); previous != nil && entry.Tree == subject {
+		if from := previous.TreeAt(entry.At); from != "" && from != subject {
+			handover = RootHandover{At: entry.At, From: from}
+		}
+	}
+	tree := entry.Tree
+	for _, moved := range entry.Trees {
+		if moved.At.After(until) {
+			break
+		}
+		if tree != subject && moved.Tree == subject {
+			handover = RootHandover{At: moved.At, From: tree}
+		}
+		tree = moved.Tree
+	}
+	return handover
+}
+
+// HandoverCleared says whether native evidence proves promotion by until.
+// A queued-root grant clears the mark in the tree that owned the issue at the
+// grant, even if a later self-readmission began another generation.
+func HandoverCleared(subject string, handover RootHandover, entries []Entry, slots []SlotSpan, until time.Time) bool {
+	if !handover.RunningBy.IsZero() && !handover.RunningBy.After(until) {
+		return true
+	}
+	for _, slot := range slots {
+		if slot.Kind != "queued_root" || slot.Start.Before(handover.At) || slot.Start.After(until) {
+			continue
+		}
+		tree := subject
+		for place := len(entries) - 1; place >= 0; place-- {
+			entry := &entries[place]
+			if !entry.At.After(slot.Start) {
+				tree = entry.TreeAt(slot.Start)
+				break
+			}
+		}
+		if tree == subject {
+			return true
+		}
+	}
+	return false
 }
 
 // RootHandover is a native readmission from another tree into the issue's own tree. It sets the
@@ -758,6 +819,20 @@ type UnreadableInput struct {
 	Subject string `json:"subject,omitempty"`
 	Reason  string `json:"reason"`
 	Detail  string `json:"detail,omitempty"`
+}
+
+// The input kinds whose missing handover history prevents native promotion.
+const (
+	QueuedRootInput         = "queued-root"
+	UnplacedQueuedRootInput = "unplaced-queued-root"
+)
+
+// UnknownInitialHandover records the interval with no established promotion clear.
+func UnknownInitialHandover(subject string, since, until time.Time) UnreadableInput {
+	return UnreadableInput{Kind: QueuedRootInput, Subject: subject,
+		Reason: "unknown-initial-handover",
+		Detail: fmt.Sprintf("HandedOverFrom clear/promotion is unestablished between %s and %s",
+			since.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))}
 }
 
 // Validation holds ground-truth data kept apart from every simulation run.

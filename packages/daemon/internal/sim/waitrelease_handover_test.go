@@ -36,7 +36,7 @@ func carriedRootReleaseFixture(t *testing.T) window.Window {
 
 func TestNativeQueuedRootKeepsItsCarriedRowForEitherWait(t *testing.T) {
 	t.Parallel()
-	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+	for _, admission := range recordedReleases[1:] {
 		for _, wait := range []string{WaitLink, WaitChildren} {
 			t.Run(admission+"/"+wait, func(t *testing.T) {
 				t.Parallel()
@@ -64,7 +64,7 @@ func TestNativeQueuedRootKeepsItsCarriedRowForEitherWait(t *testing.T) {
 // Promotion opens its own tree; another pass then treats it as ordinary started work.
 func TestNativeQueuedRootPromotionDoesNotRestartCarriedWork(t *testing.T) {
 	t.Parallel()
-	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+	for _, admission := range recordedReleases[1:] {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
 			w := carriedRootReleaseFixture(t)
@@ -210,7 +210,7 @@ func TestNativeHandoverOpeningProofDoesNotBecomeANewGenerationsExemption(t *test
 // promotion, but starts in that same pass once promotion opens the lifecycle and its gate.
 func TestNativeQueuedRootPromotionOpensMembersWithoutASecondRelease(t *testing.T) {
 	t.Parallel()
-	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+	for _, admission := range recordedReleases[1:] {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
 			w := carriedRootReleaseFixture(t)
@@ -250,7 +250,7 @@ func TestNativeQueuedRootPromotionOpensMembersWithoutASecondRelease(t *testing.T
 
 func TestNativePersonResumeDoesNotQueueACarriedRootAgain(t *testing.T) {
 	t.Parallel()
-	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+	for _, admission := range recordedReleases[1:] {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
 			w := carriedRootReleaseFixture(t)
@@ -363,34 +363,100 @@ func TestNativeFreshOrphanAdmissionBuildsAndRunsWithoutAHandover(t *testing.T) {
 					"PARENT_STATUS", parentStatus),
 				raw.RawEventsDir + "/ACME-1.jsonl": `{"id":2,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:40:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}` + "\n",
 			}
-			dir := t.TempDir()
-			for name, content := range files {
-				path := filepath.Join(dir, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				sum := sha256.Sum256([]byte(content))
-				manifest.Files[name] = hex.EncodeToString(sum[:])
-			}
-			data, err := json.Marshal(manifest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, raw.RawManifestFile), data, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			w, err := raw.Build(dir, raw.BuildOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+			w := buildNativeHandoverFixture(t, manifest, files)
+			for _, admission := range recordedReleases[1:] {
 				if _, err := Run(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1}); err != nil {
 					t.Errorf("fresh orphan refused under %s: %v", admission, err)
 				}
 			}
 		})
 	}
+}
+
+// Promotion clears the mark in the first generation. A self-readmission keeps
+// that clear even without a later own-tree phase move proving it again.
+func TestNativeQueuedRootGrantStaysClearedAcrossSelfReadmission(t *testing.T) {
+	t.Parallel()
+	manifest := raw.RawManifest{
+		Format: raw.RawFormat, Project: "ACME", From: at(t, "10:00"), To: at(t, "12:00"),
+		Before: window.Duration(at(t, "10:00").Sub(at(t, "09:00"))),
+		Parts: []raw.RawPart{{Start: at(t, "09:00"), Release: "legion-v22.14.1",
+			Rule: "legion-v22.14.1", Commit: strings.Repeat("a", 40)}},
+		Files: map[string]string{},
+	}
+	w := buildNativeHandoverFixture(t, manifest, map[string]string{
+		raw.RawLogFile: strings.Join([]string{
+			`{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":1}`,
+			`{"time":"2001-03-05T09:10:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:15:00Z","level":"INFO","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`,
+			`{"time":"2001-03-05T09:20:00Z","level":"INFO","msg":"admission: a pass moved slots","slots":1,"cap":1,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":null,"passed":null}`,
+			`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`,
+			`{"time":"2001-03-05T09:30:01Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":1}`,
+			`{"time":"2001-03-05T09:45:00Z","level":"INFO","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`,
+			`{"time":"2001-03-05T09:50:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":1}`,
+			"",
+		}, "\n"),
+		raw.RawEventsDir + "/ACME-9.jsonl": `{"id":1,"seq":1,"issue_key":"ACME-9","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:00:00Z","payload":{"key":"ACME-9","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":"","blocked_by":[],"changed":["status"]}}` + "\n",
+		raw.RawEventsDir + "/ACME-1.jsonl": strings.Join([]string{
+			`{"id":2,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}`,
+			`{"id":3,"seq":2,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:30:00Z","payload":{"key":"ACME-1","project":"ACME","status":"backlog","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}`,
+			`{"id":4,"seq":3,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:40:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}`,
+			"",
+		}, "\n"),
+	})
+	root := w.Issues["ACME-1"]
+	if root == nil || len(root.Timeline.Entries) != 2 || root.Timeline.Entries[1].Generation != 2 ||
+		len(root.Timeline.Handovers) != 1 || !root.Timeline.Handovers[0].RunningBy.IsZero() {
+		t.Fatalf("fixture lost its two generations or acquired a phase-move proof: %+v", root)
+	}
+	slots := root.Timeline.Slots
+	if len(slots) != 2 || slots[0].Kind != "queued_root" || !slots[0].Start.Equal(at(t, "09:20")) ||
+		!slots[1].Start.Equal(at(t, "09:50")) || !slots[1].End.IsZero() {
+		t.Fatalf("fixture lost its first promotion or carried second-generation slot: %+v", slots)
+	}
+	for _, input := range w.Unreadable {
+		if input.Kind == "queued-root" || input.Kind == "unplaced-queued-root" {
+			t.Fatalf("reader forgot the earlier promotion: %+v", input)
+		}
+	}
+	for _, admission := range recordedReleases[1:] {
+		t.Run(admission, func(t *testing.T) {
+			t.Parallel()
+			got, err := Run(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			if err != nil {
+				t.Fatalf("reader accepted the cleared mark but the run refused it: %v", err)
+			}
+			if slots := got.Issues[root.Key].Slots; len(slots) != 1 || !slots[0].Taken.Equal(w.From) {
+				t.Errorf("run lost the re-admitted root's carried slot: %+v", slots)
+			}
+		})
+	}
+}
+
+func buildNativeHandoverFixture(t *testing.T, manifest raw.RawManifest, files map[string]string) window.Window {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(content))
+		manifest.Files[name] = hex.EncodeToString(sum[:])
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, raw.RawManifestFile), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w, err := raw.Build(dir, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
 }

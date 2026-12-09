@@ -350,6 +350,7 @@ type issueRun struct {
 	// The queued-root predicate shares the same dependency invalidation as held and state.
 	rootQueueRead bool
 	rootQueued    bool
+	rootQueuedAt  time.Time
 	// podUntil is the end of the idle period of the issue's pod after its workers' last turn,
 	// where the run takes the pod away unless another turn starts first (run.podIdle,
 	// assumption 11); the zero time for an issue none of whose turns has ended.
@@ -674,6 +675,14 @@ func (iss *issueRun) standsAt() phase.Phase {
 	return stage.pieces[len(stage.pieces)-1].phase
 }
 
+// piecesStarted counts this stage's completed pieces and its current piece once begun.
+func (iss *issueRun) piecesStarted() int {
+	if iss.running || iss.ran > 0 {
+		return iss.piece + 1
+	}
+	return iss.piece
+}
+
 // standsAtAdmitted says whether the daemon's record of the issue stands at admitted at the run's
 // moment: in the stage it stands at, the run has started no piece but its admitted work (the
 // architect's) and a wait on a person that has ended, which hands the issue back at admitted.
@@ -685,10 +694,7 @@ func (iss *issueRun) standsAtAdmitted() bool {
 	if stage == nil {
 		return false
 	}
-	started := iss.piece
-	if iss.running || iss.ran > 0 {
-		started++
-	}
+	started := iss.piecesStarted()
 	for at, each := range stage.pieces[:min(started, len(stage.pieces))] {
 		switch each.phase {
 		case phase.Admitted:
@@ -711,10 +717,7 @@ func (iss *issueRun) awaitingPersonResume() bool {
 	if stage == nil {
 		return false
 	}
-	started := iss.piece
-	if iss.running || iss.ran > 0 {
-		started++
-	}
+	started := iss.piecesStarted()
 	return started > 0 && stage.pieces[min(started, len(stage.pieces))-1].phase == phase.AwaitingPerson
 }
 
@@ -729,10 +732,7 @@ func (iss *issueRun) standsInMerging() bool {
 	if stage == nil {
 		return false
 	}
-	started := iss.piece
-	if iss.running || iss.ran > 0 {
-		started++
-	}
+	started := iss.piecesStarted()
 	for at := min(started, len(stage.pieces)) - 1; at >= 0; at-- {
 		if in := stage.pieces[at].phase; in != phase.Retro {
 			return in == phase.Merging
@@ -1015,6 +1015,11 @@ type gateRow struct {
 	everOpened bool
 }
 
+// gateRowsEverOpened reads each required row's opening history independently.
+func gateRowsEverOpened(rows []gateRow) bool {
+	return !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.everOpened })
+}
+
 // gateState is the joint reading of a tree's current gate and its per-step opening history.
 // Every required step must have opened, not necessarily at the same time (TreeGate.EverOpened).
 type gateState struct {
@@ -1084,7 +1089,7 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 			if place < 0 && joins && step == gateStepCriteria {
 				place = len(required)
 				// A newly joined row did not hold an earlier release of this tree.
-				ever := !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.everOpened })
+				ever := gateRowsEverOpened(rows)
 				required, rows = append(required, step), append(rows, gateRow{everOpened: ever})
 			}
 			if place >= 0 {
@@ -1119,7 +1124,7 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 			open, since = now, event.At
 		}
 	}
-	ever := !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.everOpened })
+	ever := gateRowsEverOpened(rows)
 	// An opening no row maps to leaves the gate unknown, unless a required row that a mapped fact
 	// closed at or after that opening proves the conjunctive gate closed.
 	unmapped := !open && !unmappedAt.IsZero() && !slices.ContainsFunc(rows, func(row gateRow) bool {

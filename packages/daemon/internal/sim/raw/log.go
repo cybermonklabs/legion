@@ -196,7 +196,9 @@ type WaitsOnPerson struct {
 // admission and readmission; only an earlier membership in another tree sets HandedOverFrom.
 type RootHandedOver struct {
 	LineHead
-	Issue, From string
+	Issue string
+	// From is the hand-over line's tree attribute, empty on an orphan line.
+	From string
 }
 
 // QueuedDecision is a native observation emitted only when record.WaitsForSlot

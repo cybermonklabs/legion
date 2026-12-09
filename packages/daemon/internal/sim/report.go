@@ -121,6 +121,7 @@ type Report struct {
 // RunSeeds runs w once for each seed opts names and answers the whole output: the run of the
 // first seed with each measure of R4 over all of them. A run with no seed of its own runs the
 // one seed Options.Seed gives.
+// Incomplete input required by any run returns an error and no numeric report.
 func RunSeeds(w window.Window, opts Options) (Report, error) {
 	seeds := slices.Clone(opts.Seeds)
 	if len(seeds) == 0 {
@@ -156,6 +157,7 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("sim: %w", err)
 	}
+	// Refuse missing native promotion history before fitting the window for any seed.
 	if err := admissionInputError(w, admission); err != nil {
 		return Report{}, err
 	}

@@ -218,12 +218,11 @@ func (r *run) readHeights() {
 }
 
 // turnsOf is every moment of the window's record of iss that a reading of it compares the
-// run's moment with: the moments its priorities, its board ranks and its statuses change, each
-// end of its parent and blocked_by links and of its holds, each fact of its design gate,
-// each entry and each move of an entry into another tree, which turn the tree it stands
-// in and the generation of the gate it roots (issueRun.tree, gateAt), and each leave and linger
-// of its record in a generation the run runs no work of, which say whether its tree has stopped
-// (issueRun.recordedExits, run.treeStopped).
+// run's moment with: the moments its priorities, board ranks and statuses change,
+// each end of its parent and blocked_by links and holds, each gate and handover fact,
+// each entry and move into another tree, and each leave and linger of a generation
+// the run runs no work of. Labels contribute only under the native root rule:
+// only that rule reads them to decide whether a carried root still queues.
 func (r *run) turnsOf(iss *issueRun) []time.Time {
 	in := iss.in
 	var out []time.Time
@@ -239,7 +238,7 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	for _, each := range in.Status {
 		out = append(out, each.At)
 	}
-	if r.shaped && r.rule.rootWaitKeepsSlot {
+	if r.nativeRootWaits() {
 		for _, each := range in.Labels {
 			out = append(out, each.At)
 		}

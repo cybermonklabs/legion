@@ -136,8 +136,8 @@ func fitWindow(w window.Window, opts Options) windowFit {
 }
 
 // Run runs the window w under the rules opts names and answers what became of each of its
-// issues. It refuses a name no rule of its kind has, and whatever a rule's own reading of its
-// parameters refuses.
+// issues. It refuses a name no rule of its kind has, whatever a rule's own reading of its
+// parameters refuses, and incomplete input history required by the selected rule.
 //
 // The run stands on a clock of its own, which moves from one fact of the window to the next:
 // nothing it does reads the wall clock, so one window, one set of rules and one seed give one
@@ -155,7 +155,7 @@ func Run(w window.Window, opts Options) (Result, error) {
 
 // prepare is the run of the window w under the rules opts names, read and ready to run, or the
 // refusal of a name no rule of its kind has, of whatever a rule's own reading of its parameters
-// refuses, or of a slowdown factor that is no factor.
+// refuses, of a slowdown factor that is no factor, or of unreadable native handover history.
 func prepare(w window.Window, opts Options) (*run, error) {
 	registry := opts.registry()
 	scenario, err := ScenarioNamed(string(opts.Scenario))
@@ -170,9 +170,6 @@ func prepare(w window.Window, opts Options) (*run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sim: %w", err)
 	}
-	if err := admissionInputError(w, admission); err != nil {
-		return nil, err
-	}
 	merge, err := Pick[MergeRule](registry, Merge, opts.Merge)
 	if err != nil {
 		return nil, fmt.Errorf("sim: %w", err)
@@ -180,6 +177,9 @@ func prepare(w window.Window, opts Options) (*run, error) {
 	priority, err := Pick[PriorityRule](registry, Priority, opts.Priority)
 	if err != nil {
 		return nil, fmt.Errorf("sim: %w", err)
+	}
+	if err := admissionInputError(w, admission); err != nil {
+		return nil, err
 	}
 	// ForRun drops the window's validation section, which no run reads.
 	return newRun(w.ForRun(), admission, merge, priority, opts), nil
@@ -194,7 +194,7 @@ func admissionInputError(w window.Window, admission AdmissionRule) error {
 		return nil
 	}
 	for _, input := range w.Unreadable {
-		if input.Kind == "queued-root" || input.Kind == "unplaced-queued-root" {
+		if input.Kind == window.QueuedRootInput || input.Kind == window.UnplacedQueuedRootInput {
 			return fmt.Errorf("sim: incomplete input %s %s: %s (%s)", input.Kind, input.Subject, input.Reason, input.Detail)
 		}
 	}
@@ -1077,7 +1077,7 @@ func (r *run) scheduleFacts() {
 			r.schedule(event{at: span.From, kind: PassTree, issue: key})
 			r.schedule(event{at: span.To, kind: PassTree, issue: key})
 		}
-		if r.shaped && r.rule.rootWaitKeepsSlot {
+		if r.nativeRootWaits() {
 			for _, handover := range iss.in.Timeline.Handovers {
 				if !slices.ContainsFunc(treeFacts, handover.At.Equal) {
 					r.schedule(event{at: handover.At, kind: PassTree, issue: key})
@@ -1386,13 +1386,9 @@ func (r *run) pass(kind PassKind) {
 	for {
 		opened := false
 		for _, start := range decision.Start {
-			iss := r.issues[start.Key]
-			var promoted time.Time
-			if iss != nil {
-				promoted = iss.rootPromotedFor
+			if r.startIssue(start.Key, start.Slot) {
+				opened = true
 			}
-			r.startIssue(start.Key, start.Slot)
-			opened = opened || iss != nil && iss.rootPromotedFor != promoted
 		}
 		if !opened {
 			break
@@ -1526,7 +1522,7 @@ func (r *run) lineFields(iss *issueRun) IssueState {
 		// starting part, each of which the run reads as having started nothing).
 		Returned:        iss.started && !queued,
 		Due:             due,
-		WaitKeepsSlot:   r.shaped && r.rule.rootWaitKeepsSlot && r.waitKeepsSlot(iss, root, queued),
+		WaitKeepsSlot:   r.nativeRootWaits() && r.waitKeepsSlot(iss, root, queued),
 		Ready:           iss.ready,
 		Slot:            iss.slot,
 		Since:           iss.slotSince,
@@ -1549,11 +1545,14 @@ func (r *run) waitKeepsSlot(iss *issueRun, root string, queued bool) bool {
 	return queued
 }
 
+// nativeRootWaits says whether the run reads native root-wait and promotion state.
+func (r *run) nativeRootWaits() bool { return r.shaped && r.rule.rootWaitKeepsSlot }
+
 // carriedRootQueued is the part of frozen QueuedRoot/ran that a carried slot needs:
 // handed over, its own tree, todo, not awaiting a person, and a still-set HandedOverFrom.
 // A root with no carried run before its gate's first opening is covered separately above.
 func (r *run) carriedRootQueued(iss *issueRun) bool {
-	if !r.shaped || !r.rule.rootWaitKeepsSlot {
+	if !r.nativeRootWaits() {
 		return false
 	}
 	if !iss.rootQueueRead {
@@ -1568,6 +1567,7 @@ func (r *run) readCarriedRootQueued(iss *issueRun) bool {
 		return false
 	}
 	handover, known := r.rootHandover(iss)
+	iss.rootQueuedAt = handover.At
 	if handover.At.IsZero() || iss.rootPromotedFor.Equal(handover.At) {
 		return false
 	}
@@ -1585,10 +1585,8 @@ func (r *run) readCarriedRootQueued(iss *issueRun) bool {
 	}
 	if !known {
 		if r.incomplete == nil {
-			r.incomplete = &window.UnreadableInput{Kind: "queued-root", Subject: iss.key,
-				Reason: "unknown-initial-handover",
-				Detail: fmt.Sprintf("HandedOverFrom clear/promotion is unestablished between %s and %s",
-					handover.At.Format(time.RFC3339Nano), maxTime(r.w.From, r.now).Format(time.RFC3339Nano))}
+			input := window.UnknownInitialHandover(iss.key, handover.At, r.now)
+			r.incomplete = &input
 		}
 		return false
 	}
@@ -1600,7 +1598,7 @@ func (r *run) readCarriedRootQueued(iss *issueRun) bool {
 // by the applicable entry. No later recorded echo is used to time a simulated promotion.
 func (r *run) statusOf(iss *issueRun) window.StatusAt {
 	status := inForce(iss.in.Status, iss.factsAt(r.now), func(s window.StatusAt) (time.Time, window.StatusAt) { return s.At, s })
-	if !r.shaped || !r.rule.rootWaitKeepsSlot || len(iss.in.Timeline.Handovers) == 0 && iss.rootActiveAt.IsZero() {
+	if !r.nativeRootWaits() || len(iss.in.Timeline.Handovers) == 0 && iss.rootActiveAt.IsZero() {
 		return status
 	}
 	entry := iss.entryAt(r.now)
@@ -1635,27 +1633,7 @@ func (r *run) rootHandover(iss *issueRun) (window.RootHandover, bool) {
 	}
 	evidenced := !handover.At.IsZero()
 	if !evidenced {
-		var previous *window.Entry
-		for place := range iss.in.Timeline.Entries {
-			if each := &iss.in.Timeline.Entries[place]; each.At.Before(entry.At) {
-				previous = each
-			}
-		}
-		if previous != nil && entry.Tree == iss.key {
-			if from := previous.TreeAt(entry.At); from != "" && from != iss.key {
-				handover = window.RootHandover{At: entry.At, From: from}
-			}
-		}
-		tree := entry.Tree
-		for _, moved := range entry.Trees {
-			if moved.At.After(r.now) {
-				break
-			}
-			if tree != iss.key && moved.Tree == iss.key {
-				handover = window.RootHandover{At: moved.At, From: tree}
-			}
-			tree = moved.Tree
-		}
+		handover = window.OwnershipHandover(iss.key, iss.in.Timeline.Entries, entry, r.now)
 		if handover.At.IsZero() {
 			return handover, true
 		}
@@ -1672,14 +1650,8 @@ func (r *run) rootHandover(iss *issueRun) (window.RootHandover, bool) {
 	if evidenced && !handover.At.Before(r.w.From) {
 		return handover, true
 	}
-	if !handover.RunningBy.IsZero() && !handover.RunningBy.After(r.w.From) {
+	if window.HandoverCleared(iss.key, handover, iss.in.Timeline.Entries, iss.in.Timeline.Slots, r.w.From) {
 		return window.RootHandover{}, true
-	}
-	for _, slot := range iss.in.Timeline.Slots {
-		if slot.Kind == "queued_root" && !slot.Start.Before(handover.At) && !slot.Start.Before(entry.At) &&
-			!slot.Start.After(r.w.From) && entry.TreeAt(slot.Start) == iss.key {
-			return window.RootHandover{}, true
-		}
 	}
 	return handover, false
 }
@@ -1717,9 +1689,14 @@ func (r *run) due(iss *issueRun) bool {
 	return !iss.dueAt.IsZero() && !r.now.Before(iss.dueAt)
 }
 
-// waitingOn is what holds the issue at the run's moment and when that wait began: its own
-// recorded hold; open children holding a started parent (startedHold) or its merge and retro
-// (retroHold); its tree's closed gate; an unfinished blocked_by link the rule reads; open
+// waitingOn is what holds the issue at the run's moment and when that wait began.
+// Under the native root rule, a queued carried root waits only on links if it stands
+// at admitted; promotion reads neither its gate nor its children. Members of that
+// queued tree wait for its promotion before the ordinary checks.
+//
+// Those checks read its own recorded hold; open children holding a started parent
+// (startedHold) or its merge and retro (retroHold); its tree's closed gate; an
+// unfinished blocked_by link the rule reads; open
 // children holding its first worker phase (firstPhaseHold); and, under a built-in rule, an
 // accepted ancestor holding that admitted boundary (acceptedAncestorHold). That last wait has a
 // word of its own (WaitAcceptedAncestor): it holds the start alone, and a holder waiting on it
@@ -1766,9 +1743,8 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	tree := r.treeOf(iss)
 	if tree != iss.key {
 		if root := r.issues[tree]; root != nil && r.carriedRootQueued(root) {
-			handover, _ := r.rootHandover(root)
 			// A queued tree is live but has not opened a workflow lifecycle yet.
-			return WaitGate, handover.At
+			return WaitGate, root.rootQueuedAt
 		}
 	}
 	if since, held := r.startedHold(iss, tree); held {
@@ -2360,24 +2336,23 @@ func (r *run) parentOf(key string) string {
 // startIssue starts the next piece of an issue the rule named, passing over a key that cannot
 // start at this pass. A start that takes one of the cap's slots takes it where the issue holds
 // none; an issue that holds one keeps it until the rule releases it or the issue leaves the
-// workflow.
+// workflow. It reports whether it promoted a carried root and opened its tree.
 //
 // An issue whose work is under way starts nothing: the rule named it because it waits for a
 // slot while its work goes on, so it takes the slot and the work runs on where it stands. The
 // wait it stood in goes into its course as the wait before a return (recordReturn).
-func (r *run) startIssue(key string, slot bool) {
+func (r *run) startIssue(key string, slot bool) bool {
 	iss := r.issues[key]
 	if iss == nil {
-		return
+		return false
 	}
 	if r.carriedRootQueued(iss) {
 		// Opening the carried root's tree is a promotion, not another phase-work start.
 		// Keep its row, running piece, flight and due time exactly where they stand.
-		handover, _ := r.rootHandover(iss)
 		if slot && !iss.slot {
 			r.takeSlot(iss)
 		}
-		iss.rootPromotedFor = handover.At
+		iss.rootPromotedFor = iss.rootQueuedAt
 		iss.rootActiveAt = r.now
 		r.touch(iss)
 		// The native promotion also resumes the carried phase worker. Resume only work
@@ -2386,23 +2361,23 @@ func (r *run) startIssue(key string, slot bool) {
 			r.recordStart(iss)
 			r.startPiece(iss)
 		}
-		return
+		return true
 	}
 	if iss.running {
 		if slot && !iss.slot {
 			r.recordReturn(iss)
 			r.takeSlot(iss)
 		}
-		return
+		return false
 	}
 	if !r.startable(iss) {
-		return
+		return false
 	}
 	// The reads of the stretch before this start are of that stretch: where the run shortened it
 	// they come before the piece starts, and a loop one of them adds leaves the start to the pass
 	// that loop asks for.
 	if r.decideGapReads(iss) {
-		return
+		return false
 	}
 	if slot && !iss.slot {
 		r.takeSlot(iss)
@@ -2416,13 +2391,14 @@ func (r *run) startIssue(key string, slot bool) {
 	if !iss.started {
 		iss.started, iss.base = true, r.now
 	}
-	if r.shaped && r.rule.rootWaitKeepsSlot && iss.awaitingPersonResume() && r.treeOf(iss) == iss.key {
+	if r.nativeRootWaits() && iss.awaitingPersonResume() && r.treeOf(iss) == iss.key {
 		// LineAnswered's synchronous status write accompanies the actual resume, not
 		// the answer or its later Dispatch echo. It does not clear HandedOverFrom.
 		iss.rootActiveAt = r.now
 	}
 	r.recordStart(iss)
 	r.startPiece(iss)
+	return false
 }
 
 // startPiece runs what is left of the piece the issue stands at, places the facts of its work

@@ -113,40 +113,41 @@ type launch struct {
 }
 
 type issueTrace struct {
-	key, project    string
-	repo            string
-	dispatch        []DispatchEvent
-	entries         []window.Entry
-	visits          []visit
-	slots           []window.SlotSpan
-	waits           []window.Wait
-	turns           []window.Turn
-	turnClaims      []ClaimRef
-	pods            []window.PodSpan
-	gates           []window.GateEvent
-	children        []window.ChildFiling
-	leaves          []window.Leave
-	lingers         []window.Linger
-	ready           []time.Time
-	queueDrops      []window.QueueDrop
-	mergeForwards   []window.MergeForwardRound
-	mergeStateReads []window.MergeStateRead
-	freshRetries    []window.FreshRetry
-	handovers       []window.RootHandover
-	queuedDecisions []window.QueuedDecision
-	queued          []time.Time
-	workflow        []window.WorkflowSpan
-	// named is each tree a daemon line names the issue under, in line order. An entry's
-	// tree can be inferred from Dispatch; only these observations show the daemon's record.
-	named []window.TreeAt
-	// Slot evidence is kept per issue so admission notices never scan the project's history.
-	slotObservedAt     time.Time
+	key, project       string
+	repo               string
+	dispatch           []DispatchEvent
+	entries            []window.Entry
+	visits             []visit
+	slots              []window.SlotSpan
+	waits              []window.Wait
+	turns              []window.Turn
+	turnClaims         []ClaimRef
+	pods               []window.PodSpan
+	gates              []window.GateEvent
+	children           []window.ChildFiling
+	leaves             []window.Leave
+	lingers            []window.Linger
+	ready              []time.Time
+	queueDrops         []window.QueueDrop
+	mergeForwards      []window.MergeForwardRound
+	mergeStateReads    []window.MergeStateRead
+	freshRetries       []window.FreshRetry
+	queuedDecisions    []window.QueuedDecision
+	queued             []time.Time
+	workflow           []window.WorkflowSpan
 	launches           []launch
 	linkedPullRequests map[string]int
 	attributions       []DispatchAttribution
 	// podUID is the UID of the pod of the last of pods, as a launch in it named it; "" where only
 	// a pod's start line named that pod (podStarted).
 	podUID string
+
+	handovers []window.RootHandover
+	// named is each tree a daemon line names the issue under, in line order. An entry's
+	// tree can be inferred from Dispatch; only these observations show the daemon's record.
+	named []window.TreeAt
+	// Slot evidence is kept per issue so admission notices never scan the project's history.
+	slotObservedAt time.Time
 }
 
 type traceResult struct {
@@ -352,9 +353,7 @@ func (b *traceBuilder) unreadHandoverHistory() {
 		if entry == nil || entry.TreeAt(b.t.from) != key || iss.leftAt(b.t.from) {
 			continue
 		}
-		if !slices.ContainsFunc(iss.slots, func(slot window.SlotSpan) bool {
-			return !slot.Start.After(b.t.from) && (slot.End.IsZero() || slot.End.After(b.t.from))
-		}) {
+		if !iss.holdsSlotAt(b.t.from) {
 			continue
 		}
 		var handover window.RootHandover
@@ -371,13 +370,7 @@ func (b *traceBuilder) unreadHandoverHistory() {
 		if handover.At.IsZero() || evidenced && !handover.At.Before(b.t.from) {
 			continue
 		}
-		if !handover.RunningBy.IsZero() && !handover.RunningBy.After(b.t.from) {
-			continue
-		}
-		if slices.ContainsFunc(iss.slots, func(slot window.SlotSpan) bool {
-			return slot.Kind == "queued_root" && !slot.Start.Before(handover.At) && !slot.Start.After(b.t.from) &&
-				treeOf(iss, slot.Start) == key
-		}) {
+		if window.HandoverCleared(key, handover, iss.entries, iss.slots, b.t.from) {
 			continue
 		}
 		// readmit itself writes todo and HandedOver. Only a later Dispatch observation
@@ -392,38 +385,14 @@ func (b *traceBuilder) unreadHandoverHistory() {
 		if refuted {
 			continue
 		}
-		b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{Kind: "queued-root", Subject: key,
-			Reason: "unknown-initial-handover",
-			Detail: fmt.Sprintf("HandedOverFrom clear/promotion is unestablished between %s and %s",
-				handover.At.Format(time.RFC3339Nano), b.t.from.Format(time.RFC3339Nano))})
+		b.t.unplaced = append(b.t.unplaced, window.UnknownInitialHandover(key, handover.At, b.t.from))
 	}
 }
 
 // ownershipHandover identifies a possible legacy handover without inventing a mark fact.
 // A later own-tree phase move can prove promotion; ownership alone cannot say when it happened.
 func (iss *issueTrace) ownershipHandover(entry *window.Entry, until time.Time) window.RootHandover {
-	var handover window.RootHandover
-	var previous *window.Entry
-	for place := range iss.entries {
-		if each := &iss.entries[place]; each.At.Before(entry.At) {
-			previous = each
-		}
-	}
-	if previous != nil && entry.Tree == iss.key {
-		if from := previous.TreeAt(entry.At); from != "" && from != iss.key {
-			handover = window.RootHandover{At: entry.At, From: from}
-		}
-	}
-	tree := entry.Tree
-	for _, moved := range entry.Trees {
-		if moved.At.After(until) {
-			break
-		}
-		if tree != iss.key && moved.Tree == iss.key {
-			handover = window.RootHandover{At: moved.At, From: tree}
-		}
-		tree = moved.Tree
-	}
+	handover := window.OwnershipHandover(iss.key, iss.entries, entry, until)
 	for _, visit := range iss.visits {
 		if move := visit.out; !handover.At.IsZero() && move != nil && !move.at.Before(handover.At) && !move.at.After(until) &&
 			treeOf(iss, move.at) == iss.key && move.to != PhaseAdmitted && move.to != PhaseDone {
@@ -443,7 +412,7 @@ func (b *traceBuilder) handedOver(iss *issueTrace, l RootHandedOver, at time.Tim
 	entry := iss.entryAt(at)
 	if entry == nil {
 		if l.From != iss.key {
-			b.unplaced("queued-root", iss.key, "%s at %s has no generation entry of the issue", l.Msg, at.Format(time.RFC3339Nano))
+			b.unplaced(window.QueuedRootInput, iss.key, "%s at %s has no generation entry of the issue", l.Msg, at.Format(time.RFC3339Nano))
 		}
 		return
 	}
@@ -455,7 +424,7 @@ func (b *traceBuilder) handedOver(iss *issueTrace, l RootHandedOver, at time.Tim
 		_, newEntry, _ = b.formerTree(iss, entry, at)
 	}
 	if !known {
-		b.unplaced("queued-root", iss.key, "%s at %s follows daemon lines naming another tree with no entry of it",
+		b.unplaced(window.QueuedRootInput, iss.key, "%s at %s follows daemon lines naming another tree with no entry of it",
 			l.Msg, at.Format(time.RFC3339Nano))
 		return
 	}
@@ -505,13 +474,7 @@ func (b *traceBuilder) formerTree(iss *issueTrace, entry *window.Entry, at time.
 	if recorded || !observed {
 		return entry.TreeAt(at), false, true
 	}
-	var previous *window.Entry
-	for place := range iss.entries {
-		if each := &iss.entries[place]; each.At.Before(entry.At) {
-			previous = each
-		}
-	}
-	if previous != nil {
+	if previous := window.PreviousEntry(iss.entries, entry.At); previous != nil {
 		return previous.TreeAt(entry.At), true, true
 	}
 	return "", true, true
@@ -1094,8 +1057,8 @@ func (b *traceBuilder) onLine(line LogLine) {
 		b.backKind[l.Issue] = "waiting_on_issue"
 	case RootJoined:
 		iss := b.issue(l.Issue)
-		iss.noteTree(l.Tree, at)
 		if iss.openVisit() == nil && l.Generation > 0 {
+			iss.noteTree(l.Tree, at)
 			b.parked[l.Issue] = l.Generation
 		} else {
 			iss.movedInto(l.Tree, at)
