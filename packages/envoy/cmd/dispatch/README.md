@@ -7624,6 +7624,38 @@ Another answer, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DIS
 Match the line as `msg="dispatch: request"`: the previous-shared-token warning's message starts with the same words.
 The line is one synchronous write to stderr per request, so a log pipe that blocks stalls requests.
 
+## Handler error lines
+
+A server fault writes an ERROR line beside the request's access-log line: `dispatch: API handler failed`.
+A `500` the handler named also records its answer's `code`.
+An unreadable document writes a WARN line: `dispatch: API document outside Proof schema` for a stored tree outside the schema, `dispatch: API document history cannot load` for unloadable history, or `dispatch: API refused a document too large to store` for an oversized write.
+A schema refusal from a tree the server produced is logged at ERROR instead.
+A document holding an unknown element writes a separate warning that names those elements; an unknown enum value is named by its block and attribute, not by its text.
+
+Handler error lines never contain the error's message.
+A document refusal can quote private text, even after a handler formats it with `%v` and loses the error chain that identifies its class.
+The line instead records these fields where available:
+
+- `error.refusal`: the document refusal's fixed class.
+
+- `error.sentinel`: known error sentinels' fixed messages, joined by `; `.
+
+- `error.sqlstate` and `error.constraint`: a Postgres error's SQLSTATE and schema constraint name, never its detail or row values.
+
+- `error.types`: Go types in the error tree, outermost first.
+
+- `site`: the function and line that answered the error, past helpers that only forward it.
+
+- `route`: the registered route pattern, not the request path.
+
+Use the route and time to find the request's access-log line, which records its caller, path, status and duration.
+Document parsing and read-back refusals also omit document text from their logs while keeping the full refusal for the caller.
+A read-back mismatch logs its block id and difference kind; a parse refusal logs its class.
+
+Ask-repair interval summaries use the same structured error group, so a document refusal and a pass deadline remain visible together without document text.
+Boot tasks use that group when an error chain contains a recognized document refusal; other boot failures retain their existing diagnostic message.
+Counts, retry decisions and caller refusals are unchanged.
+
 ## Reads at a past time
 
 A read route of kind *answers* takes `as_of`, a past time, and answers what existed at that time, the cut, from the records that Dispatch keeps.
