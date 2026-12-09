@@ -363,3 +363,29 @@ test("Details reports a renderer that stopped answering before its state is read
   );
   expect(Date.now() - started).toBeLessThan(45_000);
 });
+
+// A held control, as `components/held-press.ts` holds one while its write is out: actionable at
+// its trial click, then disabled while the page answers, so the real click never finishes.
+for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as const) {
+  // SLOW(>=2s): The real click runs to its bound before the helper names why it did not finish.
+  test(`${helper} names a click that never finishes after its trial, before the action timeout @pr`, async ({
+    page,
+  }) => {
+    await drawDetails(page);
+    const button = page.getByRole("button", { exact: true, name: "Details" });
+    const click = button.click.bind(button);
+    button.click = async (options) => {
+      await click(options);
+      if (options?.trial) await button.evaluate((element) => element.setAttribute("disabled", ""));
+    };
+
+    const started = Date.now();
+    await expect(
+      helper === "clickWithRendererDiagnosis"
+        ? clickWithRendererDiagnosis("Details", button)
+        : clickExpandedControl("Details", button, "open")
+    ).rejects.toThrow("the renderer answers, but the click");
+    expect(Date.now() - started).toBeLessThan(45_000);
+    await expect(button).toHaveAttribute("data-clicks", "0");
+  });
+}

@@ -152,11 +152,6 @@ function endedBeforeDispatch(click: Bounded<void>): boolean {
 
 async function boundedClick(what: string, control: Locator): Promise<Bounded<void>> {
   const page = control.page();
-  // Do the normal actionability wait before the input bound: a page still drawing its
-  // control is not a renderer that stopped handling a click. A page that stops answering during
-  // that wait fails here, not at the suite's action timeout.
-  await waitBeforeClick(what, page, control.click({ trial: true }));
-
   const click = await settlesWithin(
     control.click({ timeout: clickActionTimeoutMs }),
     clickCompletionTimeoutMs
@@ -187,8 +182,10 @@ async function boundedClick(what: string, control: Locator): Promise<Bounded<voi
 }
 
 /** Clicks a control within the expect timeout and diagnoses a renderer that stops answering.
- *  It clicks once more only when Playwright ended the first click before it sent its input. */
+ *  It clicks once more only when Playwright ended the first click before it sent its input.
+ *  The normal trial wait runs once, so a retry cannot start another full actionability timeout. */
 export async function clickWithRendererDiagnosis(what: string, control: Locator): Promise<void> {
+  await waitBeforeClick(what, control.page(), control.click({ trial: true }));
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const click = await boundedClick(what, control);
     if (click.state === "finished") return;
@@ -220,6 +217,7 @@ export async function clickExpandedControl(
   expectedElement: Locator = control
 ): Promise<void> {
   const expectedAttribute = expected === "open" ? "true" : "false";
+  await waitBeforeClick(what, control.page(), control.click({ trial: true }));
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const click = await boundedClick(what, control);
     const beforeDispatch = endedBeforeDispatch(click);

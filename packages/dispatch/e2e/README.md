@@ -405,6 +405,8 @@ After each window that misses the state, it probes the renderer again, so the la
 `setExpanded` clicks only when the control does not already show the requested state.
 Its first read of that state uses the same windows and silence bound as the trial click.
 Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
+The normal actionability trial runs only before the first attempt.
+The retry uses the real click's 15 s bound instead of starting another 45 s trial wait.
 `clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
 
 `e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.

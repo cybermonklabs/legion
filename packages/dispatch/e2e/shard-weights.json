@@ -3154,7 +3154,7 @@
         "children: a child's priority write moves its active time in the open parent's Children tab within 2 s": 1.94,
         "document panel: a new comment citing a project document shows in its open Referenced by panel within 2 s": 2.21,
         "document panel: an edit of a comment on a project document shows its new text in the document's open Referenced by panel within 2 s": 2.34,
-        "inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s @pr": 1.22,
+        "inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s": 1.22,
         "inbox: an issue closed while the Inbox read is in flight drops its ask from the Inbox": 3.06,
         "reference: a title written while the reference's read is in flight shows after leaving the page and coming back": 1.94,
         "replies: an issue's new title shows on the open Inbox's Reply row within 2 s": 1.93,
