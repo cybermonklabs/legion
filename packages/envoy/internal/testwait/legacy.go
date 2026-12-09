@@ -43,17 +43,14 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 	t.Helper()
 	var value T
 	end, bounded := GiveUpAt(t)
-	var started time.Time
-	if bounded {
-		started = currentClock().Now()
-	}
+	started := beganAt(bounded)
 	for {
 		var holds bool
 		if value, holds = read(); holds {
 			return value
 		}
 		if bounded && !currentClock().Now().Before(end) {
-			gaveUp(t, what, started, end, func() string { return describe(value) })
+			gaveUp(t, what, started, end, func() string { return shared.Describe(value) })
 			return value
 		}
 		time.Sleep(poll)

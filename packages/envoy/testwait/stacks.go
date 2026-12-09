@@ -1,6 +1,7 @@
 package testwait
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"regexp"
@@ -35,10 +36,6 @@ type Wait struct {
 	// test steps gives the span the wait waited as it gives the span it began late. Zero reads
 	// time.Now() in its place, for a caller whose Began is the wall clock's.
 	GaveUp time.Time
-	// Spent says the caller's clock had already passed End when the wait began.
-	Spent bool
-	// When says when the stacks were read. Empty means the wait gave up itself.
-	When string
 }
 
 // DeadlineLess is the EndDescription of a Wait or a Bound that ends at the test binary's deadline
@@ -79,32 +76,28 @@ func record(c *waited) {
 	binary.Unlock()
 }
 
-// Diagnostics is the stack text that follows the failure of wait in t. A wait that reached its end
-// records itself and prints a dump. A wait that began after its own end did not wait: its line says
-// it is collateral, how long it waited, how far after its caller's end it began, and names the
-// longest completed testwait wait recorded so far, a deadline bound of a test still running that
-// has ended among them (endedBounds); it records nothing of its own. Where no give-up of the
-// binary has printed the goroutine stacks yet, it prints them after that line, so a binary whose
-// deadline a wait outside testwait used up still prints them once; otherwise it prints the line
-// alone, as the earlier dump shows what the binary was doing. How long a wait waited runs from
-// Began to GaveUp, or to time.Now() where GaveUp is zero.
-func Diagnostics(t testing.TB, wait Wait) string {
-	text, _ := diagnostics(t, wait)
-	return text
-}
-
-// diagnostics is Diagnostics, and whether its text holds the goroutine stacks.
-func diagnostics(t testing.TB, wait Wait) (string, bool) {
+// diagnostics is the stack text that follows the failure of wait in t, and whether that text holds
+// the goroutine stacks. A wait that reached its end records itself and prints a dump. A wait that
+// began after its own end (Began is not before End) did not wait: its line says it is collateral,
+// how long it waited, how far after its caller's end it began, and names the longest completed
+// testwait wait recorded so far, a deadline bound of a test still running that has ended among them
+// (endedBounds); it records nothing of its own. Where no give-up of the binary has printed the
+// goroutine stacks yet, it prints them after that line, so a binary whose deadline a wait outside
+// testwait used up still prints them once; otherwise it prints the line alone, as the earlier dump
+// shows what the binary was doing. How long a wait waited runs from Began to GaveUp, or to
+// time.Now() where GaveUp is zero. when says when the stacks were read; empty means as the wait
+// gave up.
+func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	gaveUp := wait.GaveUp
 	if gaveUp.IsZero() {
 		gaveUp = time.Now()
 	}
 	duration := gaveUp.Sub(wait.Began)
-	when := wait.When
 	if when == "" {
 		when = "as the wait gave up"
 	}
-	if !wait.Spent {
+	spent := !wait.Began.Before(wait.End)
+	if !spent {
 		binary.Lock()
 		// Only a wait longer than the one recorded allocates a waited record, reads t.Name, and escapes What.
 		candidate := waited{duration: duration}
@@ -113,7 +106,7 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 		}
 		binary.stacksPrinted = true
 		binary.Unlock()
-		return dumpStacks(t.Name(), when, traces()), true
+		return dumpStacks(t.Name(), when), true
 	}
 
 	late := wait.Began.Sub(wait.End)
@@ -136,7 +129,7 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	if !first {
 		return line, false
 	}
-	return line + dumpStacks(t.Name(), when, traces()), true
+	return line + dumpStacks(t.Name(), when), true
 }
 
 // traces is the trace of every goroutine, from one dump of them all. runtime.Stack writes the
@@ -161,7 +154,7 @@ func printStacks(t testing.TB, stacks string) {
 // Fail fails t with text through t.Fatalf, for every testing.TB, so a double whose Fatalf fails no
 // test reads a give-up's text at the moment it fails. Fatalf ends the goroutine (by runtime.Goexit,
 // or for some doubles by a panic) or returns, and each runs the step Fail defers: where t.Failed
-// then reports true, it marks t's watch explicit (markExplicit) and prints wait's Diagnostics,
+// then reports true, it marks t's watch explicit (markExplicit) and prints wait's diagnostics,
 // which records a wait that reached its end in the binary's state (a spent wait records none) and
 // reads the stacks on the waiting goroutine inside Fatalf's exit, so that goroutine's stack is
 // still first and still runs through the wait's frames. A test, or a double that keeps its test's
@@ -172,7 +165,8 @@ func Fail(t testing.TB, text string, wait Wait) {
 	defer func() {
 		if t.Failed() {
 			markExplicit(t)
-			printStacks(t, Diagnostics(t, wait))
+			text, _ := diagnostics(t, wait, "")
+			printStacks(t, text)
 		}
 	}()
 	t.Fatalf("%s", text)
@@ -224,9 +218,11 @@ func readTrace(trace string) *goroutine {
 		case strings.HasPrefix(line, "testing.runTests("):
 			g.runner = true
 		}
-		if created := traceCreator.FindStringSubmatch(line); created != nil && !creatorRead {
-			g.creator, _ = strconv.Atoi(created[2])
-			creatorRead = true
+		if !creatorRead && strings.HasPrefix(line, "created by ") {
+			if created := traceCreator.FindStringSubmatch(line); created != nil {
+				g.creator, _ = strconv.Atoi(created[2])
+				creatorRead = true
+			}
 		}
 	}
 	g.test = g.test && !g.runner
@@ -311,8 +307,8 @@ type groupKey struct {
 
 const groupIDs = 20
 
-func dumpStacks(name, when string, traces []string) string {
-	goroutines := ownTraces(traces)
+func dumpStacks(name, when string) string {
+	goroutines := ownTraces(traces())
 	counts := map[owner]int{}
 	var groups []*stackGroup
 	index := map[groupKey]*stackGroup{}
@@ -330,7 +326,7 @@ func dumpStacks(name, when string, traces []string) string {
 		}
 		group.goroutines = append(group.goroutines, g)
 	}
-	slices.SortStableFunc(groups, func(a, b *stackGroup) int { return int(a.owner) - int(b.owner) })
+	slices.SortStableFunc(groups, func(a, b *stackGroup) int { return cmp.Compare(a.owner, b.owner) })
 
 	var out strings.Builder
 	fmt.Fprintf(&out, "testwait: %s: the goroutine stacks %s: %d goroutines: the waiting one, %d this test started, %d whose creator is no longer running, %d of the test binary, and %d other running tests started, which are not printed\n",

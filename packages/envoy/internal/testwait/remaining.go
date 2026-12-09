@@ -22,7 +22,7 @@ const unbounded = time.Duration(1 << 60)
 // bounded by it ends on its fact or gives up with spare left, never at a fixed span. With spare or
 // less left there is no span to wait, and Remaining fails t at once on the one line Left gives,
 // written to stderr first, as a wait that gives up writes its line (gaveUp). After that line comes
-// the one a wait begun past its end prints (shared.Diagnostics): that its give-up is collateral,
+// the one a wait begun past its end prints (shared.Fail): that its give-up is collateral,
 // and the longest completed testwait wait recorded so far, or that none is recorded yet, then the
 // goroutine stacks where no give-up of the binary has printed them yet.
 // Callers not yet moved still use this; it goes with its last caller.
@@ -34,7 +34,7 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 		deadline, _ := t.Deadline()
 		text := err.Error()
 		_, _ = os.Stderr.WriteString(text + "\n")
-		fail(t, text, shared.Wait{Began: started, End: deadline.Add(-spare), Spent: true, EndDescription: shared.DeadlineLess(spare)})
+		shared.Fail(t, text, shared.Wait{Began: started, End: deadline.Add(-spare), EndDescription: shared.DeadlineLess(spare)})
 	}
 	return left
 }

@@ -252,13 +252,12 @@ func (w *watcher) diagnose(t testing.TB, now time.Time) bool {
 		Began:          candidate.Began,
 		End:            candidate.End,
 		EndDescription: candidate.EndDescription,
-		Spent:          spent,
-		When:           "read at " + clockOf(now) + ", during the watch's cleanup, " + of,
 	}
 	if !spent {
 		wait.GaveUp = candidate.End
 	}
-	text, read := diagnostics(t, wait)
+	when := "read at " + clockOf(now) + ", during the watch's cleanup, " + of
+	text, read := diagnostics(t, wait, when)
 	// now is the moment the header says the stacks were read; reported is when the watch's cleanup reports it.
 	reported := time.Now()
 	if !read {
@@ -328,4 +327,4 @@ func callerSite(prefix string) string {
 }
 
 // packagePrefix begins the name of each function of this package, for Watch's callerSite.
-var packagePrefix = reflect.TypeOf(watcher{}).PkgPath() + "."
+var packagePrefix = reflect.TypeFor[watcher]().PkgPath() + "."

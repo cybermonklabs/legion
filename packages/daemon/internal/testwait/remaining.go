@@ -28,7 +28,7 @@ const unboundedRemaining = time.Duration(1 << 60)
 // still leaves its test the margin to fail in and run its cleanups. With giveUpMargin or less
 // left there is no span a wait could run on, so Remaining fails t there, on one line naming the
 // deadline and the margin, and returns nothing; after that line comes the one a wait begun past
-// its end prints (shared.Diagnostics): that its give-up is collateral, and the longest completed
+// its end prints (shared.Fail): that its give-up is collateral, and the longest completed
 // testwait wait recorded so far, or that none is recorded yet, then the goroutine stacks where no
 // give-up of the binary has printed them yet. Otherwise the span it gives ends at the deadline less
 // giveUpMargin, which is watched (shared.Watch): where a test fails after its wait gave up there,
@@ -46,7 +46,7 @@ func Remaining(t *testing.T) time.Duration {
 		started := time.Now()
 		text := fmt.Sprintf("testwait.Remaining: the test binary's deadline %s is %s away, less than the %s margin a wait leaves its test to fail in and run its cleanups",
 			deadline.Format(time.RFC3339Nano), left.Round(time.Millisecond), giveUpMargin)
-		fail(t, text, shared.Wait{Began: started, End: end, Spent: true, EndDescription: shared.DeadlineLess(giveUpMargin)})
+		shared.Fail(t, text, shared.Wait{Began: started, End: end, EndDescription: shared.DeadlineLess(giveUpMargin)})
 	}
 	shared.Watch(t, shared.Bound{Function: "Remaining", End: end, EndDescription: shared.DeadlineLess(giveUpMargin), Caller: packagePrefix})
 	return left - giveUpMargin
