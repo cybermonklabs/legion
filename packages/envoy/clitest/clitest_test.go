@@ -289,7 +289,7 @@ func TestConformanceFailsWhenAHiddenCommandCompletes(t *testing.T) {
 func TestConformanceFailsOnAFlagErrorThatExits1(t *testing.T) {
 	t.Parallel()
 	requireFails(t, flagErrorExits1, "", []string{"unknown-flag"},
-		"clitest.test --clitest-unknown-flag: exit 1, want 2",
+		binaryName+" --clitest-unknown-flag: exit 1, want 2",
 		"alpha --clitest-unknown-flag: exit 1, want 2",
 		"group child --clitest-unknown-flag: exit 1, want 2",
 	)
@@ -300,7 +300,7 @@ func TestConformanceFailsOnAFlagErrorThatExits1(t *testing.T) {
 func TestConformanceFailsWhenOnlyTheRootsFlagErrorExits1(t *testing.T) {
 	t.Parallel()
 	out := requireFails(t, rootFlagErrorExits1, "", []string{"unknown-flag"},
-		"clitest.test --clitest-unknown-flag: exit 1, want 2",
+		binaryName+" --clitest-unknown-flag: exit 1, want 2",
 	)
 	if strings.Contains(out, "alpha --clitest-unknown-flag: exit") {
 		t.Errorf("the report on %s names alpha's run, whose flag error exits 2\n%s", rootFlagErrorExits1, out)
@@ -312,7 +312,7 @@ func TestConformanceFailsWhenOnlyTheRootsFlagErrorExits1(t *testing.T) {
 func TestConformanceFailsOnAPanicThatExits2(t *testing.T) {
 	t.Parallel()
 	requireFails(t, panicsOnUsageError, "", []string{"typo", "unknown-flag", "usage-error"},
-		`clitest.test --clitest-unknown-flag: its output does not name "--clitest-unknown-flag"`,
+		binaryName+` --clitest-unknown-flag: its output does not name "--clitest-unknown-flag"`,
 		`completion clitest-unknown-shell: its output does not name "clitest-unknown-shell"`,
 		`help clitest-unknown-topic: its output does not name "clitest-unknown-topic"`,
 		`internax: its output does not name "internax"`,
@@ -359,8 +359,8 @@ func TestConformanceFailsOnAHelpThatPrintsNothing(t *testing.T) {
 func TestConformanceFailsWhenHelpOfACommandIsTheRootsHelp(t *testing.T) {
 	t.Parallel()
 	requireFails(t, helpIgnoresItsCommand, "", []string{"help"},
-		"help alpha: printed what clitest.test help prints, the root's help",
-		"help pass: printed what clitest.test help prints, the root's help",
+		"help alpha: printed what "+binaryName+" help prints, the root's help",
+		"help pass: printed what "+binaryName+" help prints, the root's help",
 	)
 }
 
@@ -395,7 +395,7 @@ func TestConformanceFailsWhenAnUnknownHelpTopicExits1(t *testing.T) {
 func TestConformanceFailsWhenAFlagAfterAPositionalDoesNotParse(t *testing.T) {
 	t.Parallel()
 	requireFails(t, flagsBeforeArgumentsOnly, "", []string{"flag-after-positional"},
-		"alpha clitest-positional --help: printed other than clitest.test alpha --help does",
+		"alpha clitest-positional --help: printed other than "+binaryName+" alpha --help does",
 		"group clitest-positional --help: exit 2, want 0",
 		"group child clitest-positional --help: exit 1, want 0",
 	)
@@ -808,6 +808,10 @@ func testBinary(t *testing.T) string {
 	}
 	return self
 }
+
+// binaryName is the file name of this test binary, by which a report of Conformance on it names
+// the root's runs: clitest.test under go test, and the target's name, clitest_test, under Bazel.
+var binaryName = filepath.Base(os.Args[0])
 
 // fakeCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
 // process that has fakeEnv set was started as a fake, and TestMain runs such a process as the fake,
