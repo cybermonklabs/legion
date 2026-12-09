@@ -549,7 +549,7 @@ judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a
 # profile; model-standin.ts answers any model a request names, and the transcript of a run on it
-# names this one (rig.test.ts, "the model stand-in mode routes the provider to model-standin.ts").
+# names this one.
 # The base its block names until a run routes it to the run's own stand-in (route_model_standin) is
 # a name that resolves nowhere, so a run that was not routed reaches no model at all.
 model_standin=standin/standin-model

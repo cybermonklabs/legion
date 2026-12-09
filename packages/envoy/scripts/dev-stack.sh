@@ -161,7 +161,7 @@ set -euo pipefail
 # VERSION, where MAJOR.MINOR is older than 5.1. The wait at the end (`wait -n -p`, which names the
 # process that stopped) is bash 5.1's: an older bash refuses -p there, and the loop around it never
 # sees a process stop and spins at once forever. So the first command hands it this bash's own
-# version, before anything is created or started; scripts/dev-stack.test.sh runs it with others.
+# version, before anything is created or started.
 refuse_old_bash() {
   if (($1 < 5 || ($1 == 5 && $2 < 1))); then
     echo "dev-stack: needs bash 5.1 or newer (for wait -n -p), and this is bash $3" >&2
@@ -183,8 +183,7 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 
 # The stop's grace and a readiness request's bound when the caller sets neither
-# DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below). Each is a
-# line of its own: scripts/dev-stack.test.sh reads both here rather than copying the numbers.
+# DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below).
 DEFAULT_STOP_GRACE_SECONDS=10
 DEFAULT_READINESS_REQUEST_SECONDS=5
 
@@ -337,7 +336,7 @@ fi
 # created: a value bash arithmetic cannot read would end the stop between the kills and the drops,
 # and one with a leading zero it reads as octal. A variable that is set is checked even when
 # empty, which would otherwise read as unset. The stop reads its grace where it runs
-# (stop_bounded), so scripts/dev-stack.test.sh can run it alone. ---
+# (stop_bounded). ---
 for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; do
   if [[ -v $bound ]] && ! [[ ${!bound} =~ ^[1-9][0-9]{0,3}$ ]]; then
     echo "dev-stack: $bound must be a whole number of seconds from 1 to 9999, not '${!bound}'" >&2

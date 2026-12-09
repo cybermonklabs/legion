@@ -100,7 +100,6 @@ function tool(name: string): string {
 const dir = temporaryDirectory("claude-backend-choices-test");
 // Separate PATH directories keep the driver's proof-human client apart from its services.
 const hostBin = join(dir, "host");
-const standIns = join(dir, "stand-ins");
 const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
@@ -122,7 +121,7 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, standIns, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
+  for (const made of [hostBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
@@ -339,7 +338,7 @@ fact path "$PATH"`;
   test(
     "with LEGION_ROLE set, as in a Legion issue pod: the role's own variables are gone, named, and the run's inputs, the broker's client, HOME, PATH and TMPDIR stay",
     () => {
-      const r = run(scrub, [standIns, hostBin], { ...role, ...kept });
+      const r = run(scrub, [hostBin], { ...role, ...kept });
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
       expect(r.code).toBe(0);
       expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(role).sort());
@@ -348,7 +347,7 @@ fact path "$PATH"`;
       for (const name of [...Object.keys(kept), "PATH"]) expect(left).toContain(name);
       expect(r.facts.get("home")).toBe(kept.HOME);
       expect(r.facts.get("tmpdir")).toBe(dir);
-      expect(r.facts.get("path")).toBe([standIns, hostBin].join(":"));
+      expect(r.facts.get("path")).toBe(hostBin);
     },
     slow
   );
@@ -368,7 +367,7 @@ host.describe("the driver's gh as the proof human (route_proof_human_gh)", () =>
     ".data.viewer.login",
   ];
   // A pod's PATH, the wrapper gh first, as /opt/legion/bin leads it, and the real gh after it.
-  const podPath = [wrapperBin, nativeGhBin, agentSecretsBin, standIns, hostBin];
+  const podPath = [wrapperBin, nativeGhBin, agentSecretsBin, hostBin];
   const route = `fact path_before "$PATH"
 route_proof_human_gh
 fact proof_human_bin "$proof_human_bin"
@@ -482,7 +481,7 @@ fact rig_path "$rig_path"`;
 });
 
 host.describe("the run's GitHub credential restrictions (read_role_apps, write_role_apps)", () => {
-  const proxyPath = [airlockBin, standIns, hostBin];
+  const proxyPath = [airlockBin, hostBin];
   // Use the script's GitHub App defaults and route helpers.
   const route = `read_role_apps
 write_role_apps
