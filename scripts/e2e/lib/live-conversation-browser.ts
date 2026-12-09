@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import {
   AGENT_STREAM_HISTORY_PROBE,
   type AgentStreamTurnFrame,
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
 import type { BrowserType, Page, Route } from "@playwright/test";
@@ -18,11 +19,19 @@ import {
 
 const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
+/** `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as `Request.headers()` names it: lower-cased. */
+const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 
 /** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 /** A history page the thread read: its HTTP status, its frames, and whether it names an older one. */
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
+/**
+ * An answer to the page's history support probe: its address, its HTTP status, and whether the
+ * probe's request sent `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as exactly `true`, the header that
+ * asks Dispatch to answer a session with no history reply 200 `supported: false` rather than 409.
+ */
+export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
 /** The delivery mode the composer sends in: a Send, or an Aside. */
 export type SendMode = "steer" | "aside";
 /**
@@ -128,12 +137,22 @@ export class ConversationPage {
   readonly replies: { session: string; responding: boolean }[] = [];
   readonly errors: string[] = [];
   /**
-   * The address of each console error that is the history support probe's own HTTP refusal
-   * (`/stream/history?before=probe`), also counted in `errors`. Only a reference run of the merge
-   * base's own Dispatch and web may hold such an error and still record its rows: that web sends
-   * the probe that answers 409 for a session with no history responder.
+   * The address of each console error that came from the history support probe's own address
+   * (`/stream/history?before=probe` for the session the page shows), also counted in `errors`.
+   * The address says where an error came from, not what answered: `historyProbeResponses` holds
+   * each HTTP status, and `historyProbeFailures` records failed probes. Only a reference
+   * run of the merge base's own Dispatch and web may hold such errors and still record its rows,
+   * and only where every one of them is a 409 and no probe failed: that web sends the probe that
+   * answers 409 for a session with no history responder.
    */
   readonly historyProbeErrors: string[] = [];
+  /** Each answer to the history support probe for the session the page shows, as it came. */
+  readonly historyProbeResponses: HistoryProbeResponse[] = [];
+  /**
+   * The address of each history probe Playwright reports as failed, even if response headers
+   * arrived before the transfer failed. No other request data is kept.
+   */
+  readonly historyProbeFailures: string[] = [];
   /** The history pages this document's thread read for its session, in the order they came. */
   readonly pages: HistoryRead[] = [];
   readonly page: Page;
@@ -188,8 +207,17 @@ export class ConversationPage {
     });
     // A history page the thread read (`/stream/history?before=<cursor>`): its frames join the
     // capture, so a row drawn from a page is checked against the frame that drew it. The support
-    // probe reads no frames.
+    // probe reads no frames: its answer's status, and whether its request sent the probe header,
+    // join `historyProbeResponses`, and none of the request's other headers is kept.
     page.on("response", (response) => {
+      if (this.isHistoryProbe(response.url())) {
+        this.historyProbeResponses.push({
+          probeHeader: response.request().headers()[probeHeader] === "true",
+          status: response.status(),
+          url: response.url(),
+        });
+        return;
+      }
       const url = new URL(response.url());
       const before = url.searchParams.get("before");
       const session = /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
@@ -206,6 +234,9 @@ export class ConversationPage {
         (body: unknown) => this.capturePage(document, session, response.status(), fields(body)),
         () => this.capturePage(document, session, response.status(), {})
       );
+    });
+    page.on("requestfailed", (request) => {
+      if (this.isHistoryProbe(request.url())) this.historyProbeFailures.push(request.url());
     });
   }
 

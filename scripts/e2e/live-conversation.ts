@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import type { HistoryProbeResponse } from "./lib/live-conversation-browser";
 import type { Report } from "./lib/live-conversation-check";
 import {
   type NativeAttachmentInventoryEntry,
@@ -258,6 +259,8 @@ ordering defects proved. Exit 2: invalid proof.`);
   let cases: Report[] = [];
   let browserErrors: string[] = [];
   let historyProbeErrors: string[] = [];
+  let historyProbeResponses: HistoryProbeResponse[] = [];
+  let historyProbeFailures: string[] = [];
   let nativeInventory: NativeAttachmentInventoryEntry[] = [];
   let nativePiProvider: NativePiProviderProof | undefined;
   let nativeMentionProvider: NativeMentionAdmission | undefined;
@@ -334,6 +337,8 @@ ordering defects proved. Exit 2: invalid proof.`);
       async (view) => {
         browserErrors = view.errors;
         historyProbeErrors = view.historyProbeErrors;
+        historyProbeResponses = view.historyProbeResponses;
+        historyProbeFailures = view.historyProbeFailures;
         view.olderDispatch = values["older-dispatch"] === true;
         if (oldPlugin) return codexOldPluginScenario(view, checkedRig, reference);
         if (codexSteps.length > 0) {
@@ -481,15 +486,24 @@ ordering defects proved. Exit 2: invalid proof.`);
   ) {
     failures.push("No row was drawn above a pending Send while the reader was scrolled up");
   }
-  // The merge base's own web sends the history support probe that answers 409 for a session with
-  // no history responder, which Chromium logs as a console error, so its reference run may hold
-  // that error and still record its rows. Every other run, and every other error, stays invalid.
-  const referenceProbeOnly =
-    label === "reference" && browserErrors.length === historyProbeErrors.length;
+  // The merge base's own web sends the history support probe, and its Dispatch answers 409 for a
+  // session with no history responder, which Chromium logs as a console error at the probe's
+  // address. A reference run may hold those errors and still record its rows, but the address
+  // alone excuses none: every browser error must be at the probe's address, the probe's 409
+  // answers must be exactly as many as those errors, every other answer to the probe must be a
+  // 2xx, and no probe request may have failed, whether or not Chromium logged it. A probe answered
+  // 400, 403 or 500, a failed probe, a page error or any other error leaves
+  // the reference invalid, and every other run stays invalid on any browser error.
+  const probeRefusals = historyProbeResponses.filter(({ status }) => status === 409).length;
+  const referenceErrorsExcused =
+    browserErrors.length === historyProbeErrors.length &&
+    historyProbeErrors.length === probeRefusals &&
+    historyProbeFailures.length === 0 &&
+    historyProbeResponses.every(({ status }) => status === 409 || (status >= 200 && status < 300));
   const valid =
     cases.length > 0 &&
     cases.every((item) => item.failures.length === 0) &&
-    (browserErrors.length === 0 || referenceProbeOnly) &&
+    (label === "reference" ? referenceErrorsExcused : browserErrors.length === 0) &&
     failures.length === 0;
   const verdict = !valid
     ? "invalid proof"
@@ -512,6 +526,8 @@ ordering defects proved. Exit 2: invalid proof.`);
       {
         browserErrors,
         historyProbeErrors,
+        historyProbeResponses,
+        historyProbeFailures,
         cases,
         failures,
         label,

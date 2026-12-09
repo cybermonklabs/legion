@@ -414,6 +414,28 @@ The head run refuses to start without `--codex-reference`, and the first prints 
 Both require no refusal in `dispatch.log` during the step, some fixture row as a live frame, and some message frame with no `order`, which the merge base's host never writes.
 The head run requires no browser error.
 The reference run allows one kind of browser error: the merge base's web sends the history support probe, which that Dispatch answers `409 AGENT_HISTORY_NO_ANSWER` for a host with no history responder, and Chromium logs that answer.
-The report lists each such error's address under `historyProbeErrors`, and any other browser error makes the reference run invalid.
+The report records these probe fields:
+
+- `historyProbeErrors`: URLs of console errors from this session's support probe.
+
+- `historyProbeResponses`: each response's URL, HTTP status and `probeHeader` boolean.
+
+- `probeHeader`: whether Playwright's request headers contain `X-Dispatch-Agent-History-Probe: true` (`DISPATCH_AGENT_HISTORY_PROBE_HEADER`).
+
+- `historyProbeFailures`: URLs of transfers that Playwright reports through `requestfailed`, even if response headers arrived.
+
+These report fields contain no other headers, request bodies or failure text.
+The reference exception requires all four conditions:
+
+1. Every browser error comes from the support probe's URL.
+
+2. The number of HTTP 409 responses equals the number of those errors.
+
+3. Every other probe response has a 2xx status.
+
+4. No probe transfer failed.
+
+A matching URL alone excuses nothing.
+HTTP 400, 403 and 500 responses, failed transfers, page errors and unrelated console errors invalidate the reference.
 The control is the second command against a Dispatch or a web app built to refuse or throw on a message frame with no `order`, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
 Each run writes `<reference|head>-codex-old-plugin-report.json` and `<reference|head>-codex-old-plugin-trace.zip`, whose case records the host's version and digests, the fixture's digest, what the transport carried, the refusals and the rows drawn.

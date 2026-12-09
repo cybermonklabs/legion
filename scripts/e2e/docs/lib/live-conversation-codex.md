@@ -27,5 +27,14 @@ Neither marker counts as the required live fixture frame.
 It records the host's version and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, what the transport carried by mode and kind, and the message frames that carried no `order`, of which there must be some.
 It reads `dispatch.log` only from the byte offset recorded at the start of the step.
 It fails on a browser error, on a `level=ERROR` line of `dispatch.log` written during the step, and on a `level=WARN` line there that names an agent, a frame or a stream.
-The one exception is a reference run's console error for the merge base's own history support probe (`historyProbeErrors` in the report, from `ConversationPage`), which that web sends and its Dispatch answers 409 for a host with no history responder.
+The one exception is a reference run's console error for the merge base's own history support probe, which that web sends and its Dispatch answers 409 for a host with no history responder.
+`ConversationPage` records candidate console-error URLs in `historyProbeErrors`.
+It records response URLs, statuses and the public probe-header flag in `historyProbeResponses`.
+It records failed HTTP transfers in `historyProbeFailures`, from Playwright's `requestfailed` event.
+A transfer can fail after response headers arrive.
+These report fields contain no other headers, request bodies or failure text.
+The reference exception requires matching console-error and HTTP 409 counts.
+Every browser error must come from the support probe's URL.
+Every other probe response must be 2xx, and no probe transfer may fail.
+Other statuses, failed transfers and unrelated browser errors invalidate the reference.
 Run against the merge base's own Dispatch and web, it records each row that view draws, by its id and its words; run with that report, it requires each of those rows, live and after the reload.
