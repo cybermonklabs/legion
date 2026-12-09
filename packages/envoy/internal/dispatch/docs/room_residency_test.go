@@ -778,26 +778,26 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 		closes bool
 		// drains says the close must exhaust its drain budget before it can try the held room.
 		drains bool
-		close  func(service *Service, artifactID string) error
+		close  func(t *testing.T, service *Service, artifactID string) error
 	}{
-		{"control: nothing closes the room", false, false, false, func(*Service, string) error { return nil }},
-		{"an issue's close closes the room", false, true, false, func(service *Service, _ string) error {
+		{"control: nothing closes the room", false, false, false, func(*testing.T, *Service, string) error { return nil }},
+		{"an issue's close closes the room", false, true, false, func(_ *testing.T, service *Service, _ string) error {
 			if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 				return err
 			}
 			service.issueOpenChanged(context.Background(), "DOC-1")
 			return nil
 		}},
-		{"Evict closes the room", false, true, false, func(service *Service, artifactID string) error {
+		{"Evict closes the room", false, true, false, func(_ *testing.T, service *Service, artifactID string) error {
 			return service.Evict(context.Background(), artifactID)
 		}},
-		{"a failed room is evicted", false, true, false, func(service *Service, artifactID string) error {
+		{"a failed room is evicted", false, true, false, func(_ *testing.T, service *Service, artifactID string) error {
 			service.failRoom(artifactID, errors.New("test: room failed"))
 			return service.awaitRoomRecovery(context.Background(), artifactID)
 		}},
 		// Shutdown exhausts its drain budget on the paused append, then retries the room while
 		// the publish is still inside it. The test advances the armed budget on its clock.
-		{"Shutdown with a connected editor", true, true, true, func(service *Service, _ string) error {
+		{"Shutdown with a connected editor", true, true, true, func(t *testing.T, service *Service, _ string) error {
 			ctx := testwait.Context(t)
 			err := service.Shutdown(ctx)
 			if ctx.Err() != nil {
@@ -919,7 +919,7 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 				}
 			}
 			closed := make(chan error, 1)
-			go func() { closed <- test.close(service, artifactID) }()
+			go func() { closed <- test.close(t, service, artifactID) }()
 			if test.drains {
 				drainClock.AwaitArmedAt(t, "Shutdown's drain budget", drainClock.Now().Add(ShutdownDrainBudget))
 				drainClock.Advance(ShutdownDrainBudget)
