@@ -177,9 +177,9 @@ const (
 	SessionPullFlushAnswered SessionPullFlushEnd = iota + 1
 	// SessionPullFlushEndedByCaller: Detach's caller's context ended before the server answered.
 	SessionPullFlushEndedByCaller
-	// SessionPullFlushEndedOtherwise: anything else ended it before the server answered, nats.go's
-	// own bound on the drain (sessionPullFlushBound from the drain's start) or the connection's
-	// close among them.
+	// SessionPullFlushEndedOtherwise: anything else ended it before the server answered, such as
+	// the confirmation-flush deadline (sessionPullFlushBound from the drain's start) or the
+	// connection's close.
 	SessionPullFlushEndedOtherwise
 )
 
