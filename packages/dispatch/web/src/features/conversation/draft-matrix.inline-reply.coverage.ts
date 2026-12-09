@@ -22,6 +22,7 @@ const REASONS = {
   10: "10. The read mark's ref on the newest card (`register`) moves to the view's copy of it while a thread is open; it marks the issue read and moves no reply. The margin's thread reply is the margin file's, and the app shell's forms are the sign-in file's.",
   11: "11. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`rootDeleted`). A delete that lands while the reply is open unmounts it as Collapse thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the host's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
   12: "12. The list draws its cards in steps (`useDrawnCount`), and a card a step has drawn stays mounted with its reply while the list holds it and its filter stands: a later step adds cards below it and hands React the very element it drew the card with (`kept`), a render of the tab hands it an element of the same key, which React updates in place, cards listed above it carry the count on past it, and a far card's hold on its references' reads (`HeldUntilNear`, from `cards`) changes what those references read and how its body draws them, never its reply. A change of the list's filter (`resetKey`) draws the list from its first ten cards again, which unmounts each card further down, and its reply, as Collapse thread does, and the step that draws it again opens it on the same thread's send name, as a card listed again does.",
+  13: "13. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
 } as const;
 
 /** What a card's props carry that the rows and reasons answer for (`turnProps`, spread into each
@@ -44,9 +45,10 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · thread collapsed by the host, then opened`)
   ),
   ...answers(
-    "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | conditional | (expanded && rootDeleted === null) ? …",
+    "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | conditional | (expanded && rootDeleted === null && !decidedWithNoSend) ? …",
     cells(`${HOST} · thread collapsed by the host, then opened`),
-    { reason: REASONS[11] }
+    { reason: REASONS[11] },
+    { reason: REASONS[13] }
   ),
   ...answers(
     "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | address prop | mutationKey={replyMutationKey}",

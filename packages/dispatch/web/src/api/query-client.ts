@@ -24,7 +24,7 @@ import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
   isEventHeadUnavailable,
-  isOlderBuild,
+  isNotOfferedYet,
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
@@ -54,12 +54,14 @@ export function queryRetry(failureCount: number, error: unknown): boolean {
   return isEventHeadUnavailable(error) || (failureCount < 2 && isRetryableQueryError(error));
 }
 
-/** A page read of an issue's thread lists is retried as every read is (`queryRetry`), but an
- *  older build's bare list (`isOlderBuild`), which `queryRetry` would read twice more as a `404`:
- *  only the Threads view's reads reject that list. The Conversation's read takes it as its one
- *  page (`conversation/conversation-comments.ts`), so it never reaches `isOlderBuild` here. */
+/** A page read of an issue's thread lists is retried as every read is (`queryRetry`), but where
+ *  the build that answered serves no page (`isNotOfferedYet`): one from before the pages answers
+ *  the route's bare list while a release rolls out, which `queryRetry` would read twice more as a
+ *  `404`, and a read again would reach the same build as likely as not. Only the Threads view's
+ *  reads reject that list. The Conversation's read takes an older build's bare list as its one
+ *  page (`conversation/conversation-comments.ts`) rather than rejecting it. */
 export function pageRetry(failureCount: number, error: unknown): boolean {
-  return !isOlderBuild(error) && queryRetry(failureCount, error);
+  return !isNotOfferedYet(error) && queryRetry(failureCount, error);
 }
 
 /**
