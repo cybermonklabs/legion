@@ -1,23 +1,32 @@
 import { isDeepStrictEqual } from "node:util";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { executeDispatchTool } from "@legion/envoy-client/dispatch-execute";
+import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   type AttemptExpectation,
   type AttemptHandoffMode,
   type AttemptHost,
   type AttemptKind,
   type AttemptOrder,
+  type AttemptOutcomeExpectation,
   advanceOrderState,
+  answersOutcome,
   cellBefore,
   expectedOutcome,
   formatOrderStep,
   handoffModesFor,
   initialOrderState,
+  modelExpectation,
   modelStateName,
   nextOrderSteps,
   type OrderModelState,
   type OrderStep,
   type OrderVariant,
+  orderArrivals,
   orderStateKey,
+  type SessionAnswerCommand,
 } from "../src/attempt-table";
 
 export type {
@@ -26,6 +35,7 @@ export type {
   AttemptKind,
   AttemptOrder,
   OrderStep,
+  SessionAnswerCommand,
 } from "../src/attempt-table";
 export const ATTEMPT_MESSAGE_ID = "00000000-0000-4000-8000-000000000001";
 export const ATTEMPT_SESSION_ID = "attempt-order-session";
@@ -36,6 +46,11 @@ export const ATTEMPT_FRAME_BODY = {
   command: "/wrong-frame-command",
 } as const;
 const timestamp = "2026-09-30T00:00:00Z";
+/** Where every client of an order reaches the fake, and the fixture's token, never a credential. */
+const ORDER_DISPATCH_URL = "http://dispatch.test";
+const orderToken = fixtureSecret("ord");
+/** What the agent writes back when it answers the Send itself (`HostDriver.agentReply`). */
+export const AGENT_REPLY_BODY = "The agent's own answer to the Send";
 
 export interface ExcludedOrders {
   readonly key: string;
@@ -179,7 +194,13 @@ export function witnessOrder(
   return order.reverse();
 }
 
-export type DispatchRoute = "accept" | "recover" | "written" | "reply" | "stop-answer";
+export type DispatchRoute =
+  | "accept"
+  | "recover"
+  | "written"
+  | "reply"
+  | "stop-answer"
+  | "agent-reply";
 /** A JSON object. The fields this fake reads are named, so a reader under
  *  `noPropertyAccessFromIndexSignature` takes them by name. */
 interface JsonObject {
@@ -191,11 +212,13 @@ interface JsonObject {
   error?: unknown;
   id?: unknown;
   withdrawn?: unknown;
+  withdrawn_attempts?: unknown;
 }
 type StopAnswer = {
   readonly v: 1;
   readonly outcome: "stopped";
   readonly withdrawn: readonly string[];
+  readonly withdrawn_attempts?: readonly number[];
 };
 interface HttpAnswer {
   readonly status: number;
@@ -205,6 +228,8 @@ interface HeldRequest {
   readonly sequence: number;
   readonly route: DispatchRoute;
   readonly generation: number;
+  /** The attempt the request's path or body names; a stopped answer names none (0). */
+  readonly attempt: number;
   readonly body: JsonObject;
   readonly requiredReceipt: boolean;
   readonly followUp: boolean;
@@ -217,6 +242,8 @@ export interface DispatchPost {
   readonly sequence: number;
   readonly route: DispatchRoute;
   readonly generation: number;
+  /** The attempt the request names: Dispatch may store a body reply on a later one. */
+  readonly attempt: number;
   readonly body: Readonly<JsonObject>;
 }
 export interface FakeDispatchOptions {
@@ -231,6 +258,94 @@ export interface DispatchObservation {
   readonly commandResult: string | null;
   readonly stored: "none" | "withdrawn" | "stop-error" | "reply" | "refusal";
   readonly commandOutcome: "ran" | "refused" | "not_sent" | null;
+}
+/** One delivery attempt of the message, as a row of `message_deliveries` holds it. */
+interface AttemptRecord {
+  readonly attempt: number;
+  readonly sessionID: string;
+  /** The mode the attempt was sent in: the person's Send steers, and their retry is an Aside. */
+  readonly delivery: "steer" | "aside";
+  accepted: boolean;
+  writeReceipt: "pending" | "written" | null;
+  writtenAt: string | null;
+  withdrawn: boolean;
+  error: string | null;
+  reply: JsonObject | undefined;
+  readonly followUps: Map<string, JsonObject>;
+  commandOutcome: DispatchObservation["commandOutcome"];
+  commandResult: string | null;
+}
+function attemptRecord(
+  attempt: number,
+  sessionID: string,
+  delivery: AttemptRecord["delivery"]
+): AttemptRecord {
+  return {
+    attempt,
+    sessionID,
+    delivery,
+    accepted: false,
+    writeReceipt: null,
+    writtenAt: null,
+    withdrawn: false,
+    error: null,
+    reply: undefined,
+    followUps: new Map(),
+    commandOutcome: null,
+    commandResult: null,
+  };
+}
+/** `stoppedBeforeCommand` in `sessionanswers/commands.go`: an older host's stopped receipt. */
+const STOPPED_BEFORE_COMMAND =
+  "The message was not sent: this session closed before the command ran.";
+/** `commandWaitingSuffix` in `sessionanswers/commands.go`: Claude Code's notice of a command still
+ *  running, whose output follows as a follow-up reply. */
+const COMMAND_WAITING_SUFFIX =
+  " is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.";
+/**
+ * `legacyReplyOutcome` in `sessionanswers/commands.go`: the outcome a host reply's words show of
+ * the command `head` names, or null where they show none. Its rules for a shell line and for
+ * `/model`, `/effort`, `/session` and `/compact` read no command these orders send, and are left
+ * out.
+ */
+export function legacyReplyOutcome(
+  head: string,
+  reply: string
+): "ran" | "refused" | "not_sent" | null {
+  if (
+    reply === STOPPED_BEFORE_COMMAND ||
+    reply === "The message was not sent: this session is no longer the one open here."
+  )
+    return "not_sent";
+  const refusedOutput = "Your command ran, and Dispatch refused its output: ";
+  if (reply.startsWith(refusedOutput) && reply.length > refusedOutput.length) return "ran";
+  if (
+    head === "/" &&
+    reply ===
+      "This message was not run: the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
+  )
+    return "refused";
+  const notRun = `${head} was not run: `;
+  const request = `${notRun}the mod request `;
+  if (
+    reply === `${notRun}the mod link is closed` ||
+    reply === `${notRun}the mod link closed before the request was sent` ||
+    (reply.startsWith(request) &&
+      /^[a-z.-]+ was not sent before its [0-9]+ ms timeout$/.test(reply.slice(request.length)))
+  )
+    return "not_sent";
+  if (
+    reply.startsWith(`${notRun}the mod did not answer `) ||
+    reply === `${notRun}the mod link closed before the mod answered`
+  )
+    return null;
+  if (
+    reply === `${head} runs only in the session's own terminal; nothing was sent.` ||
+    (reply.startsWith(notRun) && reply !== notRun)
+  )
+    return "refused";
+  if (reply === `${head} ran in this session and printed nothing.`) return "ran";
+  return null;
 }
 
 /**
@@ -250,6 +365,15 @@ export interface DispatchObservation {
  * message_write_receipts.go and AcceptedMessageDelivery in dispatch-openapi.json.
  * Stop answers arrive on the agent stream, not a deliveryReply HTTP route; feed their
  * real decoded frames to `holdStopAnswer`, which models agent_interrupts.go's store.
+ *
+ * The message has one attempt, and a second after the person's retry (`openRetry`), an Aside to
+ * the same session. Dispatch accepts one attempt of a message, and only its latest one
+ * (`acceptDeliveryAs`). A body reply naming an attempt a Stop withdrew is stored on the
+ * session's later attempt (`answerMessageDelivery`). A stopped answer withdraws exactly the
+ * attempts it names, and the newest one at the press where it names none (`recordWithdrawals`).
+ * The retry's requests, and the agent's own (`agentFetch`), are answered at arrival. The
+ * session's answers list (`GET /api/v1/agents/{session}/answers`) reads the message's command
+ * outcome as `itemRows` in sessionanswers.go does.
  */
 export class FakeDispatch {
   readonly messageID: string;
@@ -264,15 +388,10 @@ export class FakeDispatch {
   #generation = 0;
   #stopWindowClosed = false;
   #held: HeldRequest[] = [];
-  #accepted = false;
-  #writeReceipt: "pending" | "written" | null = null;
-  #writtenAt: string | null = null;
-  #withdrawn = false;
-  #error: string | null = null;
-  #reply: JsonObject | undefined;
-  #followUps = new Map<string, JsonObject>();
-  #commandOutcome: DispatchObservation["commandOutcome"] = null;
-  #commandResult: string | null = null;
+  /** The message's attempts, oldest first: the person's Send, then their retry. */
+  readonly #attempts: AttemptRecord[];
+  /** How many attempts there were when the person pressed Stop (`pressStop`). */
+  #pressed: number | undefined;
   #arrivalWaiters: { route: DispatchRoute; count: number; resolve: () => void }[] = [];
 
   constructor(options: FakeDispatchOptions = {}) {
@@ -280,27 +399,45 @@ export class FakeDispatch {
     this.sessionID = options.sessionID ?? ATTEMPT_SESSION_ID;
     this.attempt = options.attempt ?? 1;
     this.body = options.body ?? "A person's Send";
+    this.#attempts = [attemptRecord(this.attempt, this.sessionID, "steer")];
   }
 
   get generation(): number {
     return this.#generation;
   }
+  /** The replies posted with a body or an error, the agent's own among them. */
   get replyPosts(): number {
     return this.posts.filter(
       (post) =>
-        post.route === "reply" &&
+        (post.route === "reply" || post.route === "agent-reply") &&
         (typeof post.body.body === "string" || typeof post.body.error === "string")
     ).length;
   }
   get bodyPosts(): number {
-    return this.posts.filter((post) => post.route === "reply" && typeof post.body.body === "string")
-      .length;
+    return this.posts.filter(
+      (post) =>
+        (post.route === "reply" || post.route === "agent-reply") &&
+        typeof post.body.body === "string"
+    ).length;
   }
   get pending(): number {
     return this.#held.filter((request) => !request.released).length;
   }
+  /** Whether Dispatch holds the first attempt withdrawn. */
   get withdrawn(): boolean {
-    return this.#withdrawn;
+    return this.#attempts[0]?.withdrawn === true;
+  }
+  /** The attempts Dispatch holds withdrawn. */
+  get withdrawnAttempts(): readonly number[] {
+    return this.#attempts.filter((record) => record.withdrawn).map((record) => record.attempt);
+  }
+  /** The message's one accepted attempt, if any. */
+  get acceptedAttempt(): number | undefined {
+    return this.#accepted()?.attempt;
+  }
+  /** The attempts of the message, oldest first. */
+  get attempts(): readonly number[] {
+    return this.#attempts.map((record) => record.attempt);
   }
 
   /** Request IDs are the arrival sequence, stable across commit, answer and restart. */
@@ -320,7 +457,17 @@ export class FakeDispatch {
       }));
   }
 
+  /** The fetch of the plugin's own Dispatch client in this process generation. */
   get fetch(): typeof fetch {
+    return this.#fetchOf("plugin");
+  }
+  /** The fetch of the agent's own `dispatch` command in this process generation: its replies
+   *  are the agent's (`agent-reply`), which Dispatch answers at arrival. */
+  get agentFetch(): typeof fetch {
+    return this.#fetchOf("agent");
+  }
+
+  #fetchOf(source: "plugin" | "agent"): typeof fetch {
     const generation = this.#generation;
     const handler = keyedLayer(
       async (input: Request | string | URL, init?: RequestInit) => {
@@ -337,6 +484,7 @@ export class FakeDispatch {
               : new Request(input, init)
             : new Request(input.toString(), init);
         const url = new URL(request.url);
+        if (request.method === "GET") return this.#read(url);
         if (request.method !== "POST")
           return Response.json(
             { code: "NOT_FOUND", error: "Unknown delivery route" },
@@ -346,11 +494,12 @@ export class FakeDispatch {
           /^\/api\/v1\/messages\/([^/]+)\/(?:deliveries\/([^/]+)\/(accept|recover|written)|(reply))$/.exec(
             url.pathname
           );
+        const named = match?.[2] === undefined ? undefined : Number(match[2]);
         if (
           match === null ||
           match[1] === undefined ||
           decodeURIComponent(match[1]) !== this.messageID ||
-          (match[2] !== undefined && Number(match[2]) !== this.attempt)
+          (named !== undefined && this.#record(named) === undefined)
         ) {
           return Response.json(
             { code: "MESSAGE_NOT_FOUND", error: "message delivery not found" },
@@ -384,7 +533,9 @@ export class FakeDispatch {
           );
         if (
           route === "reply" &&
-          (body.attempt !== this.attempt ||
+          (typeof body.attempt !== "number" ||
+            !Number.isInteger(body.attempt) ||
+            body.attempt < 1 ||
             (typeof body.body === "string") === (typeof body.error === "string"))
         )
           return Response.json(
@@ -418,8 +569,9 @@ export class FakeDispatch {
         const { promise, resolve } = Promise.withResolvers<Response>();
         const held: HeldRequest = {
           sequence: this.posts.length + 1,
-          route,
+          route: source === "agent" && route === "reply" ? "agent-reply" : route,
           generation,
+          attempt: named ?? (body.attempt as number),
           body,
           requiredReceipt: url.searchParams.get("write_receipt") === "required",
           followUp: url.searchParams.get("follow_up") === "true",
@@ -427,22 +579,40 @@ export class FakeDispatch {
           committed: false,
           released: false,
         };
-        if (route === "recover")
-          held.answer = this.#accepted
-            ? this.#acceptedAnswer()
-            : {
-                status: 409,
-                body: {
-                  code: "RECOVER_NO_ACCEPTANCE",
-                  error: "this session has no acceptance of this attempt to recover",
-                },
-              };
+        if (route === "recover") held.answer = this.#recoverAnswer(held.attempt);
         this.#arrived(held);
+        // Dispatch answers the retry's requests, and the agent's own, as they arrive.
+        if (held.route === "agent-reply" || held.attempt !== this.attempt) {
+          if (route === "accept") this.#commitAccept(held);
+          else if (route !== "recover") this.#commitReply(held);
+          this.#release(held);
+        }
         return promise;
       },
       { judged: () => true }
     );
     return Object.assign(handler, { preconnect: globalThis.fetch.preconnect });
+  }
+
+  #record(attempt: number): AttemptRecord | undefined {
+    return this.#attempts.find((record) => record.attempt === attempt);
+  }
+  #accepted(): AttemptRecord | undefined {
+    return this.#attempts.find((record) => record.accepted);
+  }
+
+  /** The person retries the Send as an Aside: Dispatch opens the message's next attempt to the same
+   *  session (`retryMessageDelivery`, `insertMessageDeliveryAttempt`), which its frame then
+   *  carries. A retry in the same mode would repeat the first frame's dedupe key, which the
+   *  stream and the host drop as a repeat (`DELIVERY_DUPLICATE_WINDOW_MS`). */
+  openRetry(): number {
+    const attempt = (this.#attempts.at(-1)?.attempt ?? this.attempt) + 1;
+    this.#attempts.push(attemptRecord(attempt, this.sessionID, "aside"));
+    return attempt;
+  }
+  /** The person presses Stop: the attempts there are now are the ones its answer can withdraw. */
+  pressStop(): void {
+    this.#pressed = this.#attempts.length;
   }
 
   #arrived(request: HeldRequest): void {
@@ -451,6 +621,7 @@ export class FakeDispatch {
       sequence: request.sequence,
       route: request.route,
       generation: request.generation,
+      attempt: request.attempt,
       body: request.body,
     });
     for (const waiter of this.#arrivalWaiters.splice(0)) {
@@ -480,6 +651,7 @@ export class FakeDispatch {
       sequence: this.posts.length + 1,
       route: "stop-answer",
       generation,
+      attempt: 0,
       body: { ...answer },
       requiredReceipt: false,
       followUp: false,
@@ -497,35 +669,56 @@ export class FakeDispatch {
     }
   }
 
-  #attempt(): JsonObject {
+  #attemptJson(record: AttemptRecord): JsonObject {
     return {
-      accepted_as: this.#accepted ? "user_turn" : null,
-      accepted_at: this.#accepted ? timestamp : null,
-      attempt: this.attempt,
+      accepted_as: record.accepted ? "user_turn" : null,
+      accepted_at: record.accepted ? timestamp : null,
+      attempt: record.attempt,
       created_at: timestamp,
-      delivery: "steer",
+      delivery: record.delivery,
       duplicate: false,
       envelope_id: null,
-      error: this.#error,
+      error: record.error,
       message_id: this.messageID,
-      reply_id: this.#reply?.id ?? null,
+      reply_id: record.reply?.id ?? null,
       requested_by: { id: "person", kind: "user" },
-      session_id: this.sessionID,
-      state: this.#reply !== undefined ? "sent" : this.#error !== null ? "failed" : "pending",
-      ...(this.#writeReceipt === null ? {} : { write_receipt: this.#writeReceipt }),
-      ...(this.#writtenAt === null ? {} : { written_at: this.#writtenAt }),
-      ...(this.#withdrawn ? { withdrawn_at: timestamp } : {}),
+      session_id: record.sessionID,
+      state: record.reply !== undefined ? "sent" : record.error !== null ? "failed" : "pending",
+      ...(record.writeReceipt === null ? {} : { write_receipt: record.writeReceipt }),
+      ...(record.writtenAt === null ? {} : { written_at: record.writtenAt }),
+      ...(record.withdrawn ? { withdrawn_at: timestamp } : {}),
     };
   }
-  #acceptedAnswer(): HttpAnswer {
+  #acceptedAnswer(record: AttemptRecord): HttpAnswer {
     return {
       status: 200,
       body: {
-        ...this.#attempt(),
+        ...this.#attemptJson(record),
         body: this.acceptedBody ?? this.body,
-        ...(this.#withdrawn || this.#reply !== undefined || this.#error !== null
+        ...(record.withdrawn || record.reply !== undefined || record.error !== null
           ? { answered: true }
           : {}),
+      },
+    };
+  }
+  /** `/recover` reads at arrival: this session's acceptance of the attempt, another attempt's
+   *  acceptance (409 ACCEPT_ALREADY_ACCEPTED), or none (409 RECOVER_NO_ACCEPTANCE). */
+  #recoverAnswer(attempt: number): HttpAnswer {
+    const taken = this.#accepted();
+    if (taken !== undefined && taken.attempt === attempt) return this.#acceptedAnswer(taken);
+    if (taken !== undefined)
+      return {
+        status: 409,
+        body: {
+          code: "ACCEPT_ALREADY_ACCEPTED",
+          error: `attempt ${taken.attempt} of this message was already accepted`,
+        },
+      };
+    return {
+      status: 409,
+      body: {
+        code: "RECOVER_NO_ACCEPTANCE",
+        error: "this session has no acceptance of this attempt to recover",
       },
     };
   }
@@ -540,20 +733,38 @@ export class FakeDispatch {
         (requestID === undefined || held.sequence === requestID)
     );
     if (request === undefined) return false;
-    if (this.#accepted && !request.requiredReceipt)
+    this.#commitAccept(request);
+    return true;
+  }
+  /** One acceptance per message, of its latest attempt; a repeat of the accepted attempt's
+   *  required-receipt accept answers 200 (`acceptDeliveryAs`). */
+  #commitAccept(request: HeldRequest): void {
+    const record = this.#record(request.attempt);
+    if (record === undefined) throw new Error(`No attempt ${request.attempt} to accept`);
+    const taken = this.#accepted();
+    if (taken === record && request.requiredReceipt) request.answer = this.#acceptedAnswer(record);
+    else if (taken !== undefined)
       request.answer = {
         status: 409,
-        body: { code: "ACCEPT_ALREADY_ACCEPTED", error: "this message was already accepted" },
+        body: {
+          code: "ACCEPT_ALREADY_ACCEPTED",
+          error: `attempt ${taken.attempt} of this message was already accepted`,
+        },
+      };
+    else if (record !== this.#attempts.at(-1))
+      request.answer = {
+        status: 409,
+        body: {
+          code: "ACCEPT_SUPERSEDED",
+          error: `attempt ${record.attempt} is not this message's latest attempt`,
+        },
       };
     else {
-      if (!this.#accepted) {
-        this.#accepted = true;
-        this.#writeReceipt = request.requiredReceipt ? "pending" : null;
-      }
-      request.answer = this.#acceptedAnswer();
+      record.accepted = true;
+      record.writeReceipt = request.requiredReceipt ? "pending" : null;
+      request.answer = this.#acceptedAnswer(record);
     }
     request.committed = true;
-    return true;
   }
 
   #release(request: HeldRequest): void {
@@ -588,28 +799,78 @@ export class FakeDispatch {
     return true;
   }
 
+  /**
+   * `recordWithdrawals`: with `withdrawn_attempts`, each distinct pair of message and attempt
+   * withdraws exactly that attempt where it is this session's and existed at the press; without
+   * it, each distinct message withdraws its newest attempt to the session at the press. An
+   * attempt the session already answered with a reply or a command outcome is skipped.
+   */
+  #recordWithdrawals(answer: JsonObject): void {
+    const ids = Array.isArray(answer.withdrawn) ? answer.withdrawn : [];
+    const named = Array.isArray(answer.withdrawn_attempts) ? answer.withdrawn_attempts : undefined;
+    const pressed = this.#attempts
+      .slice(0, this.#pressed ?? this.#attempts.length)
+      .filter((record) => record.sessionID === this.sessionID);
+    const seen = new Set<string>();
+    for (const [index, id] of ids.entries()) {
+      if (id !== this.messageID) continue;
+      const attempt: unknown = named?.[index];
+      const pair = named === undefined ? String(id) : `${id}#${String(attempt)}`;
+      if (seen.has(pair)) continue;
+      seen.add(pair);
+      const chosen =
+        named === undefined ? pressed.at(-1) : pressed.find((record) => record.attempt === attempt);
+      if (chosen === undefined || chosen.reply !== undefined || chosen.commandOutcome !== null)
+        continue;
+      chosen.withdrawn = true;
+    }
+  }
+
   #commitReply(request: HeldRequest): void {
     if (request.route === "stop-answer") {
-      if (
-        this.#reply === undefined &&
-        this.#commandOutcome === null &&
-        Array.isArray(request.body.withdrawn) &&
-        request.body.withdrawn.includes(this.messageID)
-      )
-        this.#withdrawn = true;
+      this.#recordWithdrawals(request.body);
       request.released = true;
       return;
     }
+    request.committed = true;
+    let record = this.#record(request.attempt);
+    if (record === undefined) {
+      request.answer = {
+        status: 404,
+        body: { code: "MESSAGE_NOT_FOUND", error: "message delivery not found" },
+      };
+      return;
+    }
+    const actor = (request.body.actor as { id?: unknown } | undefined)?.id;
+    // A body reply naming an attempt the session cannot answer - one a Stop withdrew, or another
+    // session's - is answered on the session's latest later attempt (`answerMessageDelivery`).
+    if (
+      request.route !== "written" &&
+      typeof request.body.body === "string" &&
+      request.body.command_outcome === undefined
+    ) {
+      const named = record;
+      const later = this.#attempts
+        .filter((other) => other.sessionID === actor && other.attempt > named.attempt)
+        .at(-1);
+      if (later !== undefined && (named.withdrawn || named.sessionID !== actor)) record = later;
+    }
+    if (record.sessionID !== actor) {
+      request.answer = {
+        status: 403,
+        body: { code: "REPLY_FORBIDDEN", error: "session may act only on its own delivery" },
+      };
+      return;
+    }
     // A recorded withdrawal is terminal even for a later body or command outcome.
-    if (this.#withdrawn && request.route === "reply") {
-      request.answer = { status: 200, body: this.#attempt() };
-      request.committed = true;
+    if (record.withdrawn && request.route !== "written") {
+      request.answer = { status: 200, body: this.#attemptJson(record) };
       return;
     }
     if (
-      request.route === "reply" &&
+      request.route !== "written" &&
       request.body.command_outcome !== undefined &&
-      (!this.#accepted || !this.body.startsWith("/"))
+      (!record.accepted || !this.body.startsWith("/"))
     ) {
       request.answer = {
         status: 403,
@@ -619,11 +880,10 @@ export class FakeDispatch {
             "command_outcome requires the original session of an accepted direct command Send or Aside",
         },
       };
-      request.committed = true;
       return;
     }
     if (request.route === "written") {
-      if (!this.#accepted)
+      if (!record.accepted)
         request.answer = {
           status: 403,
           body: {
@@ -632,44 +892,44 @@ export class FakeDispatch {
           },
         };
       else {
-        this.#writeReceipt = "written";
-        this.#writtenAt ??= timestamp;
-        request.answer = this.#acceptedAnswer();
+        record.writeReceipt = "written";
+        record.writtenAt ??= timestamp;
+        request.answer = this.#acceptedAnswer(record);
       }
-    } else if (this.#reply !== undefined) {
+    } else if (record.reply !== undefined) {
+      const reply = record.reply;
       const body = request.body.body;
-      const previous = typeof body === "string" ? this.#followUps.get(body) : undefined;
+      const previous = typeof body === "string" ? record.followUps.get(body) : undefined;
       if (
         request.followUp &&
         typeof body === "string" &&
-        body !== this.#reply.body &&
+        body !== reply.body &&
         previous === undefined
       ) {
-        const reply = {
-          ...this.#reply,
-          id: `00000000-0000-4000-8000-${String(this.#followUps.size + 3).padStart(12, "0")}`,
+        const followUp = {
+          ...reply,
+          id: `00000000-0000-4000-8000-${String(record.followUps.size + 3).padStart(12, "0")}`,
           body,
-          in_reply_to: this.#reply.id,
+          in_reply_to: reply.id,
         };
-        this.#followUps.set(body, reply);
-        this.#commandOutcome ??=
+        record.followUps.set(body, followUp);
+        record.commandOutcome ??=
           (request.body.command_outcome as DispatchObservation["commandOutcome"]) ?? null;
-        if (request.body.command_outcome === "ran") this.#commandResult = body;
-        request.answer = { status: 201, body: reply };
-      } else
-        request.answer = { status: 200, body: { ...(previous ?? this.#reply), duplicate: true } };
+        if (request.body.command_outcome === "ran") record.commandResult = body;
+        request.answer = { status: 201, body: followUp };
+      } else request.answer = { status: 200, body: { ...(previous ?? reply), duplicate: true } };
     } else if (typeof request.body.error === "string") {
-      if (!this.#withdrawn && this.#error === null) {
-        this.#error = request.body.error;
-        this.#commandOutcome =
+      if (record.error === null) {
+        record.error = request.body.error;
+        record.commandOutcome =
           (request.body.command_outcome as DispatchObservation["commandOutcome"]) ?? null;
       }
-      request.answer = { status: 200, body: this.#attempt() };
+      request.answer = { status: 200, body: this.#attemptJson(record) };
     } else {
-      this.#reply = {
-        id: "00000000-0000-4000-8000-000000000002",
+      record.reply = {
+        id: `00000000-0000-4000-8000-00000000000${record.attempt + 1}`,
         body: request.body.body,
-        author: { kind: "session", id: this.sessionID },
+        author: { kind: "session", id: record.sessionID },
         created_at: timestamp,
         in_reply_to: this.messageID,
         issue_key: null,
@@ -681,13 +941,13 @@ export class FakeDispatch {
         reply_block: null,
         deliveries: [],
       };
-      this.#error = null;
-      this.#commandOutcome ??=
+      record.error = null;
+      record.commandOutcome ??=
         (request.body.command_outcome as DispatchObservation["commandOutcome"]) ?? null;
-      if (request.body.command_outcome === "ran") this.#commandResult = request.body.body as string;
-      request.answer = { status: 201, body: this.#reply };
+      if (request.body.command_outcome === "ran")
+        record.commandResult = request.body.body as string;
+      request.answer = { status: 201, body: record.reply };
     }
-    request.committed = true;
   }
 
   /** Commit one arrived HTTP reply/receipt without releasing its answer. */
@@ -763,20 +1023,124 @@ export class FakeDispatch {
     return true;
   }
 
-  observation(): DispatchObservation {
+  /** What Dispatch holds of `attempt`, the first one unless named. */
+  observation(attempt = this.attempt): DispatchObservation {
+    const record = this.#record(attempt);
+    if (record === undefined) throw new Error(`The message has no attempt ${attempt}`);
     let stored: DispatchObservation["stored"] = "none";
-    if (this.#withdrawn) stored = "withdrawn";
-    else if (this.#commandOutcome === "refused") stored = "refusal";
-    else if (this.#reply !== undefined) stored = "reply";
-    else if (this.#error !== null) stored = "stop-error";
+    if (record.withdrawn) stored = "withdrawn";
+    else if (record.commandOutcome === "refused") stored = "refusal";
+    else if (record.reply !== undefined) stored = "reply";
+    else if (record.error !== null) stored = "stop-error";
     return {
-      accepted: this.#accepted,
-      writeReceipt: this.#writeReceipt === "written" ? "written" : "none",
+      accepted: record.accepted,
+      writeReceipt: record.writeReceipt === "written" ? "written" : "none",
       stored,
-      commandOutcome: this.#commandOutcome,
-      commandResult: this.#commandOutcome === "ran" ? this.#commandResult : null,
+      commandOutcome: record.commandOutcome,
+      commandResult: record.commandOutcome === "ran" ? record.commandResult : null,
     };
   }
+
+  /**
+   * The command outcome the session's answers list reads (`itemRows`): the accepted attempt's
+   * recorded outcome, else not sent where a Stop withdrew it before any reply or it holds the
+   * older stopped receipt, else what its reply's words show (`legacyReplyOutcome`, through the
+   * follow-up a waiting notice points to), else not known. With no accepted attempt, the latest
+   * attempt the session took reads not sent where a Stop withdrew it before any reply, else not
+   * known. A message that is no command reads none.
+   */
+  answersOutcome(): "ran" | "refused" | "not_sent" | "not_known" | undefined {
+    const head = /^[/!]\S*/.exec(this.body)?.[0];
+    if (head === undefined) return undefined;
+    const withdrawn = (record: AttemptRecord): boolean =>
+      record.withdrawn && record.reply === undefined && record.commandOutcome === null;
+    const accepted = this.#attempts.find(
+      (record) => record.accepted && record.sessionID === this.sessionID
+    );
+    if (accepted === undefined) {
+      const taken = this.#attempts.filter((record) => record.sessionID === this.sessionID).at(-1);
+      return taken !== undefined && withdrawn(taken) ? "not_sent" : "not_known";
+    }
+    if (accepted.commandOutcome !== null) return accepted.commandOutcome;
+    if (accepted.error === STOPPED_BEFORE_COMMAND || withdrawn(accepted)) return "not_sent";
+    const reply = typeof accepted.reply?.body === "string" ? accepted.reply.body : undefined;
+    const replies =
+      reply === `${head}${COMMAND_WAITING_SUFFIX}`
+        ? [...accepted.followUps.values()].map((followUp) => String(followUp.body)).reverse()
+        : reply === undefined
+          ? []
+          : [reply];
+    for (const words of replies) {
+      const outcome = legacyReplyOutcome(head, words);
+      if (outcome !== null) return outcome;
+    }
+    return "not_known";
+  }
+
+  /** `GET /api/v1/agents/{session}/answers`: the session's answers list, which holds the message. */
+  #read(url: URL): Response {
+    if (url.pathname !== `/api/v1/agents/${encodeURIComponent(this.sessionID)}/answers`)
+      return Response.json({ code: "NOT_FOUND", error: "Unknown read route" }, { status: 404 });
+    const outcome =
+      url.searchParams.get("command_outcomes") === "true" ? this.answersOutcome() : undefined;
+    return Response.json({
+      items: [
+        {
+          at: timestamp,
+          author: { kind: "user", id: "person" },
+          href: `/agents/${this.sessionID}`,
+          id: this.messageID,
+          kind: "message",
+          owner: null,
+          ref: null,
+          relation: "sent_you_a_message",
+          text: this.body,
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
+        },
+      ],
+      session_id: this.sessionID,
+      since: timestamp,
+      total: 1,
+    });
+  }
+}
+
+/**
+ * The agent's `dispatch message --in-reply-to <message>` from the session's shell, as the
+ * `dispatch` command runs it (`executeDispatchTool`, `messageCommand`), on `dispatch.agentFetch`.
+ * The fake serves no thread read, so the command names attempt 1, its fallback, and Dispatch
+ * decides which attempt the reply lands on (`answerMessageDelivery`).
+ */
+export async function agentReplyThrough(dispatch: FakeDispatch, host: AttemptHost): Promise<void> {
+  await executeDispatchTool({
+    tool: "dispatch_message",
+    args: { body: AGENT_REPLY_BODY, in_reply_to: dispatch.messageID },
+    cwd: "/workspace",
+    host: host === "pi" ? "omp" : host,
+    sessionId: dispatch.sessionID,
+    config: { url: ORDER_DISPATCH_URL, credential: bearerCredential(orderToken) },
+    env: {},
+    exec: async (file, args) => {
+      if (file === "jj" && args.join(" ") === "git remote list")
+        return { stdout: "origin https://github.com/cybermonklabs/legion.git\n" };
+      throw new Error(`the agent's dispatch command ran ${file} ${args.join(" ")}`);
+    },
+    fetchImpl: dispatch.agentFetch,
+  });
+}
+
+/** The command outcome the session's answers list reads of the message, as `dispatch answers`
+ *  reads it (`sessionAnswers` with `command_outcomes`); undefined where the item carries none. */
+export async function answersThrough(
+  dispatch: FakeDispatch
+): Promise<SessionAnswerCommand | undefined> {
+  const client = new DispatchClient(
+    ORDER_DISPATCH_URL,
+    bearerCredential(orderToken),
+    dispatch.agentFetch
+  );
+  const read = await client.sessionAnswers(dispatch.sessionID, { commandOutcomes: true });
+  return read.items?.find((item) => item.id === dispatch.messageID)?.command_outcome;
 }
 
 /**
@@ -821,15 +1185,26 @@ export interface HostDriver {
   readonly dispatch: FakeDispatch;
   readonly relayAckCommitted: boolean;
   readonly written: number;
+  /** The attempts of the message the session showed a frame of as a card. */
   readonly cards: number;
   readonly commandRuns: number;
   /** Actual text at every native prompt or command boundary, cumulative across restart. */
   readonly nativeInputs: readonly string[];
-  /** Read the real session store's saved withdrawal, including before Dispatch records it. */
-  readonly withdrawn: boolean;
+  /** The attempts the real session store saved as withdrawn, including before Dispatch records
+   *  them. */
+  readonly withdrawnAttempts: readonly number[];
   frame(): Promise<void>;
   /** Deliver the same attempt under a new envelope, without resetting its owner or store. */
   redeliver(): Promise<void>;
+  /** Deliver the person's retry, the message's next attempt, under a frame of its own to the
+   *  live process, after `dispatch.openRetry()` opened it. */
+  retry(): Promise<void>;
+  /** The agent answers the Send through the session's `dispatch message --in-reply-to`, on a
+   *  client over `dispatch.agentFetch`, whose replies Dispatch answers at arrival. */
+  agentReply(): Promise<void>;
+  /** The command outcome the session's answers list reads of the message, through the
+   *  `dispatch answers` read; undefined where the item carries none. */
+  answers(): Promise<SessionAnswerCommand | undefined>;
   stop(): Promise<void>;
   write(): Promise<void>;
   /** Write the held Send's tagged row, then restart without notifying the plugin of the write.
@@ -865,10 +1240,8 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
   const prefix: OrderStep[] = [];
   let step: OrderStep = { event: "frame", generation: 0, occurrence: 1 };
   let reference = initialOrderState();
-  /** Each operation the reference's prefix has arrived, as generation/route/ordinal. */
-  const referenceArrivals = new Set<string>();
-  const observed = (): AttemptExpectation => {
-    const stored = dispatch.observation();
+  /** What the person sees of one attempt Dispatch holds, as the expectation names it. */
+  const seen = (stored: DispatchObservation): AttemptOutcomeExpectation => {
     let sees: AttemptExpectation["sees"];
     switch (stored.stored) {
       case "withdrawn":
@@ -881,21 +1254,35 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
         sees = "refused";
         break;
       case "reply":
-        sees = stored.commandOutcome === null ? "result-unknown" : "command-answered";
+        // A plain Send's reply with no command outcome is the agent's own answer.
+        sees =
+          stored.commandOutcome !== null
+            ? "command-answered"
+            : kind === "plain"
+              ? "answered"
+              : "result-unknown";
         break;
       case "none":
         sees = "delivered";
         break;
     }
+    return { sees, dispatch: stored };
+  };
+  const observed = (answers: SessionAnswerCommand | null): AttemptExpectation => {
+    const retried = dispatch.attempts[1];
     return {
-      sees,
-      dispatch: stored,
+      ...seen(dispatch.observation()),
       written: driver.written as 0 | 1,
-      cards: driver.cards as 0,
+      cards: driver.cards,
       replyPosts: dispatch.replyPosts,
       commandRuns: driver.commandRuns as 0 | 1,
+      retry: retried === undefined ? null : seen(dispatch.observation(retried)),
+      answers,
     };
   };
+  /** The most attempts the host may have shown a card of so far: the reference's, and the
+   *  settled order's at settlement, since a host can show a card later than the reference does. */
+  let cards = 0;
   const invariant = (): void => {
     if (dispatch.failure !== undefined) throw dispatch.failure;
     for (const input of driver.nativeInputs) {
@@ -906,15 +1293,27 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
     }
     if (driver.written > 1)
       throw new Error(`native writes = ${driver.written}, expected at most one`);
-    if (driver.cards !== 0) throw new Error(`cards = ${driver.cards}, expected zero`);
+    if (driver.cards > cards)
+      throw new Error(`cards = ${driver.cards}, where the reference has shown ${cards}`);
     if (driver.commandRuns > 1)
       throw new Error(`command runs = ${driver.commandRuns}, expected at most one`);
+    // The host writes or runs only the attempt Dispatch accepted, which no withdrawal may precede.
+    const held = dispatch.acceptedAttempt ?? dispatch.attempt;
     if (
-      (driver.withdrawn || dispatch.withdrawn) &&
+      (driver.withdrawnAttempts.includes(held) || dispatch.withdrawnAttempts.includes(held)) &&
       (driver.written !== 0 || driver.commandRuns !== 0)
     ) {
       throw new Error("a recorded withdrawal was followed by a native write or command execution");
     }
+  };
+  /** The session's answers list must read what the reference's Dispatch holds of a slash Send. */
+  const checkAnswers = async (state: OrderModelState): Promise<SessionAnswerCommand | null> => {
+    const want = answersOutcome(state, kind);
+    if (want === null) return null;
+    const got = (await driver.answers()) ?? null;
+    if (got !== want)
+      throw new Error(`the answers list reads ${got}, where Dispatch holds ${want}`);
+    return got;
   };
   try {
     for (step of order) {
@@ -922,7 +1321,10 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
       if (step.request !== undefined) {
         const identity = step.request;
         requestID = dispatch.posts.filter(
-          (post) => post.generation === identity.generation && post.route === identity.route
+          (post) =>
+            post.generation === identity.generation &&
+            post.route === identity.route &&
+            post.attempt === dispatch.attempt
         )[identity.ordinal - 1]?.sequence;
         if (requestID === undefined)
           throw new Error(`No arrived HTTP request for ${formatOrderStep(step)}`);
@@ -952,6 +1354,17 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           dispatch.restartProcess();
           await driver.restart();
           break;
+        case "stop":
+          dispatch.pressStop();
+          await driver.stop();
+          break;
+        case "retry":
+          dispatch.openRetry();
+          await driver.retry();
+          break;
+        case "agent-reply":
+          await driver.agentReply();
+          break;
         case "unsaved-write":
           if (driver.unsavedWrite === undefined)
             throw new Error("The host has no unsaved-write gate");
@@ -974,32 +1387,38 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           await driver[step.event]();
       }
       await driver.flush();
+      reference = advanceOrderState(reference, step, variant);
+      cards = modelExpectation(reference, kind).cards;
       invariant();
       if (driver.relayAckCommitted)
         throw new Error("The broker-observed relay ACK committed before the finite prefix ended");
-      reference = advanceOrderState(reference, step, variant);
-      for (const { id } of reference.requests)
-        referenceArrivals.add(`${id.generation}/${id.route}/${id.ordinal}`);
-      if (reference.stopAnswerPending)
-        referenceArrivals.add(`${reference.stopGeneration}/stop-answer/1`);
       const ordinals = new Map<string, number>();
       const arrived = dispatch.posts
         .map((post) => {
-          const slot = `${post.generation}/${post.route}`;
+          const retry =
+            post.route !== "stop-answer" &&
+            post.route !== "agent-reply" &&
+            post.attempt !== dispatch.attempt
+              ? "#2"
+              : "";
+          const slot = `${post.generation}/${post.route}${retry}`;
           const ordinal = (ordinals.get(slot) ?? 0) + 1;
           ordinals.set(slot, ordinal);
           return `${slot}/${ordinal}`;
         })
         .sort();
-      const expected = [...referenceArrivals].sort();
+      const expected = orderArrivals(reference);
       if (!isDeepStrictEqual(arrived, expected))
         throw new Error(
           `arrived at Dispatch [${arrived.join(", ")}], where the reference's prefix has arrived [${expected.join(", ")}]`
         );
+      if (step.event === "stop-answer") await checkAnswers(reference);
       prefix.push(step);
     }
+    const expected = expectedOutcome(order, host, kind, mode, reference);
+    cards = expected.expect.cards;
     dispatch.loseStopAnswers();
-    if (driver.withdrawn) await driver.expireStopAnswerWindow();
+    if (driver.withdrawnAttempts.length > 0) await driver.expireStopAnswerWindow();
     await driver.flush();
     invariant();
     // No artificial pass limit: the driver reports a fixed point, not elapsed time.
@@ -1013,8 +1432,9 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
       if (!released && !advanced && dispatch.pending === 0) break;
     }
     if (!driver.relayAckCommitted) throw new Error("No final broker-observed relay ACK");
-    const expected = expectedOutcome(order, host, kind, mode, reference);
-    const actual = observed();
+    const actual = observed(
+      expected.expect.answers === null ? null : ((await driver.answers()) ?? null)
+    );
     if (!isDeepStrictEqual(actual, expected.expect))
       throw new Error(
         `outcome ${expected.key}\nexpected ${JSON.stringify(expected.expect)}\nobserved ${JSON.stringify(actual)}`
@@ -1024,7 +1444,7 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
     const before = prefix.length === order.length ? prefix.slice(0, -1) : prefix;
     const cell = cellBefore(before, step, host, kind, mode);
     throw new Error(
-      `${host}/${kind}/${mode} order [${order.map(formatOrderStep).join(" → ")}]\nevent ${formatOrderStep(step)}; state before ${cell.state}; cell ${cell.key}\n${cell.outcome}\nobserved ${JSON.stringify(observed())}\n${error instanceof Error ? error.message : String(error)}`,
+      `${host}/${kind}/${mode} order [${order.map(formatOrderStep).join(" → ")}]\nevent ${formatOrderStep(step)}; state before ${cell.state}; cell ${cell.key}\n${cell.outcome}\nobserved ${JSON.stringify(observed(null))}\n${error instanceof Error ? error.message : String(error)}`,
       { cause: error }
     );
   } finally {
@@ -1040,7 +1460,7 @@ export function orderSummary(generated: GeneratedOrders, ordersRun?: bigint | nu
       : `${ordersRun} orders run of ${generated.count}`;
   return [
     `${generated.host}/${generated.kind}/${generated.mode}: ${work}; ${generated.graph.length} reference states; graph/count ${generated.buildMs.toFixed(2)} ms`,
-    "Bounds: initial frame 1; live redelivery 1 per generation; restart 1 (including a tagged write whose save death interrupts, on Claude's bridge and Oh My Pi); passes 1 before and 2 after restart; Stop 1; each native/command effect gate 1; each request commit/answer 1.",
+    "Bounds: initial frame 1; live redelivery 1 per generation; restart 1 (including a tagged write whose save death interrupts, on Claude's bridge and Oh My Pi); passes 1 before and 2 after restart; Stop 1; each native/command effect gate 1; each request commit/answer 1; one retry to the same session, its one frame, its requests answered at arrival; one agent reply, of a plain Send once Dispatch holds attempt 1 withdrawn.",
     ...generated.excluded.map(
       (rule) => `${rule.key}: ${rule.count} rejected causal extensions — ${rule.reason}`
     ),

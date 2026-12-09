@@ -3680,6 +3680,215 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
   expect(cards).toEqual(["the queue has drained"])
 })
 
+/**
+ * A Stop withdrew a Send whose frame still waited for its prepare behind an earlier Send's open
+ * accept: the Send was never handled, so this session holds no reservation of it, only the
+ * withdrawal on disk, and the Stop's answer that named it never reached Dispatch. Dispatch holds
+ * no acceptance of the attempt, and shows it delivered until someone tells it otherwise.
+ * `advance` moves the session's clock; `stopReplies` counts the Stop's error replies posted.
+ */
+async function unreservedWithdrawal() {
+  let clock = 1_000_000
+  const requests: string[] = []
+  const posted: string[] = []
+  const cards: string[] = []
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const accepting = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  let acceptedMessage = false
+  const client = {
+    ...turnDispatch({
+      requests,
+      posted,
+      accept: async (id) => {
+        if (id === EARLIER_SEND) {
+          accepting.resolve()
+          await answered.promise
+          return
+        }
+        acceptedMessage = true
+      },
+    }),
+    recoverMessageDelivery: async (id: string) => {
+      requests.push(`recover ${id}`)
+      // Dispatch holds the earlier Send accepted, and this one only once its accept came.
+      if (id === MESSAGE && !acceptedMessage)
+        throw new DispatchServiceError(
+          "RECOVER_NO_ACCEPTANCE",
+          409,
+          "this session has no acceptance of this attempt to recover",
+        )
+      return { message_id: id, body: `stored ${id}`, delivery: "steer", write_receipt: "pending" }
+    },
+  } as unknown as DispatchClient
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: fakeMod({}).link,
+    dispatch: async () => client,
+    inbox: async (line) => {
+      lines.push(line)
+      return "taken"
+    },
+    posting: (result) => posted.push(result.error ?? result.body ?? ""),
+    now: () => clock,
+  })
+  const channel = paneChannel(session, cards, posted)
+  const earlier = sendOf(channel, EARLIER_SEND)
+  const withdrawn = sendOf(channel)
+  try {
+    await accepting.promise
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([EARLIER_SEND, MESSAGE])
+    expect(await stop.finish([EARLIER_SEND, MESSAGE])).toEqual([
+      { id: EARLIER_SEND, attempt: 1 },
+      { id: MESSAGE, attempt: 1 },
+    ])
+    expect(await withdrawn).toBe("withdrawn")
+  } finally {
+    answered.resolve()
+  }
+  expect(await earlier).toBe("withdrawn")
+  await channel.notice("the queue has drained")
+  await session.state.idle()
+  // The Send was never handled: its accept never started, and only its withdrawal is on disk.
+  expect(requests).toEqual([`accept ${EARLIER_SEND}`])
+  expect(session.state.handled(`${MESSAGE}#1`)).toBe(false)
+  return {
+    session,
+    channel,
+    requests,
+    cards,
+    lines,
+    advance: (ms: number) => {
+      clock += ms
+    },
+    stopReplies: (): number => posted.filter((text) => text === STOP_WITHDREW_SEND).length,
+  }
+}
+
+// Once the Stop's answer window has passed, a recovery pass finishes such a withdrawal as it
+// finishes a reserved one: Dispatch's "no acceptance" of the recovery, the unaccepted path's
+// accept, and the Stop's error reply, once.
+test("a Send a Stop withdrew before its prepare, with no reservation, gets the Stop's error reply once from a recovery pass after the Stop's answer window", async () => {
+  const { session, requests, cards, lines, advance, stopReplies } = await unreservedWithdrawal()
+  // Before the Stop's answer window passes, Dispatch can still record the answer: nothing posts.
+  advance(STOP_ANSWER_WINDOW_MS - 1)
+  await session.recover()
+  expect(stopReplies()).toBe(0)
+  // After it, each withdrawn Send gets the Stop's error reply: the earlier one, and this one,
+  // which Dispatch holds accepted from the unaccepted path's accept.
+  advance(1)
+  await session.recover()
+  expect(requests).toContain(`recover ${MESSAGE}`)
+  expect(requests).toContain(`accept ${MESSAGE}`)
+  expect(stopReplies()).toBe(2)
+  await session.recover()
+  expect(stopReplies()).toBe(2)
+  expect(lines).toEqual([])
+  expect(cards).toEqual(["the queue has drained"])
+})
+
+// A frame of that Send and a recovery pass race for its owner, once its answer is owed. Another
+// action holds the attempt while both queue, so each order is taken: the pass's handling of the
+// attempt reads the saved facts again under the owner, and whichever acts first, the attempt is
+// handled once and Dispatch is answered once, by the frame or by the pass.
+for (const first of ["frame", "pass"] as const) {
+  test(`a Send a Stop withdrew before its prepare is handled once and answered once when a frame of it and a recovery pass race, the ${first} first on its owner`, async () => {
+    const { session, channel, requests, lines, advance, stopReplies } = await unreservedWithdrawal()
+    advance(STOP_ANSWER_WINDOW_MS)
+    const release = Promise.withResolvers<void>()
+    const holding = actOnAttempt(`${MESSAGE}#1`, () => release.promise)
+    let frame: Promise<unknown>
+    let pass: Promise<void>
+    if (first === "frame") {
+      frame = sendOf(channel)
+      await settled()
+      pass = session.recover()
+    } else {
+      pass = session.recover()
+      await settled()
+      frame = sendOf(channel)
+    }
+    await settled()
+    release.resolve()
+    await holding
+    await frame
+    await pass
+    // Later passes finish whatever the race left, and post nothing more.
+    await session.recover()
+    await session.recover()
+    expect(requests.filter((request) => request === `accept ${MESSAGE}`)).toHaveLength(1)
+    // The earlier Send's error reply, and this one's, once each.
+    expect(stopReplies()).toBe(2)
+    expect(session.state.handled(`${MESSAGE}#1`)).toBe(true)
+    expect(lines).toEqual([])
+  })
+}
+
+// A restarted terminal session holds attempt 1 of a Send reserved, and the person's retry,
+// attempt 2, an Aside, was handed to Claude Code as a prompt, whose row the router awaits. The
+// person's Stop withdraws the restored attempt 1, which the mod names by its message id. The
+// handed attempt 2 shares that id, but Claude Code holds it, so the Stop leaves it alone: its
+// record has no withdrawal, and the answer names attempt 1 alone (`withdrawn_attempts`).
+test("a Stop of a restored older attempt that the mod names by its message id leaves the newer attempt Claude Code holds alone", async () => {
+  const prompted = Promise.withResolvers<void>()
+  const prompt = Promise.withResolvers<ModCallResults["session.message"]>()
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: fakeMod({
+      "session.message": () => {
+        prompted.resolve()
+        return prompt.promise
+      },
+    }).link,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async (id: string) => ({
+          message_id: id,
+          body: `stored ${id}`,
+          delivery: "aside",
+          write_receipt: "pending",
+        }),
+      }) as unknown as DispatchClient,
+  })
+  const restored = `${MESSAGE}#1`
+  const handed = `${MESSAGE}#2`
+  await session.state.handle(restored)
+  const channel = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, session.directory),
+    notifier: {
+      notification: async () => {
+        throw new Error("not a card")
+      },
+    },
+    reply: async () => {
+      throw new Error("no reply")
+    },
+    routing: () => ({ router: session.nativeRouter, state: session.state }),
+    unreadPersonMessages: async () => [],
+    stderr: (line) => session.warnings.push(line),
+  })
+  const retried = channel.enqueue(
+    {
+      subject: DIRECT,
+      raw: personSends(`words of ${MESSAGE}`, { attempt: 2, mode: "aside", eventId: "evt-retry" }),
+    },
+    openDelivery,
+  )
+  try {
+    await prompted.promise
+    expect(session.nativeRouter.holdsAttempt(handed)).toBe(true)
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(session.state.withdrawal(restored)).toBe("")
+    expect(session.state.withdrawal(handed)).toBeUndefined()
+  } finally {
+    prompt.resolve({ as: "prompt" })
+  }
+  await retried
+})
+
 for (const change of [
   "unnamed withdrawal",
   "elapsed answer window",

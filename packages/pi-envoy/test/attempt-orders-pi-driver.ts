@@ -40,8 +40,11 @@ import {
   ATTEMPT_MESSAGE_ID,
   ATTEMPT_SESSION_ID,
   type AttemptKind,
+  agentReplyThrough,
+  answersThrough,
   FakeDispatch,
   type HostDriver,
+  type SessionAnswerCommand,
 } from "@legion/pi-shared/test/attempt-orders";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -62,7 +65,8 @@ import { createQueuedInputHost, type SessionContext } from "./stand-in-host";
 export const PI_ORDER_KINDS: readonly AttemptKind[] = ["plain", "command"];
 const SESSION = ATTEMPT_SESSION_ID;
 const MESSAGE = ATTEMPT_MESSAGE_ID;
-const KEY = handledAttemptKey(MESSAGE, 1);
+/** The session's key of `attempt` of the message (`handledAttemptKey`). */
+const keyOf = (attempt: number): string => handledAttemptKey(MESSAGE, attempt);
 const DIRECT = `notifications.agent.${SESSION}`;
 const fixtureToken = fixtureSecret("ord");
 let moduleNumber = 0;
@@ -94,6 +98,8 @@ interface PiProcess {
   agent?: SubscriptionControls;
   control?: SubscriptionControls;
   settingsReads: number;
+  /** How many of the fixture's `deliveries` (cards) the host has written. */
+  cardsWritten: number;
   waitingStart: boolean;
   aborted: boolean;
   dead: boolean;
@@ -114,7 +120,10 @@ mock.module("@legion/envoy-client/envoy-config", () => ({
   },
 }));
 
-function personSend(body: string, eventId: string): string {
+/** A frame of `attempt` of the person's Send. The person's Send steers, and their retry is an
+ *  Aside: Dispatch keys a send by message and mode, so only a mode change is a frame the stream
+ *  and the host do not drop as a repeat (`DELIVERY_DUPLICATE_WINDOW_MS`). */
+function personSend(body: string, eventId: string, attempt = 1): string {
   return JSON.stringify({
     event_id: eventId,
     source: "dispatch",
@@ -139,7 +148,7 @@ function personSend(body: string, eventId: string): string {
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: { attempt, mode: attempt === 1 ? "steer" : "aside" },
     }),
     trace_id: eventId,
   });
@@ -152,9 +161,10 @@ export class PiOrderDriver implements HostDriver {
   readonly nativeInputs: string[] = [];
   readonly #body: string;
   readonly #file: string;
-  readonly #receiptFile: string;
   readonly #processes: PiProcess[] = [];
-  readonly #frames: { generation: number; inbox: string }[] = [];
+  /** Each relay frame: the process it reached, its reply inbox, the event id the card of it
+   *  names, and the attempt it carries. */
+  readonly #frames: { generation: number; inbox: string; eventId: string; attempt: number }[] = [];
   readonly #restoreEnvironment: () => void;
   readonly #priorFetch: typeof fetch;
   #written = 0;
@@ -163,7 +173,7 @@ export class PiOrderDriver implements HostDriver {
   #stopping: Promise<void> | undefined;
   #failure: unknown;
   #continuedFrom: string | undefined;
-  readonly #continued = new Set<"frame" | "heartbeat">();
+  readonly #continued = new Set<`frame#${number}` | "heartbeat">();
 
   private constructor(
     readonly kind: AttemptKind,
@@ -172,11 +182,6 @@ export class PiOrderDriver implements HostDriver {
     this.#body = ATTEMPT_FRAME_BODY[kind];
     this.dispatch = new FakeDispatch({ body: ATTEMPT_BODY[kind] });
     this.#file = join(directory, "transcript.json");
-    this.#receiptFile = join(
-      sessionDirectory(process.env, SESSION),
-      "native-write-receipts",
-      createHash("sha256").update(KEY).digest("hex")
-    );
     this.#restoreEnvironment = captureEnvironment([
       "PATH",
       "DISPATCH_HOST",
@@ -226,12 +231,23 @@ export class PiOrderDriver implements HostDriver {
   get written(): number {
     return this.#written;
   }
+  /** The attempts of the message the session showed a card of. A card names the frame it
+   *  shows by its event id (`writtenCardIdentity`); one that names none shows the accepted
+   *  attempt. */
   get cards(): number {
-    return this.#processes.reduce(
-      (sum, process) =>
-        sum + process.fixture.deliveries.length + process.fixture.userMessages.length,
-      0
-    );
+    const carded = new Set<number>();
+    const shown = (eventId: unknown): void => {
+      const frame = this.#frames.find((sent) => sent.eventId === eventId);
+      carded.add(frame?.attempt ?? this.dispatch.acceptedAttempt ?? 1);
+    };
+    for (const process of this.#processes) {
+      for (const delivery of process.fixture.deliveries) {
+        const details = delivery.details as { readonly event_id?: unknown } | undefined;
+        shown(details?.event_id);
+      }
+      for (const _message of process.fixture.userMessages) shown(undefined);
+    }
+    return carded.size;
   }
   get commandRuns(): number {
     return this.#commandRuns;
@@ -239,11 +255,19 @@ export class PiOrderDriver implements HostDriver {
   get relayAckCommitted(): boolean {
     return this.#acknowledged;
   }
-  get withdrawn(): boolean {
-    return (
-      existsSync(this.#receiptFile) &&
-      JSON.parse(readFileSync(this.#receiptFile, "utf8")).state === "withdrawn"
+  /** The session's private native receipt of `attempt` (`NativeWriteReceipts`). */
+  #receiptFile(attempt: number): string {
+    return join(
+      sessionDirectory(process.env, SESSION),
+      "native-write-receipts",
+      createHash("sha256").update(keyOf(attempt)).digest("hex")
     );
+  }
+  get withdrawnAttempts(): readonly number[] {
+    return this.dispatch.attempts.filter((attempt) => {
+      const file = this.#receiptFile(attempt);
+      return existsSync(file) && JSON.parse(readFileSync(file, "utf8")).state === "withdrawn";
+    });
   }
 
   #persist(process: PiProcess): void {
@@ -278,6 +302,7 @@ export class PiOrderDriver implements HostDriver {
       intervals: [],
       context: sessionContext(SESSION),
       settingsReads: 0,
+      cardsWritten: 0,
       waitingStart: false,
       aborted: false,
       dead: false,
@@ -360,12 +385,13 @@ export class PiOrderDriver implements HostDriver {
     return processScope.run(process, () => handler(event, process.context));
   }
 
-  #enqueue(): void {
+  #enqueue(attempt = 1): void {
     const process = this.#live;
     const inbox = `_INBOX.pi-attempt-${this.#frames.length + 1}`;
-    this.#frames.push({ generation: process.generation, inbox });
+    const eventId = `evt-${inbox}`;
+    this.#frames.push({ generation: process.generation, inbox, eventId, attempt });
     processScope.run(process, () =>
-      process.agent?.push(personSend(this.#body, `evt-${inbox}`), inbox)
+      process.agent?.push(personSend(this.#body, eventId, attempt), inbox)
     );
   }
   frame(): Promise<void> {
@@ -375,6 +401,19 @@ export class PiOrderDriver implements HostDriver {
   redeliver(): Promise<void> {
     this.#enqueue();
     return Promise.resolve();
+  }
+  /** The person's retry, an Aside of the message's next attempt, under a frame of its own:
+   *  Oh My Pi hands an accepted Aside to the host with `deliverAs: "aside"`, and shows a card of
+   *  an Aside frame as an aside. */
+  retry(): Promise<void> {
+    this.#enqueue(this.dispatch.attempts.at(-1));
+    return Promise.resolve();
+  }
+  agentReply(): Promise<void> {
+    return agentReplyThrough(this.dispatch, "pi");
+  }
+  answers(): Promise<SessionAnswerCommand | undefined> {
+    return answersThrough(this.dispatch);
   }
 
   stop(): Promise<void> {
@@ -439,6 +478,25 @@ export class PiOrderDriver implements HostDriver {
     this.#written++;
     if (notify) await this.#emit(process, "message_end", { message });
   }
+  /** The host writes the next card it was handed, as a turn takes it: the `custom_message` entry
+   *  in the transcript, then `message_start` and `message_end`, whose write settles the card's
+   *  frame (`UnwrittenFrames.written`). */
+  async #writeCard(process: PiProcess): Promise<void> {
+    const card = process.fixture.deliveries[process.cardsWritten++];
+    if (card === undefined) return;
+    const message = {
+      role: "custom",
+      customType: card.customType,
+      content: card.content,
+      display: card.display,
+      details: card.details,
+      timestamp: Date.now(),
+    };
+    process.entries.push({ type: "custom_message", ...message });
+    this.#persist(process);
+    await this.#emit(process, "message_start", { message });
+    await this.#emit(process, "message_end", { message });
+  }
   /** The host saves its tagged row, then dies before message_end can save the plugin's write. */
   async unsavedWrite(): Promise<void> {
     await this.write(false);
@@ -489,7 +547,7 @@ export class PiOrderDriver implements HostDriver {
   }
   #saved(): string {
     return JSON.stringify([
-      this.dispatch.observation(),
+      this.dispatch.attempts.map((attempt) => this.dispatch.observation(attempt)),
       this.#written,
       this.#commandRuns,
       this.#live.host.queued,
@@ -498,8 +556,14 @@ export class PiOrderDriver implements HostDriver {
       [...commandReceipts(this.#live.entries, SESSION)],
       [...handledAttempts(this.#live.entries)],
       [...requestedWriteReceipts(this.#live.entries)],
-      existsSync(this.#receiptFile) ? readFileSync(this.#receiptFile, "utf8") : null,
+      this.dispatch.attempts.map((attempt) => {
+        const file = this.#receiptFile(attempt);
+        return existsSync(file) ? readFileSync(file, "utf8") : null;
+      }),
       this.#frames.filter((frame) => this.#answers(frame.inbox).includes("done")).length,
+      // A card handed and one written are native effects: settlement writes each card handed.
+      this.#live.fixture.deliveries.length,
+      this.#live.cardsWritten,
     ]);
   }
   #progress(): string {
@@ -556,18 +620,29 @@ export class PiOrderDriver implements HostDriver {
       await this.write();
       return true;
     }
+    if (process.cardsWritten < process.fixture.deliveries.length) {
+      await this.#writeCard(process);
+      return true;
+    }
     const saved = this.#saved();
     if (saved !== this.#continuedFrom) {
       this.#continuedFrom = saved;
       this.#continued.clear();
     }
     const before = JSON.stringify([this.dispatch.posts.length, saved]);
-    const frames = this.#frames.filter((frame) => frame.generation === process.generation);
-    if (frames.some((frame) => this.#answers(frame.inbox).includes("done")))
-      this.#acknowledged = true;
-    else if (!this.#continued.has("frame")) {
-      this.#continued.add("frame");
-      this.#enqueue();
+    // The broker sends each attempt's frame again where no live process acknowledged one.
+    const done = (attempt: number): boolean =>
+      this.#frames.some(
+        (frame) =>
+          frame.generation === process.generation &&
+          frame.attempt === attempt &&
+          this.#answers(frame.inbox).includes("done")
+      );
+    if (this.dispatch.attempts.every(done)) this.#acknowledged = true;
+    for (const attempt of this.dispatch.attempts) {
+      if (done(attempt) || this.#continued.has(`frame#${attempt}`)) continue;
+      this.#continued.add(`frame#${attempt}`);
+      this.#enqueue(attempt);
       await this.flush();
       if (JSON.stringify([this.dispatch.posts.length, this.#saved()]) !== before) return true;
     }

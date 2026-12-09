@@ -1567,6 +1567,20 @@ export function createChannelDelivery(input: {
                 string,
                 Pick<WaitingPersonDelivery, "key" | "state" | "recordWithdrawal">
               >()
+              // The bridge's own answer names the lines it withdrew, which it held untaken and
+              // wrote to no Claude Code, so each is a Send this Stop withdrew, the handed attempt
+              // too ("Stop names restored attempt 1 while attempt 2 is handed, withdrawing the
+              // newer too", ../tests/claude-stop.test.ts). A terminal's mod names a message only
+              // by its id, here only the waiting messages this Stop armed it with, and withdraws
+              // no prompt Claude Code holds (`ClaudeStop`'s tmux path): there an attempt is taken
+              // only where the Stop may withdraw it (`canWithdraw`), as the queue and restored
+              // paths do, so a newer attempt of the same message whose prompt Claude Code holds,
+              // its row awaited, stays the person's turn ("a Stop of a restored older attempt that
+              // the mod names by its message id leaves the newer attempt Claude Code holds alone",
+              // ../tests/user-turn-router.test.ts).
+              const mayTake = (key: string): boolean =>
+                input.unreadPersonMessages === undefined ||
+                (routing !== undefined && canWithdraw(routing, key))
               for (const entry of reservations) {
                 if (
                   entry.recipient === input.identity.id &&
@@ -1574,7 +1588,8 @@ export function createChannelDelivery(input: {
                   entry.delivery.id === id &&
                   !waiting.has(entry) &&
                   !entry.state.nativeWritten(entry.key) &&
-                  !entry.state.receiptConfirmed(entry.key)
+                  !entry.state.receiptConfirmed(entry.key) &&
+                  mayTake(entry.key)
                 ) {
                   held.set(entry.key, entry)
                 }
@@ -1593,7 +1608,8 @@ export function createChannelDelivery(input: {
                     state.nativeWritten(key) ||
                     state.receiptConfirmed(key) ||
                     (command !== undefined && command !== "queued") ||
-                    state.commandReplyPending(key)
+                    state.commandReplyPending(key) ||
+                    !mayTake(key)
                   ) {
                     continue
                   }

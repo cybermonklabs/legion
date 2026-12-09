@@ -35,7 +35,11 @@
  *     returns, no prompt it queued is ever taken into a turn, its host process ends, its fetch is
  *     dead, and its timers stay held on the fake clock until the order ends. The new process reads
  *     the same state file, the same rollout and the same admission store.
- *   - The relay, as for Claude Code (`enqueueRelayFrame`, `./attempt-orders-claude-driver`).
+ *   - The relay, as for Claude Code (`enqueueRelayFrame`, `./attempt-orders-claude-driver`), and
+ *     the person's retry with it: a frame of the message's next attempt, an Aside, which Codex
+ *     accepts through the step a Send takes (`acceptUserTurn`, ../src/codex/codex-user-turns.ts).
+ *     The agent's reply and the answers list are the session's `dispatch` command, as for Claude
+ *     Code.
  *   - Codex has no Stop and runs no command a Send names: `stop`, `commandStart`,
  *     `commandResult` and `expireStopAnswerWindow` reject the schedule that calls them, and so do
  *     `write` and `hostHandoffComplete` for a slash Send, which has no native row. `commandRuns`
@@ -60,8 +64,11 @@ import {
   ATTEMPT_MESSAGE_ID,
   ATTEMPT_SESSION_ID,
   type AttemptKind,
+  agentReplyThrough,
+  answersThrough,
   FakeDispatch,
   type HostDriver,
+  type SessionAnswerCommand,
 } from "@legion/pi-shared/test/attempt-orders"
 import type { Subprocess } from "bun"
 import {
@@ -95,6 +102,7 @@ import {
   postReplyThrough,
   type RelayFrame,
   turnsUntilQuiet,
+  unacknowledgedAttempts,
   WriteChainWatch,
 } from "./attempt-orders-claude-driver"
 import { FakeNats } from "./channel-session-harness"
@@ -112,7 +120,8 @@ export const CODEX_ORDER_VARIANTS: readonly CodexOrderVariant[] = [
 
 const SESSION = ATTEMPT_SESSION_ID
 const MESSAGE = ATTEMPT_MESSAGE_ID
-const KEY = handledAttemptKey(MESSAGE, 1)
+/** The session's key of `attempt` of the message (`handledAttemptKey`). */
+const keyOf = (attempt: number): string => handledAttemptKey(MESSAGE, attempt)
 
 /** A prompt a `codex queue` call put into Codex's queue: the call, whose return is held, and
  *  whether Codex has taken the prompt into a turn. */
@@ -190,11 +199,12 @@ export class CodexOrderDriver implements HostDriver {
   readonly #processes: CodexProcess[] = []
   readonly #frames: RelayFrame[] = []
   #rows = 0
-  #cards = 0
+  /** The attempts of the message the session showed a frame of as a card. */
+  readonly #carded = new Set<number>()
   #commandRuns = 0
   #acknowledged = false
   /** The continuations settlement already ran from the state it stands in. */
-  readonly #continuations = new Continuations<"frame" | "heartbeat">()
+  readonly #continuations = new Continuations<`frame#${number}` | "heartbeat">()
   readonly #writes = new WriteChainWatch()
 
   private constructor(variant: CodexOrderVariant, directory: string) {
@@ -244,13 +254,16 @@ export class CodexOrderDriver implements HostDriver {
     return this.#rows
   }
   get cards(): number {
-    return this.#cards
+    return this.#carded.size
   }
   get commandRuns(): number {
     return this.#commandRuns
   }
-  get withdrawn(): boolean {
-    return this.#live.state.withdrawal(KEY) !== undefined
+  get withdrawnAttempts(): readonly number[] {
+    const { state } = this.#live
+    return this.dispatch.attempts.filter(
+      (attempt) => state.withdrawal(keyOf(attempt)) !== undefined,
+    )
   }
 
   async #startProcess(): Promise<CodexProcess> {
@@ -306,11 +319,12 @@ export class CodexOrderDriver implements HostDriver {
       identity: new SessionIdentity(SESSION, this.#directory),
       notifier: {
         notification: (line) => {
-          if (
-            line.dispatchMessageId === MESSAGE ||
-            this.#frames.some((frame) => frame.eventId === line.eventId)
-          )
-            this.#cards += 1
+          // A card of a frame shows the attempt the frame names; one that replays the accepted
+          // Send shows that attempt.
+          const frame = this.#frames.find((sent) => sent.eventId === line.eventId)
+          if (frame !== undefined) this.#carded.add(frame.attempt)
+          else if (line.dispatchMessageId === MESSAGE)
+            this.#carded.add(this.dispatch.acceptedAttempt ?? 1)
           return Promise.resolve()
         },
       },
@@ -330,6 +344,20 @@ export class CodexOrderDriver implements HostDriver {
   redeliver(): Promise<void> {
     enqueueRelayFrame(this.#frames, this.#live, this.#body)
     return Promise.resolve()
+  }
+
+  /** The person's retry, an Aside of the message's next attempt, under a frame of its own. */
+  retry(): Promise<void> {
+    enqueueRelayFrame(this.#frames, this.#live, this.#body, this.dispatch.attempts.at(-1))
+    return Promise.resolve()
+  }
+
+  agentReply(): Promise<void> {
+    return agentReplyThrough(this.dispatch, "codex")
+  }
+
+  answers(): Promise<SessionAnswerCommand | undefined> {
+    return answersThrough(this.dispatch)
   }
 
   stop(): Promise<void> {
@@ -462,9 +490,9 @@ export class CodexOrderDriver implements HostDriver {
       file = "no state file"
     }
     return JSON.stringify([
-      this.dispatch.observation(),
+      this.dispatch.attempts.map((attempt) => this.dispatch.observation(attempt)),
       this.#rows,
-      this.#cards,
+      [...this.#carded],
       this.#commandRuns,
       this.#live.native.queued.map((queued) => [queued.call.answered, queued.taken]),
       this.#frames.filter((frame) => frame.outcome === "acknowledged").length,
@@ -516,13 +544,11 @@ export class CodexOrderDriver implements HostDriver {
     const saved = this.#saved()
     this.#continuations.from(saved)
     const before = JSON.stringify([this.dispatch.posts.length, saved])
-    const frames = this.#frames.filter((frame) => frame.generation === process.generation)
-    if (frames.some((frame) => frame.outcome === "acknowledged")) this.#acknowledged = true
-    else if (
-      !frames.some((frame) => frame.outcome === "in flight") &&
-      this.#continuations.take("frame")
-    ) {
-      enqueueRelayFrame(this.#frames, process, this.#body)
+    const relay = unacknowledgedAttempts(this.#frames, this.dispatch.attempts, process.generation)
+    if (relay.acknowledged) this.#acknowledged = true
+    for (const attempt of relay.waiting) {
+      if (!this.#continuations.take(`frame#${attempt}`)) continue
+      enqueueRelayFrame(this.#frames, process, this.#body, attempt)
       await this.flush()
       if (this.#external() !== before) return true
     }

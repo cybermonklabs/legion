@@ -34,7 +34,10 @@ import {
   type OrderRequestID,
   type OrderStep,
   type OrderVariant,
+  observeRetryArrivals,
   orderStateKey,
+  type RetryArrival,
+  type SessionAnswerCommand,
   settleOrderState,
   settleOrderStep,
 } from "../src/attempt-table";
@@ -203,7 +206,7 @@ for (const host of ATTEMPT_HOSTS) {
             reachedCells.add(`${modelStateName(node.state)}/${edge.step.event}/order`);
           if (!node.state.framed) continue;
           const final = settleOrderState(node.state, variant);
-          const observed = modelExpectation(final);
+          const observed = modelExpectation(final, kind);
           const matches = rows.filter((row) => isDeepStrictEqual(row.expect, observed));
           if (matches.length !== 1)
             throw new Error(
@@ -541,7 +544,7 @@ test("Stop before a host effect stays schedulable, including before the restored
         (state, step) => advanceOrderState(state, step, variant),
         initialOrderState()
       );
-      expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+      expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject({
         sees: "not-run",
         written: 0,
         commandRuns: 0,
@@ -558,7 +561,7 @@ test("Stop before a host effect stays schedulable, including before the restored
       initialOrderState()
     );
     expect(state.passes).toEqual([0, 2]);
-    expect(modelExpectation(settleOrderState(state, variant)).sees).toBe("not-run");
+    expect(modelExpectation(settleOrderState(state, variant), variant.kind).sees).toBe("not-run");
   }
 });
 
@@ -570,7 +573,7 @@ test("an unsent Stop answer becomes a Stop error, not a silently recorded withdr
       (state, step) => advanceOrderState(state, step, variant),
       initialOrderState()
     );
-    expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+    expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject({
       sees: "stop-failed",
       written: 0,
       replyPosts: 1,
@@ -614,7 +617,7 @@ test("a write whose save the process's death interrupts counts as written after 
         (key) => key.startsWith("1/") && !key.includes("stop-answer")
       ),
     }).toEqual({ host, recovered: [...recovered] });
-    expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+    expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject({
       sees: "delivered",
       written: 1,
       replyPosts: 0,
@@ -655,7 +658,7 @@ test("queued, started and completed commands recover differently, and a started 
         (state, step) => advanceOrderState(state, step, variant),
         initialOrderState()
       );
-      expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+      expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject({
         written: 0,
         commandRuns: runs,
         dispatch: { commandOutcome: outcome },
@@ -671,7 +674,9 @@ test("queued, started and completed commands recover differently, and a started 
       initialOrderState()
     );
     expect(state.withdrawn).toBe(false);
-    expect(modelExpectation(settleOrderState(state, variant)).sees).toBe("result-unknown");
+    expect(modelExpectation(settleOrderState(state, variant), variant.kind).sees).toBe(
+      "result-unknown"
+    );
   }
 });
 
@@ -707,7 +712,7 @@ test("settlement recreates a native receipt queued behind a dead recovery owner"
   );
   expect(state.written).toBe(true);
   expect(state.receipt).toBe(false);
-  expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+  expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject({
     written: 1,
     replyPosts: 0,
     dispatch: { writeReceipt: "written" },
@@ -726,7 +731,7 @@ test("settlement finishes a Codex recovery handoff before confirming its queued 
   );
   expect(state.ready).toBe(true);
   expect(state.owner).toBe(true);
-  expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+  expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject({
     written: 1,
     cards: 0,
     replyPosts: 0,
@@ -757,7 +762,7 @@ test("a live queued command's withdrawal still recovers after taking the no-acce
   );
   expect(state.unacceptedPathTaken).toBe(true);
   expect(state.command).toBe("queued");
-  expect(modelExpectation(settleOrderState(state, variant))).toMatchObject({
+  expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject({
     sees: "stop-failed",
     written: 0,
     commandRuns: 0,
@@ -1387,15 +1392,16 @@ const fixtureToken = fixtureSecret("ord");
 /** Raw HTTP leaves dead-generation awaits inert, without a real client's deadline timer. */
 function post(
   dispatch: FakeDispatch,
-  route: Exclude<DispatchRoute, "stop-answer">,
+  route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
   body: Record<string, unknown> = {},
   fetcher = dispatch.fetch,
-  followUp = false
+  followUp = false,
+  attempt = 1
 ): Promise<Response> {
   const path =
     route === "reply"
       ? `reply${followUp ? "?follow_up=true" : ""}`
-      : `deliveries/1/${route}${route === "accept" ? "?write_receipt=required" : ""}`;
+      : `deliveries/${attempt}/${route}${route === "accept" ? "?write_receipt=required" : ""}`;
   return fetcher(`${root}/${path}`, {
     method: "POST",
     headers: {
@@ -1403,7 +1409,7 @@ function post(
       "Content-Type": "application/json",
       "Idempotency-Key": `${route}-${dispatch.posts.length}`,
     },
-    body: JSON.stringify({ actor, ...(route === "reply" ? { attempt: 1 } : {}), ...body }),
+    body: JSON.stringify({ actor, ...(route === "reply" ? { attempt } : {}), ...body }),
   });
 }
 async function acceptedDispatch(body = "A person's Send"): Promise<FakeDispatch> {
@@ -1713,12 +1719,13 @@ type Misbehaviour =
   | "wrong-body"
   | "wrong-command"
   | "corrupt-result";
-type ModelRequest = OrderModelState["requests"][number];
-
 /** The body a stand-in host posts for a request the reference makes. */
-function requestBody(request: ModelRequest): Record<string, unknown> {
-  if (request.id.route !== "reply") return {};
-  switch (request.purpose) {
+function requestBody(
+  route: OrderRequestID["route"],
+  purpose: OrderModelState["requests"][number]["purpose"]
+): Record<string, unknown> {
+  if (route !== "reply") return {};
+  switch (purpose) {
     case "stop-error":
       return { error: "The Stop withdrew this Send." };
     case "ran":
@@ -1730,7 +1737,7 @@ function requestBody(request: ModelRequest): Record<string, unknown> {
     case "unknown":
       return { body: "the command was interrupted" };
     default:
-      throw new Error(`No reply posts the outcome ${request.purpose}`);
+      throw new Error(`No reply posts the outcome ${purpose}`);
   }
 }
 
@@ -1745,9 +1752,13 @@ class ReferenceDriver implements HostDriver {
   readonly kind: AttemptKind;
   readonly mode: AttemptHandoffMode;
   readonly dispatch: SettlingDispatch;
-  readonly cards = 0;
+  get cards(): number {
+    return modelExpectation(this.#state, this.kind).cards;
+  }
   #state = initialOrderState();
   #fetch: typeof fetch;
+  /** The retry's requests the reference answered at arrival since the last flush. */
+  readonly #retryArrivals: RetryArrival[] = [];
   /** The arrival sequence of each request the model made, by generation/route/ordinal. */
   readonly #posted = new Map<string, number>();
   /** A request posted before the model made it, by generation/route. */
@@ -1774,17 +1785,21 @@ class ReferenceDriver implements HostDriver {
     return this.misbehaviour !== "no-ack" && this.#state.relayAckCommitted;
   }
   get written(): number {
-    return this.#state.written ? 1 : 0;
+    return this.#state.written || this.#state.retry?.written === true ? 1 : 0;
   }
   get commandRuns(): number {
     return this.#state.commandRuns;
   }
-  get withdrawn(): boolean {
-    return this.#state.withdrawn;
+  get withdrawnAttempts(): readonly number[] {
+    const retry = this.#state.retry;
+    return [
+      ...(this.#state.withdrawn ? [this.dispatch.attempt] : []),
+      ...(retry?.withdrawn === true ? [this.dispatch.attempt + 1] : []),
+    ];
   }
 
   get nativeInputs(): readonly string[] {
-    if (!this.#state.written && this.#state.commandRuns === 0) return [];
+    if (this.written === 0 && this.#state.commandRuns === 0) return [];
     return [
       this.misbehaviour === "wrong-body"
         ? "the stale frame body"
@@ -1796,17 +1811,25 @@ class ReferenceDriver implements HostDriver {
 
   #take(event: OrderEvent, occurrence = 1, request?: OrderRequestID): void {
     const generation = request?.generation ?? this.#state.generation;
-    this.#state = advanceOrderState(
-      this.#state,
-      { event, generation, occurrence, ...(request === undefined ? {} : { request }) },
-      this.variant
+    this.#state = observeRetryArrivals(
+      (arrival) => this.#retryArrivals.push(arrival),
+      () =>
+        advanceOrderState(
+          this.#state,
+          { event, generation, occurrence, ...(request === undefined ? {} : { request }) },
+          this.variant
+        )
     );
   }
 
   /** Post one request and wait for it to arrive; its answer is the model's to read. */
-  async #send(route: Exclude<DispatchRoute, "stop-answer">, body: Record<string, unknown>) {
+  async #send(
+    route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
+    body: Record<string, unknown>,
+    attempt = this.dispatch.attempt
+  ) {
     const count = this.dispatch.posts.filter((posted) => posted.route === route).length + 1;
-    void post(this.dispatch, route, body, this.#fetch).catch(() => undefined);
+    void post(this.dispatch, route, body, this.#fetch, false, attempt).catch(() => undefined);
     await this.dispatch.arrived(route, count);
     const arrived = this.dispatch.posts.filter((posted) => posted.route === route).at(-1);
     if (arrived === undefined) throw new Error(`No ${route} request arrived`);
@@ -1853,6 +1876,33 @@ class ReferenceDriver implements HostDriver {
     this.#take("redeliver");
     return Promise.resolve();
   }
+  retry(): Promise<void> {
+    this.#take("retry");
+    return Promise.resolve();
+  }
+  /** The agent's reply names attempt 1, as the CLI's does where its thread read finds none. */
+  async agentReply(): Promise<void> {
+    this.#take("agent-reply");
+    const count = this.dispatch.posts.filter((posted) => posted.route === "agent-reply").length;
+    void post(
+      this.dispatch,
+      "reply",
+      { body: "The agent's answer." },
+      this.dispatch.agentFetch,
+      true
+    ).catch(() => undefined);
+    await this.dispatch.arrived("agent-reply", count + 1);
+  }
+  /** The answers list as the session reads it, through the read's route. */
+  async answers(): Promise<SessionAnswerCommand | undefined> {
+    const response = await this.dispatch.fetch(
+      `http://dispatch.test/api/v1/agents/${ATTEMPT_SESSION_ID}/answers?command_outcomes=true`
+    );
+    const read = (await response.json()) as {
+      items: { command_outcome?: SessionAnswerCommand }[];
+    };
+    return read.items[0]?.command_outcome;
+  }
   stop(): Promise<void> {
     this.#take("stop");
     return Promise.resolve();
@@ -1896,28 +1946,40 @@ class ReferenceDriver implements HostDriver {
   async flush(): Promise<void> {
     while (this.#sync());
     const state = this.#state;
-    if (state.stopAnswerPending && this.#stopAnswer === undefined)
+    if (state.stopAnswerPending && this.#stopAnswer === undefined) {
+      const withdrawn = this.withdrawnAttempts;
       this.#stopAnswer = this.dispatch.holdStopAnswer({
         v: 1,
         outcome: "stopped",
-        withdrawn: state.withdrawn ? [this.dispatch.messageID] : [],
+        withdrawn: withdrawn.map(() => this.dispatch.messageID),
+        withdrawn_attempts: withdrawn,
       });
+    }
     for (const request of state.requests) {
       const { generation, route, ordinal } = request.id;
       const key = `${generation}/${route}/${ordinal}`;
       if (this.#posted.has(key)) continue;
       const early = this.#early.get(`${generation}/${route}`);
       this.#early.delete(`${generation}/${route}`);
-      const body = requestBody(request);
+      const body = requestBody(route, request.purpose);
       if (this.misbehaviour === "corrupt-result" && request.purpose === "ran")
         body["body"] = "a corrupt saved command result";
       this.#posted.set(key, early ?? (await this.#send(route, body)));
     }
+    for (const arrival of this.#retryArrivals.splice(0))
+      await this.#send(
+        arrival.route,
+        requestBody(arrival.route, arrival.purpose),
+        this.dispatch.attempt + 1
+      );
   }
   /** Held HTTP settles at Dispatch, in arrival order (`releaseNext`); then the host steps. */
   settle(): Promise<boolean> {
     if (this.#state.requests.length > 0) return Promise.resolve(false);
-    const next = settleOrderStep(this.#state, this.variant);
+    const next = observeRetryArrivals(
+      (arrival) => this.#retryArrivals.push(arrival),
+      () => settleOrderStep(this.#state, this.variant)
+    );
     this.#state = next.state;
     return Promise.resolve(!next.settled);
   }

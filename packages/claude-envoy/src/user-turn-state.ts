@@ -179,12 +179,16 @@ export interface UserTurnState {
    *  words, or "" where the Stop held the write back before the host was asked. Undefined for an
    *  attempt no Stop withdrew. */
   withdrawal(key: string): string | undefined
+  /** Every attempt a Stop withdrew that this file still records (`withdrawal`). */
+  withdrawnAttempts(): readonly string[]
   /** When the answer of the Stop that withdrew the attempt `key` names is owed
    *  (`UserTurnWithdrawals.stopAnswerDue`, `@legion/pi-shared/accept-user-turn`), while its
-   *  reservation is held and not confirmed. One a process before this one recorded, or one no
-   *  answer of its Stop names (`withdrawalUnnamed`), is owed at once; one this process recorded
-   *  is timed from when it recorded it, on `now`'s clock. A bridge withdrawal named by this
-   *  server's Stop follows the same answer window. */
+   *  reservation is held and not confirmed, or while the session has not handled the attempt at
+   *  all: a Stop withdrew its frame before the frame's prepare, so no reservation of it exists
+   *  yet and Dispatch holds no answer of it either. One a process before this one recorded, or
+   *  one no answer of its Stop names (`withdrawalUnnamed`), is owed at once; one this process
+   *  recorded is timed from when it recorded it, on `now`'s clock. A bridge withdrawal named by
+   *  this server's Stop follows the same answer window. */
   stopAnswerDue(key: string): StopAnswerDue | undefined
   /** The clock this state times its withdrawals by, in milliseconds. */
   now(): number
@@ -379,9 +383,12 @@ export function userTurnState(
       return write()
     },
     withdrawal: (key) => withdrawals.get(key)?.reason,
+    withdrawnAttempts: () => [...withdrawals.keys()],
     stopAnswerDue(key) {
       const withdrawal = withdrawals.get(key)
-      if (withdrawal === undefined || receipts.get(key) !== "reserved") return undefined
+      if (withdrawal === undefined) return undefined
+      const receipt = receipts.get(key)
+      if (receipt === undefined ? handled.has(key) : receipt !== "reserved") return undefined
       return withdrawal.recordedAt === undefined || withdrawal.unnamed === true
         ? { owed: "at-once" }
         : { owed: "after-window", recordedAt: withdrawal.recordedAt }

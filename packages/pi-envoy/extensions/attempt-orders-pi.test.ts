@@ -154,6 +154,82 @@ describe("Oh My Pi Stop and settled-answer witnesses", () => {
   });
 });
 
+describe("Oh My Pi retry ownership witnesses", () => {
+  const accepted = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
+  for (const { kind, name, labels } of [
+    {
+      kind: "plain",
+      name: "a refused retry's card is written before the broker acknowledges its frame",
+      labels: [...accepted, "retry@0.1"],
+    },
+    {
+      kind: "plain",
+      name: "a retry's unwritten card returns after a death during the accepted Send's write",
+      labels: [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "retry@0.1",
+        "answer(0/accept/1)",
+        "unsaved-write@0.1",
+        "reply(1/written/1)",
+        "reply-answer(1/written/1)",
+      ],
+    },
+    {
+      kind: "command",
+      name: "a retry waits while the accepted command's frame awaits its session-file flush",
+      labels: [...accepted, "retry@0.1"],
+    },
+    {
+      kind: "command",
+      name: "a returned command frame releases the relay while its saved refusal awaits Dispatch",
+      labels: [
+        ...accepted,
+        "restart@0.1",
+        "redeliver@1.1",
+        "pass@1.1",
+        "stop@1.1",
+        "command-start@1.1",
+        "stop-answer@1.1",
+        "retry@1.1",
+        "reply(1/reply/1)",
+        "reply-answer(1/reply/1)",
+        "pass@1.2",
+      ],
+    },
+    {
+      kind: "plain",
+      name: "a refused older attempt's owed withdrawal is recovered when the written retry restarts",
+      labels: [
+        "frame@0.1",
+        "stop@0.1",
+        "stop-answer@0.1",
+        "retry@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+        "unsaved-write@0.1",
+      ],
+    },
+    {
+      kind: "plain",
+      name: "a Stop leaves a retry whose frame still waits in the consumer queue alone",
+      labels: [
+        "frame@0.1",
+        "retry@0.1",
+        "stop@0.1",
+        "stop-answer@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+      ],
+    },
+  ] as const) {
+    test(name, async () => {
+      const order = labelledOrder({ host: "pi", kind, mode: "not-applicable" }, labels);
+      await runOrder(order, await PiOrderDriver.start(kind));
+    });
+  }
+});
+
 test("the oracle rejects a corrupt saved command result after restart", async () => {
   const driver = await PiOrderDriver.start("command");
   const restart = driver.restart.bind(driver);

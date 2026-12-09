@@ -33,6 +33,11 @@
  *     (its enqueue settled) is held at the broker through the prefix; a dead process's ACKs never
  *     arrive. At settlement the live process's ACK arrives, or the broker sends a frame again
  *     where none was acknowledged.
+ *   - The person's retry and the agent's reply. The retry is a frame of the message's next
+ *     attempt, an Aside (`personSend`), which Claude Code takes the way it takes a Send: the
+ *     bridge's inbox line carries no mode (`INBOX_CAPABILITIES`, ../src/legion-inbox.ts), and
+ *     the router and the mod treat only a BTW apart. The agent's reply is the session's own
+ *     `dispatch message --in-reply-to`, and the answers list its `dispatch answers` read.
  *
  * Every timer the host arms runs on Bun's fake clock, which no order moves: a deadline of the
  * Dispatch client, the command's still-running reply, the tmux Stop's bounds. The Stop's answer
@@ -68,8 +73,11 @@ import {
   ATTEMPT_SESSION_ID,
   type AttemptHandoffMode,
   type AttemptKind,
+  agentReplyThrough,
+  answersThrough,
   FakeDispatch,
   type HostDriver,
+  type SessionAnswerCommand,
 } from "@legion/pi-shared/test/attempt-orders"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -118,7 +126,8 @@ export const CLAUDE_ORDER_VARIANTS: readonly ClaudeOrderVariant[] = [
 
 const SESSION = ATTEMPT_SESSION_ID
 const MESSAGE = ATTEMPT_MESSAGE_ID
-const KEY = handledAttemptKey(MESSAGE, 1)
+/** The session's key of `attempt` of the message (`handledAttemptKey`). */
+const keyOf = (attempt: number): string => handledAttemptKey(MESSAGE, attempt)
 const DIRECT = `notifications.agent.${SESSION}`
 export const DISPATCH_URL = "http://dispatch.test"
 /** The fixture's token, never a credential; the real client builds its header. */
@@ -130,14 +139,18 @@ const BRIDGE_WITHDREW = `withdrawn by a stop of turn ${TURN}`
 /** The notice Claude Code is still taking while a slash Send waits behind it in the queue. */
 const QUEUE_NOTICE = "Envoy: an earlier notice this session is still taking"
 
-/** A frame of the person's Send, as the relay hands it to the channel. */
-export function personSend(body: string, eventId: string): string {
+/** A frame of `attempt` of the person's Send, as the relay hands it to the channel. The person's
+ *  Send steers, and their retry is an Aside: Dispatch keys a send by message and mode, so only a
+ *  mode change is a frame the stream and the host do not drop as a repeat
+ *  (`DELIVERY_DUPLICATE_WINDOW_MS`). */
+export function personSend(body: string, eventId: string, attempt = 1): string {
+  const mode = attempt === 1 ? "steer" : "aside"
   return JSON.stringify({
     event_id: eventId,
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
-    dedupe_key: `agent.${SESSION}.${MESSAGE}:steer`,
+    dedupe_key: `agent.${SESSION}.${MESSAGE}:${mode}`,
     issued_at: 1_760_000_000_000,
     payload_summary: body,
     payload: JSON.stringify({
@@ -156,7 +169,7 @@ export function personSend(body: string, eventId: string): string {
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: { attempt, mode },
     }),
     trace_id: "trace-send",
   })
@@ -287,9 +300,11 @@ interface ClaudeProcess {
   dead: boolean
 }
 
-/** A frame the relay handed the channel, and whether its ACK would reach the broker. */
+/** A frame the relay handed the channel, the attempt it names, and whether its ACK would reach
+ *  the broker. */
 export interface RelayFrame {
   readonly generation: number
+  readonly attempt: number
   readonly eventId: string
   outcome: "in flight" | "acknowledged" | "unanswered"
 }
@@ -301,12 +316,18 @@ interface RelayProcess {
   readonly dead: boolean
 }
 
-/** The relay hands `process`'s channel one frame of the person's Send with `body`, under an
- *  Envoy event id of its own, and `frames` records whether its ACK would reach the broker: the
- *  frame's enqueue settled (`acknowledged`), or failed or was left for a redelivery. */
-export function enqueueRelayFrame(frames: RelayFrame[], process: RelayProcess, body: string): void {
+/** The relay hands `process`'s channel one frame of `attempt` of the person's Send with `body`,
+ *  under an Envoy event id of its own, and `frames` records whether its ACK would reach the
+ *  broker: the frame's enqueue settled (`acknowledged`), or failed or was left for a redelivery. */
+export function enqueueRelayFrame(
+  frames: RelayFrame[],
+  process: RelayProcess,
+  body: string,
+  attempt = 1,
+): void {
   const frame: RelayFrame = {
     generation: process.generation,
+    attempt,
     eventId: `evt-attempt-${frames.length + 1}`,
     outcome: "in flight",
   }
@@ -317,7 +338,7 @@ export function enqueueRelayFrame(frames: RelayFrame[], process: RelayProcess, b
     replyOnClose: () => undefined,
   }
   void process.channel
-    .enqueue({ subject: DIRECT, raw: personSend(body, frame.eventId) }, lifetime)
+    .enqueue({ subject: DIRECT, raw: personSend(body, frame.eventId, attempt) }, lifetime)
     .then(
       async (result) => {
         const settled = typeof result === "object" ? await result.settlement : "done"
@@ -327,6 +348,28 @@ export function enqueueRelayFrame(frames: RelayFrame[], process: RelayProcess, b
         frame.outcome = "unanswered"
       },
     )
+}
+
+/** The attempts of the message whose frames in `generation` no ACK has reached the broker for yet
+ *  and none is in flight: the frames the broker sends again at settlement, one per attempt. */
+export function unacknowledgedAttempts(
+  frames: readonly RelayFrame[],
+  attempts: readonly number[],
+  generation: number,
+): { readonly waiting: readonly number[]; readonly acknowledged: boolean } {
+  const live = frames.filter((frame) => frame.generation === generation)
+  const acknowledged = attempts.every((attempt) =>
+    live.some((frame) => frame.attempt === attempt && frame.outcome === "acknowledged"),
+  )
+  const waiting = attempts.filter(
+    (attempt) =>
+      !live.some(
+        (frame) =>
+          frame.attempt === attempt &&
+          (frame.outcome === "acknowledged" || frame.outcome === "in flight"),
+      ),
+  )
+  return { waiting, acknowledged }
 }
 
 /** `postDispatchReply` and `postDeliveryReply` (../src/envoy-channel-server.ts) on `client`,
@@ -445,7 +488,8 @@ export class ClaudeOrderDriver implements HostDriver {
   readonly #processes: ClaudeProcess[] = []
   readonly #frames: RelayFrame[] = []
   #written = 0
-  #cards = 0
+  /** The attempts of the message the session showed a frame of as a card. */
+  readonly #carded = new Set<number>()
   #commandRuns = 0
   /** The turn state's clock, on which a withdrawal's Stop answer becomes owed. */
   #now = 1_760_000_000_000
@@ -453,7 +497,7 @@ export class ClaudeOrderDriver implements HostDriver {
   #stopFailure: unknown
   #acknowledged = false
   /** The continuations settlement already ran from the state it stands in. */
-  readonly #continuations = new Continuations<"frame" | "heartbeat">()
+  readonly #continuations = new Continuations<`frame#${number}` | "heartbeat">()
   readonly #writes = new WriteChainWatch()
 
   private constructor(variant: ClaudeOrderVariant, directory: string) {
@@ -496,13 +540,16 @@ export class ClaudeOrderDriver implements HostDriver {
     return this.#written
   }
   get cards(): number {
-    return this.#cards
+    return this.#carded.size
   }
   get commandRuns(): number {
     return this.#commandRuns
   }
-  get withdrawn(): boolean {
-    return this.#live.state.withdrawal(KEY) !== undefined
+  get withdrawnAttempts(): readonly number[] {
+    const { state } = this.#live
+    return this.dispatch.attempts.filter(
+      (attempt) => state.withdrawal(keyOf(attempt)) !== undefined,
+    )
   }
 
   async #startProcess(): Promise<ClaudeProcess> {
@@ -565,7 +612,8 @@ export class ClaudeOrderDriver implements HostDriver {
     // A slash Send of this process waits in the queue behind a notice Claude Code is taking. A
     // command a dead process already queued or started has its record, and never starts again.
     const notice =
-      this.kind === "command" && state.command(KEY) === undefined
+      this.kind === "command" &&
+      this.dispatch.attempts.every((attempt) => state.command(keyOf(attempt)) === undefined)
         ? new HeldCall<ChannelNotificationOutcome>()
         : undefined
     const channel = createChannelDelivery({
@@ -574,11 +622,12 @@ export class ClaudeOrderDriver implements HostDriver {
         notification: (line): Promise<ChannelNotificationOutcome> => {
           if (notice !== undefined && line.content === QUEUE_NOTICE && line.eventId === undefined)
             return notice.promise
-          if (
-            line.dispatchMessageId === MESSAGE ||
-            this.#frames.some((frame) => frame.eventId === line.eventId)
-          )
-            this.#cards += 1
+          // A card of a frame shows the attempt the frame names; one that replays the accepted
+          // Send shows that attempt.
+          const frame = this.#frames.find((sent) => sent.eventId === line.eventId)
+          if (frame !== undefined) this.#carded.add(frame.attempt)
+          else if (line.dispatchMessageId === MESSAGE)
+            this.#carded.add(this.dispatch.acceptedAttempt ?? 1)
           return Promise.resolve("taken")
         },
       },
@@ -624,8 +673,8 @@ export class ClaudeOrderDriver implements HostDriver {
     }
   }
 
-  #enqueue(): void {
-    enqueueRelayFrame(this.#frames, this.#live, this.#body)
+  #enqueue(attempt = 1): void {
+    enqueueRelayFrame(this.#frames, this.#live, this.#body, attempt)
   }
 
   frame(): Promise<void> {
@@ -636,6 +685,20 @@ export class ClaudeOrderDriver implements HostDriver {
   redeliver(): Promise<void> {
     this.#enqueue()
     return Promise.resolve()
+  }
+
+  /** The person's retry, an Aside of the message's next attempt, under a frame of its own. */
+  retry(): Promise<void> {
+    this.#enqueue(this.dispatch.attempts.at(-1))
+    return Promise.resolve()
+  }
+
+  agentReply(): Promise<void> {
+    return agentReplyThrough(this.dispatch, "claude")
+  }
+
+  answers(): Promise<SessionAnswerCommand | undefined> {
+    return answersThrough(this.dispatch)
   }
 
   /** The person's Stop of the running turn, answered on the agent stream once it settles. */
@@ -754,7 +817,10 @@ export class ClaudeOrderDriver implements HostDriver {
   /** Claude Code takes the notice, so the queue reaches the slash Send waiting behind it. */
   commandStart(): Promise<void> {
     const { notice, state } = this.#live
-    if (notice !== undefined && !notice.answered && state.command(KEY) === "queued") {
+    const queued = this.dispatch.attempts.some(
+      (attempt) => state.command(keyOf(attempt)) === "queued",
+    )
+    if (notice !== undefined && !notice.answered && queued) {
       notice.answer("taken")
     }
     return Promise.resolve()
@@ -833,9 +899,9 @@ export class ClaudeOrderDriver implements HostDriver {
       file = "no state file"
     }
     return JSON.stringify([
-      this.dispatch.observation(),
+      this.dispatch.attempts.map((attempt) => this.dispatch.observation(attempt)),
       this.#written,
-      this.#cards,
+      [...this.#carded],
       this.#commandRuns,
       process.lines.map((line) => line.call.answered),
       process.mod.prompts.map((prompt) => [prompt.call.answered, prompt.rowWritten]),
@@ -896,13 +962,11 @@ export class ClaudeOrderDriver implements HostDriver {
     const saved = this.#saved()
     this.#continuations.from(saved)
     const before = JSON.stringify([this.dispatch.posts.length, saved])
-    const frames = this.#frames.filter((frame) => frame.generation === process.generation)
-    if (frames.some((frame) => frame.outcome === "acknowledged")) this.#acknowledged = true
-    else if (
-      !frames.some((frame) => frame.outcome === "in flight") &&
-      this.#continuations.take("frame")
-    ) {
-      this.#enqueue()
+    const relay = unacknowledgedAttempts(this.#frames, this.dispatch.attempts, process.generation)
+    if (relay.acknowledged) this.#acknowledged = true
+    for (const attempt of relay.waiting) {
+      if (!this.#continuations.take(`frame#${attempt}`)) continue
+      this.#enqueue(attempt)
       await this.flush()
       if (this.#external() !== before) return true
     }

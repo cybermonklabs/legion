@@ -1037,6 +1037,33 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         for (;;) {
           recoverAgain = false
           const began = state.now()
+          // A Stop that withdrew a Send before its frame's prepare left a withdrawal with no
+          // reservation, which no frame or pass reads. Once its answer is owed the attempt is
+          // handled here, as one action on the attempt that reads the saved facts again under its
+          // owner, so a frame that took the owner first wins. The walk below then finishes it as
+          // it finishes every reserved withdrawal (`recoverReservations`): Dispatch is told, and
+          // never shows as delivered a Send that never ran. A step that waits behind another
+          // action holds up no pass, as the walk's own steps do (`recoverOnAttempt`).
+          for (const key of state.withdrawnAttempts()) {
+            if (state.handled(key) || !stopAnswerOwed(state.stopAnswerDue(key), began)) continue
+            await recoverOnAttempt(
+              key,
+              async () => {
+                if (
+                  state.withdrawal(key) === undefined ||
+                  state.handled(key) ||
+                  !stopAnswerOwed(state.stopAnswerDue(key), state.now())
+                )
+                  return
+                try {
+                  await state.handle(key)
+                } catch (error) {
+                  warn(`could not recover Claude message ${key}: ${messageFor(error)}`)
+                }
+              },
+              (step) => logQueuedRecovery(options.log, step),
+            )
+          }
           const owed = new Set(
             state
               .receiptAttempts()
