@@ -22,6 +22,7 @@ func (r attemptFailures) FailedTargets(_ context.Context, _ string, run mergebot
 }
 
 func TestDepartureKeepsItsFirstConcludedAttempt(t *testing.T) {
+	t.Parallel()
 	for _, later := range []string{"none", "cancelled", "active", "failure", "success"} {
 		t.Run(later, func(t *testing.T) {
 			t.Parallel()
@@ -76,6 +77,7 @@ func TestDepartureKeepsItsFirstConcludedAttempt(t *testing.T) {
 }
 
 func TestObservedDepartureWithUnboundRunHasNoInventedCause(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		runs []mergebot.GroupRun

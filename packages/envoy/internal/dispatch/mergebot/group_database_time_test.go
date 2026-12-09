@@ -11,6 +11,7 @@ import (
 )
 
 func TestGroupPassAtAndTemporalCutUseDatabaseClock(t *testing.T) {
+	t.Parallel()
 	for _, offset := range []time.Duration{-10 * time.Minute, 10 * time.Minute} {
 		t.Run(offset.String(), func(t *testing.T) {
 			t.Parallel()

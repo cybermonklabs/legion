@@ -13,6 +13,7 @@ import (
 )
 
 func TestMergeBotRetractedResultsChangeTheNextGroup(t *testing.T) {
+	t.Parallel()
 	t.Run("with another window judgement", func(t *testing.T) {
 		t.Parallel()
 		w := newBotWindow(t, mergebot.ModePrint)
@@ -81,6 +82,7 @@ func TestMergeBotUnreadChangesNeverNameAnOwnFailure(t *testing.T) {
 }
 
 func TestDepartureWithoutRemovalAuthorityDoesNotGuessFromRunsOrAge(t *testing.T) {
+	t.Parallel()
 	for _, conclusion := range []string{"", "cancelled", "success"} {
 		t.Run("latest="+conclusion, func(t *testing.T) {
 			t.Parallel()
