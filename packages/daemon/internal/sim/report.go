@@ -231,16 +231,17 @@ func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, 
 					errs[at] = err
 					continue
 				}
-				r.loop()
-				if at > 0 {
-					runs[at] = r.seedRun()
-					continue
-				}
-				_, recordedMerge = r.merge.(recordedMergeRule)
-				first = r.result(each)
-				runs[at] = seedRun{
-					scorecard: first.Scorecard, conflicts: first.Conflicts.ByPhase(), distributions: first.Distributions,
-				}
+				errs[at] = r.execute(func() {
+					if at > 0 {
+						runs[at] = r.seedRun()
+						return
+					}
+					_, recordedMerge = r.merge.(recordedMergeRule)
+					first = r.result(each)
+					runs[at] = seedRun{
+						scorecard: first.Scorecard, conflicts: first.Conflicts.ByPhase(), distributions: first.Distributions,
+					}
+				})
 			}
 		})
 	}

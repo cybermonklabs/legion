@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_test(
+    name = "windowjudge_test",
+    srcs = ["judge_test.go"],
+    data = [
+        "//packages/daemon/internal/sim:all_files",  # keep
+        "//packages/daemon/internal/sim/windowfeed:all_files",  # keep
+    ],
+    embed = [":windowjudge"],
+    deps = [
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/window",
+        "//packages/daemon/internal/sim/windowfeed",
+        "//packages/envoy/mergewindowreplay",
+    ],
+)
+
+go_library(
+    name = "windowjudge",
+    srcs = ["judge.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/windowjudge",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/queue",
+        "//packages/daemon/internal/sim/window",
+        "//packages/daemon/internal/sim/windowfeed",
+        "//packages/envoy/mergewindowreplay",
+    ],
+)

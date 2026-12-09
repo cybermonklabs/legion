@@ -15,9 +15,10 @@ This page is for the person who collects a window and runs it: it gives every st
 `legion-sim` is a development tool of its own.
 It is not a command of the `legion` CLI, and the CLI neither holds it nor imports it.
 
-A run changes nothing.
+A run changes no recorded input.
 It starts no agent, runs no daemon, opens no database and reaches no network.
-All of its state is in memory, and it reads one window file.
+It reads one window file and keeps simulated state in memory.
+The optional `recorded-window` observer with `--git` also reads captured local clones through Git and removes its own scratch when the run ends.
 The one part that reads a network is the collection, and every request it sends is a GET.
 
 A run is not a prediction of what a rule would have done.
@@ -608,10 +609,15 @@ Each time the reader can select a new commit is a moment of the index.
 Evaluator-side consumers must keep these unsupported inputs unknown:
 
 - Required-check contexts, requirements history and check-context results; raw workflow observations are not those inputs.
+
 - Reviewer permission, merger write permission and draft/head-ref/base-ref/stack courses.
+
 - Forward-merge carry and directional Base/Below conflict answers; recorded git verdicts are not those evaluator answers.
+
 - Other-project attribution and rank where no recorded issue supplies them.
+
 - `merge_after` completion, coverage and peers; recorded predecessor links alone do not supply them.
+
 - Queue settings history, capacity limits and complete queue-read coverage; taken settings are snapshots and observed group overlap is not a capacity limit.
 
 `unreadable` and `missingAncestors` preserve the window's read gaps, with no invented repository read-clock or precise gap duration.
@@ -748,10 +754,53 @@ The child's earlier creation does not move a blocker's completion or a link's re
   Version 37's cap on the queue's entries (R26) and its one order of rank across projects (R1) are parts the window's code does not run yet, so the rule models neither.
   Work is ready while it stands in the queue, or while an approving review stands on its head with no check failed there; an approval stands from its submission until its dismissal, where the window records one.
 
+- `recorded-window` observes the canonical merge-window evaluator immediately before recorded queue entries, but leaves every queue mutation to `github-queue`.
+  It uses no evaluator queue cap (`queueCap 0`) and review mode, not approval-check mode.
+  It accepts the same queue parameters as `github-queue`.
+
 `github-queue` and `merge-window` take `order=<fifo|arrival>`, `build=<n>` and `merge=<n>`: the order of the queue, how many group runs it builds at once and how many entries it merges at once, the last two over the window's own settings.
 A repository's queue is the queue of its default branch, as the window's pull requests record it, and runs under that branch's settings.
 Where no pull request records the default branch, the window lists the base branch among the inputs it lacks, and the queue runs under no branch's settings: `build=` and `merge=` where the rule's name gives them, and GitHub's defaults otherwise.
 A read of a pull request's merge state stands on the base in force on the pull request's own base branch, and never on a commit of another branch.
+
+### Observe canonical verdicts at recorded entries
+
+```sh
+"$TMPDIR/legion-sim" run --window w1.json.gz --merge recorded-window --seed 1 \
+  --git '<owner>/<repo>=git/<owner>__<repo>.git' --json
+```
+
+Repeat `--git <owner>/<repo>=<path>` for each captured clone.
+Bare clones, regular clones and linked worktrees are accepted.
+Omit the flag to observe without Git answers.
+The clone paths are local inputs, not remote URLs.
+
+`internal/windowjudge` connects `windowfeed` to `github.com/sjawhar/envoy/mergewindowreplay`, outside the simulator's network- and store-free packages.
+It calls `Prepare` once per observed entry snapshot, asks `CarryQuestions`, derives approval proofs with `ProveCarry`, asks `Window.Questions`, then evaluates those answers with `Window.Judge`.
+Snapshot building derives rank from recorded issue facts, never from the simulated queue's numeric rank.
+Repository facts use the entry's simulated moment; each pull request's facts use the recorded moment its own simulated work has reached.
+
+Where a clone is given, `NewLocalExecutor` runs the canonical Git worker in private scratch against a temporary `file://` origin.
+It changes no source clone, imports none of its remotes or credentials, and falls back to no network request.
+Carry questions are grouped by their own base and conflict questions use the snapshot's observed base SHA, preserving Below/Head/Protected direction.
+Both kinds use the canonical batch bound and memoise answers by their full question, including the base.
+The run closes every executor and removes its scratch on success or error.
+Invalid preparation or executor requests fail the run; per-answer Git failures remain unread answers.
+
+A clone answers only the questions Git can establish.
+No clone, an unknown base SHA or missing Git objects never becomes a clean answer.
+Git author and committer emails never become guessed GitHub accounts for approval carry.
+Recorded pair verdicts are not directional evaluator answers, raw reviews are not standing approvals, and workflow names are not required-check contexts.
+The feed's missing draft/ref/stack courses, reviewer permissions, check requirements and results, carry evidence and unread issue attribution still remain unread.
+Merger write permission stays listed as a missing feed observation but is not an evaluator input.
+Unknown missing-field names make the repository unread instead of silently asserting a fact.
+
+JSON output adds `entryVerdicts` and `entryVerdictCounts`.
+Each row names the repository, entry moment and entering pull request, the judged pull request and head, the canonical kind and line, unread facts, missing feed fields, queue cap and approval mode.
+The text report prints the same rows and counts under `merge window verdicts (first seed)`.
+For several seeds, these observations and counts belong to the first seed, not a sum over seeds.
+These observations do not gate entry, replace the simulator's conflict model or establish full recorded-history parity.
+An all-NotJudged run can identify missing inputs; it does not prove the merge-window rule correct on that history.
 
 ### The priority rules
 

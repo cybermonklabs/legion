@@ -382,6 +382,25 @@ type GroupsBuilt interface {
 	RebuiltGroups(repo string) []time.Time
 }
 
+// WindowObserver optionally reads the run's immutable window before any step.
+// Validation and fixture expectations are excluded.
+type WindowObserver interface {
+	ObserveWindow(*window.Window) error
+}
+
+// GitDirsObserver optionally opens captured local clones before any step.
+// The map is read-only; a rule that owns scratch also implements io.Closer.
+type GitDirsObserver interface {
+	ConfigureGitDirs(map[string]string) error
+}
+
+// EntryObserver reports verdicts observed at queue-entry moments and any fatal
+// observation error. The run copies the verdicts before closing the rule.
+type EntryObserver interface {
+	EntryVerdicts() []EntryVerdict
+	ObservationErr() error
+}
+
 // DrawKind is one kind of draw a run makes. Each kind draws from a source of its own, seeded by
 // the run's seed on a stream of its own, so a draw of one kind never moves the draws of another,
 // as the record's own replay seeds its streams.

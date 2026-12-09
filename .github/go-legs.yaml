@@ -232,6 +232,7 @@ packages/envoy:
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
+      - mergewindowreplay
       - internal/nettimeout
       - legiontasks
       - tlstimeout/tlstimeouttest

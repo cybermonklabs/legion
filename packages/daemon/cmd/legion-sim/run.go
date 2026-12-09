@@ -26,6 +26,7 @@ import (
 // seeds.
 func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	var windowPath, sha256, admission, merge, priority, scenario, seeds, modelsPath string
+	var gitDirs []string
 	var seed uint64
 	var slowdown float64
 	var asJSON bool
@@ -54,6 +55,10 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			if err != nil {
 				return usageError{err}
 			}
+			clones, err := readRunGitDirs(gitDirs)
+			if err != nil {
+				return err
+			}
 			w, _, err := window.Read(windowPath, sha256)
 			if err != nil {
 				return err
@@ -61,6 +66,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			options := sim.Options{
 				Rules: rules, Admission: admission, Merge: merge, Priority: priority,
 				Seeds: named, Scenario: scenario, Slowdown: slowdown,
+				GitDirs: clones,
 			}
 			if modelsPath != "" {
 				models, err := fit.ReadModels(modelsPath)
@@ -97,12 +103,33 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().StringVar(&seeds, "seeds", "", seedsHelp)
 	cmd.Flags().StringVar(&modelsPath, "models", "",
 		"a models file of `legion-sim fit`: lengths, outcomes, provider tokens and kills come from it")
+	cmd.Flags().StringArrayVar(&gitDirs, "git", nil,
+		"a captured local clone for recorded-window, as <owner>/<repo>=<path> (repeatable)")
 	cmd.Flags().StringVar(&scenario, "scenario", string(sim.ScenarioNone),
 		"the work of an issue the record never started: none, drawn or drawn-done")
 	cmd.Flags().Float64Var(&slowdown, "slowdown", 1,
 		"the slowdown factor f, a finite number above 0: a segment with 42 more issues in flight than the record takes f times its time")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the run's output as JSON")
 	return cmd
+}
+
+// readRunGitDirs follows collect's clone flag format, with run's own flag name in refusals.
+func readRunGitDirs(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	dirs := make(map[string]string, len(values))
+	for _, value := range values {
+		repo, dir, found := strings.Cut(value, "=")
+		if !found || repo == "" || dir == "" {
+			return nil, usageError{fmt.Errorf("--git %q is no <owner>/<repo>=<path>", value)}
+		}
+		if held, taken := dirs[repo]; taken && held != dir {
+			return nil, usageError{fmt.Errorf("--git names two clones of %s: %s and %s", repo, held, dir)}
+		}
+		dirs[repo] = dir
+	}
+	return dirs, nil
 }
 
 // seedsBound is the most seeds one run makes: a run a seed, and a hundred is what the page's
@@ -223,6 +250,23 @@ func printRun(stdout io.Writer, report sim.Report) {
 		}
 		fmt.Fprintf(stdout, "  %s: started %s, slots [%s], done %s\n",
 			key, sim.Moment(issue.FirstStart), strings.Join(slots, " "), sim.Moment(issue.Done))
+	}
+	if len(report.EntryVerdicts) > 0 {
+		fmt.Fprintln(stdout, "merge window verdicts (first seed):")
+		for _, kind := range slices.Sorted(maps.Keys(report.EntryVerdictCounts)) {
+			fmt.Fprintf(stdout, "  %s: %d\n", kind, report.EntryVerdictCounts[kind])
+		}
+		for _, v := range report.EntryVerdicts {
+			fmt.Fprintf(stdout, "  %s at %s entry #%d: #%d %s %s (queue cap %d, %s mode)\n",
+				v.Repo, v.At, v.Entry, v.PullRequest, v.Head, v.Kind, v.QueueCap, v.ApprovalMode)
+			fmt.Fprintf(stdout, "    %s\n", v.Line)
+			if len(v.Unread) > 0 {
+				fmt.Fprintf(stdout, "    unread: %s\n", strings.Join(v.Unread, "; "))
+			}
+			if len(v.Missing) > 0 {
+				fmt.Fprintf(stdout, "    missing: %s\n", strings.Join(v.Missing, ", "))
+			}
+		}
 	}
 	fmt.Fprintln(stdout, "measures:")
 	for _, measure := range report.Measures {

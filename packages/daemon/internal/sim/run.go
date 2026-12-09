@@ -2,7 +2,9 @@ package sim
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"time"
@@ -24,6 +26,9 @@ type Options struct {
 	Admission string
 	Merge     string
 	Priority  string
+	// GitDirs names captured local clones by owner/repo for an optional merge-rule
+	// observer. No clone means no local Git answer, never an assumed clean answer.
+	GitDirs map[string]string
 	// Seed seeds every draw of the run, and Seeds names a seed for each of the runs RunSeeds
 	// makes; a run of Run reads Seed alone.
 	Seed  uint64
@@ -127,19 +132,42 @@ func fitWindow(w window.Window, opts Options) windowFit {
 // The run stands on a clock of its own, which moves from one fact of the window to the next:
 // nothing it does reads the wall clock, so one window, one set of rules and one seed give one
 // result.
-func Run(w window.Window, opts Options) (Result, error) {
+func Run(w window.Window, opts Options) (out Result, err error) {
 	r, err := prepare(w, opts)
 	if err != nil {
 		return Result{}, err
 	}
+	err = r.execute(func() { out = r.result(opts) })
+	if err != nil {
+		return Result{}, err
+	}
+	return out, nil
+}
+
+// execute shares observation errors and cleanup between a single run and each
+// seed's run. collect reads the result while the rule's observations still exist.
+func (r *run) execute(collect func()) (err error) {
+	if closer, ok := r.merge.(io.Closer); ok {
+		defer func() {
+			if closeErr := closer.Close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("sim: close merge rule: %w", closeErr))
+			}
+		}()
+	}
 	r.loop()
-	return r.result(opts), nil
+	if observer, ok := r.merge.(EntryObserver); ok {
+		if err := observer.ObservationErr(); err != nil {
+			return fmt.Errorf("sim: observe merge rule: %w", err)
+		}
+	}
+	collect()
+	return nil
 }
 
 // prepare is the run of the window w under the rules opts names, read and ready to run, or the
 // refusal of a name no rule of its kind has, of whatever a rule's own reading of its parameters
 // refuses, or of a slowdown factor that is no factor.
-func prepare(w window.Window, opts Options) (*run, error) {
+func prepare(w window.Window, opts Options) (_ *run, err error) {
 	registry := opts.registry()
 	scenario, err := ScenarioNamed(string(opts.Scenario))
 	if err != nil {
@@ -157,12 +185,32 @@ func prepare(w window.Window, opts Options) (*run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sim: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			if closer, ok := merge.(io.Closer); ok {
+				if closeErr := closer.Close(); closeErr != nil {
+					err = errors.Join(err, fmt.Errorf("sim: close merge rule: %w", closeErr))
+				}
+			}
+		}
+	}()
 	priority, err := Pick[PriorityRule](registry, Priority, opts.Priority)
 	if err != nil {
 		return nil, fmt.Errorf("sim: %w", err)
 	}
-	// ForRun drops the window's validation section, which no run reads.
-	return newRun(w.ForRun(), admission, merge, priority, opts), nil
+	// ForRun drops validation and fixture expectations before any observer reads.
+	w = w.ForRun()
+	if observer, ok := merge.(WindowObserver); ok {
+		if err := observer.ObserveWindow(&w); err != nil {
+			return nil, fmt.Errorf("sim: observe window: %w", err)
+		}
+	}
+	if observer, ok := merge.(GitDirsObserver); ok {
+		if err := observer.ConfigureGitDirs(opts.GitDirs); err != nil {
+			return nil, fmt.Errorf("sim: configure Git clones: %w", err)
+		}
+	}
+	return newRun(w, admission, merge, priority, opts), nil
 }
 
 // event is one timed fact of a run: when it falls, the kind of pass it makes, and what it is of.
@@ -1056,7 +1104,11 @@ func (r *run) schedule(ev event) {
 // an admission pass of its kind in the same instant, and records where each issue stands from
 // that instant on, which the measures of R4 read (run.record).
 func (r *run) loop() {
+	observer, _ := r.merge.(EntryObserver)
 	for len(r.events) > 0 {
+		if observer != nil && observer.ObservationErr() != nil {
+			return
+		}
 		ev := r.events.pop()
 		if !ev.at.Before(r.end) {
 			return
@@ -3114,6 +3166,17 @@ func (r *run) result(opts Options) Result {
 		// The signals the window records nowhere, which gave no reading at any pass.
 		UnrecordedSignals: r.signals.unrecorded,
 		Distributions:     r.distributions(),
+	}
+	if observer, ok := r.merge.(EntryObserver); ok {
+		out.EntryVerdicts = slices.Clone(observer.EntryVerdicts())
+		if len(out.EntryVerdicts) > 0 {
+			out.EntryVerdictCounts = make(map[string]int)
+		}
+		for i := range out.EntryVerdicts {
+			v := &out.EntryVerdicts[i]
+			v.Unread, v.Missing = slices.Clone(v.Unread), slices.Clone(v.Missing)
+			out.EntryVerdictCounts[v.Kind]++
+		}
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]

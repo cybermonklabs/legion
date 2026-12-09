@@ -1,0 +1,73 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "legion-sim_test",
+    srcs = [
+        "collect_test.go",
+        "collectlegacy_test.go",
+        "feed_test.go",
+        "fit_test.go",
+        "load_test.go",
+        "main_test.go",
+        "measures_test.go",
+        "run_test.go",
+        "slotdemand_test.go",
+        "slowdown_test.go",
+    ],
+    data = [
+        "//:go_work",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/daemon/internal/sim:all_files",  # keep
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":legion-sim_lib"],
+    # Its tests build legion-sim with host go in the checkout (testcheckout).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/signals",
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/fit",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+        "//packages/daemon/internal/testtmp",
+        "//packages/envoy/clitest",
+        "//packages/envoy/testcheckout",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_library(
+    name = "legion-sim_lib",
+    srcs = [
+        "collect.go",
+        "expect.go",
+        "feed.go",
+        "fit.go",
+        "main.go",
+        "run.go",
+        "score.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/legion-sim",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/collect",
+        "//packages/daemon/internal/sim/fit",
+        "//packages/daemon/internal/sim/queue",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+        "//packages/daemon/internal/sim/windowfeed",
+        "//packages/daemon/internal/windowjudge",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "legion-sim",
+    embed = [":legion-sim_lib"],
+    visibility = ["//visibility:public"],
+)

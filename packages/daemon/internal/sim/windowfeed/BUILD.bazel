@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_test(
+    name = "windowfeed_test",
+    srcs = ["feed_test.go"],
+    data = [
+        "//packages/daemon/internal/sim:all_files",  # keep
+    ],
+    embed = [":windowfeed"],
+    deps = ["//packages/daemon/internal/sim/window"],
+)
+
+go_library(
+    name = "windowfeed",
+    srcs = ["feed.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/sim/windowfeed",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/sim/window"],
+)

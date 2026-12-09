@@ -1,0 +1,14 @@
+kind: Added
+custom:
+  Issue: pr7359
+body: |-
+  `legion-sim run --merge recorded-window` reports the canonical merge-window evaluator's
+  verdicts at recorded queue entries without changing GitHub queue behavior, using no evaluator
+  queue cap and review mode. Repeatable `--git <owner>/<repo>=<path>` flags provide captured
+  local clones to the canonical Git executor, which preserves source clones and removes its
+  private scratch on success or error. JSON and text output include first-seed entry verdicts,
+  unread facts, missing feed observations and counts by verdict kind. Missing observations and
+  GitHub account identities stay unknown. Repositories without a GitHub read keep queued or
+  not-judged verdicts without asking Git about directional conflicts. These observations alone
+  do not establish full recorded-history parity.
+time: 2026-12-08T22:35:42Z

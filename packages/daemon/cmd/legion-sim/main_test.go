@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -29,8 +30,14 @@ var legionSimBuildDir string
 // its path: the binary a caller runs, with no test code linked in, as cmd/legion's legionBuild
 // builds `legion`. Every test that runs it only runs it, so one build serves them all.
 var legionSimBuild = sync.OnceValues(func() (string, error) {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", fmt.Errorf("find checkout: %w", err)
+	}
 	binary := filepath.Join(legionSimBuildDir, "legion-sim")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+	cmd := exec.Command("go", "build", "-o", binary, ".")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return binary, nil

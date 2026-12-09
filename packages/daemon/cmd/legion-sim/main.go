@@ -24,6 +24,8 @@ import (
 	_ "github.com/sjawhar/legion/daemon/internal/sim/queue"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
+	// The recorded-history observer registers outside sim's store-free packages.
+	_ "github.com/sjawhar/legion/daemon/internal/windowjudge"
 	"github.com/spf13/cobra"
 )
 

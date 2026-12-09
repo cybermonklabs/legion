@@ -86,6 +86,8 @@ func forbidden(path string) string {
 		return "a database package"
 	case strings.HasPrefix(path, "github.com/jackc/pgx"):
 		return "a Postgres driver"
+	case path == "github.com/sjawhar/envoy/mergewindowreplay":
+		return "a merge-window bridge that links network and store packages"
 	case slices.Contains(daemonPackages, path):
 		return "a daemon package that runs over the store"
 	}
