@@ -24,12 +24,9 @@ go_test(
     name = "citoolsproof_test",
     srcs = [
         "mirrororigin_test.go",
-        "native_mise_mount_test.go",
-        "native_mise_test.go",
         "native_pairing_test.go",
         "native_prepare_test.go",
         "native_readback_test.go",
-        "native_selected_test.go",
         "origin_test.go",
         "procrun_test.go",
         "proof_test.go",
@@ -46,9 +43,8 @@ go_test(
     visibility = ["//visibility:public"],  # keep
 )
 
-# The installer subjects use only loopback release/copy fixtures and declared support tools.
-# Physical errno-28/30 cases need the hosted VM's sudo/mount surface, outside the sandbox;
-# missing hosted prerequisites fail rather than skipping those cases.
+# The Conftest preparer, prerequisite readback and pairing cases use only loopback release
+# fixtures and declared support tools.
 # Explicit data routes go_test_part through the repository's tool-aware go_test macro.
 # keep
 go_test_part(
@@ -59,28 +55,19 @@ go_test_part(
     args = [],
     data = glob(["testdata/**"]) + [
         "//:.github/ci-tools.yaml",
-        "//.github/actions/install-mise:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
         "//rules/conftest/quint-pairing:policy",
     ],
-    env = {"CI_TOOLS_TEST_REQUIRE_MOUNTS": "1"},
-    env_inherit = [
-        "GITHUB_ACTIONS",
-        "RUNNER_ENVIRONMENT",
-    ],
     gotags = ["citoolsproof_native"],
-    tags = ["no-sandbox"],
     tools = [
         "conftest",
-        "jv",
-        "mise",
     ],
     visibility = ["//visibility:public"],
 )
 
 # Built as data of the existing live carriers, never executed by a wildcard test pattern.
-# The carriers supply installed subjects and observation state, not another test runner.
+# The carriers supply installed objects and observation state, not another test runner.
 # keep
 go_test_part(
     name = "citoolsproof_workflow_test",
@@ -95,7 +82,6 @@ go_test_part(
         "//.github/actions/install-elan:all_files",
         "//.github/actions/install-helm:all_files",
         "//.github/actions/install-jj:all_files",
-        "//.github/actions/install-mise:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
         "//.github/actions/install-pulumi:all_files",
@@ -103,6 +89,7 @@ go_test_part(
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:mirror-ci-tools.sh",
         "//.github/scripts:release-push.sh",
         "//:go_work",
         "//rules/conftest/quint-pairing:policy",
@@ -112,7 +99,6 @@ go_test_part(
     tags = ["manual"],
     tools = [
         "conftest",
-        "mise",
     ],
     visibility = ["//visibility:public"],
 )

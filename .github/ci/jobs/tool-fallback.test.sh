@@ -58,13 +58,16 @@ rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 uses --id healthy-java-models --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-model-tools java=true
 reading TestModelAssignments healthy-java-models
 
+# install-jj's healthy route reads the real release before the fault: mise installs jj through
+# the row's github: spec, and its data goes before the seeded case.
+uses --id healthy-jj --timeout "$bound" .github/actions/install-jj
+reading TestHealthyJJ healthy-jj
+clear_mise
+
 # Cached jj corruption runs before the proxy, since mise still resolves its version list.
 reading TestMiseSeedLocation jj-primary
 uses --id jj-primary --continue-on-error --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-jj
 reading TestCorruptInstall jj-primary
-clear_mise
-uses --id healthy-mise-rows --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-mise tools=rows "config=$work/subject-config"
-reading TestInstalledTool healthy-mise-rows
 clear_mise
 : > "$work/curl.log"
 carrier_fault
@@ -120,8 +123,18 @@ uses --id head-bazel --timeout "$bound" .github/actions/setup-bazel job=tool-fal
 reading TestInstalledTool head-bazel
 uses --id head-omp --timeout "$bound" .github/actions/install-omp
 reading TestInstalledTool head-omp
-uses --id head-mise-rows --timeout "$bound" .github/actions/install-mise tools=rows "config=$work/subject-config"
-reading TestInstalledTool head-mise-rows
+
+# Conftest's real route is install-model-tools, whose prepare-conftest.sh refuses before any model
+# install. Each case starts from an empty prerequisite cache, so no verified archive serves it.
+rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+CONFTEST_AT=$(now)
+uses --id nowhere-conftest "${nowhere[@]}" --env "CI_TOOLS_GHCR_BASE=$dead" .github/actions/install-model-tools java=false
+reading TestNowhereInstalls nowhere-conftest --env "CONFTEST=$(outcome nowhere-conftest)" --env "CONFTEST_AT=$CONFTEST_AT"
+rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+corrupt_action conftest-primary conftest --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
+rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+corrupt_action conftest-second-source conftest --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
+: > "$work/corrupt"
 
 rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 uses --id fallback-models --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
@@ -132,33 +145,12 @@ reading TestModelAssignments fallback-java-models
 reading TestModelConsumers consumers --env "CI_TOOLS_GHCR_BASE=$ghcr"
 reading TestModelConcurrentPublication concurrent
 
-# Remove subjects in reverse order. Later rows must remain absent during earlier-row corruption.
-take_subject jv
-JV_AT=$(now)
-uses --id nowhere-jv "${nowhere[@]}" --env "CI_TOOLS_GHCR_BASE=$dead" .github/actions/install-mise tools=rows "config=$work/subject-config"
-take_subject oras
-ORAS_AT=$(now)
-uses --id nowhere-oras "${nowhere[@]}" --env "CI_TOOLS_GHCR_BASE=$dead" .github/actions/install-mise tools=rows "config=$work/subject-config"
-take_subject conftest
-CONFTEST_AT=$(now)
-uses --id nowhere-conftest "${nowhere[@]}" --env "CI_TOOLS_GHCR_BASE=$dead" .github/actions/install-mise tools=rows "config=$work/subject-config"
-reading TestNowhereInstalls nowhere-mise-rows \
-  --env "JV=$(outcome nowhere-jv)" --env "ORAS=$(outcome nowhere-oras)" --env "CONFTEST=$(outcome nowhere-conftest)" \
-  --env "JV_AT=$JV_AT" --env "ORAS_AT=$ORAS_AT" --env "CONFTEST_AT=$CONFTEST_AT"
-
-# These are real action invocations, not an old-verb dispatcher. Each failed output is retained.
-corrupt_action() {
-  local id=$1 row=$2
-  shift 2
-  printf '%s\n' "$row" > "$work/corrupt"
-  uses --id "$id" --continue-on-error --timeout "$bound" "$@"
-  reading TestCorruptInstall "$id"
-}
+# Transferred and cached corruption of the baseline rows, each a real action invocation.
 corrupt_action crane-primary crane --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-crane
 corrupt_action crane-second-source crane --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-crane
 corrupt_action changie-primary changie --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-changie
 corrupt_action changie-second-source changie --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-changie
-# The jj cache goes, but the held subject installs are kept separately for later restoration.
+# head-jj's mise install and download cache go, so this install meets the fault and reads the copy.
 rm -rf "$MISE_DATA_DIR/installs" "$MISE_CACHE_DIR"
 corrupt_action jj-second-source jj --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-jj
 : > "$work/corrupt"
@@ -184,28 +176,7 @@ corrupt_action helm-primary helm --env "CI_TOOLS_URL_BASE=$url" --env "CI_TOOLS_
 corrupt_action helm-second-source helm --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-helm
 corrupt_action omp-primary omp --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-omp
 corrupt_action omp-second-source omp --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-omp
-corrupt_action conftest-primary conftest --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=rows "config=$work/subject-config"
-rm -rf "$MISE_CACHE_DIR"
-corrupt_action conftest-second-source conftest --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=rows "config=$work/subject-config"
-return_subject conftest
-corrupt_action oras-primary oras --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=rows "config=$work/subject-config"
-rm -rf "$MISE_CACHE_DIR"
-corrupt_action oras-second-source oras --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=rows "config=$work/subject-config"
-return_subject oras
-corrupt_action jv-primary jv --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=rows "config=$work/subject-config"
-rm -rf "$MISE_CACHE_DIR"
-corrupt_action jv-second-source jv --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=rows "config=$work/subject-config"
-return_subject jv
 : > "$work/corrupt"
 reading TestFinalInstalledTools after-the-refusals
-
-# No OCI executable or cached ORAS installation may satisfy this cold standalone install.
-take_subject oras
-reading TestFaultAssociation probe-cold-oras
-reading TestOCIClientLifecycle hide
-uses --id cold-oras --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=oras "config=$work/subject-config"
-reading TestOCIClientLifecycle restore
-reading TestSourceRefusal cold-oras
-reading TestInstalledTool cold-oras
 export http_proxy='' https_proxy='' HTTP_PROXY='' HTTPS_PROXY=''
 printf 'tool-fallback: real caller readings completed; retain curl.log for direct retry evidence\n'

@@ -110,14 +110,6 @@ filegroup(
 )
 
 filegroup(
-    name = "action_install_mise",
-    srcs = [
-        ":ci_tools",
-        "//.github/actions/install-mise:all_files",
-    ],
-)
-
-filegroup(
     name = "action_install_model_tools",
     srcs = [
         ":ci_tools",
@@ -253,7 +245,6 @@ filegroup(
     name = "ci_tools_proof",
     testonly = True,
     srcs = [
-        ":action_install_mise",
         ":action_install_model_tools",
         ":ci_tools",
         "//:.bun-version",
@@ -906,12 +897,11 @@ harness_test(
     ],
     tools = [
         "conftest",
-        "mise",
     ],
 )
 
-# Real arm64 healthy/alternate actions, model consumers and cold no-OCI installation.
-# This carrier makes no x86-only corruption, nowhere, ladder or final-state claim.
+# Real arm64 healthy/alternate actions, model consumers and arm64 Conftest refusals on the real
+# model route. This carrier makes no x86 corruption, nowhere, ladder or final-state claim.
 harness_test(
     name = "tool_fallback_arm_test",
     timeout = "long",
@@ -935,7 +925,6 @@ harness_test(
     ],
     tools = [
         "conftest",
-        "mise",
     ],
 )
 

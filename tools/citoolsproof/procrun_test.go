@@ -191,7 +191,3 @@ func procEvidence(t testing.TB, name string, data []byte) {
 		t.Fatalf("evidence file: %v", err)
 	}
 }
-
-// procMountsRequired reports whether a hosted run demands the physical mount cases: a missing
-// mount then fails the case instead of skipping it.
-func procMountsRequired() bool { return os.Getenv("CI_TOOLS_TEST_REQUIRE_MOUNTS") == "1" }

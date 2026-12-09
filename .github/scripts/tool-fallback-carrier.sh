@@ -46,7 +46,7 @@ carrier_start() {
   export TMPDIR="$RUNNER_TEMP"
   export MISE_DATA_DIR="$work/mise-data" MISE_CACHE_DIR="$work/mise-cache"
   export MISE_CONFIG_DIR="$work/mise-config" MISE_STATE_DIR="$work/mise-state"
-  export MISE_YES=1 MISE_TRUSTED_CONFIG_PATHS="$work/subject-config"
+  export MISE_YES=1
   trap carrier_end EXIT
 }
 
@@ -57,11 +57,6 @@ carrier_end() {
   if [ -f "$work/cpuinfo-mounted" ]; then
     sudo umount /proc/cpuinfo || failed=1
     rm -f "$work/cpuinfo-mounted" || failed=1
-  fi
-  if [ -s "$work/hidden-oci-clients/moved" ]; then
-    CASE=restore OUTCOME='' INSTALL_STATUS='' INSTALL_STARTED_AT='' INSTALL_FINISHED_AT='' \
-      CI_TOOLS_TEST_EVIDENCE_DIR='' "$CI_TOOLS_WORKFLOW_TEST" -test.v -test.run '^TestOCIClientLifecycle$' \
-      || failed=1
   fi
   [ "$status" -ne 0 ] || status=$failed
   job_end "$status"
@@ -91,11 +86,8 @@ carrier_export() {
   [ -n "$carrier_evidence" ] || return 0
   local relative source id dir name status=0
   for relative in inventory.json rows.json payload/payload.json records.jsonl cases.jsonl \
-    receipts.jsonl origin.jsonl fault.log curl.log mark.json subject-config/mise.toml \
-    subject-config/mise.lock mise.toml.before mise.lock.before origin.ready.json origin.pid \
-    origin.stderr fault.pid fault.port corrupt single-corrupt cached.json hidden-oci-clients/moved \
-    mise-install/conftest mise-install/oras mise-install/jv \
-    mise-install/conftest-aarch64 mise-install/oras-aarch64 mise-install/jv-aarch64; do
+    receipts.jsonl origin.jsonl fault.log curl.log mark.json origin.ready.json origin.pid \
+    origin.stderr fault.pid fault.port corrupt single-corrupt cached.json; do
     source="$work/$relative"
     if [ -e "$source" ] || [ -L "$source" ]; then
       carrier_copy "$source" "$relative" || status=1
@@ -158,23 +150,18 @@ carrier_curl() {
   export PATH="$work/bin:$PATH"
 }
 
-# Only job-owned directories are removed. The declared support mise and Conftest stay separate.
+# Only job-owned directories are removed. The declared support Conftest stays separate.
 clear_mise() {
   rm -rf -- "$MISE_DATA_DIR" "$MISE_CACHE_DIR"
 }
 
-take_subject() {
-  local entry
-  read -r entry < "$work/mise-install/$1"
-  [ ! -e "$work/kept-$1" ]
-  mv -- "${entry%/*}" "$work/kept-$1"
-  rm -rf -- "$MISE_CACHE_DIR"
-}
-
-return_subject() {
-  local entry
-  read -r entry < "$work/mise-install/$1"
-  [ ! -e "$entry" ] && [ ! -L "$entry" ]
-  rm -rf -- "${entry%/*}"
-  mv -- "$work/kept-$1" "${entry%/*}"
+# corrupt_action <id> <row> <uses options and action>: one real action invocation, under the
+# carrier's own $bound, while the origin changes every body it serves of <row>, then the reading
+# of its refusal. Each failed output is retained.
+corrupt_action() {
+  local id=$1 row=$2
+  shift 2
+  printf '%s\n' "$row" > "$work/corrupt"
+  uses --id "$id" --continue-on-error --timeout "$bound" "$@"
+  reading TestCorruptInstall "$id"
 }

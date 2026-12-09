@@ -1449,6 +1449,7 @@ What says it is the fault proxy's own 504 for github.com after the probe, the re
 The stand-in of oven-sh/setup-bun reads no Actions cache (#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red), and the npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy half left behind satisfies it.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64, changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own.
 `setup-bazel`'s arm64 rows (bazelisk-aarch64, bazel-aarch64 and bazel-diff-aarch64) are proved the same way by the steps of tool-fallback-arm-bazel, the second job the target runs, with a RUNNER_TEMP and a HOME of its own, as a second runner had.
+Under the same fault it refuses the `conftest-aarch64` row's corrupted primary body, its corrupted copy and its two unavailable sources through `install-model-tools` and `prepare-conftest.sh`, before any model install ([carrier guide](ci-job-tool-fallback.md#real-product-cases)).
 
 ## The browser suite's targets in this router
 

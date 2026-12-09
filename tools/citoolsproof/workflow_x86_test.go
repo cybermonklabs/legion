@@ -1,6 +1,8 @@
 //go:build citoolsproof_workflow
 
-// The x86-64 carrier's real install, cached/transferred refusal and final-state readings.
+// The x86-64 carrier's real install, cached/transferred refusal and final-state readings. The
+// healthy jj reading and the Conftest refusal and nowhere readings also serve the arm64 carrier,
+// which runs the same install-jj and install-model-tools routes on its arm64 rows.
 package citoolsproof
 
 import (
@@ -10,12 +12,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -32,9 +36,6 @@ func x86Objects(objects ...wfObject) func(Inventory, string) []wfObject {
 }
 
 func x86Job() *wfJob {
-	mise := func(only ...string) func(Inventory, string) []wfObject {
-		return func(inventory Inventory, machine string) []wfObject { return wfMiseRows(inventory, machine, only...) }
-	}
 	jj := wfObject{Row: "jj", Caller: ".github/actions/install-jj", Path: wfOnPathAt("jj", wfHome(".local/bin/jj")), Version: []string{"--version"}, Mode: 0o755, Exec: true}
 	omp := wfObject{Row: "omp", Caller: ".github/actions/install-omp", Path: wfFromEnv("LEGION_TEST_OMP"), Version: []string{"--version"}, Exec: true}
 	installs := map[string]wfInstall{
@@ -44,7 +45,6 @@ func x86Job() *wfJob {
 		"healthy-baseline-bun": {Test: "TestBaselineBun", Source: "npm", Objects: x86Objects(wfBunObject("bun-linux-x64-baseline"))},
 		"healthy-models":       wfModelInstall(false, "github-release"),
 		"healthy-java-models":  wfModelInstall(true, "github-release"),
-		"healthy-mise-rows":    {Test: "TestInstalledTool", Source: "github-release", Objects: mise()},
 		"head-crane":           {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(x86Tool("crane", ".github/actions/install-crane", "crane", "version"))},
 		"head-changie":         {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(x86Tool("changie", ".github/actions/install-changie", "changie", "--version"))},
 		"head-jj":              {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(wfObject{Row: "mise", Caller: ".github/actions/install-jj", Path: wfOnPathAt("mise", wfHome(".local/bin/mise")), Version: []string{"--version"}, Exec: true}, jj)},
@@ -55,12 +55,12 @@ func x86Job() *wfJob {
 		"head-pulumi":          {Test: "TestInstalledTool", Source: "github-release", Objects: x86Objects(x86Tool("pulumi-cli", ".github/actions/install-pulumi", "pulumi", "version"))},
 		"head-helm":            {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(x86Tool("helm", ".github/actions/install-helm", "helm", "version", "--short"))},
 		"head-bazel":           {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfBazelObjects},
-		"head-mise-rows":       {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: mise()},
 		"fallback-models":      wfModelInstall(false, "ghcr-mirror"),
 		"fallback-java-models": wfModelInstall(true, "ghcr-mirror"),
-		"cold-oras":            {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: mise("oras")},
 	}
-	return &wfJob{Installs: installs, Unstaged: []string{"bazel-remote"}}
+	// The copier bootstraps ORAS and jv is a native ci_tool binding: no case here installs either,
+	// so the stage fetches neither.
+	return &wfJob{Installs: installs, Unstaged: []string{"bazel-remote", "oras", "jv"}}
 }
 
 // ---------------------------------------------------------------- single-source installs
@@ -238,6 +238,77 @@ func x86SaveCached(t *testing.T, r *wfReading, path, digest string) {
 	wfEvidence(t, "cached.established.json", data)
 }
 
+// x86JJSpec is the github:<owner>/<repo>@<version> spec install-jj gives mise, read from a jj
+// row's mirror_from release as ci_tools_github_pin reads it. Both machines' rows name one release.
+func x86JJSpec(t testing.TB, row PayloadRow) string {
+	t.Helper()
+	repo, ok := strings.CutPrefix(row.MirrorFrom, "https://github.com/")
+	repo, _, found := strings.Cut(repo, "/releases/")
+	if !ok || !found {
+		t.Fatalf("jj mirror_from names no GitHub release: %q", row.MirrorFrom)
+	}
+	return "github:" + repo + "@" + row.Version
+}
+
+// TestHealthyJJ reads install-jj's healthy route before the fault, on either carrier: mise
+// installed jj through the row's github: spec from the release itself, ci_tools_verify held that
+// binary to this machine's jj row as the primary's bytes, and the action published it at
+// ~/.local/bin/jj, mode 0755, beside the mise it installed from this machine's mise row. The
+// release host is the real one, so the origin holds no receipt and this reading writes no install
+// record: the actual composite log names the route.
+func TestHealthyJJ(t *testing.T) {
+	r := wfBegin(t)
+	if r.id != "healthy-jj" {
+		t.Fatalf("no healthy jj case %q", r.id)
+	}
+	if wfOutcomeExit(t) != 0 {
+		t.Fatal("the healthy install-jj did not succeed")
+	}
+	suffix := ""
+	if r.machine == "aarch64" {
+		suffix = "-aarch64"
+	}
+	jjRow, miseRow := "jj"+suffix, "mise"+suffix
+	tree := r.tree()
+	row := wfPayloadRow(t, tree, jjRow)
+	spec := x86JJSpec(t, row)
+	held, ok := wfInventoryRow(r.inventory(), jjRow)
+	if !ok || len(held.Sources) == 0 {
+		t.Fatalf("no inventory row %s", jjRow)
+	}
+	logPath, log := x86StepLog(t, r.id)
+	installed, verified := "", false
+	for _, line := range strings.Split(string(log), "\n") {
+		if _, path, found := strings.Cut(line, "mise installed "+spec+" at "); found {
+			installed = path
+		}
+		if strings.Contains(line, "ci-tools: "+jjRow+": "+held.Sources[0]+" served the bytes, sha256 "+row.Digest) {
+			verified = true
+		}
+		if strings.Contains(line, "mise did not install ") {
+			t.Errorf("the healthy install read the copy instead: %s", line)
+		}
+	}
+	if !strings.HasPrefix(installed, wfMiseEntry(spec)+"/") {
+		t.Errorf("the actual caller log %s shows no mise install of %s under %s (it names %q)", logPath, spec, wfMiseEntry(spec), installed)
+	}
+	if !verified {
+		t.Errorf("the actual caller log %s shows no ci_tools_verify of %s as %s's bytes, sha256 %s", logPath, jjRow, held.Sources[0], row.Digest)
+	}
+	for _, object := range []wfObject{
+		{Row: miseRow, Path: wfOnPathAt("mise", wfHome(".local/bin/mise")), Version: []string{"--version"}},
+		{Row: jjRow, Path: wfOnPathAt("jj", wfHome(".local/bin/jj")), Version: []string{"--version"}},
+	} {
+		if err := armBaselineObject(r, tree, object); err != nil {
+			t.Error(err)
+		}
+	}
+	jj := wfHome(".local/bin/jj")()
+	if info, err := os.Stat(jj); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+		t.Errorf("jj at %s is not a regular mode 755 file: %v", jj, err)
+	}
+}
+
 // TestMiseSeedLocation seeds the actual manifest-backed github spec install-jj reads,
 // with staged jj bytes changed once. No removed worker ARG default is parsed.
 func TestMiseSeedLocation(t *testing.T) {
@@ -247,12 +318,7 @@ func TestMiseSeedLocation(t *testing.T) {
 	}
 	tree := r.tree()
 	row := wfPayloadRow(t, tree, "jj")
-	repo, ok := strings.CutPrefix(row.MirrorFrom, "https://github.com/")
-	repo, _, found := strings.Cut(repo, "/releases/")
-	if !ok || !found {
-		t.Fatalf("jj mirror_from names no GitHub release: %q", row.MirrorFrom)
-	}
-	spec := "github:" + repo + "@" + row.Version
+	spec := x86JJSpec(t, row)
 	dir := wfMiseEntry(spec)
 	payload, err := tree.PayloadPath("jj")
 	if err != nil {
@@ -299,13 +365,13 @@ func TestMiseSeedLocation(t *testing.T) {
 	t.Logf("mise's install of %s is now %s, sha256 %s", spec, seeded, changed)
 }
 
-// x86Corruption is a retained corrupted-payload case: the row, the source whose
-// changed bytes the install must refuse, the source that must stay untried, whether the source
-// is read exactly once (mise's own fetch, which install-mise stops after), and whether the
-// changed object is cached on the runner rather than served.
+// x86Corruption is a retained corrupted-payload case: the row, the source whose changed bytes the
+// install must refuse, the source that must stay untried, whether the source is read exactly
+// once, whether the changed object is cached on the runner rather than served, and whether the
+// caller is install-model-tools, whose prepare-conftest.sh refuses on an empty prerequisite cache.
 type x86Corruption struct {
 	Name, Row, Source, Untried string
-	Once, Cached               bool
+	Once, Cached, Model        bool
 }
 
 var x86Corruptions = []x86Corruption{
@@ -329,12 +395,10 @@ var x86Corruptions = []x86Corruption{
 	{Name: "helm-second-source", Row: "helm", Source: "ghcr-mirror"},
 	{Name: "omp-primary", Row: "omp", Source: "github-release", Untried: "ghcr-mirror"},
 	{Name: "omp-second-source", Row: "omp", Source: "ghcr-mirror"},
-	{Name: "conftest-primary", Row: "conftest", Source: "github-release", Untried: "ghcr-mirror", Once: true},
-	{Name: "conftest-second-source", Row: "conftest", Source: "ghcr-mirror"},
-	{Name: "oras-primary", Row: "oras", Source: "github-release", Untried: "ghcr-mirror", Once: true},
-	{Name: "oras-second-source", Row: "oras", Source: "ghcr-mirror"},
-	{Name: "jv-primary", Row: "jv", Source: "github-release", Untried: "ghcr-mirror", Once: true},
-	{Name: "jv-second-source", Row: "jv", Source: "ghcr-mirror"},
+	{Name: "conftest-primary", Row: "conftest", Source: "github-release", Untried: "ghcr-mirror", Once: true, Model: true},
+	{Name: "conftest-second-source", Row: "conftest", Source: "ghcr-mirror", Model: true},
+	{Name: "arm-conftest-primary", Row: "conftest-aarch64", Source: "github-release", Untried: "ghcr-mirror", Once: true, Model: true},
+	{Name: "arm-conftest-second-source", Row: "conftest-aarch64", Source: "ghcr-mirror", Model: true},
 }
 
 func x86CorruptionCase(t testing.TB, name string) x86Corruption {
@@ -395,11 +459,7 @@ func TestCorruptInstall(t *testing.T) {
 			t.Errorf("the install step's outcome is %s, and this case is the proof that it refuses", r.outcome)
 		}
 		elapsed := r.refusalWindow(exit)
-		logPath := os.Getenv("CI_TOOLS_STEP_LOG")
-		log, err := os.ReadFile(logPath)
-		if err != nil {
-			t.Fatalf("no actual caller log for %s: %v", c.Name, err)
-		}
+		logPath, log := x86StepLog(t, c.Name)
 		source := c.Source
 		if c.Name == "bun-primary" {
 			source = "existing-install"
@@ -411,8 +471,7 @@ func TestCorruptInstall(t *testing.T) {
 			}
 			digest := strings.Contains(line, "not the pinned ones") && strings.Contains(line, "refusing")
 			member := strings.Contains(line, "served the bytes") && strings.Contains(line, "did not give up") && (strings.Contains(line, "unzip exit ") || strings.Contains(line, "tar exit "))
-			native := strings.Contains(line, "mise refused the bytes") && strings.Contains(line, "not the tarball mise.lock pins") && bytes.Contains(log, []byte("Checksum mismatch"))
-			if digest || member || native {
+			if digest || member {
 				diagnostic = true
 				t.Logf("caller log %s, source %s, window %s: %s", logPath, source, r.window.ID, line)
 			}
@@ -436,6 +495,13 @@ func TestCorruptInstall(t *testing.T) {
 			for _, problem := range x86TransferredEvidence(c, r.origin, r.window) {
 				t.Errorf("case %s: %s", c.Name, problem)
 			}
+			// A Conftest copy case, which leaves no source untried, had its primary held by the
+			// fault rather than skipped.
+			if c.Model && c.Untried == "" {
+				if err := x86PrimaryHeld(r, row); err != nil {
+					t.Errorf("case %s: %v", c.Name, err)
+				}
+			}
 		}
 		for _, receipt := range r.rowReceipts(row, exit) {
 			if receipt.Kind == "transfer" {
@@ -446,11 +512,37 @@ func TestCorruptInstall(t *testing.T) {
 	})
 }
 
+// x86StepLog is the actual composite output the carrier captured for the case's step.
+func x86StepLog(t *testing.T, id string) (string, []byte) {
+	t.Helper()
+	path := os.Getenv("CI_TOOLS_STEP_LOG")
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("no actual caller log for %s: %v", id, err)
+	}
+	return path, log
+}
+
+// x86PrimaryHeld finds the fault proxy's own 504 for the row's primary host in this window: the
+// refusal that held the primary, so the install met its alternate for that reason.
+func x86PrimaryHeld(r *wfReading, row InventoryRow) error {
+	primary, err := url.Parse(row.PrimaryURL)
+	if err != nil || primary.Hostname() == "" {
+		return fmt.Errorf("%s has no primary host: %q", row.Row, row.PrimaryURL)
+	}
+	for _, line := range r.proxy {
+		if line.Status == "504" && line.Host == primary.Hostname() {
+			return nil
+		}
+	}
+	return fmt.Errorf("the fault proxy refused no request to %s in this window, so nothing shows that the primary of %s was held", primary.Hostname(), row.Row)
+}
+
 // x86CachedEvidence holds a cached case to the changed object the reading before its action
 // established, and to no alternate: the origin served this row nothing in this window, which only
 // the origin's own log can show. The seeded jj must still be the changed bytes, since a download
-// in its place would have installed, and mise must be in place, since a failure before mise read
-// the seed refused nothing.
+// in its place would have installed, and install-jj must have bootstrapped its own mise in this
+// window, since a failure before mise read the seed refused nothing.
 func x86CachedEvidence(t *testing.T, r *wfReading, c x86Corruption) x86Cached {
 	var cached x86Cached
 	file := filepath.Join(r.dir, "cached.json")
@@ -482,18 +574,47 @@ func x86CachedEvidence(t *testing.T, r *wfReading, c x86Corruption) x86Cached {
 		if digest, err := wfSHA256(cached.Path); err != nil || digest != cached.Digest {
 			t.Errorf("the seeded %s holds sha256 %s (%v), not the changed %s this case established", cached.Path, digest, err, cached.Digest)
 		}
-		if _, err := exec.LookPath("mise"); err != nil {
-			t.Errorf("no mise is in place, so the step failed before mise read the seeded install: %v", err)
+		if err := x86BootstrappedMise(t, r); err != nil {
+			t.Errorf("the step failed before mise read the seeded install: %v", err)
 		}
 	}
 	return cached
 }
 
-// x86FinalState is what a refused install must leave: no Bun at all for the Bun cases, mise
-// holding exactly the head's tools put back before this row and none from this row on, no jj
-// written for the seeded case, and for every other row each object the job recorded for it still
-// its pinned bytes or gone. Each install case of this job that leaves an object of the row ran
-// and was read before the refusals, so its successful record must be there to hold.
+// x86BootstrappedMise reads the mise install-jj's first step writes at ~/.local/bin/mise: a regular
+// executable, changed inside this case's window, holding the member of the mise row's verified
+// archive. A mise an earlier step or a declared support tool on PATH left satisfies none of that.
+// The cached jj case is the x86 carrier's, so the row is mise.
+func x86BootstrappedMise(t *testing.T, r *wfReading) error {
+	t.Helper()
+	path := wfHome(".local/bin/mise")()
+	x86PathEvidence(t, "bootstrapped-mise", path)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("install-jj bootstrapped no mise at %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%s is not a regular executable file (mode %v)", path, info.Mode())
+	}
+	changedAt := info.ModTime()
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		changedAt = time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec)
+	}
+	if changedAt.Before(r.window.StartedAt) {
+		return fmt.Errorf("%s last changed at %s, before this case's step started at %s, so this step did not bootstrap it", path, changedAt.UTC().Format(time.RFC3339Nano), r.window.StartedAt.Format(time.RFC3339Nano))
+	}
+	tree := r.tree()
+	if _, err := wfPinnedDigest(tree, wfPayloadRow(t, tree, "mise"), path, ""); err != nil {
+		return fmt.Errorf("%s is not the mise row's pinned member: %w", path, err)
+	}
+	return nil
+}
+
+// x86FinalState is what a refused install must leave: no Bun at all for the Bun cases, no jj
+// written for the seeded case, nothing published by a refused Conftest preparation, and for every
+// other row each object the job recorded for it still its pinned bytes or gone. Each install case
+// of this job that leaves an object of the row ran and was read before the refusals, so its
+// successful record must be there to hold.
 func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Inventory, refused string) {
 	// These snapshots contain filesystem facts, including read errors, not refusal verdicts.
 	home, _ := os.UserHomeDir()
@@ -513,20 +634,8 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 			t.Error("install-jj installed the changed jj it must refuse at ~/.local/bin/jj")
 		}
 		return
-	}
-	mise := wfMiseRows(inventory, r.machine)
-	if i := slices.IndexFunc(mise, func(o wfObject) bool { return o.Row == c.Row }); i >= 0 {
-		tree := r.tree()
-		for j, object := range mise {
-			spec, err := wfMiseSpec(wfPayloadRow(t, tree, object.Row))
-			if err != nil {
-				t.Fatal(err)
-			}
-			x86PathEvidence(t, "refused-"+object.Row, wfMiseEntry(spec))
-			if held := wfMiseHolds(spec); held != (j < i) {
-				t.Errorf("mise holds %s: %v; before %s only the tools put back after their own cases are installed", spec, held, c.Name)
-			}
-		}
+	case c.Model:
+		x86ModelRefusedState(t, r, c.Row)
 		return
 	}
 	recorded := filepath.Join(r.dir, "records.jsonl")
@@ -555,7 +664,7 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 	// Without the record of each install case of this row, the loop above reads nothing of what
 	// the refusal left, and an empty records.jsonl would read as the required final state.
 	// TestModelAssignments cases name their objects through the model footprint rather than
-	// Objects; of their rows only Conftest has a corrupted-payload case, a subject read above.
+	// Objects; of their rows only Conftest has corrupted-payload cases, read above.
 	job := wfThisJob(t, r.machine)
 	expected := 0
 	for _, id := range slices.Sorted(maps.Keys(job.Installs)) {
@@ -612,18 +721,52 @@ func x86PathEvidence(t *testing.T, label, path string) {
 	}
 }
 
+// x86ModelRefusedState is what install-model-tools must leave when prepare-conftest.sh refuses
+// Conftest on an empty prerequisite cache: no archive, executable or staging entry in the action's
+// private cache, no model tools directory, and no model assignment in the step's GITHUB_ENV,
+// which steps.sh would export to every later step.
+func x86ModelRefusedState(t *testing.T, r *wfReading, row string) {
+	t.Helper()
+	temp := os.Getenv("RUNNER_TEMP")
+	cache := filepath.Join(temp, "model-tools-prerequisites")
+	prepared := filepath.Join(cache, row+"-"+wfPayloadRow(t, r.tree(), row).Digest)
+	for _, path := range []string{prepared, prepared + ".tar.gz"} {
+		x86PathEvidence(t, "refused-"+filepath.Base(path), path)
+	}
+	entries, err := os.ReadDir(cache)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading the prerequisite cache %s: %v", cache, err)
+	}
+	for _, entry := range entries {
+		t.Errorf("the refused preparation left %s in its empty prerequisite cache", filepath.Join(cache, entry.Name()))
+	}
+	tools := filepath.Join(temp, "model-tools")
+	x86PathEvidence(t, "refused-model-tools", tools)
+	if _, err := os.Lstat(tools); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s exists after the refused preparation (%v), so the model installation ran", tools, err)
+	}
+	assignments := filepath.Join(filepath.Dir(os.Getenv("CI_TOOLS_STEP_LOG")), "env")
+	if written, err := os.ReadFile(assignments); err != nil || len(written) != 0 {
+		t.Errorf("the refused action's GITHUB_ENV %s holds %q (%v); a refused preparation publishes no model assignment", assignments, written, err)
+	}
+}
+
 // ---------------------------------------------------------------- installs with nowhere to go
 
-// x86Nowhere are the two groups of installs with nowhere to go, in the order the job runs them.
+// x86Nowhere are the groups of installs with nowhere to go, each in the order its job runs them.
+// A Conftest group is one install-model-tools run on an empty prerequisite cache, on the row of
+// its carrier's machine.
 var x86Nowhere = map[string][]string{
-	"nowhere-baseline":  {"crane", "changie", "jj", "bun", "elan", "uv", "pulumi-docker", "pulumi-cli"},
-	"nowhere-mise-rows": {"jv", "oras", "conftest"},
+	"nowhere-baseline":     {"crane", "changie", "jj", "bun", "elan", "uv", "pulumi-docker", "pulumi-cli"},
+	"nowhere-conftest":     {"conftest"},
+	"arm-nowhere-conftest": {"conftest"},
 }
 
 // TestNowhereInstalls reads one group of installs with nowhere to go (CASE): each failed, and
 // each failed in its own time, its window from its own mark to the next install's mark (the last
 // to now) short of RefusalLimit, since a step the runner ends at timeout-minutes also fails. A
-// mise-row install must also leave mise holding none of its tool.
+// Conftest install must also name both sources' failures in its actual composite log and leave
+// no accepted executable and no model installation.
 func TestNowhereInstalls(t *testing.T) {
 	if err := wfCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -657,31 +800,60 @@ func TestNowhereInstalls(t *testing.T) {
 			if started, err := strconv.ParseInt(start.UnixSeconds, 10, 64); err == nil {
 				r.window = ObservationWindow{ID: install, StartedAt: time.Unix(started, 0).UTC(), EndedAt: time.Now().UTC()}
 			}
-			if group == "nowhere-mise-rows" {
-				spec, err := wfMiseSpec(wfPayloadRow(t, r.tree(), install))
-				if err != nil {
-					t.Fatal(err)
-				}
-				x86PathEvidence(t, "refused-"+install, wfMiseEntry(spec))
-				if wfMiseHolds(spec) {
-					t.Errorf("mise holds %s after its install with nowhere to go failed", spec)
-				}
+			if install == "conftest" {
+				x86NowhereConftest(t, r)
 			}
 		})
 	}
+}
+
+// x86NowhereConftest reads install-model-tools with both Conftest sources unavailable: the actual
+// composite log names each source's own failure, the fault proxy held the primary, the origin
+// served the row nothing in this window, and the refusal published nothing.
+func x86NowhereConftest(t *testing.T, r *wfReading) {
+	t.Helper()
+	_, _, crow, _ := wfModelRows(r.machine)
+	row, ok := wfInventoryRow(r.inventory(), crow)
+	if !ok || len(row.Sources) != 2 {
+		t.Fatalf("no two-source inventory row %s", crow)
+	}
+	logPath, log := x86StepLog(t, r.id)
+	both := crow + ": no source served the bytes; " + row.Sources[0] + ": "
+	diagnostic := false
+	for _, line := range strings.Split(string(log), "\n") {
+		if _, rest, found := strings.Cut(line, both); found && strings.Contains(rest, "; "+row.Sources[1]+": ") {
+			diagnostic = true
+			t.Logf("caller log %s, window %s: %s", logPath, r.window.ID, line)
+		}
+	}
+	if !diagnostic {
+		t.Errorf("the actual caller log %s names no failure of both %s sources", logPath, crow)
+	}
+	if err := x86PrimaryHeld(r, row); err != nil {
+		t.Error(err)
+	}
+	if !r.originLogged {
+		t.Errorf("no origin log at %s when this reading began, so nothing shows that the origin served %s nothing", filepath.Join(r.dir, "origin.jsonl"), crow)
+	}
+	for _, record := range r.origin {
+		if record.Row == crow && record.Method == "GET" {
+			t.Errorf("the origin served %s on %s, and neither of its sources was to answer", crow, record.Route)
+		}
+	}
+	x86ModelRefusedState(t, r, crow)
 }
 
 // ---------------------------------------------------------------- what the runner holds
 
 // TestFinalInstalledTools reads what the runner holds after the retained refusals. Each tool
 // still answers its pinned version through a version process whose status is read apart from
-// its output, jj is its row's bytes, each installer subject is still the member its row pins,
-// jv still applies a schema, and neither the refused bun nor its bunx remains. Every failure is
+// its output, jj is its row's bytes, the model action's verified Conftest prerequisite is still
+// the member its row pins, and neither the refused bun nor its bunx remains. Every failure is
 // collected and every later tool is still read.
 func TestFinalInstalledTools(t *testing.T) {
 	t.Run("installed", func(t *testing.T) {
 		r := wfBegin(t)
-		states, err := x86FinalInstalledTools(r, r.tree(), r.inventory())
+		states, err := x86FinalInstalledTools(r, r.tree())
 		wfEvidenceJSON(t, "installed-state.json", states)
 		if err != nil {
 			wfEvidence(t, "installed-state.errors.log", []byte(err.Error()+"\n"))
@@ -695,7 +867,7 @@ func TestFinalInstalledTools(t *testing.T) {
 	})
 }
 
-func x86FinalInstalledTools(r *wfReading, tree *PayloadTree, inventory Inventory) ([]InstalledState, error) {
+func x86FinalInstalledTools(r *wfReading, tree *PayloadTree) ([]InstalledState, error) {
 	t := r.t
 	home, _ := os.UserHomeDir()
 	var tools []InstalledToolReading
@@ -729,29 +901,14 @@ func x86FinalInstalledTools(r *wfReading, tree *PayloadTree, inventory Inventory
 	}
 	helm, err := exec.LookPath("helm")
 	read("helm", "helm", helm, err, []string{"version", "--short"}, "")
-	// Each installer subject (Conftest, ORAS and jv) must still be the member its row's verified
-	// archive pins, compared as its install reading compares it. jv's schema reading stands in for
-	// a version answer and adds to that comparison; it does not replace it.
-	for _, object := range wfMiseRows(inventory, r.machine) {
-		path, err := r.miseInstalled(object.Row)
-		pinned := ""
-		if err == nil {
-			var pinErr error
-			if pinned, pinErr = wfPinnedDigest(tree, wfPayloadRow(t, tree, object.Row), path, object.Member); pinErr != nil {
-				problems = append(problems, fmt.Errorf("%s: %w", object.Row, pinErr))
-			}
-		}
-		if object.Check != nil {
-			x86PathEvidence(t, "final-"+object.Row, path)
-			if err != nil {
-				problems = append(problems, fmt.Errorf("%s: %w", object.Row, err))
-			} else if err := object.Check(r, path); err != nil {
-				problems = append(problems, fmt.Errorf("%s: %w", object.Row, err))
-			}
-			continue
-		}
-		read(object.Row, object.Row, path, err, object.Version, pinned)
-	}
+	// Conftest is read where install-model-tools' prepare-conftest.sh published it: the verified
+	// prerequisite of the job's last model install, which the Conftest refusals ran before. It is
+	// compared with its row's verified archive member as its install reading compares it.
+	_, _, crow, _ := wfModelRows(r.machine)
+	conftestRow := wfPayloadRow(t, tree, crow)
+	conftest := filepath.Join(os.Getenv("RUNNER_TEMP"), "model-tools-prerequisites", crow+"-"+conftestRow.Digest)
+	pinned, err := wfPinnedDigest(tree, conftestRow, conftest, "conftest")
+	read(crow, crow, conftest, err, []string{"--version"}, pinned)
 	states, err := ReadFinalInstalledState(tools, []string{filepath.Join(home, ".bun/bin/bun"), filepath.Join(home, ".bun/bin/bunx")})
 	return states, errors.Join(append(problems, err)...)
 }

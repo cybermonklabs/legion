@@ -23,7 +23,6 @@ filegroup(
         "//.github/actions/install-elan:all_files",
         "//.github/actions/install-helm:all_files",
         "//.github/actions/install-jj:all_files",
-        "//.github/actions/install-mise:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
         "//.github/actions/install-pulumi:all_files",

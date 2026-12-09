@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The existing arm64 live-fetch carrier. No x86-only corruption, nowhere or final-state claims.
+# The existing arm64 live-fetch carrier. Its own corruption and nowhere cases are Conftest's on
+# the real model route; it makes no x86 corruption, nowhere or final-state claim.
 # Native binaries drive standard Go readings after the real composite steps.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -10,6 +11,7 @@ case $(uname -m) in aarch64 | arm64) ;; *) echo 'tool-fallback-arm needs arm64' 
 . .github/scripts/tool-fallback-carrier.sh
 carrier_start tool-fallback-arm
 bound=660
+dead=http://127.0.0.1:1
 reading TestStagePayload stage
 carrier_origin
 carrier_curl
@@ -22,13 +24,11 @@ reading TestInstalledTool healthy-crane
 uses --id healthy-changie --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-changie
 reading TestInstalledTool healthy-changie
 uses --id healthy-jj --timeout "$bound" .github/actions/install-jj
-reading TestArmBaselineReading healthy-jj
+reading TestHealthyJJ healthy-jj
 uses --id healthy-elan --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-elan
 reading TestInstalledTool healthy-elan
 uses --id healthy-bazel --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/setup-bazel job=tool-fallback-arm bazel-diff=true restore-cache=false
 reading TestInstalledTool healthy-bazel
-uses --id healthy-mise-rows --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-mise tools=rows "config=$work/subject-config"
-reading TestInstalledTool healthy-mise-rows
 uses --id healthy-models --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-model-tools java=false
 reading TestModelAssignments healthy-models
 rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
@@ -64,10 +64,19 @@ reading TestFaultAssociation probe-bazel
 uses --id fallback-bazel --timeout "$bound" .github/actions/setup-bazel job=tool-fallback-arm bazel-diff=true restore-cache=false
 reading TestInstalledTool fallback-bazel
 reading TestSourceRefusal fallback-bazel
-reading TestFaultAssociation probe-mise-rows
-uses --id fallback-mise-rows --timeout "$bound" .github/actions/install-mise tools=rows "config=$work/subject-config"
-reading TestInstalledTool fallback-mise-rows
-reading TestSourceRefusal fallback-mise-rows
+
+# Conftest's real route on this row is install-model-tools, whose prepare-conftest.sh refuses
+# before any model install. Each case starts from an empty prerequisite cache.
+rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+CONFTEST_AT=$(now)
+uses --id arm-nowhere-conftest --continue-on-error --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$dead" .github/actions/install-model-tools java=false
+reading TestNowhereInstalls arm-nowhere-conftest --env "CONFTEST=$(outcome arm-nowhere-conftest)" --env "CONFTEST_AT=$CONFTEST_AT"
+rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+corrupt_action arm-conftest-primary conftest-aarch64 --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
+rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+corrupt_action arm-conftest-second-source conftest-aarch64 --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
+: > "$work/corrupt"
+
 rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 uses --id fallback-models --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
 reading TestModelAssignments fallback-models
@@ -76,13 +85,5 @@ uses --id fallback-java-models --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghc
 reading TestModelAssignments fallback-java-models
 reading TestModelConsumers consumers --env "CI_TOOLS_GHCR_BASE=$ghcr"
 reading TestModelConcurrentPublication concurrent
-
-take_subject oras-aarch64
-reading TestFaultAssociation probe-cold-oras
-reading TestOCIClientLifecycle hide
-uses --id cold-oras --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-mise tools=oras "config=$work/subject-config"
-reading TestOCIClientLifecycle restore
-reading TestSourceRefusal cold-oras
-reading TestInstalledTool cold-oras
 export http_proxy='' https_proxy='' HTTP_PROXY='' HTTPS_PROXY=''
-printf 'tool-fallback-arm: real healthy, alternate, model and cold-no-client readings completed\n'
+printf 'tool-fallback-arm: real healthy, alternate, Conftest refusal and model readings completed\n'

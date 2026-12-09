@@ -16,9 +16,6 @@ func armObjects(objects ...wfObject) func(Inventory, string) []wfObject {
 }
 
 func armJob() *wfJob {
-	mise := func(only ...string) func(Inventory, string) []wfObject {
-		return func(inventory Inventory, machine string) []wfObject { return wfMiseRows(inventory, machine, only...) }
-	}
 	tool := func(row, caller, name string, args ...string) wfObject {
 		return wfObject{Row: row, Caller: caller, Path: wfOnPath(name), Version: args, Exec: true}
 	}
@@ -39,15 +36,12 @@ func armJob() *wfJob {
 	installs := map[string]wfInstall{
 		"healthy-models": wfModelInstall(false, "github-release"), "healthy-java-models": wfModelInstall(true, "github-release"),
 		"fallback-models": wfModelInstall(false, "ghcr-mirror"), "fallback-java-models": wfModelInstall(true, "ghcr-mirror"),
-		"healthy-mise-rows":  {Test: "TestInstalledTool", Source: "github-release", Objects: mise()},
-		"fallback-mise-rows": {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: mise()},
-		"fallback-bun":       {Test: "TestInstalledTool", Source: "npm", Objects: armObjects(bun)},
+		"fallback-bun": {Test: "TestInstalledTool", Source: "npm", Objects: armObjects(bun)},
 		"fallback-jj": {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: armObjects(
 			wfObject{Row: "mise-aarch64", Caller: ".github/actions/install-jj", Path: wfOnPathAt("mise", wfHome(".local/bin/mise")), Version: []string{"--version"}, Exec: true},
 			wfObject{Row: "jj-aarch64", Caller: ".github/actions/install-jj", Path: wfOnPathAt("jj", wfHome(".local/bin/jj")), Version: []string{"--version"}, Mode: 0o755, Exec: true})},
 		"healthy-bazel":  {Test: "TestInstalledTool", Source: "github-release", Objects: wfBazelObjects},
 		"fallback-bazel": {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfBazelObjects},
-		"cold-oras":      {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: mise("oras-aarch64")},
 	}
 	for _, name := range []string{"crane", "changie", "elan"} {
 		version := "--version"
@@ -60,11 +54,15 @@ func armJob() *wfJob {
 			installs[source.prefix+"-"+name] = wfInstall{Test: "TestInstalledTool", Source: source.source, Objects: armObjects(object)}
 		}
 	}
-	return &wfJob{Installs: installs, Unstaged: []string{"bazel-remote-aarch64", "uv-aarch64", "pulumi-cli-aarch64", "pulumi-docker-aarch64", "helm-aarch64"}}
+	// The copier bootstraps ORAS and jv is a native ci_tool binding: no case here installs either,
+	// so the stage fetches neither.
+	unstaged := []string{"bazel-remote-aarch64", "uv-aarch64", "pulumi-cli-aarch64", "pulumi-docker-aarch64", "helm-aarch64", "oras-aarch64", "jv-aarch64"}
+	return &wfJob{Installs: installs, Unstaged: unstaged}
 }
 
-// TestArmBaselineReading reads the healthy upstream Bun and mise/jj installs whose real
-// callers expose no source receipt. These readings never manufacture a source or install record.
+// TestArmBaselineReading reads the healthy upstream Bun install, whose real caller exposes no
+// source receipt. It never manufactures a source or install record. TestHealthyJJ reads the
+// healthy mise/jj install on both carriers.
 func TestArmBaselineReading(t *testing.T) {
 	if os.Getenv("CASE") == "" {
 		return
@@ -78,11 +76,6 @@ func TestArmBaselineReading(t *testing.T) {
 	switch r.id {
 	case "healthy-bun":
 		objects = []wfObject{wfBunObject("bun-linux-aarch64")}
-	case "healthy-jj":
-		objects = []wfObject{
-			{Row: "mise-aarch64", Path: wfOnPath("mise"), Version: []string{"--version"}},
-			{Row: "jj-aarch64", Path: wfOnPath("jj"), Version: []string{"--version"}},
-		}
 	default:
 		t.Fatalf("unknown arm baseline case %q", r.id)
 	}

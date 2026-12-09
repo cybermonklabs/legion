@@ -3,7 +3,11 @@
 package citoolsproof
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,11 +15,156 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+// spClosedProxy is a loopback port nothing listens on, so a request that escapes the case's
+// own origin is refused rather than reaching a network.
+const spClosedProxy = "http://127.0.0.1:9"
+
+// spHost is what the readback case reads: the checkout, this machine's row suffix, and the root
+// manifest as Conftest's YAML parser reads it at run time. The manifest stays the one authority;
+// nothing here copies it.
+type spHost struct {
+	Root, Suffix string
+	Manifest     struct {
+		Tools []map[string]any `json:"tools"`
+	}
+}
+
+func spNewHost(t *testing.T) *spHost {
+	t.Helper()
+	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		t.Fatal("the native cases need Linux on amd64 or arm64, the two CI runner machines")
+	}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &spHost{Root: root}
+	if runtime.GOARCH == "arm64" {
+		host.Suffix = "-aarch64"
+	}
+	parsed := spParse(t, root, "yaml", filepath.Join(root, ".github/ci-tools.yaml"))
+	if err := json.Unmarshal(parsed, &host.Manifest); err != nil {
+		t.Fatalf("the manifest Conftest parsed is not one JSON document: %v", err)
+	}
+	return host
+}
+
+// spParse runs the pinned Conftest's parser over one file and returns its JSON document.
+func spParse(t *testing.T, root, parser, file string) []byte {
+	t.Helper()
+	result := procRun(t, procSpec{Args: []string{"conftest", "parse", "--parser", parser, file}, Dir: root, Env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, Timeout: 20 * time.Second})
+	if result.Status != 0 || result.TimedOut {
+		t.Fatalf("conftest parse --parser %s %s: exit=%d timed_out=%v: %s", parser, file, result.Status, result.TimedOut, result.Stderr)
+	}
+	return result.Stdout
+}
+
+// row is the manifest row of that name; a row the manifest lacks fails the case.
+func (host *spHost) row(t *testing.T, name string) map[string]any {
+	t.Helper()
+	for _, row := range host.Manifest.Tools {
+		if row["name"] == name {
+			return row
+		}
+	}
+	t.Fatalf(".github/ci-tools.yaml holds no row %s", name)
+	return nil
+}
+
+func spField(t *testing.T, row map[string]any, field string) string {
+	t.Helper()
+	value, ok := row[field].(string)
+	if !ok {
+		t.Fatalf("row %v has no string %s", row["name"], field)
+	}
+	return value
+}
+
+// spPack writes one executable member into a gzip-compressed tar archive, the layout of the
+// Conftest release tarball.
+func spPack(t *testing.T, member string, body []byte) []byte {
+	t.Helper()
+	var raw bytes.Buffer
+	archive := tar.NewWriter(&raw)
+	if err := archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: member, Mode: 0o755, Size: int64(len(body)), ModTime: time.Unix(0, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var packed bytes.Buffer
+	compressed := gzip.NewWriter(&packed)
+	if _, err := compressed.Write(raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return packed.Bytes()
+}
+
+func spDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// spLines splits captured text into newline-delimited lines, dropping the final newline.
+func spLines(data []byte) []string {
+	text := strings.TrimSuffix(string(data), "\n")
+	if text == "" {
+		return []string{}
+	}
+	return strings.Split(text, "\n")
+}
+
+func spRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func spWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func spMkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func spEvidenceJSON(t *testing.T, name string, value any) {
+	t.Helper()
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	procEvidence(t, name, append(data, '\n'))
+}
+
+func spProcessEvidence(t *testing.T, label string, result procResult) {
+	t.Helper()
+	spEvidenceJSON(t, label+".status.json", map[string]any{"exit": result.Status, "signal": int(result.Signal), "timed_out": result.TimedOut})
+	procEvidence(t, label+".stdout.log", result.Stdout)
+	procEvidence(t, label+".stderr.log", result.Stderr)
+}
 
 // mprConftest is the executable the fixture Conftest release holds.
 var mprConftest = []byte("#!/bin/sh\nexit 0\n")
@@ -56,7 +205,7 @@ func (origin *mprOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestModelPrerequisiteReadback(t *testing.T) {
 	host := spNewHost(t)
 	row := host.row(t, "conftest"+host.Suffix)
-	payload := spPack(t, "conftest", mprConftest, false)
+	payload := spPack(t, "conftest", mprConftest)
 	dir := t.TempDir()
 	tree := filepath.Join(dir, "tree")
 	// prepare-conftest.sh reads the manifest beside its own directory, so the fixture tree holds

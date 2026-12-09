@@ -39,9 +39,8 @@
 // fetches the job arranged to fail), single-corrupt (the declined row whose received bytes the
 // stand-in changes), receipts.jsonl and single/ (the stand-in's single-source receipts and
 // copies), mark.json (where both request logs stood when the last reading ended), records.jsonl
-// (Observation records), cases.jsonl (one wfCaseRecord per passed reading), cached.json (the
-// changed cached object of a cached corruption case) and hidden-oci-clients/ (the OCI clients
-// the cold bootstrap of ORAS runs without).
+// (Observation records), cases.jsonl (one wfCaseRecord per passed reading) and cached.json (the
+// changed cached object of a cached corruption case).
 //
 // The copy of this binary on the job's PATH under the name curl is the stand-in curl (wfCurl).
 package citoolsproof
@@ -52,6 +51,7 @@ package citoolsproof
 //ci:reads .github/actions/install-model-tools/* wfConftest prepares Conftest with prepare-conftest.sh, and TestModelConsumers runs install.sh
 //ci:reads .github/actions/*/action.yml wfDeriveInventory requires every action caller the consumer mapping names to exist
 //ci:reads .github/scripts/release-push.sh wfDeriveInventory requires the declined gitleaks caller to exist
+//ci:reads .github/scripts/mirror-ci-tools.sh wfDeriveInventory requires the copier's ORAS caller to exist
 //ci:reads MODULE.bazel wfDeriveInventory requires every caller the consumer mapping names to exist
 //ci:reads rules/conftest/quint-pairing/* TestModelConsumers copies the pairing policy into its control checkout
 //ci:reads tools/go.mod TestModelConsumers copies it into its control checkout
@@ -391,16 +391,6 @@ func wfBeginCase(t *testing.T, id string) *wfReading {
 
 func (r *wfReading) finish() {
 	t := r.t
-	for _, name := range []string{"mise.toml", "mise.lock"} {
-		before, err := os.ReadFile(filepath.Join(r.dir, name+".before"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		after, readErr := os.ReadFile(filepath.Join(r.dir, "subject-config", name))
-		if err != nil || readErr != nil || !bytes.Equal(before, after) {
-			t.Errorf("the caller-staged %s changed: %v %v", name, err, readErr)
-		}
-	}
 	test, _, _ := strings.Cut(t.Name(), "/")
 	next := wfMark{Test: test, ID: r.id, At: time.Now().UTC(), Origin: wfSize(filepath.Join(r.dir, "origin.jsonl")), Fault: wfSize(filepath.Join(r.dir, "fault.log")), Probed: r.mark.Probed}
 	if r.probed {
@@ -580,7 +570,8 @@ func wfManifest(t testing.TB, conftest, root string) wfManifestDoc {
 }
 
 // wfDeriveInventory joins canonical manifest rows to actual consumers. Missing mappings
-// remain unplaced errors. Installer subjects name their independent caller explicitly.
+// remain unplaced errors. Each row names its actual callers: actions, scripts and native
+// MODULE.bazel ci_tool bindings.
 func wfDeriveInventory(t testing.TB, conftest, root string) Inventory {
 	t.Helper()
 	scratch := t.TempDir()
@@ -818,7 +809,7 @@ type wfObject struct {
 	Member  string   // required member of the row's archive; empty for a whole-object reading
 	Mode    os.FileMode
 	Exec    bool
-	Check   func(*wfReading, string) error // a further reading of the object, such as jv's schema smoke
+	Check   func(*wfReading, string) error // a further reading of the object, such as Bun's version and bytes
 	// Written says the row's archive member is an installer that writes this object, as
 	// elan-init writes elan: no digest pins what an installer writes, so the object is held to
 	// the version it answers and recorded with the digest it has.
@@ -916,29 +907,6 @@ func wfBazelObjects(_ Inventory, machine string) []wfObject {
 	}
 }
 
-// wfMiseRows are the mise tool objects of install-mise's tools: rows on this machine, found
-// with mise's offline, installed-only lookups, in the inventory's order.
-func wfMiseRows(inventory Inventory, machine string, only ...string) []wfObject {
-	tuples, _ := RequiredTuples(inventory, machine)
-	var objects []wfObject
-	for _, tuple := range tuples {
-		if tuple.Caller != ".github/actions/install-mise:rows" || len(only) > 0 && !slices.Contains(only, tuple.Row) {
-			continue
-		}
-		row := tuple.Row
-		member := ""
-		if slices.Contains([]string{"conftest", "oras"}, strings.TrimSuffix(row, "-aarch64")) {
-			member = strings.TrimSuffix(row, "-aarch64")
-		}
-		objects = append(objects, wfObject{Row: row, Caller: tuple.Caller, Path: func(r *wfReading) (string, error) { return r.miseInstalled(row) }, Version: wfMiseVersion[strings.TrimSuffix(row, "-aarch64")], Member: member, Exec: true, Check: wfMiseCheck(row)})
-	}
-	return objects
-}
-
-// wfMiseVersion is each mise row tool's version command; jv prints no release version and is
-// read by what it does instead (wfJVSmoke).
-var wfMiseVersion = map[string][]string{"conftest": {"--version"}, "oras": {"version"}}
-
 // wfVersionAnswer keeps only the line the tool documents as its own release version.
 // Dependency versions and later banner lines cannot satisfy another tool's pin.
 func wfVersionAnswer(row string, stdout []byte) []byte {
@@ -946,8 +914,6 @@ func wfVersionAnswer(row string, stdout []byte) []byte {
 	switch strings.TrimSuffix(row, "-aarch64") {
 	case "conftest":
 		prefix = "Conftest: "
-	case "oras":
-		prefix = "Version:"
 	default:
 		return stdout
 	}
@@ -960,24 +926,6 @@ func wfVersionAnswer(row string, stdout []byte) []byte {
 	return []byte(strings.Join(selected, "\n"))
 }
 
-func wfMiseCheck(row string) func(*wfReading, string) error {
-	if strings.TrimSuffix(row, "-aarch64") == "jv" {
-		return func(r *wfReading, path string) error { return wfJVSmoke(r.t, path) }
-	}
-	return nil
-}
-
-// wfMiseSpec is the spec install-mise installs a row's tool under: mise's aqua name, which is the
-// release repository the row's primary names, at the row's version.
-func wfMiseSpec(row PayloadRow) (string, error) {
-	repo, ok := strings.CutPrefix(row.Primary, "https://github.com/")
-	repo, _, found := strings.Cut(repo, "/releases/")
-	if !ok || !found {
-		return "", fmt.Errorf("the %s row's primary %q names no GitHub release", row.Name, row.Primary)
-	}
-	return "aqua:" + repo + "@" + row.Version, nil
-}
-
 // wfMiseEntry is where mise keeps its install of a spec: the version's entry in the tool's
 // directory, which mise names after the spec with its `:` and `/` written `-`.
 func wfMiseEntry(spec string) string {
@@ -985,15 +933,8 @@ func wfMiseEntry(spec string) string {
 	return filepath.Join(wfMiseData(), "installs", strings.NewReplacer(":", "-", "/", "-").Replace(tool), version)
 }
 
-// wfMiseHolds is mise's own install of the spec: that entry, a directory mise installed or the
-// link `mise link` made, whose target may be gone.
-func wfMiseHolds(spec string) bool {
-	_, err := os.Lstat(wfMiseEntry(spec))
-	return err == nil
-}
-
-// wfMiseData is the data directory mise and install-mise read: MISE_DATA_DIR, then
-// $XDG_DATA_HOME/mise, then ~/.local/share/mise.
+// wfMiseData is the data directory mise reads: MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then
+// ~/.local/share/mise.
 func wfMiseData() string {
 	if data := os.Getenv("MISE_DATA_DIR"); data != "" {
 		return data
@@ -1004,74 +945,6 @@ func wfMiseData() string {
 		base = filepath.Join(home, ".local/share")
 	}
 	return filepath.Join(base, "mise")
-}
-
-func (r *wfReading) miseInstalled(row string) (string, error) {
-	spec, err := wfMiseSpec(wfPayloadRow(r.t, r.tree(), row))
-	if err != nil {
-		return "", err
-	}
-	offline := []string{"MISE_OFFLINE=1"}
-	if where := wfExec(r.t, time.Minute, r.root, offline, "mise", "where", spec); where.Status != 0 {
-		return "", fmt.Errorf("mise where %s exited %d: %s", spec, where.Status, where.Stderr)
-	}
-	which := wfExec(r.t, time.Minute, r.root, offline, "mise", "which", "--tool", spec, strings.TrimSuffix(row, "-aarch64"))
-	path := strings.TrimSuffix(string(which.Stdout), "\n")
-	if which.Status != 0 || !filepath.IsAbs(path) {
-		return "", fmt.Errorf("mise which --tool %s exited %d with %q: %s", spec, which.Status, which.Stdout, which.Stderr)
-	}
-	return path, nil
-}
-
-// wfStageSubjects stages one disposable configuration for the three independent subjects.
-// Its URLs, versions and archive checksums come only from the canonical rows.
-func wfStageSubjects(t testing.TB, tree *PayloadTree, machine, dir string) {
-	t.Helper()
-	suffix, platform := "", "linux-x64"
-	if machine == "aarch64" {
-		suffix, platform = "-aarch64", "linux-arm64"
-	}
-	var toml, lock strings.Builder
-	toml.WriteString("[tools]\n")
-	for _, tool := range []string{"conftest", "oras", "jv"} {
-		row := wfPayloadRow(t, tree, tool+suffix)
-		spec, err := wfMiseSpec(row)
-		if err != nil {
-			t.Fatal(err)
-		}
-		backend, _, _ := strings.Cut(spec, "@")
-		fmt.Fprintf(&toml, "%q = %q\n", backend, row.Version)
-		fmt.Fprintf(&lock, "[[tools.%q]]\nversion = %q\nbackend = %q\n[tools.%q.%q]\nchecksum = %q\nurl = %q\n", backend, row.Version, backend, backend, "platforms."+platform, "sha256:"+row.Digest, row.Primary)
-	}
-	toml.WriteString("[settings]\nregistry_floating = false\n[settings.aqua]\nbaked_registry = true\nregistries = []\n")
-	if err := os.MkdirAll(filepath.Join(dir, "subject-config"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, body := range map[string]string{"mise.toml": toml.String(), "mise.lock": lock.String()} {
-		for _, path := range []string{filepath.Join(dir, "subject-config", name), filepath.Join(dir, name+".before")} {
-			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-}
-
-// wfJVSmoke reads jv by what it does: it passes an instance a schema allows and refuses one the
-// schema does not, each exit status read apart from the streams.
-func wfJVSmoke(t testing.TB, jv string) error {
-	smoke := t.TempDir()
-	for name, body := range map[string]string{"schema.json": `{"required":["name"]}`, "allowed.json": `{"name":"jv"}`, "refused.json": `{}`} {
-		if err := os.WriteFile(filepath.Join(smoke, name), []byte(body+"\n"), 0o644); err != nil {
-			return err
-		}
-	}
-	if allowed := wfExec(t, time.Minute, smoke, nil, jv, "schema.json", "allowed.json"); allowed.Status != 0 {
-		return fmt.Errorf("jv refused an instance its schema allows (exit %d): %s", allowed.Status, allowed.Stderr)
-	}
-	if refused := wfExec(t, time.Minute, smoke, nil, jv, "schema.json", "refused.json"); refused.Status == 0 {
-		return errors.New("jv accepted the deliberately invalid instance")
-	}
-	return nil
 }
 
 var wfVersionSequence int
@@ -1413,23 +1286,7 @@ func TestStagePayload(t *testing.T) {
 	if err := wfWriteJSON(filepath.Join(dir, "rows.json"), rows); err != nil {
 		t.Fatal(err)
 	}
-	// Where mise keeps the install of each tool install-mise's rows install: the plain-shell steps
-	// that take one away and put it back move the directory this names.
-	if err := os.MkdirAll(filepath.Join(dir, "mise-install"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, object := range wfMiseRows(inventory, machine) {
-		row := wfPayloadRow(t, &PayloadTree{Rows: rows}, object.Row)
-		spec, err := wfMiseSpec(row)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "mise-install", object.Row), []byte(wfMiseEntry(spec)+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	now := time.Now().UTC()
-	wfStageSubjects(t, &PayloadTree{Rows: rows}, machine, dir)
 	mark := wfMark{Test: "TestStagePayload", ID: "stage", At: now, Probed: -1}
 	if err := wfWriteJSON(filepath.Join(dir, "mark.json"), mark); err != nil {
 		t.Fatal(err)
@@ -1733,206 +1590,6 @@ func TestSourceRefusal(t *testing.T) {
 	t.Logf("the fault proxy refused %d requests to %s since the probe: %+v", len(refused), host, refused)
 	if len(refused) == 0 {
 		t.Errorf("the fault proxy refused no request to %s after the probe, so no install read since met the fault", host)
-	}
-}
-
-// wfOCIClients are the registry clients the cold bootstrap of ORAS must not find on PATH.
-var wfOCIClients = []string{"oras", "crane", "regctl", "skopeo"}
-
-// wfMove moves a file with mv, under sudo where this job cannot write the directory it is in or
-// the one it goes to, as for a client the runner image ships.
-func wfMove(t testing.TB, from, to string) error {
-	args := []string{"mv", "--", from, to}
-	if syscall.Access(filepath.Dir(from), 2) != nil || syscall.Access(filepath.Dir(to), 2) != nil {
-		args = append([]string{"sudo"}, args...)
-	}
-	if result := wfExec(t, time.Minute, "", nil, args...); result.Status != 0 {
-		return fmt.Errorf("%s exited %d: %s", strings.Join(args, " "), result.Status, result.Stderr)
-	}
-	return nil
-}
-
-// wfHideClients moves every copy of every client PATH resolves under hidden. Before each move it
-// writes and syncs that move's `<kept>\t<was>` line to the record, so no client is moved without a
-// line that names it; a line whose move then failed names a client that never left, which restore
-// reads from what is on disk. A record an earlier hide left is refused, as is a kept path that
-// already holds something: a move would replace it, and restore could no longer tell from the
-// disk whether the client left. So is a client that still resolves where it was moved from.
-func wfHideClients(t testing.TB, hidden, path string) error {
-	record := filepath.Join(hidden, "moved")
-	if wfSize(record) > 0 {
-		return fmt.Errorf("%s still lists the clients an earlier hide moved, and a second record would lose where they were", record)
-	}
-	if err := os.MkdirAll(hidden, 0o755); err != nil {
-		return err
-	}
-	for _, client := range wfOCIClients {
-		previous := ""
-		for count := 1; ; count++ {
-			found, err := wfLookIn(path, client)
-			if err != nil {
-				break
-			}
-			if found == previous {
-				return fmt.Errorf("%s still resolves after it was moved", found)
-			}
-			kept := filepath.Join(hidden, fmt.Sprintf("%s.%d", client, count))
-			if _, err := os.Lstat(kept); !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("%s already holds something (%v), so %s is not moved onto it", kept, err, found)
-			}
-			if err := wfAppendSynced(record, []byte(kept+"\t"+found+"\n")); err != nil {
-				return fmt.Errorf("%s is not moved, since its line could not be recorded in %s: %w", found, record, err)
-			}
-			if err := wfMove(t, found, kept); err != nil {
-				return err
-			}
-			previous = found
-		}
-	}
-	return nil
-}
-
-// wfAppendSynced appends data to path and syncs it to disk before it returns.
-func wfAppendSynced(path string, data []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return err
-	}
-	_, writeErr := file.Write(data)
-	if writeErr == nil {
-		writeErr = file.Sync()
-	}
-	return errors.Join(writeErr, file.Close())
-}
-
-// wfRestoreClients puts back every client the record names, reading every line. A line whose
-// kept path holds nothing while its own path holds the client names a move that never happened,
-// and is dropped. Every other line that cannot be put back stays recorded: a malformed line, a
-// path something else holds again, which is never overwritten, a client at neither path and a
-// failed move. Every client that can be put back is, and the problems are returned together.
-func wfRestoreClients(t testing.TB, hidden string) error {
-	record := filepath.Join(hidden, "moved")
-	data, err := os.ReadFile(record)
-	if errors.Is(err, os.ErrNotExist) || err == nil && len(data) == 0 {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var left []string
-	var problems []error
-	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		if err := wfRestoreClient(t, line); err != nil {
-			left = append(left, line)
-			problems = append(problems, err)
-		}
-	}
-	if len(left) > 0 {
-		return errors.Join(append(problems, os.WriteFile(record, []byte(strings.Join(left, "\n")+"\n"), 0o644))...)
-	}
-	return os.Remove(record)
-}
-
-// wfRestoreClient puts back the client one record line names, telling from what is on disk
-// whether its move happened, or says why the line must stay recorded.
-func wfRestoreClient(t testing.TB, line string) error {
-	kept, was, ok := strings.Cut(line, "\t")
-	if !ok {
-		return fmt.Errorf("malformed record line %q", line)
-	}
-	_, keptErr := os.Lstat(kept)
-	_, wasErr := os.Lstat(was)
-	switch {
-	case keptErr != nil && !errors.Is(keptErr, os.ErrNotExist):
-		return keptErr
-	case wasErr != nil && !errors.Is(wasErr, os.ErrNotExist):
-		return wasErr
-	case keptErr != nil && wasErr == nil:
-		return nil // the hide recorded this move and did not make it: the client never left
-	case keptErr != nil:
-		return fmt.Errorf("neither %s nor %s holds the client this line records", kept, was)
-	case wasErr == nil:
-		return fmt.Errorf("something is at %s again, so its client stays at %s", was, kept)
-	}
-	return wfMove(t, kept, was)
-}
-
-// wfLookIn resolves a command on the given PATH, as exec.LookPath does on the process's own.
-func wfLookIn(path, name string) (string, error) {
-	for _, dir := range filepath.SplitList(path) {
-		if dir == "" {
-			dir = "."
-		}
-		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-			return candidate, nil
-		}
-	}
-	return "", exec.ErrNotFound
-}
-
-// TestOCIClientLifecycle hides every OCI client from the cold bootstrap of ORAS (CASE hide) and
-// puts each back (CASE restore), on this runner's own PATH. The restore also runs from the
-// carrier's exit trap after any failure, so it puts the clients back from the work directory
-// (wfDir, the r.dir wfBeginCase reads) before the reading begins: a missing or malformed mark,
-// or any other state of the reading that stops it, then fails the test with the clients back.
-func TestOCIClientLifecycle(t *testing.T) {
-	if err := wfCopyRefusal(); err != nil {
-		t.Fatal(err)
-	}
-	switch id := os.Getenv("CASE"); id {
-	case "":
-	case "hide", "restore":
-		t.Run(id, func(t *testing.T) {
-			if dir := wfDir(); id == "restore" && dir != "" {
-				wfRestoreRecorded(t, filepath.Join(dir, "hidden-oci-clients"))
-			}
-			r := wfBeginCase(t, id)
-			r.keep = true // the restore runs between the cold bootstrap and its reading
-			hidden := filepath.Join(r.dir, "hidden-oci-clients")
-			if id == "hide" {
-				if err := wfHideClients(t, hidden, os.Getenv("PATH")); err != nil {
-					t.Fatal(err)
-				}
-			}
-			data, _ := os.ReadFile(filepath.Join(hidden, "moved"))
-			t.Logf("hidden clients:\n%s", data)
-			for _, client := range wfOCIClients {
-				found, err := exec.LookPath(client)
-				if id == "hide" && err == nil {
-					t.Errorf("%s still resolves at %s", client, found)
-				}
-			}
-		})
-	default:
-		t.Fatalf("CASE %q is neither hide nor restore", id)
-	}
-}
-
-// wfRestoreRecorded puts back every client the record under hidden names and holds the restore
-// to it: each recorded client's own path holds a file again, and the record is empty, since a
-// line restore could not put back stays in it and fails the test.
-func wfRestoreRecorded(t *testing.T, hidden string) {
-	t.Helper()
-	record := filepath.Join(hidden, "moved")
-	before, err := os.ReadFile(record)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Error(err)
-	}
-	if err := wfRestoreClients(t, hidden); err != nil {
-		t.Error(err)
-	}
-	left, _ := os.ReadFile(record)
-	t.Logf("clients still hidden after the restore:\n%s", left)
-	if len(left) != 0 {
-		t.Errorf("clients stay hidden: %s", left)
-	}
-	for _, line := range strings.Split(strings.TrimSuffix(string(before), "\n"), "\n") {
-		if _, was, ok := strings.Cut(line, "\t"); ok {
-			if _, err := os.Lstat(was); err != nil {
-				t.Errorf("the client recorded at %s is not back: %v", was, err)
-			}
-		}
 	}
 }
 

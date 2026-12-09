@@ -16,7 +16,7 @@ import (
 // {"_comment":"provenance", "rows":[{"row":"tool", "architectures":["x86_64"],
 // "sources":["github-release","ghcr-mirror"], "callers":[".github/actions/install-tool"],
 // "primary_url":"https://example.invalid/tool", "declined":false}]}.
-// Installer subjects name install-mise:rows explicitly beside their other consumers.
+// Callers are the actual consumers: an action, a script or a native MODULE.bazel ci_tool binding.
 // Empty callers remain unplaced, never disappear. Declines have a
 // no_second_source:<name> identity and exactly their single source.
 type Inventory struct {

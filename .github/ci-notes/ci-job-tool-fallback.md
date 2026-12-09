@@ -3,7 +3,7 @@
 The live-fetch targets remain `//.github/ci/jobs:tool_fallback_test` and `//.github/ci/jobs:tool_fallback_arm_test`.
 Their scripts run the real composite actions through `steps.sh` and the existing `ci-composite` program.
 Both retain `requires-network`, Bazel's `long` timeout, each install's `--timeout 660`, and the independent 600-second install/refusal bound.
-Checker tools come from the native graph; mise installs only the independent installer subjects.
+Checker tools come from the native graph, and neither carrier installs Conftest, ORAS or jv through mise.
 
 ## Declared programs and discovery
 
@@ -17,9 +17,9 @@ The native graph supplies these programs as data of both carriers:
 
 - `//tools/models/cmd/models`, through `CI_TOOLS_MODELS`.
 
-The carriers declare `tools = ["mise", "conftest"]` through `harness_test` and `tool_attributes`.
+The carriers declare `tools = ["conftest"]` through `harness_test` and `tool_attributes`.
 Conftest parses canonical YAML for the driver.
-The declared mise is support for the independent installer subjects, not checker preparation.
+install-jj installs its own mise from the canonical `mise` or `mise-aarch64` row, so the carriers declare no support mise.
 All relative program rootpaths resolve from the copied runfiles root before an action changes PATH.
 No program is compiled at test runtime.
 The independent `CI_COMPOSITE_GITHUB_TOKEN_FILE` grant route for install-jj is unchanged.
@@ -34,24 +34,21 @@ The job tables in `workflow_x86_test.go` and `workflow_arm_readings_test.go` hol
 An omitted reading supplies no execution evidence.
 There is no permanent source-echo test or replacement verb interface.
 
-## Canonical inventory and subject state
+## Canonical inventory
 
 `TestStagePayload` joins `.github/ci-tools.yaml` to the pin-free actual caller mappings in `testdata/workflow/consumers.json`.
 `inventory.jq` retains every tools row and declared single-source entry.
 `RequiredTuples` refuses unknown or missing required consumers rather than dropping their rows.
 The normalized inventory reads canonical tool rows and single-source declarations, not a root mise lock.
-Conftest retains both model-action callers and the separate `install-mise:rows` subject caller.
-ORAS and jv name that subject caller explicitly.
+Conftest's callers are the two forms of `install-model-tools`, with and without Java.
+ORAS names its copier bootstrap, `.github/scripts/mirror-ci-tools.sh`, and jv its native `MODULE.bazel:ci_tool` binding.
+Neither carrier installs ORAS or jv, so both job tables leave their rows unstaged and the stage fetches neither.
+The copier's lazy ORAS bootstrap and the native jv gate carry their own proofs.
 Source URLs, versions and digests stay solely in the canonical manifest.
 
-Before the first subject action, staging writes disposable `subject-config/mise.toml` and `subject-config/mise.lock` under the job's work directory.
-Their specs, platform URLs and archive checksums come from the canonical Conftest/ORAS/jv rows.
-Every reading checks those files against their original bytes.
-The real plain-Bash install-mise composite receives `config=<directory>` and preserves its row/version/digest/tool_rows/url_replacements handoff.
-The subjects install through the declared mise client, not a root checker configuration.
-Declared support executables stay separate from the subject's data, download cache and installed outputs.
-A support Conftest or ORAS cannot satisfy a subject lookup or refusal.
-jv is identified by verified archive/member bytes and real valid/invalid schema execution, not an invented version banner.
+Declared support executables stay separate from each tested consumer's caches and installed outputs.
+The support Conftest on PATH cannot satisfy `install-model-tools`, which hands `install.sh` only the Conftest that `prepare-conftest.sh` verified.
+No retained carrier case needs command-lookup isolation from inherited OCI clients, so the carriers move and hide no client.
 
 ## Origin, proxy and cleanup
 
@@ -68,7 +65,7 @@ The proxy faults GitHub release hosts and get.helm.sh, not the GHCR store redire
 
 On every exit, `steps.sh` signals only the recorded origin and proxy PIDs whose current command lines still name this job's work directory.
 It waits for exactly those owned processes.
-The carrier also restores owned host-detection state and hidden OCI clients after a failure.
+The carrier also restores owned host-detection state after a failure.
 No process-name scan or generic daemon manager is used.
 
 The workflow binary under the name `curl` remains the stand-in.
@@ -85,29 +82,39 @@ The installed readings remain `TestInstalledTool/installed`, `TestSingleSourceIn
 
 ## Real product cases
 
-Both architectures run healthy and alternate Conftest/ORAS/jv subject installs, model actions with and without Java, public model consumers, concurrent-publication cases and cold ORAS with no visible OCI client.
-The cold case removes ORAS's install and download cache before hiding every client on PATH.
-It must meet the primary refusal and produce a verified alternate installation.
+Both architectures run model actions with and without Java, public model consumers and concurrent-publication cases.
+`TestModelConsumers` runs Conftest's cold, warm and corrupt-cache preparation and the consumer's refusals on both architectures.
 The real model consumers use the declared models program, including cold sharing, Java/non-Java overlap, stale/incomplete replacement, contended `flock` acquisition, a cancelled command that ends its installer's process group before it reports, a killed lock holder whose surviving child keeps the waiter blocked, a killed command whose surviving installer does the same, recovery once every lock descriptor has closed, the 300-second acquisition bound, signal cleanup and refusal of a lock path that is not a regular file.
 The workflow test reads which processes of a command's session hold the lock's descriptor from `/proc`, and takes `flock` from the runner's `PATH` as the model action does.
 
-The retained baseline is separate from the three added installer subjects.
 The x86 carrier keeps crane, changie, mise/jj, Bun/Bunx, elan, uv, the direct pulumi-docker fetch, Pulumi CLI, Helm, setup-bazel and Oh My Pi.
 The arm carrier keeps its supported Bun/Bunx, crane, changie, mise/jj, elan and setup-bazel paths.
+Both run install-jj's healthy route before the fault, `healthy-jj`, where real mise installs jj through the row's github: spec from the release, and its outage route under the fault, `head-jj` on x86 and `fallback-jj` on arm64, where the action verifies the ghcr copy.
+On both, `TestHealthyJJ` requires the composite log's mise install line for that spec, its `ci_tools_verify` line for the machine's jj row and digest, no copy fallback line, and a pinned, mode 0755 `~/.local/bin/jj` beside the pinned mise.
 Setup-bazel retains `restore-cache=false` and exercises its bazelisk, seeded Bazel and bazel-diff rows on both architectures.
 It does not request the credentialed remote-cache route.
 The baseline Bun case changes only the real host-detection input and executes the selected pinned binary.
 It does not assume the two canonical Bun digests differ.
 Gitleaks uses the real credential-free `release-push.sh leak-engine` entry and its received-byte checksum refusal.
 
-Only x86 runs the corruption, nowhere and final-state domains.
+Only x86 runs the baseline corruption, nowhere and final-state domains.
 Cached jj and Bun are changed and checked before their real callers run.
+The cached jj refusal also requires the mise install-jj bootstrapped at `~/.local/bin/mise` in that step's window, as the mise row's pinned member, so a mise elsewhere on PATH proves nothing.
 Transferred corruption requires positive changed-body evidence for the matching row, source and request window.
 The actual failed composite output is captured in the test-side named-step log.
 `TestCorruptInstall` requires its source/integrity or member-refusal diagnostic, unchanged bound, untried alternate and required final state.
 A failure before received bytes, a local write error or unrelated setup failure is not a corruption pass.
 The jj seed spec comes from the canonical row, not a removed worker ARG default.
 Bun's refused bun/bunx pair disappears, while jj keeps its distinct verify-before-copy cleanup contract.
+
+Both architectures run Conftest's real-route refusals through `install-model-tools`, each from an empty prerequisite cache, so no verified archive serves it.
+They are `conftest-primary`, `conftest-second-source` and `nowhere-conftest` on x86, and `arm-conftest-primary`, `arm-conftest-second-source` and `arm-nowhere-conftest` on arm64, each on its own machine's row and executable.
+A primary case needs one corrupted primary body in its window and no copy request.
+A copy case needs the fault proxy's own 504 for the held primary and a corrupted copy body.
+A nowhere case holds the primary with the fault and sends the copy to a dead address; its actual composite log must name both sources' failures, and the origin serves the row nothing.
+Each refuses in `prepare-conftest.sh` before any model install: no archive, executable or staging entry stays in the prerequisite cache, no `model-tools` directory exists, and the step's GITHUB_ENV holds no model assignment.
+These downloaded-byte refusals are separate from the corrupt cached archive `TestModelConsumers` refuses.
+`TestFinalInstalledTools` reads Conftest from the verified prerequisite of the x86 carrier's last model install, and reads no ORAS or jv object.
 
 ## Package-blob precheck
 
@@ -144,9 +151,9 @@ Gotestsum has no manifest row or installer action and is not part of either carr
 A source table or successful compilation is not live architecture execution.
 The two carriers' terminal events, case observations, step logs and source receipts identify the executed cases.
 Compare observations bidirectionally with the canonical required tuples; an unmatched tuple remains unproved even when every selected test passes.
-An omitted model or installer-subject observation must make that comparison fail.
+An omitted model or real-caller observation must make that comparison fail.
 The complete carrier path includes preparation, installations, observations and cleanup within its existing bounds.
-Physical hosted errno-28/30 cases, native cache/outage checks and the generated model Job have separate execution requirements.
+Native cache/outage checks and the generated model Job have separate execution requirements.
 Shared-pod syntax, vet and loopback checks supply none of those results.
 
 ### Retained records
@@ -176,18 +183,16 @@ On success and failure, the exit trap copies only these surviving work files whe
 
 - `inventory.json`, `rows.json`, `payload/payload.json` metadata, `records.jsonl`, `cases.jsonl`, `receipts.jsonl`, `origin.jsonl`, `fault.log`, `curl.log` and `mark.json`;
 
-- `subject-config/mise.toml`, `subject-config/mise.lock`, their `mise.toml.before` and `mise.lock.before` copies, and the three subjects' small `mise-install/<row>` path files;
-
-- `origin.ready.json`, `origin.pid`, `origin.stderr`, `fault.pid`, `fault.port`, `corrupt`, `single-corrupt`, `cached.json` and `hidden-oci-clients/moved`.
+- `origin.ready.json`, `origin.pid`, `origin.stderr`, `fault.pid`, `fault.port`, `corrupt`, `single-corrupt` and `cached.json`.
 
 The trap also retains `step-maps.bash`, a declaration dump of all six existing `STEP_*` maps.
 Each actual named step's `log`, `env`, `path` and `output` files go under `steps/<original-step-directory>/`.
 Resolve a `STEP_LOGS` path by its original directory basename there; the maps keep the actual status, outcome and process clocks.
 Missing optional work files supply no evidence.
 A selected file that cannot be copied fails an otherwise successful carrier, but cannot replace an existing nonzero exit status.
-Evidence failures still run CPU/OCI restoration and the unchanged owned-server cleanup.
+Evidence failures still run host-detection restoration and the unchanged owned-server cleanup.
 
-No payload bodies, installed executables, moved clients, model trees, caches, downloads, archives, carrier HOME, raw environment, Docker config, token file or response-header/token temporary files are exported.
+No payload bodies, installed executables, model trees, caches, downloads, archives, carrier HOME, raw environment, Docker config, token file or response-header/token temporary files are exported.
 Go receipts use the existing canary transforms with the job token read only through its grant-file path.
 Exit-time copies reject a literal token occurrence without printing it.
 Existing canary checks remain unchanged.
