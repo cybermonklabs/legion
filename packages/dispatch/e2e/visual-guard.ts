@@ -121,7 +121,7 @@ export function isSeededReadMark(
  *  update or state vector - or `undefined` for a frame of another message type (awareness,
  *  authentication). A frame is `<document name><message type><payload>` (Hocuspocus's framing, as
  *  `e2e/acceptance/socket-scope.ts` writes it). */
-function syncMessage(
+export function syncMessage(
   frame: Uint8Array
 ): { document: string; subtype: number; payload: Uint8Array } | undefined {
   const decoder = createDecoder(frame);
