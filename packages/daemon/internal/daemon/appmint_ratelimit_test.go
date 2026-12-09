@@ -260,6 +260,7 @@ func bootStoppedWhen(t *testing.T, cfg config.Config, tokens appauth.Source, cal
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
 			appCalls:       calls,
+			owedRest:       testOwedPassRest,
 		})
 	}()
 	var ended error

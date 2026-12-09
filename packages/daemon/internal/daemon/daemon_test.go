@@ -1382,6 +1382,11 @@ type daemon struct {
 	stopped atomic.Bool
 }
 
+// testOwedPassRest is the floor of the rest the owed admission pass keeps in a test's daemon
+// (overrides.owedRest), in place of owedPassRest's two seconds: the rest stays at least the last
+// pass's duration, so the passes still leave the fact lock free half the time.
+const testOwedPassRest = 10 * time.Millisecond
+
 // startDaemon runs the daemon until the test stops it, and returns once it answers /healthz.
 func startDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	t.Helper()
@@ -1401,7 +1406,9 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // that fails ends that subtest alone: a FailNow of the top-level test from inside a subtest ends
 // the whole run. A test that points its workflow at no GitHub of its own gets repositoriesGitHub,
 // so every launch on a repository reads its default branch from a stand-in rather than from
-// github.com.
+// github.com, and a test that sets no rest of its own for the owed admission pass gets
+// testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
+// last pass rather than two seconds of the wall clock after it.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
@@ -1421,6 +1428,9 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	fail.Helper()
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
+	}
+	if o.owedRest == 0 {
+		o.owedRest = testOwedPassRest
 	}
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
@@ -2171,6 +2181,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
+			owedRest:       testOwedPassRest,
 		})
 	}()
 	t.Cleanup(func() {
@@ -2289,7 +2300,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: github.url,
+			githubAPI: github.url, owedRest: testOwedPassRest,
 		})
 	}()
 	t.Cleanup(func() {
@@ -2360,7 +2371,7 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		})
 	}()
 	select {
@@ -2386,7 +2397,7 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		})
 	}()
 	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")

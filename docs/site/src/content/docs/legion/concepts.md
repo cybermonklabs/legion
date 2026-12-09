@@ -251,7 +251,9 @@ the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its
-first step in the same admission pass. Legion holds a plan given for a child it has not recorded
+first step in the next admission pass, which runs within one rest and one pass of the release (the
+rest is two seconds, or the last pass's duration where that is longer), so a plan given after the
+release comes too late. Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
