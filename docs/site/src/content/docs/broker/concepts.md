@@ -705,7 +705,7 @@ marked with tags or annotations:
   Set it with `agent-secrets secret create|retag --default-grant session`.
 - **`guidance`** is required on every `tier=judge` source (and on any source that serves a
   judge-tier profile): nonblank instructions to the model judge of at most 2,000 Unicode code
-  points (`guidance-required` if absent or whitespace-only, `guidance-too-long` above 2,000 code
+  points (`guidance-required` if absent or only white space or format characters, `guidance-too-long` above 2,000 code
   points). Guidance is not part of the policy version or profile fingerprint, so a valid
   guidance-only edit ends no live grant. Guidance is not a secret: `GET /v1/settings` returns it
   for served judge keys. Set it with `agent-secrets secret create|retag --guidance '<text>'`, and
@@ -2583,8 +2583,10 @@ that the key's owner approved in Dispatch; the reason must cite that answer". On
 runs a judge, `GET /v1/settings` lists each served judge-tier key under `judge_keys`, with its
 `tier`, `max_grant`, `max_grant_source`, `max_grant_from`, `guidance`, whole `seconds`, and, for a
 profile made from a stored secret of another name, its `source`. A broker that runs no judge
-answers no `judge_keys`. `agent-secrets secret show` prints a key's own `guidance` tag and who
-decides a request for it, so an agent can meet the guidance on its first request.
+answers no `judge_keys`, and its `judge` member is `false`, where a broker that runs one answers
+`true`. `agent-secrets secret show` prints a key's own `guidance` tag, its own and its effective
+`max-grant` and where each comes from, and who decides a request for it, so an agent can meet the
+guidance on its first request.
 
 While the judge holds a request (at most two minutes from creation), nobody else can decide it: it
 is absent from every person's `/v1/pending` list and Dispatch Inbox, carries `judge_deciding: true`
@@ -2635,7 +2637,10 @@ approve a pull request that changes `root/`). Each key ends one of three ways:
 - **Granted**: an `ordinary` `grant` commits that key's own content-addressed scoped decision
   record at once, under `judge:<model id>`. It survives slower sibling calls and restarts. Once
   every key that needs approval is granted, one transaction writes one content-addressed aggregate
-  record and one grant (`decided_by: broker:aggregate`).
+  record and one grant (`decided_by: broker:aggregate`). Where that transaction's final check fails
+  for a cause that can pass later, such as a `requesters` group the broker has not read in the last
+  two hours, the request stays pending, and the broker's sweep runs the check again until it grants
+  the request, a deterministic denial ends it, or its 12-hour pending expiry does.
 - **Refused**, which is final for the whole request: an `ordinary` `deny`, or a policy that now
   denies a key. The broker makes the judge's checks again under the policy in force when it writes
   the refusal, as it does for an approval. A `deny` on a request those checks still let the judge

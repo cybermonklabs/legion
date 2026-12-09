@@ -263,7 +263,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   and the memory store it holds up to 2,000 Unicode code points. On AWS Secrets Manager it is a tag
   value, so it holds at most 256 characters from AWS's allowed character set (`_ . : / = + - @`,
   letters, digits and spaces). A value past either limit is refused before anything is written. At
-  judge tier, missing or whitespace-only guidance is refused before anything is written
+  judge tier, missing guidance or guidance of only white space or format characters is refused before anything is written
   (`guidance-required`); `--guidance ''` is the same as leaving the flag off. The judge shows
   guidance to its model and `GET /v1/settings` returns it for served judge
   keys, so never put secrets in guidance. A profile inherits its source's guidance and cannot set
@@ -637,6 +637,10 @@ default_grant: -
 created: 2026-10-06T20:31:08Z
 last_changed: 2026-10-06T20:31:08Z
 effective_tier: unknown
+effective_max_grant: none
+effective_max_grant_source: -
+effective_max_grant_from: -
+default_lifetime: 12h0m0s
 guidance: -
 decides: nobody, for a session its tags allow; otherwise a person, on the broker page
 proxy: -
@@ -648,6 +652,19 @@ version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 `effective_tier` is the tier the broker reports it serves the key at. The broker reports only
 judge-tier keys, and only where it runs a judge, so the line reads `judge` for such a key and
 `unknown` for every other key.
+
+`max_grant` is the key's own `max-grant` tag, and `effective_max_grant` the cap the broker holds a
+grant of it to, with where that cap comes from: the key itself (`source`), or a profile's own
+`maxGrant` (`profile`). For a judge-tier key the broker lists, these are what the broker reports.
+For any other key, of any tier, they come from the key's own tag, where the broker's settings say
+whether it runs a judge, and for a judge-tier key only on a broker that runs none. A key with no
+cap reads `none`, beside `default_lifetime`: how long a request for it alone that names no `--ttl`
+lasts, `15m0s` at human or judge tier, `12h0m0s` at agent tier, or `session` for a key tagged
+`default-grant=session`. Beside an older broker, a broker with a judge that does not list a
+judge-tier key, or tags the broker would refuse, the lines read `unknown`. The broker names a
+profile only at judge tier, so a key it serves only through profiles of other names, or narrowed
+by a profile of its own name, can have a cap these lines do not show. On a broker that runs no
+judge, a judge-tier key's `decides` line names its person, on the broker page.
 
 Neither ever prints a value, and both take `--json`.
 

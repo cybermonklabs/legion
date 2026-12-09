@@ -699,18 +699,25 @@ GCP annotations and the memory store accept guidance up to the policy's 2,000-co
 
 `secret show` keeps stored and effective metadata separate.
 `max_grant`, `max_grant_source` and `max_grant_from` describe the explicit stored cap and its source key.
-The broker's effective cap has its own origin, either the source key or an explicit profile.
+`effective_max_grant`, `effective_max_grant_source` and `effective_max_grant_from` are the cap the broker holds a grant of the key to and where it comes from: the key itself (`source`) or a profile's own `maxGrant` (`profile`).
+For a key the broker's `judge_keys` lists, they are that entry's.
+For any other key, of any tier, they come from the key's own `max-grant` tag.
+A key with none prints `effective_max_grant: none` and a `default_lifetime` line: how long a request for it alone that names no `--ttl` lasts, `15m0s` at human or judge tier, `12h0m0s` at agent tier, and `session` with `default-grant=session`.
+They come from the tag only beside a broker whose settings carry `judge`, only for tags that broker would serve, and for a judge-tier key only where that broker runs no judge; otherwise they print `unknown`.
+The broker's settings name a profile only at judge tier, so a key it serves only through profiles of other names, or narrowed by a profile of its own name, can have a cap these lines do not show.
+On a broker that runs no judge, a judge-tier key's `decides` line names its person, on the broker page, with a human-tier key's lifetime selection.
 Each judged profile prints on a separate row, sorted by name, with its own cap, origin and guidance.
 A requested judge profile resolves its source through the broker's settings before the command reads store metadata.
 The command never reads the credential value.
 Text guidance stays on one data line, with control characters escaped.
 
 For `show --json`, `effective` holds the broker's entry without changes to its guidance string.
+`effective_max_grant`, `effective_max_grant_source`, `effective_max_grant_from` and `default_lifetime` hold what those lines print, each absent where a line prints `unknown` or `-`.
 `judged_profiles` holds the sorted profile entries, and `decides` says who decides.
 A requested profile also has a `source` member naming its stored source.
 An older broker may report only `seconds`, `guidance` and `source`.
 The client may display those reported seconds, but it does not infer an effective tier, duration cap or origin.
-Text prints `unknown` only beside explicit store metadata whose effective counterpart is unavailable.
+Text prints `unknown` only where the broker the effective value would come from did not report it, or beside tags that broker would refuse.
 A failed settings read still fails the command, with no cached settings or credential fallback.
 
 `agent-secrets --help` and `agent-secrets-helper --help` list every form and environment variable.

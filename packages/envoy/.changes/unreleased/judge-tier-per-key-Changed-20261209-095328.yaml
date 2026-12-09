@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
-  `tier: judge` replaces the numeric `judge` tag and the CLI's `--judge` flag. A judge-tier key
+  `agent-secrets secret create` and `retag` write a judge-tier key with `--tier judge`, `--guidance`
+  and `--max-grant`; the `--judge` flag and the numeric `judge` tag are gone. A judge-tier key
   needs nonblank `guidance` of at most 2,000 Unicode code points and an explicit `max-grant` from
   `1s` to `15m`. The policy load refuses a judge-tier `azure-login`, `admin`,
   `anthropic-federation` or service-owned key. The model judge decides each key of a request in a
