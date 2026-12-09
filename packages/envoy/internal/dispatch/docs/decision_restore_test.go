@@ -92,7 +92,7 @@ func newRestoreIssue(t *testing.T, serviceClock clock.Clock, markdown string) *r
 		t.Fatalf("create the issue: %v", err)
 	}
 	service := newTestServiceOnDatabaseOnClock(t, database, nil, serviceClock)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	issue := &restoreIssue{t: t, database: database, service: service, key: "DOC-1"}
 	issue.spec = issue.document("spec", "spec.md", true, "", markdown)
 	return issue

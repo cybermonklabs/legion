@@ -81,7 +81,7 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 	t.Helper()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	return &docsWriterRig{database: database, service: service}
 }
 

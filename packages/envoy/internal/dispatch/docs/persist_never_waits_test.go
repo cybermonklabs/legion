@@ -38,7 +38,7 @@ func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 	// document's lock (editAsPeer), so ygo's idle sweep must not retire the room under it
 	// (holdRoomsResident).
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, room, "before")
 	settleCurrentGeneration(t, service, room)
 	editLiveTree(t, service, room, appendUnidentifiedBlocks(t, "added"))
@@ -80,7 +80,7 @@ func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 func TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp(t *testing.T) {
 	// Not parallel: settleWithin reads every goroutine's stack in the process when it fails.
 	service, room := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, room, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(room, 0)
 	answerBlockAsk(t, service, room)

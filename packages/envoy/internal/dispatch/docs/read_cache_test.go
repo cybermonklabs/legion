@@ -396,7 +396,7 @@ func newReadCacheServiceOn(t *testing.T, database *store.Store, persistence Vers
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),
 		Origins:               testOrigins,
-		Settle:                time.Hour,
+		Settle:                stagedAhead,
 		Clock:                 serviceClock,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})

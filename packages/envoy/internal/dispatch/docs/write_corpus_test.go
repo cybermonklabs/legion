@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,7 +94,7 @@ const writeCorpusCreatedAt = "2026-10-28T00:00:00Z"
 func newWriteCorpusService(t *testing.T) *Service {
 	t.Helper()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	return service
 }
 

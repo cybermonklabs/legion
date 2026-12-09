@@ -3,7 +3,6 @@ package docs
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -96,7 +95,7 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOn(t, database)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	if _, err := joinedReplaceText(service, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("upload the document with q1 and a1: %v", err)
 	}
@@ -120,7 +119,7 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOn(t, database)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	if _, err := joinedReplaceText(service, artifactID, inquiryBlock+"\n"+nonwaitingAskBlock, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("upload the document with q1 and a1: %v", err)
 	}

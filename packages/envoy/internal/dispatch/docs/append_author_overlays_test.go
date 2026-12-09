@@ -61,7 +61,7 @@ func appendCredit(t *testing.T, service *Service, artifactID string, authors []m
 func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	credit := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"bob-ask": bob})
@@ -99,7 +99,7 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 func TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	credit := appendCredit(t, service, artifactID, []model.Actor{bob}, nil)

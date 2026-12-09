@@ -102,7 +102,7 @@ func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) str
 func TestSettlementTakeHoldsTheRoomsLiveInstance(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Context.\n")
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -199,7 +199,7 @@ func TestSettlementTakeOfARoomNoRoomHolds(t *testing.T) {
 func TestSettlementReadLockedReadsTheTreeTheSettlementReconciles(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Context.\n")
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -230,7 +230,7 @@ func TestSettlementReadLockedReadsTheTreeTheSettlementReconciles(t *testing.T) {
 func TestSettlementApplyStampStampsTheBlockIdsTheDocumentLacks(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	owedStamp(t, service, artifactID)
 
 	settle := stageSettlement(t, service, artifactID)
@@ -262,7 +262,7 @@ func TestSettlementApplyStampStampsTheBlockIdsTheDocumentLacks(t *testing.T) {
 func TestSettlementCommitStampCommitsTheStampAlone(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	owedStamp(t, service, artifactID)
 	versions := latestVersionNumber(t, service, artifactID)
 
@@ -303,7 +303,7 @@ func TestSettlementCommitStampCommitsTheStampAlone(t *testing.T) {
 func TestSettlementPlanRepairsReconcilesTheAnsweredAskBlock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedAnsweredAskBlock(t, service, artifactID)
 
 	settle := stageSettlement(t, service, artifactID)
@@ -332,7 +332,7 @@ func TestSettlementPlanRepairsReconcilesTheAnsweredAskBlock(t *testing.T) {
 func TestSettlementCommitRepairsWritesTheRepairIntoTheRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedAnsweredAskBlock(t, service, artifactID)
 
 	settle := stageSettlement(t, service, artifactID)
@@ -368,7 +368,7 @@ func TestSettlementCommitRepairsWritesTheRepairIntoTheRoom(t *testing.T) {
 func TestSettlementStagesSettleTheDocumentInOrder(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	want := seedAnsweredAskBlock(t, service, artifactID)
 
 	settle := stageSettlement(t, service, artifactID)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -189,7 +188,7 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 		Store:                 database,
 		Events:                events.NewBroker(),
 		Origins:               testOrigins,
-		Settle:                time.Hour,
+		Settle:                stagedAhead,
 		TestHooks:             true,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})

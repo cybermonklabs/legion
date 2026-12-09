@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
@@ -21,7 +20,7 @@ import (
 func TestStoredOrderFormattedWritesReplayToEveryVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "seed")
 	ctx := context.Background()
 	agent := model.Actor{Kind: "session", ID: "agent-session"}

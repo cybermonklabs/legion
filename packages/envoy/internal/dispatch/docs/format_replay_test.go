@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
@@ -32,7 +31,7 @@ type browserOrigin struct{ _ byte }
 func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "seed")
 	ctx := context.Background()
 
@@ -160,7 +159,7 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 func TestARoomLoadsItsStoredHistoryAsItWasStored(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "seed")
 	ctx := context.Background()
 	base := encodedRoom(t, service, artifactID)
@@ -237,7 +236,7 @@ func TestAColdReadReplaysAChurnOfFormattingToTheRoomsMarkdown(t *testing.T) {
 func formattingChurnRound(t *testing.T, seed uint64) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, formattingChurnDocument())
 	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
@@ -489,7 +488,7 @@ func roomMarkdown(t *testing.T, service *Service, artifactID string) string {
 func TestACompactionStoresTheRoomsFormattedStateAsTheRoomHoldsIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "seed")
 	ctx := context.Background()
 

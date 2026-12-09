@@ -169,7 +169,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
 	const commentID = "00000000-0000-4000-8000-000000000009"
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -437,7 +437,7 @@ func TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes(t *t
 		}
 		t.Run(name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, block)
 			settleCurrentGeneration(t, service, artifactID)
 			if twoBuilds {
@@ -477,7 +477,7 @@ func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# First")
 	if _, err := joinedReplaceText(service, artifactID, "base", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("prepare document: %v", err)
@@ -1815,7 +1815,7 @@ func TestSettlementVersionsCodeWithAPipeAfterABackslashInATableCellWithThePipeAf
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "| Cmd | Count |\n| --- | --- |\n| run | n |\n")
 			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 				tree.Children[0].Children[1].Children[1].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: test.code, Marks: []pmdoc.Mark{{Type: "inlineCode"}}}}
@@ -2844,7 +2844,7 @@ func blocksCarryingComment(tree *pmdoc.Node, id string) []string {
 func TestApplyOpsReplaceWithAListKeepsAnOpenCommentsQuote(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Intro.\n\nBody text here.\n")
 	commentID := insertAnchoredComment(t, service, artifactID, "Body text here.")
 
@@ -3585,7 +3585,7 @@ func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 func blockAskHarness(t *testing.T) (*Service, string, string, func(), func() int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, askFixture+"\nContext ends with no drift.\n")
 	service.settleRoom(artifactID, 0)
 	var askID string
@@ -3749,7 +3749,7 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 	t.Parallel()
 	const second = ":::ask{#second urgency=\"high\" multiple=\"false\"}\nWhich store?\n:::\n"
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, askFixture+"\n"+second+"\nContext ends with no drift.\n")
 	service.settleRoom(artifactID, 0)
 	// The row of the second ask is made an orphan: it stays open, pointing at a block the

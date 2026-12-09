@@ -4,7 +4,6 @@ import (
 	"context"
 	"runtime"
 	"testing"
-	"time"
 	"weak"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -43,7 +42,7 @@ func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC) and holds the upload's
 	// read-back tree to going in them.
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# First\n\nSecond.\n")
 
 	ctx := context.Background()

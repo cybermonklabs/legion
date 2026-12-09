@@ -73,7 +73,7 @@ func answeredEvents(t *testing.T, database *store.Store, askID string) []answere
 func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	const askMarkdown = ":::ask{#ask-block multiple=\"false\" state=\"open\" urgency=\"high\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
 	seedServiceText(t, service, artifactID, askMarkdown)
 	service.settleRoom(artifactID, 0)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -23,7 +22,7 @@ const flipDecision = ":::ask{#flip urgency=\"med\" multiple=\"false\" state=\"op
 func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, flipDecision)
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -91,7 +90,7 @@ func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing
 func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, flipDecision)
 	settleCurrentGeneration(t, service, artifactID)
 

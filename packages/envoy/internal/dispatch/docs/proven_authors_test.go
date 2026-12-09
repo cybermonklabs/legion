@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -34,7 +33,7 @@ func TestAnAuthorIsProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour // no settlement lists the first write before the second
+			service.settle = stagedAhead // no settlement lists the first write before the second
 			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 			settleCurrentGeneration(t, service, artifactID)
 			writeThroughLedger(t, service, artifactID, tc.first, "The first write.\n", withoutVersion)

@@ -137,7 +137,7 @@ func waitForSettlementToClear(t *testing.T, service *Service, artifactID, what s
 func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAfterCommit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -238,7 +238,7 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the writing process never settles them
+	service.settle = stagedAhead // the writing process never settles them
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	first := model.Actor{Kind: "session", ID: "first-writer-session"}
@@ -402,7 +402,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the writing process never settles them
+	service.settle = stagedAhead // the writing process never settles them
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
@@ -851,7 +851,7 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	deps.Settle, deps.Logger, deps.Clock = stagedAhead, logger, serviceClock
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	return service, newTestServer(t, service)
@@ -1105,7 +1105,7 @@ func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t 
 			t.Parallel()
 			service, artifactID := newTestService(t)
 			holdRoomsResident(t, service)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, test.seed)
 			settleCurrentGeneration(t, service, artifactID)
 			bob := model.Actor{Kind: "user", ID: "bob"}
@@ -1298,7 +1298,7 @@ func (tx pausedCommitTx) Commit(ctx context.Context) error {
 func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	state := service.lockState(artifactID)

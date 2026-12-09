@@ -66,7 +66,7 @@ func xidDeps(database *store.Store) Deps {
 		Events:   events.NewBroker(),
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
-		Settle:   time.Hour,
+		Settle:   stagedAhead,
 	}
 }
 

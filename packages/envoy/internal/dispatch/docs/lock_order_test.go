@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -22,7 +21,7 @@ import (
 // A shutdown that fails fails the test.
 func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := New(Deps{Store: database, Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, stop, service); err != nil {

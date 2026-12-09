@@ -320,7 +320,7 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 func TestTransactionalApplyRefreshesAnchoredComment(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "target")
 	const commentID = "00000000-0000-4000-8000-000000000003"
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -534,7 +534,7 @@ func TestSnapshotVersionDoesNotAttributeUnchangedDocument(t *testing.T) {
 func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedContent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	snapshot := func() VersionResult {
@@ -585,7 +585,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedCon
 func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	snapshot := func() VersionResult {
 		t.Helper()
@@ -620,7 +620,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSa
 func TestCommittedSnapshotAndNamedVersionsClearPendingAuthors(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	editor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	snapshotter := model.Actor{Kind: "user", ID: "alice"}
@@ -668,7 +668,7 @@ func TestCommittedSnapshotAndNamedVersionsClearPendingAuthors(t *testing.T) {
 func TestVersionCaptureDoesNotClearAuthorsFromLaterEdits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	first := model.Actor{Kind: "user", ID: "alice"}
 	second := model.Actor{Kind: "user", ID: "bob"}
@@ -724,7 +724,7 @@ func TestNamedVersionKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *test
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -775,7 +775,7 @@ func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -835,7 +835,7 @@ func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T)
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -894,7 +894,7 @@ func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.srv.Apply(context.Background(), artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
@@ -961,7 +961,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	closer := model.Actor{Kind: "user", ID: "carol"}
@@ -1135,7 +1135,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 func TestNamedVersionIndexesDocumentReferences(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	if _, err := joinedReplaceText(service, artifactID, "See dispatch://DOC-1/artifact/spec.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("replace document text: %v", err)
@@ -1158,7 +1158,7 @@ func TestNamedVersionIndexesDocumentReferences(t *testing.T) {
 func TestNamedVersionIndexesServerURLDocumentReferences(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	if _, err := joinedReplaceText(service, artifactID, "See https://dispatch.example/issues/DOC-1/spec.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("replace document text: %v", err)
@@ -1235,7 +1235,7 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# First\n\nPending.")
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	issueKey := "DOC-1"

@@ -292,7 +292,7 @@ func newExcerptServiceOn(t *testing.T, database *store.Store, persistence Versio
 // an hour's settle delay every one of them takes, and shuts it down through the shared wait.
 func newExcerptServiceWith(t *testing.T, deps Deps) *Service {
 	t.Helper()
-	deps.Events, deps.Origins, deps.Settle = events.NewBroker(), testOrigins, time.Hour
+	deps.Events, deps.Origins, deps.Settle = events.NewBroker(), testOrigins, stagedAhead
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	shutDownAtTheEnd(t, service)

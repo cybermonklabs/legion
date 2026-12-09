@@ -251,7 +251,7 @@ func TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands(t *testing.T
 	// the settlement runs (holdPeerEdit): no peer and no Server.Apply marks the room in use then, so
 	// ygo's idle sweep must not retire the room under the held edit (holdRoomsResident).
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -303,7 +303,7 @@ func TestABrowserEditBeforeAVersionCommitsLeavesOnlyItsOwnAuthorOwed(t *testing.
 	// the document's lock (editAsPeer), so ygo's idle sweep must not retire the room under it
 	// (holdRoomsResident).
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -451,7 +451,7 @@ func playTwoProcesses(t *testing.T, seed int64) {
 // and it has committed when that returns (runSettlementNow).
 func arrangeNoVersionSettlement(t *testing.T, service *Service, artifactID string, alice model.Actor) {
 	t.Helper()
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	before := latestVersionNumber(t, service, artifactID)
@@ -595,7 +595,7 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	// document's lock (editAsConnectedPeer, editAsPeer), so ygo's idle sweep must not retire the room
 	// under it. The preceding warm does not hold the room across this direct write.
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -834,7 +834,7 @@ func TestUpsertPendingAuthorsRefusesAnAuthorNamedTwiceAtOneUpdate(t *testing.T) 
 func TestAJoinedWritesAuthorsAreRecordedByTheAppendsThatCreditedThem(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	first := model.Actor{Kind: "session", ID: "first-session"}
@@ -1042,7 +1042,7 @@ func TestAnUploadOnARoomLoadedFromACompactedHistoryConsumesExactlyItsRoomsAuthor
 func TestAWriteAfterItsOwnTransactionsVersionStaysPending(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -1078,7 +1078,7 @@ func TestAWriteAfterItsOwnTransactionsVersionStaysPending(t *testing.T) {
 func TestAPlainUploadsSettlementAddsNothingVisible(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
@@ -1126,7 +1126,7 @@ func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	tracer := &statementTracer{}
 	service := newTestServiceOn(t, storetest.TracedStore(t, database, tracer))
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1184,7 +1184,7 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	tracer := &statementTracer{}
 	service := newTestServiceOn(t, storetest.TracedStore(t, database, tracer))
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1266,7 +1266,7 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),
 		Origins:               testOrigins,
-		Settle:                time.Hour,
+		Settle:                stagedAhead,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)

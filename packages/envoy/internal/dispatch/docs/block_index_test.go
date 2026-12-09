@@ -73,7 +73,7 @@ func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Serv
 // first, or after it.
 func blockIndexProcessOnClock(t *testing.T, database *store.Store, commit string, serviceClock clock.Clock) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit, Clock: serviceClock, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: stagedAhead, BuildCommit: commit, Clock: serviceClock, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	return service
 }

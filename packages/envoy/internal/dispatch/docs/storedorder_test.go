@@ -475,7 +475,7 @@ func storedOrderServiceResident(t *testing.T, resident bool) (*Service, string) 
 	if resident {
 		holdRoomsResident(t, service)
 	}
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID
@@ -500,7 +500,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),
 		Origins:               testOrigins,
-		Settle:                time.Hour,
+		Settle:                stagedAhead,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	release = func() {

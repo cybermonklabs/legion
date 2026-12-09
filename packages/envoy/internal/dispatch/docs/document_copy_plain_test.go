@@ -14,7 +14,6 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -35,7 +34,7 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	// of live heap in the pod without -race.
 	service, artifactID := newTestService(t)
 	// The settlement runs below, once, on the test's own goroutine.
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	// Keep the room resident through the live check, even if the version write is slow.
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")

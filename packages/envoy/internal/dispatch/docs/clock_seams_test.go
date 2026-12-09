@@ -221,7 +221,7 @@ func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, artifactID)

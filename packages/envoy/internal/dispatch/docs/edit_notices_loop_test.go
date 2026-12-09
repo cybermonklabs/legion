@@ -184,7 +184,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	const quiet = time.Hour
 	service.editNoticeQuiet = quiet
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")

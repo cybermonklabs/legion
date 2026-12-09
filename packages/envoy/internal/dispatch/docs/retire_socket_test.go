@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 
@@ -68,7 +67,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "Context\n")
 	editLiveTree(t, service, artifactID, replaceRun("Context", "Context, typed in the browser"))

@@ -4,7 +4,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -27,7 +26,7 @@ func TestAReadStartsNoReplicaBehindACommitARecoverTookAway(t *testing.T) {
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	carol := model.Actor{Kind: "user", ID: "carol"}
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	// A browser edit the room's observer classifies starts the replica from the log's base, so

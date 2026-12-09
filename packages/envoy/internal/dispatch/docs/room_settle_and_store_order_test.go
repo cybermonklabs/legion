@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -235,7 +234,7 @@ func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger 
 	gated := newGatedAppends(database, logger)
 	deps := testServiceDeps(database)
 	deps.Persistence = gated
-	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	deps.Settle, deps.Logger, deps.Clock = stagedAhead, logger, serviceClock
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	// Registered after the shutdown, so it runs first: a test that fails with the gate held does

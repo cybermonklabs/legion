@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -63,7 +62,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 		Store: database, Events: events.NewBroker(), Identity: headerIdentity(database),
 		Origins: text.ServerOrigins(links[0].origin, []string{links[1].origin}, []string{links[2].origin}),
 		// No timer settles a document while a row reads what its reader wrote.
-		Settle:                time.Hour,
+		Settle:                stagedAhead,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {

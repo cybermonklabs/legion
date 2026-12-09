@@ -489,7 +489,7 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 				Persistence:           failingVersionedStore{VersionedStore: NewPgVersioned(database), loadUpdate: test.update},
 				Events:                events.NewBroker(),
 				Identity:              headerIdentity(database),
-				Settle:                time.Hour,
+				Settle:                stagedAhead,
 				ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 			})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
@@ -573,7 +573,7 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 				Persistence:           panicking,
 				Events:                events.NewBroker(),
 				Identity:              headerIdentity(database),
-				Settle:                time.Hour,
+				Settle:                stagedAhead,
 				ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 			})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
@@ -626,7 +626,7 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 func TestASocketsPreloadIsServedOnlyWhileTheHistoryHasNotMoved(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	var mu sync.Mutex
 	var recording bool
 	var decoded [][]byte
@@ -844,7 +844,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("wait for the locked append to be stored: %v", err)
 	}
-	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), reloaded) })
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after the shutdown the locked append outlasted = %q (%v), want after", got, err)

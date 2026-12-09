@@ -57,7 +57,7 @@ var composedUploadAgent = model.Actor{Kind: "session", ID: "session-0123456789ab
 func TestAnAgentsComposedUploadLeavesTheAnsweredAskOnItsBlockAndItsRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ask := composedUploadAnsweredAsk(t, service, artifactID, composedUploadDocument)
 	read := asAgentReadsIt(t, service, artifactID)
 	answered := composedUploadAgentMarkdown(t, service, artifactID)
@@ -112,7 +112,7 @@ func TestAnAgentsComposedUploadLeavesTheAnsweredAskOnItsBlockAndItsRow(t *testin
 func TestAnAgentsComposedUploadOfAnotherQuestionOpensAnAskOfItsOwn(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ask := composedUploadAnsweredAsk(t, service, artifactID, composedUploadDocument)
 	read := asAgentReadsIt(t, service, artifactID)
 	answered := composedUploadAgentMarkdown(t, service, artifactID)
@@ -190,7 +190,7 @@ func TestAnAgentsComposedUploadOfAnotherQuestionOpensAnAskOfItsOwn(t *testing.T)
 func TestAnAgentsComposedUploadKeepsTheAnsweredAskWhenItsNeighboursChange(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ask := composedUploadAnsweredAsk(t, service, artifactID, composedUploadSurroundedDocument)
 	answered := composedUploadAgentMarkdown(t, service, artifactID)
 	composed := strings.Replace(answered, composedUploadReadOpener, "## Transport\n\n"+composedUploadComposedOpener, 1)

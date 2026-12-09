@@ -31,7 +31,7 @@ import (
 func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "Text.\n")
 	ctx := context.Background()
@@ -156,7 +156,7 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Text.\n")
 	runRoomSyncOnClock(t, newRoomSync(service), clocktest.Held())
 	history := historyCountOf(t, service, artifactID)
@@ -230,7 +230,7 @@ func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func()
 func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "Text.\n")
 	if _, err := service.store.Pool.Exec(context.Background(),

@@ -124,7 +124,7 @@ func TestLeakCheckChild(t *testing.T) {
 	}
 	testcleanup.Add(t, database.Pool.Close)
 	deps := testServiceDeps(database)
-	deps.Settle = time.Hour
+	deps.Settle = stagedAhead
 	// In this child only, leave collection to the leak check so a background GC
 	// cannot clear a weak pointer before the report reads it.
 	debug.SetGCPercent(-1)

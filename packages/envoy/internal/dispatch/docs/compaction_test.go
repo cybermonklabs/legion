@@ -90,7 +90,7 @@ func TestATailCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 func TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	foldPoint := writeRoomRows(t, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, foldPoint, time.Hour)
 	before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
@@ -113,7 +113,7 @@ func TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail(t *testing.T) {
 func TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	foldPoint := writeRoomRows(t, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, foldPoint, time.Hour)
 	before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
@@ -141,7 +141,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	recorder := &roundTripRecorder{}
 	traced := storetest.TracedStore(t, database, recorder)
 	service := newTestServiceOn(t, traced)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	foldPoint := writeRoomRows(t, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, foldPoint, time.Hour)
 	before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
@@ -380,7 +380,7 @@ func TestACompactionDropsItsFoldWhenAnOlderBuildCompactsInsideIt(t *testing.T) {
 func TestACompactionReadsTheCursorASettlementMovedInsideIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	if _, err := joinedReplaceText(service, artifactID, "Second.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("write a content update: %v", err)
@@ -538,7 +538,7 @@ func TestAStoreWritesToTheLoggerOfItsBuilder(t *testing.T) {
 func TestABrowserAppendLandsWhileACompactionIsInsideItsFold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -572,7 +572,7 @@ func TestABrowserAppendLandsWhileACompactionIsInsideItsFold(t *testing.T) {
 func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
 	waitForLandedAppends(t, service, artifactID)

@@ -42,7 +42,7 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	service, original := newTestService(t)
 	serveTwoBuilds(t, service.store)
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, original, "Context\n\n"+regionBlock+"\n"+transportBlock+"\n"+shipBlock)
 	settleCurrentGeneration(t, service, original)
 	region := blockAskOn(t, service, original, "region")
@@ -138,7 +138,7 @@ func TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace(t *testing.
 	t.Parallel()
 	service, original := newTestService(t)
 	serveTwoBuilds(t, service.store)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, original, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, original)
 	region := blockAskOn(t, service, original, "region")
@@ -230,7 +230,7 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
 			serveTwoBuilds(t, service.store)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			region := blockAskOn(t, service, artifactID, "region")
@@ -564,7 +564,7 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ctx := testwait.Context(t)
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	untouched := createIssueDocument(t, service.store, 1, "# Untouched")
@@ -592,7 +592,7 @@ func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *te
 func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "waiting-session"}, freshBlock, withoutVersion)
 

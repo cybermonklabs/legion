@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -29,7 +28,7 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 	// document's lock (editAsPeer), so ygo's idle sweep must not retire the room under it
 	// (holdRoomsResident).
 	holdRoomsResident(t, service)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n\nThird.\n")
 	// A room holds the document, so the transaction forks the room and its fork can be built
 	// again only while the room stands where that fork read it (rebuildFork); a write with no

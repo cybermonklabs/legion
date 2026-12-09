@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -149,7 +148,7 @@ func lastParagraphText(t *testing.T, live *crdt.Doc) *crdt.YXmlText {
 func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# Settlement read\n\n"+
 		"A paragraph with **bold**, *emphasis*, `code`, a [link](https://example.com) and anchored words here.\n\n"+
 		"| Column | Value |\n| --- | --- |\n| row | cell |\n| other | **cell** |\n\n"+
