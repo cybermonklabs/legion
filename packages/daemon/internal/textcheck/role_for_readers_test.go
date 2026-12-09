@@ -134,10 +134,12 @@ var roleForReaders = map[readerSite]roleForReader{
 	// Engine.scopeOfRole and Engine.completionScope), which picks a task and starts nothing. At step
 	// it is the role of the deployment the plan names there, which the tests after the first hold:
 	// the move a step of such a role starts and reports (Engine.transition), the stop of its task
-	// (Engine.taskStopped), its start's agent (Engine.startAgent) and the row of its place that a
-	// start no start of this release counted reads (Engine.upgradedStart).
+	// (Engine.taskStopped), its start's agent (Engine.startAgent), the row of its place that a
+	// start no start of this release counted reads (Engine.upgradedStart), and the commit the end
+	// of a step of a role the plan defines takes from its completion (endOfTransition).
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, tests: []string{"TestParentWaitsHoldsEveryPhaseStart", "TestADeploymentRoleOfAnyTypeStartsAndReports",
-		"TestAnOwnersStopAtADeploymentStepNamesItsRole", "TestTheStartOfADeploymentStepNamesItsAgent", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
+		"TestAnOwnersStopAtADeploymentStepNamesItsRole", "TestTheStartOfADeploymentStepNamesItsAgent", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn",
+		"TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports"}},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
 	// (RunningAt); a held phase is never admitted.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}:                       {calls: 2, tests: []string{"TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
