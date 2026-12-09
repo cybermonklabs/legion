@@ -12,43 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestReviewPartialQueueDoesNotEndAHead(t *testing.T) {
-	for _, partial := range []bool{false, true} {
-		name := "control completely empty queue establishes removal"
-		if partial {
-			name = "unread queue entry may still be the named head"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			pool := storetest.Open(t).Pool
-			s := mergebotstore.New(pool)
-			gh := newFakeReads(t)
-			queueRead(t, pool, botRepo, botPassAt.Add(-time.Hour), group("g", 1, 1))
-			if partial {
-				queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute), mergebot.QueueGroup{GroupSHA: "g", Entries: []mergebot.QueueEntry{{Position: 1}}})
-			} else {
-				queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute))
-			}
-			gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1)}
-			gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "success", CompletedAt: botPassAt.Add(-31 * time.Minute)}}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }}
-			evaluate(t, pool, bot)
-			bot.Step(t.Context())
-			outcomes, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if partial {
-				if len(outcomes) != 0 {
-					t.Fatalf("unread membership counted as a proven queue exit: %+v", outcomes)
-				}
-			} else if len(outcomes) != 1 || outcomes[0].Kind != mergebot.OutcomeLeftOther {
-				t.Fatalf("complete-empty control: %+v", outcomes)
-			}
-		})
-	}
-}
-
 func TestPartialQueueWaitsForACompleteReadBeforeEndingTheHead(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
