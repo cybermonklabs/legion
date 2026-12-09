@@ -1,6 +1,6 @@
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# Shell harness targets of .github/scripts, each
+# The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
 # named after its file, its data what the harness's own lines source, run, copy or read (the
 # scripts beside it and the repository files it names). Each target's comment names the job that
 # runs it and what it tests. The harness takes its root from
@@ -8,25 +8,36 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # other. Gazelle leaves this directory alone (//:BUILD.bazel excludes it), since its Go file is a
 # scanner that ci_citations.py runs, not a package of a module.
 #
-# No target here runs check-fragment-contracts.test.sh or daemon-api-contract-merge-order.test.sh:
-# no job runs either.
+# Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
+# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs;
+# ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
-# What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): the
-# Postgres service and Bun test-step rules, the modules they read, and rule 7's command line
-# (postgres-service-settings.sh). Each target that runs the check names this list.
-# ci_workflow_rules.py belongs to check-ci-filters.sh, not check-workflow-files.sh.
+# What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
+# 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
+# router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
+# target that runs the check names this one list, so a module the check imports later is declared
+# for all of them at once.
 _WORKFLOW_CHECK_MODULES = [
     "bun_test_record.py",
     "bun_test_steps.py",
+    "ci-ok-classes.jq",
+    "ci_ok_classes.py",
+    "ci_router_outputs.py",
+    "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
+    "//:github_workflows",
+    "//bazel:cache-fill.sh",
+    "//bazel:bazel-select.sh",
+    "//bazel:bazel_patterns.py",
 ]
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
-# it alone. Its case that reads the real Runner.Worker runs where GITHUB_ACTIONS is true; job test
-# runs the whole harness by path.
+# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the job's step
+# "Read the job's start off the real Runner.Worker" runs that case with --runner-worker.
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
@@ -115,13 +126,8 @@ harness_test(
     ],
 )
 
-# Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
-# stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
-# fixture Go modules it writes, and its R0 cases hold the reader's job and step names to the
-# workflows: ci-job-envoy-go.yaml's Postgres jobs and steps match, each harness a Bazel run leaves
-# to a step of its own is that step's run line in ci-job-test.yaml or ci-job-lint.yaml, the pool's
-# wait step it keeps for older runs is in no step of ci-job-test.yaml, and the forced-order job it
-# names is a job of ci-job-envoy-go-race.yaml.
+# The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh.
+# Cases exercise fixture Go modules and current or historical job evidence without network reads.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -130,10 +136,6 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
-        "//:.github/workflows/ci-job-envoy-go.yaml",
-        "//:.github/workflows/ci-job-envoy-go-race.yaml",
-        "//:.github/workflows/ci-job-lint.yaml",
-        "//:.github/workflows/ci-job-test.yaml",
     ],
 )
 
@@ -221,6 +223,7 @@ harness_test(
         "check-image-trigger-paths.sh",
         "test-lib.sh",
         "workflow_paths.py",
+        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -248,8 +251,9 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
-        "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
 )
 
@@ -264,8 +268,9 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
-        "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
 )
 
@@ -345,6 +350,19 @@ harness_test(
 harness_test(
     name = "check_workflow_files_test",
     src = "check-workflow-files.test.sh",
+    data = _WORKFLOW_CHECK_MODULES + [
+        "check-workflow-files.sh",
+        "test-lib.sh",
+        "//:.github/ci-notes/README.md",
+    ],
+)
+
+# Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
+# fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
+# with jq, through ci_ok_classes.py.
+harness_test(
+    name = "ci_workflow_rules_test",
+    src = "ci-workflow-rules.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
@@ -568,8 +586,21 @@ harness_test(
     src = "go-tagged-tests.test.sh",
     data = [
         "go-tagged-tests.sh",
+        "go_build_tags.py",
         "test-lib.sh",
+        "//bazel/go:defs.bzl",
         "//packages/envoy/cmd/listener:test_files",
+    ],
+)
+
+# Job test: the complete native Go-leg lister and its group rebalancer, over fixture modules.
+harness_test(
+    name = "go_legs_test",
+    src = "go-legs.test.sh",
+    data = [
+        "go_legs.py",
+        "go_legs_groups.py",
+        "test-lib.sh",
     ],
 )
 
@@ -676,18 +707,25 @@ harness_test(
     data = [
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
     ],
 )
 
 # Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# The harness does not read the shared table. The table is an input so that a change to the
+# shared decision contract also runs these act-level compatibility checks.
 harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
     data = [
         "cancel-started-act.sh",
+        "cancel-started-act-workflow-test-lib.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/merge-group-removed.yaml",
     ],
 )
 
@@ -743,6 +781,17 @@ harness_test(
     data = [
         "dispatch-modules-mode.sh",
         "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the fetch of main's history and the release tags that the two-build jobs and the
+# browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
+harness_test(
+    name = "fetch_main_history_test",
+    src = "fetch-main-history.test.sh",
+    data = [
+        "fetch-main-history.sh",
         "test-lib.sh",
     ],
 )
@@ -925,6 +974,18 @@ harness_test(
     ],
 )
 
+# Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
+# per-job disk caches, using a stand-in gh on PATH.
+harness_test(
+    name = "cache_superseded_test",
+    src = "cache-superseded.test.sh",
+    data = [
+        "cache-superseded.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the check that every checksum a root workspace download needs is committed, and that
 # go work sync changes no go.mod of the modules go.work uses. Not a harness: the check itself,
 # over a copy of the root workspace's go.work, go.work.sum and the go.mod and go.sum of each
@@ -942,6 +1003,7 @@ harness_test(
         "//:go_work",
         "//packages/daemon:tree",
         "//packages/envoy:tree",
+        "//tools:tree",
     ],
     tags = [
         "no-sandbox",
@@ -981,11 +1043,15 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, the changes job's
-# event step, the workflow steps whose gates changes answers, and ci.yaml's own jobs through
-# ci_router_outputs.py. It also runs lane-verdicts.py and ci-ok-classes.sh. Cases edit copies of
-# those files. One case reads every workflow ci.yaml calls for gates on the event's pull request.
-# The worker-image cases run ci-ok.sh with a stand-in gh.
+# Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
+# changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
+# a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
+# worker-image's report and image-target steps and dispatch-browser's reference rows) and ci.yaml's
+# own jobs, over the select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and
+# ci-ok-classes.sh beside them, on copies of those files where a case changes one. One case reads
+# every workflow ci.yaml calls, for any gate that reads the event's pull request. The worker-image
+# cases run ci-ok.sh over each run as ci.yaml's verdict step runs it, with a stand-in gh.
+# The interpolation case also reads bazel-test's real Go-event step environment.
 harness_test(
     name = "ci_router_outputs_test",
     timeout = "long",
@@ -1001,7 +1067,9 @@ harness_test(
         "lane-verdicts.py",
         "runner-shutdown.sh",
         "test-lib.sh",
+        "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
+        "//bazel:bazel-select.sh",
     ],
 )
 
@@ -1047,11 +1115,11 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job ci-images: its step "Check the package holds every row of .github/ci-images.yaml" runs
-# `.github/scripts/check-ci-images.sh package`. It asks the package (ghcr.io) for each row with
-# crane, which the job's install-crane puts on PATH, and holds the built row to the recipe
-# ci_images.recipe_sha256 hashes: every file of .github/docker and the browser image's workflow.
-# The job's other two steps copy into the package.
+# Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
+# step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
+# package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
+# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
+# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
@@ -1060,8 +1128,9 @@ harness_test(
         "ci_images.py",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
-        "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
     tags = ["requires-network"],
 )
@@ -1069,26 +1138,27 @@ harness_test(
 # Job ci-filters: every workflow file GitHub can read and its size, the first of the job's three
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
-# runs postgres-service-settings.sh --command for its rule 7 and imports the modules beside it.
-# A workflow added later is in //:github_workflows' glob, an action in //.github/actions:tree,
-# and a script in :all_files.
+# runs postgres-service-settings.sh --command for its rule 7 and ci-ok-classes.jq for its rule 16,
+# reads each spec file for rule 19 (m)'s program checks (ci_workflow_rules.py, program_checks),
+# and imports the modules beside it, each declared, so its copy of the runfiles holds every file
+# it reads; a workflow added later is in //:github_workflows' glob, an action in
+# //.github/actions:tree, a script in :all_files, and a spec file in //:dispatch_spec.
 harness_test(
     name = "check_workflow_files",
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
         "//:.github/ci-notes/README.md",
-        "//:github_workflows",
+        "//:dispatch_spec",
         "//.github/actions:tree",
     ],
 )
 
 # Job ci-filters, the second check: actionlint over every workflow file, a docker run of the
 # actionlint copy .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml,
-# over the checkout. The job's step "Check every workflow file with actionlint" writes that copy's
-# digest reference in its run: line, where .github/scripts/check-ci-images.sh reads it. This target
-# names no image: its bash reads ACTIONLINT_IMAGE, so a caller passes the same reference with
-# --test_env=ACTIONLINT_IMAGE=<the row's digest reference>.
+# over the checkout. The unit passes that copy's reference with
+# --test_env=ACTIONLINT_IMAGE=<the row's digest reference>, so the pin is written in the job's
+# workflow, where .github/scripts/check-ci-images.sh reads it.
 step_test(
     name = "actionlint",
     command = [
@@ -1154,44 +1224,109 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # Two readers of this script. dispatch's web/src/__tests__/reference-lane.ts reads each lane's
-    # arm of it (laneArm), for the web lane's surface-lists.test.ts and the harness lane's
-    # e2e/__tests__/pull-request-lane.test.ts and e2e/__tests__/reading-walk.test.ts; the harness
-    # lane's e2e/__tests__/shard-split.test.ts reads the script itself and holds it to naming no bus
-    # project.
+    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
+    # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# The shard job's wait script, named in its step target's data.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
-        "//packages/envoy/internal/tests3:__pkg__",
+        "//.github/ci/jobs:__pkg__",
     ],
 )
 
-# The suites and the scripts the browser legs of //packages/dispatch and the docs site's build
-# (//docs/site:build) run, the base script and its fetch helper, which the web lanes of
-# //packages/dispatch hold for web/src/__tests__/clone-gate.test.ts, and go_build_tags.py, which
-# the darwin vets of the Go modules run (their go_vet_darwin targets).
+# The scripts a job's steps run and the files they read, which the step targets of
+# //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
+# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
     [
+        "build-envoy-command.sh",
+        "bun_test_record.py",
+        "bun_test_run.py",
+        "check-ci-images.sh",
+        "check-ci-tools.sh",
+        "check-go-work-sum.sh",
+        "check-legion-release-paths.sh",
+        "check-pr-text.sh",
+        "check-private-names.sh",
+        "check-workflow-files.sh",
+        "ci-fault-proxy.py",
+        "ci-ok-classes.jq",
+        "ci-ok-classes.sh",
+        "ci-ok-report.sh",
+        "ci-ok.jq",
+        "ci-ok.sh",
+        "ci-tools-proof.sh",
+        "ci-tools.sh",
+        "ci_images.py",
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
+        "disk_watch.py",
+        "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
+        "dispatch-browser-fetch-artifact.sh",
+        "dispatch-browser-latest-blobs.sh",
+        "dispatch-browser-merge-reports.sh",
+        "dispatch-browser-postgres.sh",
+        "dispatch-browser-reading-flake-rate.sh",
+        "dispatch-browser-reading-leg-exits.sh",
+        "dispatch-browser-reading-row-durations.sh",
+        "dispatch-browser-reading-rows.sh",
+        "dispatch-browser-run-reads.sh",
         "dispatch-browser-samples.sh",
+        "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
+        "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
+        "fetch-main-history.sh",
+        "gh-read.sh",
+        # The test job's step runs its real Runner.Worker case on the step's shell.
+        "gh-read.test.sh",
+        "go-cpu-exec.py",
+        "go-cpu-runner.py",
+        "go-release-notices.sh",
+        "go-tagged-tests.sh",
         "go_build_tags.py",
+        "go_legs.py",
+        "harness-pool.sh",
+        "harness_line_times.py",
+        "install-frozen-bun.sh",
+        "mirror-ci-images.sh",
+        "mirror-ci-tools.sh",
+        "pg-connection-ceiling.sh",
+        "post-check-run.sh",
+        "postgres-roundtrips.sh",
+        "postgres-service-address.sh",
+        "postgres-service-settings.sh",
+        "race_memory.py",
+        "release-build-legion.sh",
+        "release-push.sh",
         "repo-paths.sh",
+        "runner-shutdown.sh",
+        "testcontainers_links.py",
+        "tool-fallback-final-state.sh",
+        "tool-fallback-installed-versions.sh",
+        "tool-fallback-nowhere-controls.sh",
+        "tool-fallback-package-blobs.sh",
+        "tool-fallback-row-call-sites.sh",
+        "workflow_paths.py",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/envoy/infra:__pkg__",
     ],
 )
 
@@ -1200,6 +1335,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],
 )

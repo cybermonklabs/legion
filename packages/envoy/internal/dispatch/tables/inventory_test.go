@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const sharedPackagesFile = PackageDir + "/shared-packages.txt"
@@ -20,6 +22,14 @@ const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 // dispatchRoot is the repository whose notes the tests read. go test -args
 // -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes the tests read")
+
+// repositoryRoot is -dispatch-root as the tests read it, a relative one from the checkout's own
+// directory of this package (testcheckout): under Bazel the runfiles tree holds only the files the
+// target declares, each a link, and the notes' reader refuses a link.
+func repositoryRoot(t testing.TB) string {
+	t.Helper()
+	return testcheckout.In(t, *dispatchRoot)
+}
 
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	claimed := func(dir string, files map[string]string) map[string]string {
