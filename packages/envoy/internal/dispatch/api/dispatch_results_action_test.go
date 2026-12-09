@@ -3,8 +3,9 @@
 // this package's results route and a test Postgres: the check c-r-action of its Verification.
 // Each run: step of the action, read from its action.yml, runs under bash as a runner runs a
 // composite step, in a checkout of a scratch repository whose .github/workflows/ci-job-envoy-go.yaml
-// holds the jobs of the real one, `envoy-go (leg ${{ matrix.leg }})` and `envoy-go (alone)` among
-// them, so a leg's check run is `envoy-go / envoy-go (leg 3)`. A stand-in of GitHub serves the
+// has the real file's shape: a matrix job named by an expression, and jobs with no matrix whose
+// names end in parentheses, `envoy-go (alone)` among the fixture's. Its leg's check run is
+// `envoy-go / envoy-go (leg 3)`. A stand-in of GitHub serves the
 // runner's token endpoint, which answers tokens oidctest's issuer signs with the claims of the
 // run, and the check runs of the API, which Dispatch's own stand-in holds too; Bun's setup and the
 // tailnet join, the two `uses:` steps, are recorded and not run, and the workspace's install is
@@ -44,6 +45,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -59,9 +61,9 @@ var resultsActionWorkflows = filepath.Join("..", "..", "..", "..", "..", ".githu
 // passed, and its TestTheSlowReadEnds ran into go test's time limit, which gives no end.
 var resultsActionReport = filepath.Join("..", "specreport", "testdata", "report.jsonl")
 
-// resultsActionWorkflow is .github/workflows/ci-job-envoy-go.yaml as its jobs are named: the matrix
-// job envoy-go-legs named by an expression, and four jobs whose names end in parentheses of their
-// own, envoy-go (alone) among them.
+// resultsActionWorkflow is the scratch repository's .github/workflows/ci-job-envoy-go.yaml.
+// It has the real file's shape: the matrix job envoy-go-legs named by an expression, and four
+// jobs with no matrix whose names end in parentheses, envoy-go (alone) among the fixture's.
 const resultsActionWorkflow = `name: CI job envoy-go
 on:
   workflow_call:
@@ -636,7 +638,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	}
 	bin := t.TempDir()
 	build := exec.Command("go", "build", "-o", bin+string(filepath.Separator), "./cmd/spec-check", "./cmd/ci-report")
-	build.Dir = filepath.Join("..", "..", "..")
+	build.Dir = testcheckout.In(t, filepath.Join("..", "..", ".."))
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build spec-check and ci-report: %v\n%s", err, out)
 	}

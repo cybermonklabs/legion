@@ -2,10 +2,9 @@
 
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
-("The `dispatch` command") describes. Each job of `ci.yaml` that uploads go test events runs
-`.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that
-names the job ("A job's own GitHub Actions token", below). The one exception is
-`formal-models-legs`: it uploads the Go test events of its model report and has no results step.
+("The `dispatch` command") describes.
+The Go test jobs of `ci.yaml` report through `.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that names the job ("A job's own GitHub Actions token", below).
+The action's README lists the jobs with no results step.
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -134,10 +133,13 @@ print by the rule in JSON's escapes (`printableJson`).
 
 ## A run Dispatch reads
 
+This reader remains for repositories that use the older artifact-reporting workflow pair.
+This repository no longer holds that pair: its Go test jobs report through `.github/actions/dispatch-results` instead.
+
 Dispatch reads a CI-results run itself, with its own GitHub App, once the run completes: a push
-run of `.github/workflows/ci-results-push.yaml`, whose one job calls main's
-`.github/workflows/ci-results.yaml`, or a scheduled run of `.github/workflows/ci-results.yaml` at
-`main`, of a project's default repository. It takes each job's test report from the run's
+run of the legacy caller `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`,
+or a scheduled run of that reusable workflow at `main`, of a project's default repository.
+It takes each job's test report from the run's
 artifact `spec-report--<job id>--<attempt>`, a zip of the one file `report.jsonl`, the job's
 `go test -json` output, kept 7 days. It hears of a run from GitHub's
 `workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one

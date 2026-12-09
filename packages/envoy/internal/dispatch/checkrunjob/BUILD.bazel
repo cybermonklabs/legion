@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "checkrunjob",
+    srcs = ["checkrunjob.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/checkrunjob",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)
+
+go_test(
+    name = "checkrunjob_test",
+    srcs = ["checkrunjob_test.go"],
+    data = [
+        "//:.github/workflows/ci.yaml",  # keep
+        "//:.github/workflows/ci-job-envoy-go.yaml",  # keep
+        "//:.github/workflows/large-pr-lanes.yaml",  # keep
+        "//:go_work",  # keep
+    ],
+    embed = [":checkrunjob"],
+    # Its dependency guard runs the host go list against the package's sources in the runfiles.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+)

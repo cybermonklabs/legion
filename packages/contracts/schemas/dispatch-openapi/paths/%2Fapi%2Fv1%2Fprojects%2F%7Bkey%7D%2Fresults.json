@@ -1,0 +1,117 @@
+{
+  "get": {
+    "description": "Every result of a check of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given, whether a CI job wrote it with its results token (POST) or Dispatch's own read of a CI-results run of the project's default repository wrote it, whose recorder names that read (recorder.read), and every read Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says: {results, run_reads}. results: each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. run_reads: each {repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}, one read of one attempt of a run; outcome is recorded (the read wrote the run's results, results counting them) or refused (the run failed a condition of the read, which wrote none), reason_code and reason are a refusal's code and words and empty on a recorded read, and read_at is when Dispatch recorded the read; newest first by read_at, then the higher run_id, then the higher attempt; [] where Dispatch recorded no read. A results token is refused it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1ProjectsByKeyResults",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "commit",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "check",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SpecCheckResults"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  },
+  "post": {
+    "description": "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, verdict, observed}: only a CI job's credential writes it, a results token the secrets broker mints for one GitHub Actions run or the job's own GitHub Actions OIDC token as a bearer for Dispatch's resolved canonical URL (DISPATCH_SERVER_URL or envoy.json's dispatch.serverUrl) or a DISPATCH_SERVED_ORIGINS entry, never a DISPATCH_FORMER_ORIGINS entry. Dispatch verifies that token against GitHub's issuer and keys, one of these configured audiences and its expiry, never deriving an audience from Host or a token (401 ACTIONS_TOKEN_AUDIENCE for another audience, 401 ACTIONS_TOKEN_EXPIRED, 401 ACTIONS_TOKEN_INVALID for any other fault of the token or of a claim of its run, 503 ACTIONS_ISSUER_UNAVAILABLE when GitHub's keys cannot be read); every other credential is 403 RESULTS_SCOPE_REQUIRED, and any other body member is 400 RESULT_INPUT naming it. Dispatch reads the rest from the credential, from GitHub and from .dispatch/spec at the result's commit. For a results token: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, in any case and under the name the repository has now (403 REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `\u003ccalling job\u003e / \u003cjob\u003e`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven. For a GitHub Actions token, in this order: the run must be a pull_request, merge_group or schedule run, or a pull_request_review run (403 RUN_EVENT_REFUSED); its workflow_ref must be the repository's .github/workflows/ci.yaml, or on pull_request_review its .github/workflows/large-pr-lanes.yaml, and its job_workflow_ref a file of the repository's .github/workflows/, both at the run's own ref, so a job of a file ci.yaml calls is taken (403 WORKFLOW_NOT_CI; 403 WORKFLOW_NOT_LARGE_PR_LANES on pull_request_review); the repository must be the project's default repository as above (403 REPOSITORY_NOT_THE_PROJECTS); on pull_request, and on pull_request_review where the token names a base_ref, that base_ref must be the repository's default branch, which Dispatch reads of GitHub, since a run of a pull request into another branch tests its head merged into code the default branch does not hold (403 PULL_REQUEST_BASE_NOT_DEFAULT naming both branches, an empty base_ref of a pull_request run among them; 403 DEFAULT_BRANCH_NOT_SHOWN when GitHub answers 403 or 404 for the repository); on pull_request_review where the token names no base_ref, as GitHub writes it there, the first parent of the merge commit the run tested, the token's sha, which Dispatch reads of GitHub, must be a commit of the default branch, GitHub's compare of the two reading behind or identical, whatever the pull request's base reads at the write (403 TESTED_BASE_NOT_DEFAULT, a merge commit with no parent among them; 403 TESTED_BASE_NOT_SHOWN when GitHub answers 403 or 404 for the commit or the compare); commit must be the head_sha GitHub names for the token's check_run_id (403 COMMIT_NOT_THE_CHECK_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), which for a pull request's run of either event is the pull request's head and not the merge commit the run tested, and on merge_group and schedule must be the token's sha (403 CHECK_RUN_NOT_THE_RUNS); on pull_request_review where the token names no base_ref, the merge commit the run tested must have exactly two parents, the second of them that head_sha, since a stale refs/pull/\u003cn\u003e/merge could run an older head while the run's check runs name the newer one (403 TESTED_HEAD_NOT_THE_CHECK_RUNS); the files at that commit must be taken and hold the check as above (409 SPEC_FILES_REFUSED, 409 CHECK_NOT_IN_FILES); and the check run's name, on pull_request_review after the name of the job of large-pr-lanes.yaml that calls ci.yaml and \" / \", read from that file at the token's workflow_sha (409 CHECK_RUN_NO_JOB where the name does not start so), read as `\u003ccalling job\u003e / \u003cname\u003e`, or as `\u003cname\u003e`, must map to a job of the workflow file the job ran, read at the token's job_workflow_sha (409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for either file): each job of the file has a job name, its name for a job with no matrix whose name holds no expression, `\u003cP\u003e` for a matrix job named `\u003cP\u003e` or `\u003cP\u003e (` a text with an expression `)`, and none for any other job: a job with no matrix whose name holds an expression, or a matrix job named by an expression of another shape; a job can make `\u003cname\u003e` where it has no matrix and is named exactly `\u003cname\u003e`, where it is a matrix job of job name `\u003cP\u003e` and `\u003cname\u003e` is `\u003cP\u003e (\u003cleg\u003e)`, the text in its name's parentheses matching `\u003cleg\u003e` with each expression read as any text, or where it has no matrix, its name holds an expression and literal text, and `\u003cname\u003e` matches its name with each expression read as any text; a job named by one expression alone is not counted; a matrix value and a job's name can hold \" / \", so `\u003cname\u003e` is the text after one \" / \" of the name, or the whole name, each of them one candidate, and each candidate that a job of the file can make is read as `\u003cname\u003e` by the rule that follows: where they all read the same, the same jobs making each, that reading stands, where two read differently the name is 409 CHECK_RUN_TWO_JOBS, whether one job or two make them, and where no job can make any candidate 409 CHECK_RUN_NO_JOB; `\u003cname\u003e` maps to the job name of the one job that can make it, in place of `\u003cname\u003e` in the check-run name, where no other job of the file has that job name, and is refused otherwise: 409 CHECK_RUN_JOB_NAME_SHARED where the job name it would map to is the job name of two jobs of the file, a matrix job one of them, else 409 CHECK_RUN_TWO_JOBS where two or more jobs can make it, else 409 CHECK_RUN_NO_JOB, each saying why; and that job must be the check's test.job (409 CHECK_NOT_THIS_JOBS). 503 CHECK_RUN_UNREADABLE, DEFAULT_BRANCH_UNREADABLE, FILES_UNREADABLE, TESTED_BASE_UNREADABLE or WORKFLOW_UNREADABLE when GitHub does not answer. A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run at the result's commit whose recorder is the run's session and principal (for a GitHub Actions token, those a results token of the job's workflow file writes under), and no person. Each result is a new row, and none is changed. Dispatch's own read of a completed CI-results run of the project's default repository writes results too, with no request and no token: each names that read as its recorder (session dispatch:ci-results-read, the principal of the run's workflow, and read, the run's repository, run_id and attempt), and GET lists the results of both writers alike.",
+    "operationId": "postApiV1ProjectsByKeyResults",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/SpecCheckResultInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SpecCheckResult"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "project"
+  }
+}

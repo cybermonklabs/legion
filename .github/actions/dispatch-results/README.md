@@ -3,8 +3,10 @@
 This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
 It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-Each job of this repository that uploads go test events (`.github/actions/go-test-events-upload`) runs it near its end.
-The one exception is `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`): it uploads the Go test events of its model report and has no results step.
+Each Go test job of `ci.yaml` runs it near its end, except the three jobs below.
+`formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`) uploads the Go test events of its model report and has no results step.
+`envoy-go-race-forced-order` runs harness targets that run Go tests themselves, rather than Go test targets, and has no results step.
+`step-models-chain` has no results step: its test runs with `-test.v`, under which a test can print a line that reads as its own pass.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -84,7 +86,9 @@ The action takes `report` or `outcomes`, exactly one.
 
 ## How a job calls it
 
-The step runs after the job's `Upload the go test events` step, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step:
+The step runs after the job's test steps, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step.
+`.github/actions/bazel-test` converts each Go test target's `test.log` to `go test -json` events in `$RUNNER_TEMP/go-test-events/` on every leg that runs tests, whether or not the job keeps a CPU record.
+Where the job uploads those files, the results step runs after the upload:
 
 ```yaml
       - name: Report the results of this job's spec checks
