@@ -33,7 +33,7 @@ import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
-import { replyRow } from "../threads/replies-fixture";
+import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   address,
@@ -2681,14 +2681,16 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
 // the head stands in the hidden More panel. Chromium reports a text's paint for the box that holds
 // the text: an issue's key, a flex item at every width, of the link or of the strip's line inside
 // it; a document's name, held by its link where the link is a block (a fine pointer), and by the
-// span in the link where `styles.css` makes the link `inline-flex` (a coarse pointer). happy-dom
-// lays nothing out and reports no paint, so each row names the box Chromium would report, and
-// paints it.
+// span in the link where `styles.css` makes the link `inline-flex` (a coarse pointer); an Agent
+// row's session name, which names no issue and no document, held by its own span, a flex item of
+// the head's line and of the strip's at every width. happy-dom lays nothing out and reports no
+// paint, so each row names the box Chromium would report, and paints it.
 
 /** The rows a load opens in its reading view, and the owner text the view draws for each. */
 const OPENED = {
   "a Reply thread": { item: "reply:c1", owner: "CORE-1" },
   "a document's ask": { item: "ask-d", owner: "CORE · Design notes" },
+  "an Agent row": { item: "agent:message-1", owner: "Planner" },
   "an issue's ask": { item: "ask-a", owner: "CORE-1" },
 } as const;
 
@@ -2716,10 +2718,13 @@ function serveOpenedRows(): () => void {
       as_of: "2026-10-12T00:00:00Z",
       limit: 200,
       offset: 0,
-      rows: [replyRow("c1")],
-      total: 1,
+      rows: [replyRow("c1"), plannerAgentRow()],
+      total: 2,
     }),
     spyOn(api, "listComments").mockResolvedValue([]),
+    // An Agent row's pane reads its session's messages and the live sessions.
+    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgents").mockResolvedValue([]),
   ];
   return () => {
     for (const spy of spies) spy.mockRestore();
@@ -2745,9 +2750,11 @@ test.each([
   { pointer: "fine", row: "a document's ask", width: 1024 },
   { pointer: "coarse", row: "a document's ask", width: 1024 },
   { pointer: "fine", row: "a Reply thread", width: 1024 },
+  { pointer: "fine", row: "an Agent row", width: 1024 },
   { pointer: "coarse", row: "an issue's ask", width: 390 },
   { pointer: "coarse", row: "a document's ask", width: 390 },
   { pointer: "coarse", row: "a Reply thread", width: 390 },
+  { pointer: "coarse", row: "an Agent row", width: 390 },
 ] as const)(
   "a load at $width px of $row's reading view times its first screen from the paint of the owner the view draws ($pointer pointer)",
   async ({ pointer, row, width }) => {
