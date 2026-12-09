@@ -4252,6 +4252,43 @@ test("a pinned history line of an edited post's event says edited after the line
   }
 });
 
+// The sidebar's History group draws the three newest events (`HistoryNewest`) until "Show the
+// history" draws the whole list, and only the whole list reads the history's log. While it is
+// folded, Pinned reads each pinned line of the history by its id, so the line says who did what
+// rather than standing as its History link alone.
+test("a pinned history line says who did what while the History group is folded", async () => {
+  await warmMarkdownRenderer();
+  const pinned = commentCreated(21, "Hold the deploy.", null);
+  const { getMyState, restore } = stubIssueApi();
+  getMyState.mockResolvedValue(pinnedState(eventItemId(pinned)));
+  const readByIds = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.ids === undefined ? [] : [pinned]
+  );
+  const { queryClient, unmount } = renderDetails();
+
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.show_history });
+    await waitFor(() => {
+      const words = pinRow(eventItemId(pinned)).querySelector("[data-node-words]")?.textContent;
+      expect(words, "the pinned line does not name who did it").toContain("alice");
+      expect(words, "the pinned line does not say what was done").toContain("Hold the deploy.");
+    });
+    expect(screen.queryByTestId("issue-history"), "the History group is not folded").toBeNull();
+    expect(
+      queryClient.getQueryData(["events", "CORE-1", "history"]),
+      "the history's log was read while the History group is folded"
+    ).toBeUndefined();
+    expect(readByIds, "Pinned did not read its pinned event by its id").toHaveBeenCalledWith(
+      "CORE-1",
+      { ids: "21" }
+    );
+  } finally {
+    unmount();
+    readByIds.mockRestore();
+    restore();
+  }
+});
+
 // An Unpin takes its pin's row away, so the focus goes on to the next pin's link, else the one
 // before it, else the Pinned heading, rather than falling to the page.
 test("Unpin gives the focus to the next pin, else the one before, else the Pinned heading", async () => {
