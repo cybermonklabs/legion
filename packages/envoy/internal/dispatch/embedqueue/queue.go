@@ -532,8 +532,8 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 	limit := deps.Embedder.Limits().MaxBatchTexts
 	rows, err := deps.Store.Pool.Query(ctx, `select q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
 		q.content_hash, q.attempt_count, q.confirmed_failures, `+nothingToEmbed("q.text_snapshot")+`, s.stored
-		from embedding_queue q cross join lateral (select exists (select from embeddings e
-			where e.kind = q.kind and e.id = q.id and `+vectorHoldsQueuedText("$2")+`) as stored) s
+		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
+			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s
 		where not q.dead and q.next_attempt_at <= now()
 		order by q.next_attempt_at, q.kind, q.id limit $1`, limit+len(inFlight), deps.Embedder.Identity())
 	if err != nil {

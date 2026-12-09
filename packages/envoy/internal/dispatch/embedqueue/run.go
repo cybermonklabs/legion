@@ -176,9 +176,10 @@ func scan(ctx context.Context, deps Deps) error {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
 			ready, err := deps.batchReady(ctx)
 			var rows []pendingRow
-			var settled int
+			var scanned, settled int
 			if err == nil && ready {
 				rows, err = scanPending(ctx, deps, inFlight)
+				scanned = len(rows)
 			}
 			if err == nil {
 				rows, settled, err = settleStored(ctx, deps, rows)
@@ -196,7 +197,7 @@ func scan(ctx context.Context, deps Deps) error {
 				}
 				running++
 				next = c.Now().Add(batchPause)
-				exhausted = len(rows)+settled < deps.Embedder.Limits().MaxBatchTexts
+				exhausted = scanned < deps.Embedder.Limits().MaxBatchTexts
 				go func() {
 					_, _, blocked, throttled, err := processRows(batchCtx, deps, rows)
 					results <- outcome{rows, blocked, throttled, err}

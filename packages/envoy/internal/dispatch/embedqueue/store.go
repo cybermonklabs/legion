@@ -82,6 +82,22 @@ const lockQueueRows = `select from embedding_queue q
 	join unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash) using (kind, id, content_hash)
 	order by q.kind, q.id for update of q`
 
+// lockStore takes the locks a store takes, in its order, for rows: the source locks (lockItems),
+// then their vector rows, then their queue rows. It answers rows' keys (itemKeys).
+func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kinds, ids, hashes []string, err error) {
+	if err = lockItems(ctx, tx, rows); err != nil {
+		return nil, nil, nil, err
+	}
+	kinds, ids, hashes = itemKeys(rows)
+	if _, err = tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
+		return nil, nil, nil, err
+	}
+	if _, err = tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+		return nil, nil, nil, err
+	}
+	return kinds, ids, hashes, nil
+}
+
 var currentQueueHash = `q.content_hash = v.content_hash and case when q.kind = 'issue' then
 	q.content_hash = (select ` + issueTextHash + ` from issues i where i.key = q.id)
 	else true end`
@@ -111,14 +127,8 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 	}
 	var stored int
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		if err := lockItems(ctx, tx, rows); err != nil {
-			return err
-		}
-		kinds, ids, hashes := itemKeys(rows)
-		if _, err := tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+		kinds, ids, hashes, err := lockStore(ctx, tx, rows)
+		if err != nil {
 			return err
 		}
 		written, err := tx.Query(ctx, storeQueuedVector, kinds, ids, hashes, vectors, deps.Embedder.Identity(), allowDead)
@@ -146,7 +156,9 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 
 // vectorHoldsQueuedText tests that the vector row e already holds a vector of the queued text q
 // for the embedder whose identity the parameter identity names, as a store of that text would
-// leave it: what scanPending reads a row as stored by, and settleStoredQueueRows deletes it by.
+// leave it: what scanPending reads a row as stored by, false where its left join finds q no
+// vector row and coalesced to false where the test is null, and what settleStoredQueueRows
+// deletes a queue row by.
 func vectorHoldsQueuedText(identity string) string {
 	return `e.embedding is not null and e.embedded_hash = q.content_hash and e.model = ` + identity
 }
@@ -162,10 +174,10 @@ var settleStoredQueueRows = `delete from embedding_queue q
 // settleStored takes out of rows each row scanPending read as stored, one whose vector row
 // already holds a vector of its queued text for this embedder, and settles it with no model call
 // and no store: settleStoredQueueRows deletes its queue row under the hold (writeHeld), after the
-// locks a store takes and in the store's order (lockItems, the vector rows, the queue rows), so a
-// queue row whose text changed since the read, or whose vector changed, stays for the next read.
-// The release before's scanner leaves such a row when its store lands after the activation copied
-// its claim into the queue. It answers the other rows and how many queue rows it settled.
+// locks a store takes and in the store's order (lockStore), so a queue row whose text changed
+// since the read, or whose vector changed, stays for the next read. The release before's scanner
+// leaves such a row when its store lands after the activation copied its claim into the queue. It
+// answers the other rows and how many queue rows it settled.
 func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, int, error) {
 	if !slices.ContainsFunc(rows, func(row pendingRow) bool { return row.stored }) {
 		return rows, 0, nil
@@ -180,14 +192,8 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 	}
 	var settled int64
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		if err := lockItems(ctx, tx, stored); err != nil {
-			return err
-		}
-		kinds, ids, hashes := itemKeys(stored)
-		if _, err := tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+		kinds, ids, hashes, err := lockStore(ctx, tx, stored)
+		if err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, deps.Embedder.Identity())

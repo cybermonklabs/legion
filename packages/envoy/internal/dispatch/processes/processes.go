@@ -161,10 +161,12 @@ type Process struct {
 	// (reference_excerpt_owed) as well as from each of its refs rows. A process of a build before
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
-	// SearchUpkeep is SearchUpkeep for a process that registered a row in
-	// server_process_search_upkeep (migration 20261202065151), as admit writes it for a process of
-	// this build, and 0 for a process with no such row: the release before writes none.
-	SearchUpkeep int
+	// SearchUpkeep is whether the process registered a row in server_process_search_upkeep
+	// (migration 20261202065151): true for a process of this build, for which admit writes it, and
+	// false for a process with no such row: the release before writes none, so the search
+	// upkeep's fleet gate counts such a live process as one of the release before
+	// (upkeep.ReadGateInTx).
+	SearchUpkeep bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -207,14 +209,6 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
-
-// SearchUpkeep is the after-commit search upkeep protocol of this build, which admit registers as
-// the process's row in server_process_search_upkeep and Live reads back as Process.SearchUpkeep.
-// The search upkeep's fleet gate counts a live process below it as one of the release before
-// (upkeep.ReadGateInTx), and the trigger server_processes_search_upkeep_off turns marking off for
-// an insert into server_processes that its statement leaves with no such row (migration
-// 20261202065703).
-const SearchUpkeep = 1
 
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
@@ -292,14 +286,10 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	var live []Process
 	for rows.Next() {
 		var p Process
-		var searchUpkeep bool
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument, &searchUpkeep); err != nil {
+			&p.ExcerptsOwedByDocument, &p.SearchUpkeep); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
-		}
-		if searchUpkeep {
-			p.SearchUpkeep = SearchUpkeep
 		}
 		live = append(live, p)
 	}

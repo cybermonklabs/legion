@@ -36,6 +36,15 @@ import (
 const upkeepFixtureProject = "UPKP"
 const rejectedUpkeepText = "upkeep fixture rejected text"
 
+// upkeepIssueTextHash is the hash of the current text of the issue i, as a queue row and a vector
+// row of that text hold it in content_hash.
+const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')`
+
+// releaseBeforeProcesses is the server_processes rows of the release before: those with no row of
+// server_process_search_upkeep, which the head's admission writes beside its own.
+const releaseBeforeProcesses = `server_processes
+	where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`
+
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
 	previous := openPreviousBuild(t)
 	binary := cmdtest.Build(t, "envoy-dispatch")
@@ -88,8 +97,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	waitForUpkeepGate(t, db, true)
 	upkeepWaitFor(t, db, "the head to take the insert after the earlier recount", `select exists (select from
 		embedding_queue q join issues i on q.kind='issue' and q.id=i.key
-		where i.key=$1 and q.project_key=i.project_key and q.content_hash =
-			encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex'))`, before.Key)
+		where i.key=$1 and q.project_key=i.project_key and q.content_hash = `+upkeepIssueTextHash+`)`, before.Key)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), current)
 	waitForNoUpkeepMarks(t, db)
 }
@@ -367,6 +375,9 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 		heads[i].model = heldUpkeepModel(t)
 		heads[i].process = startTaggedCurrent(t, b, heads[i].model.env, heads[i].tag)
 	}
+	for _, head := range heads {
+		head.process.waitHealthy(t)
+	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the release before's output:\n%s", older.Output.String())
@@ -383,8 +394,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	// ages out: each of its heartbeats is refused from here, and its row goes, as the prune takes
 	// the row of a process whose heartbeat lapsed.
 	var instance string
-	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from server_processes
-		where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`).Scan(&instance))
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from `+releaseBeforeProcesses).Scan(&instance))
 	upkeepExec(t, db, `create function test_refuse_older_heartbeat() returns trigger language plpgsql as $$
 		begin raise exception 'the test keeps this process of the release before out of the registry'; end $$;
 		create trigger test_refuse_older_heartbeat before insert or update on server_processes for each row
@@ -600,14 +610,14 @@ func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
 
 func requireEarlierUpkeep(t *testing.T, db *store.Store) {
 	t.Helper()
-	if !upkeepSQLBool(t, db, `select exists (select from server_processes where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance))`) {
+	if !upkeepSQLBool(t, db, `select exists (select from `+releaseBeforeProcesses+`)`) {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
 	}
 }
 
 func ageOutEarlierUpkeep(t *testing.T, db *store.Store) {
 	t.Helper()
-	if upkeepSQLBool(t, db, `select exists (select from server_processes where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance))`) {
+	if upkeepSQLBool(t, db, `select exists (select from `+releaseBeforeProcesses+`)`) {
 		t.Fatal("the release before still has a process row after shutdown")
 	}
 	// Tests first observe a graceful exit. Then advance the grace period without
@@ -942,14 +952,13 @@ type upkeepHead struct {
 }
 
 // startTaggedCurrent is startCurrent for a process each of whose database sessions reads tag
-// from upkeepProcessSetting, a run-time parameter of the URL it connects with.
+// from upkeepProcessSetting, a run-time parameter of the URL it connects with. It returns without
+// waiting for the process's health, so the caller can start several before it waits for each.
 func startTaggedCurrent(t *testing.T, b *twoBuilds, env map[string]string, tag string) *dispatchProcess {
 	t.Helper()
 	options := b.options(env)
 	options.Binary = b.binary
-	p := startDispatchProcessWith(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, options)
-	p.waitHealthy(t)
-	return p
+	return startDispatchProcessWith(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, options)
 }
 
 // recordUpkeepStores records in test_upkeep_stores each store of a vector into embeddings, an
@@ -1000,8 +1009,7 @@ func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []u
 	var current, queued bool
 	rows, err = db.Pool.Query(t.Context(), `select e.kind, e.id,
 			coalesce(e.embedding is not null and e.embedded_hash = e.content_hash and (e.kind <> 'issue'
-				or e.content_hash = (select encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')
-					from issues i where i.key = e.id)), false),
+				or e.content_hash = (select `+upkeepIssueTextHash+` from issues i where i.key = e.id)), false),
 			exists (select from embedding_queue q where q.kind = e.kind and q.id = e.id)
 		from embeddings e where e.text_snapshot ~ '[^[:space:]]' order by e.kind, e.id`)
 	upkeepRequire(t, err)

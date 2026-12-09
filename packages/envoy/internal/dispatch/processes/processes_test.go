@@ -267,8 +267,8 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 		t.Helper()
 		if got.SchemaVersion != 3 || got.SchemaCreatable != 2 || got.EmbedderIdentity != "azure:example.openai.azure.com/embed" ||
 			!got.FileStore || !got.ExcerptsOwedByDocument || got.KeywordSpecVectors != KeywordSpecVectors || got.PredatesFleetColumns() ||
-			got.SearchUpkeep != SearchUpkeep {
-			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store, excerpts owed by document, keyword spec vectors %d and search upkeep %d", what, got, KeywordSpecVectors, SearchUpkeep)
+			!got.SearchUpkeep {
+			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store, excerpts owed by document, keyword spec vectors %d and search upkeep", what, got, KeywordSpecVectors)
 		}
 	}
 	want("the registered row", liveProcess(t, database, registration.ID))
@@ -278,8 +278,8 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	want("the row written again after a prune", liveProcess(t, database, registration.ID))
 
 	earlier := insertEarlierBuildProcess(t, database, 0)
-	if got := liveProcess(t, database, earlier).SearchUpkeep; got != 0 {
-		t.Errorf("a process the release before registered, with no row of server_process_search_upkeep, reads search upkeep %d, want 0", got)
+	if liveProcess(t, database, earlier).SearchUpkeep {
+		t.Error("a process the release before registered, with no row of server_process_search_upkeep, reads search upkeep, want none")
 	}
 }
 
@@ -506,18 +506,18 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 }
 
 // fleetReading is what search upkeep's gate reads of the fleet (upkeep.ReadGateInTx, over Live):
-// each live process's search upkeep by its id, and whether a live process is of the release
-// before, below SearchUpkeep.
-func fleetReading(t *testing.T, database *store.Store) (map[string]int, bool) {
+// whether each live process does search upkeep, by its id, and whether a live process is of the
+// release before, one that does not (Process.SearchUpkeep).
+func fleetReading(t *testing.T, database *store.Store) (map[string]bool, bool) {
 	t.Helper()
 	live, err := Live(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the live processes: %v", err)
 	}
-	upkeep, older := map[string]int{}, false
+	upkeep, older := map[string]bool{}, false
 	for _, p := range live {
 		upkeep[p.ID] = p.SearchUpkeep
-		older = older || p.SearchUpkeep < SearchUpkeep
+		older = older || !p.SearchUpkeep
 	}
 	return upkeep, older
 }
@@ -546,9 +546,9 @@ func TestARowOfAGoneProcessReadsAsNothing(t *testing.T) {
 			insertEarlierBuildProcess(t, database, -time.Hour)
 		}
 		before, olderBefore := fleetReading(t, database)
-		if olderBefore != fleet.older || before[mine.ID] != SearchUpkeep {
-			t.Fatalf("%s: the fleet reads %v, a process of the release before %t; want this build's process at %d and %t",
-				fleet.name, before, olderBefore, SearchUpkeep, fleet.older)
+		if olderBefore != fleet.older || !before[mine.ID] {
+			t.Fatalf("%s: the fleet reads %v, a process of the release before %t; want this build's process doing search upkeep and %t",
+				fleet.name, before, olderBefore, fleet.older)
 		}
 		gone := mustRegisterHolding(t, database, "this-build", "K0", heldClock)
 		if _, err := database.Pool.Exec(context.Background(), `
@@ -855,7 +855,7 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes all three rows of id with Deregister's statement, as prune does once its
+// prunedRow deletes all four rows of id with Deregister's statement, as prune does once its
 // heartbeat is PruneAge old. The outer delete is of the excerpt registration through the removed
 // server_processes row, so it affects one row where that registration was present.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {

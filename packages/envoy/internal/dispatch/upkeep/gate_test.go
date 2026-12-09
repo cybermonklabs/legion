@@ -304,23 +304,20 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 		t.Helper()
 		exec(t, f.Pool, `update search_upkeep_state set marking = true, activated_at = $1 where id`, activated)
 	}
-	type rowQuerier interface {
-		QueryRow(context.Context, string, ...any) pgx.Row
-	}
-	state := func(q rowQuerier) (bool, *time.Time) {
+	state := func(q processes.RowQuerier) (bool, *time.Time) {
 		t.Helper()
 		var marking bool
 		var activatedAt *time.Time
 		must(t, q.QueryRow(t.Context(), `select marking, activated_at from search_upkeep_state where id`).Scan(&marking, &activatedAt))
 		return marking, activatedAt
 	}
-	requireOn := func(what string, q rowQuerier) {
+	requireOn := func(what string, q processes.RowQuerier) {
 		t.Helper()
 		if marking, at := state(q); !marking || at == nil || !at.Equal(activated) {
 			t.Errorf("%s: marking %t, activated_at %v; want marking on and activated_at %s as it was", what, marking, at, activated)
 		}
 	}
-	requireOff := func(what string, q rowQuerier) {
+	requireOff := func(what string, q processes.RowQuerier) {
 		t.Helper()
 		if marking, at := state(q); marking || at != nil {
 			t.Errorf("%s: marking %t, activated_at %v; want marking off and no activation", what, marking, at)

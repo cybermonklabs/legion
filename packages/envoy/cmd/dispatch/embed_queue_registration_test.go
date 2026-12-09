@@ -25,11 +25,12 @@ import (
 const (
 	// registeredLine is joinRegistry's, once the process's row is written.
 	registeredLine = `msg="dispatch: registered this server process"`
-	// coveragePassLine is the embedding queue's boot coverage pass (embedqueue.Cover), which
-	// names the identity the process looked up as active (activeIdentity) and how many other
-	// identities' vectors it dropped (foreignVectorsDropped). Both INFO lines of the pass hold it:
-	// the one with the search coverage counts and the one logged while the counts loop has not
-	// filled them yet, since the pass can run before that loop's first fill.
+	// coveragePassLine is the embedding queue's coverage pass (embedqueue.Cover), which
+	// embedqueue.Run starts each time the process takes the queue's hold, and which names the
+	// identity the process looked up as active (activeIdentity) and how many other identities'
+	// vectors it dropped (foreignVectorsDropped). Both INFO lines of the pass hold it: the one with
+	// the search coverage counts and the one logged while the counts loop has not filled them yet,
+	// since the pass can run before that loop's first fill.
 	coveragePassLine = `level=INFO msg="dispatch embedqueue: coverage pass`
 	// queueHoldLine is embedqueue.Run's, once the process takes the queue's one hold
 	// (embedqueue.HoldName), which only a process whose identity is the active one takes.

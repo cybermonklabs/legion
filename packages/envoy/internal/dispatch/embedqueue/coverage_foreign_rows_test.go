@@ -80,21 +80,20 @@ type foreignRowsRow struct {
 // item with neither, waiting for its first vector, in a row of embedding_queue that is not dead.
 func stageForeignRowsRow(t *testing.T, q querier, row foreignRowsRow) {
 	t.Helper()
+	text := `
+			from (select 'A text of ' || $2 as text) t,
+			     lateral (select t.text, ` + contentHash("t.text") + ` as hash) s`
 	if row.vector {
 		mustExec(t, q, `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
 			select $1, $2, s.text, s.hash, case when $4 then 'the hash of an older text' else s.hash end,
-			       $3::text, $5::vector, now()
-			from (select 'A text of ' || $2 as text) t,
-			     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
+			       $3::text, $5::vector, now()`+text,
 			row.kind, row.id, row.model, row.dead, zeroVector)
 	}
 	if row.dead || !row.vector {
 		mustExec(t, q, `
 			insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model, confirmed_failures)
-			select $1, $2, s.text, s.hash, $3, $4::text, case when $3 then 10 else 0 end
-			from (select 'A text of ' || $2 as text) t,
-			     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
+			select $1, $2, s.text, s.hash, $3, $4::text, case when $3 then 10 else 0 end`+text,
 			row.kind, row.id, row.dead, row.deadModel)
 	}
 }
@@ -246,8 +245,8 @@ const foreignRowsPlanRowsPerKind = 8000
 //
 // The vector column is stored EXTENDED in this test's database, as coverage_corpus.sql stores it,
 // so each row's zero vector compresses to under 100 bytes rather than 6 KB out of line: nothing
-// foreignRows reads looks at a vector, and the table's heap stays near 2,100 pages, under 20 MB
-// (half the blocks the oracle logs, since it reads the table by two Seq Scans).
+// foreignRows reads looks at a vector, and the table's heap stays near 2,100 pages, under 20 MB,
+// which the oracle reads by one Seq Scan, reading embedding_queue for its dead arm.
 func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

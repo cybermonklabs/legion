@@ -78,7 +78,7 @@ func ReadGateInTx(ctx context.Context, tx pgx.Tx) (Gate, error) {
 		return Gate{}, err
 	}
 	for _, p := range live {
-		if p.SearchUpkeep < processes.SearchUpkeep {
+		if !p.SearchUpkeep {
 			g.older = true
 			break
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -115,9 +116,7 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.TextFillPauseBackends, err = positiveSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS"); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.TextFillPauseBackends == 0 {
-		boot.TextFillPauseBackends = textversions.DefaultPauseBackends
-	}
+	boot.TextFillPauseBackends = cmp.Or(boot.TextFillPauseBackends, textversions.DefaultPauseBackends)
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}

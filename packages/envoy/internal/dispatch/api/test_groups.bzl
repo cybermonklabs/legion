@@ -1074,8 +1074,10 @@ GROUPS = [
         # In group 2: the leg of ci-job-envoy-go-race-api.yaml whose targets hold api_group2_test
         # alone installs the PostgreSQL 18 client this restore test runs.
         "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce",
-        # In group 2 too, both: the same leg alone installs the PostgreSQL 18 client whose pg_dump
-        # and pg_restore TestARestoredDumpServesTheSameReads runs.
+        # In group 2 too: the same leg alone installs the PostgreSQL 18 client whose pg_dump and
+        # pg_restore TestARestoredDumpServesTheSameReads runs.
+        # TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector sits beside it because its
+        # check (ca-one-hold-edit) and the restore test's (ca-one-copy-restore) name the same unit.
         "TestARestoredDumpServesTheSameReads",
         "TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector",
         "TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling",

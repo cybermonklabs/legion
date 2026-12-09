@@ -125,9 +125,9 @@ func (state *startupState) prepareServer() {
 		<-countsStopped
 		<-upkeepRecountStopped
 	}
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
-	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its two counts
+	// loops and its merge-group cancel worker and will not serve: it cancels ctx, waits for all five
+	// to stop, which releases the intakes' holds and the events the cancel worker left waiting, and
 	// exits 1. The deferred stop (stopIntakesOnExit) does not run on an os.Exit, so every exit here
 	// goes through this.
 	exitAfterIntakes := func() {
