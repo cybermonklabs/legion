@@ -452,6 +452,9 @@ type relaySocket struct {
 	// pinging is set while a ping is being written, off the watch's goroutine.
 	pinging atomic.Bool
 
+	proofFirstData           atomic.Bool
+	proofFirstPublishRefusal atomic.Bool
+
 	subsMu sync.Mutex
 	subs   map[int64]*nats.Subscription
 
@@ -721,6 +724,15 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.withhold(msg, subject, verdict)
 		return
 	}
+	if socket.proofFirstData.CompareAndSwap(false, true) {
+		timer := time.NewTimer(16 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-socket.done:
+			return
+		}
+	}
 	socket.enqueue(sid, msg)
 }
 
@@ -894,6 +906,15 @@ func (f fragments) Write(p []byte) (int, error) {
 
 // refuse answers a frame the socket did not take, under sid when it named one.
 func (socket *relaySocket) refuse(sid *int64, code string) {
+	if code == relayErrPublishNotGranted && socket.proofFirstPublishRefusal.CompareAndSwap(false, true) {
+		timer := time.NewTimer(6 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-socket.done:
+			return
+		}
+	}
 	if err := socket.write(relayErrFrame{Op: "err", SID: sid, Code: code}); err != nil && !errors.Is(err, errRelaySocketEnded) {
 		socket.end(0, "")
 	}
