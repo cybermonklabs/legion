@@ -1279,7 +1279,6 @@ check_k10b() {
 	k10b_json_field "$WORK_DIR/selected-env.json" GOHOSTOS selected_hostos
 	k10b_json_field "$WORK_DIR/selected-env.json" GOHOSTARCH selected_hostarch
 
-	# The no-import identity package is separate from the SDK-import control's scratch package.
 	local identity="$WORK_DIR/identity"
 	mkdir -p "$identity"
 	printf 'module github.com/sjawhar/envoy\n' >"$identity/go.mod"
@@ -1379,8 +1378,6 @@ check_k10b() {
 	mkdir -p "$scratch/judge"
 	cp "$ENVOY_DIR"/internal/cipher/judge/*.go "$scratch/judge/"
 	rm -f "$scratch/judge"/*_test.go
-	# The scratch uses the successful first listing's selected toolchain, matched by exact raw
-	# GOVERSION, last release tag and resolved root, with automatic switching disabled.
 	printf 'module github.com/sjawhar/envoy\n' >"$scratch/go.mod"
 	printf 'package judge\n\nimport _ "github.com/anthropics/anthropic-sdk-go"\n' >"$scratch/judge/scratch_provider.go"
 	local control_imports control_status control_found=""
