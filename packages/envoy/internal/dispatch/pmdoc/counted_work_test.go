@@ -537,9 +537,12 @@ const countedWindowMemoryLimit = 256 << 20
 //     in 1024, chosen at random (runtime.typeAssert, runtime.interfaceSwitch).
 //   - It grows a P's timer heap when a timer is added past the heap's capacity
 //     (runtime.(*timers).addHeap), and that capacity is whatever the timers before the window left.
-//     Each block ID the operation mints reads crypto/rand, which starts a timer of its own.
+//     Minting a block ID starts no timer: the ids draw on a buffer that reads crypto/rand once
+//     per blockIDEntropyIDs ids, and crypto/rand starts its one timer only on the process's
+//     first read (crypto/internal/sysrand.Read).
 //
-// The operation asks for none of these bytes. The timer it starts is still counted.
+// The operation asks for none of these bytes. A timer it starts is still counted; only the
+// heap's growth is left out.
 func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
