@@ -64,7 +64,10 @@
 # Needs bash, curl, git (a1's source audit), jq, go, perl and psql. DEV_BROKER_POSTGRES_URL is
 # passed to dev-airlock.sh as it is, so a pod with no container runtime names its test server
 # there. k10b needs no stack and takes seconds; every other check starts one stack (k10 starts two)
-# and takes a few minutes.
+# and takes a few minutes. A DEV_BROKER_BINARIES bundle, which dev-broker.sh copies in place of
+# its six builds, is taken only when this tree built every binary of it
+# (stack_binaries_from_this_tree); a bundle of another tree is refused with 2 before anything
+# starts.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -146,6 +149,39 @@ a1 | a2 | a3 | a4 | a5 | a6 | b1 | b2 | b3 | b4 | b5 | k10 | k10b | k10c | k10d 
 	;;
 esac
 
+# stack_binaries_from_this_tree refuses a DEV_BROKER_BINARIES bundle that the tree under test did
+# not build, so that no check runs brokers or clients of another tree. Go writes into each binary
+# the build ID of its main package's compiled archive (the middle two of the four parts `go tool
+# buildid` prints: the action ID and the content ID of main.a), and `go list -export` answers that
+# ID for the package as this tree compiles it now - its sources and every dependency's, the
+# toolchain and the build settings - out of the build cache, linking nothing. A binary whose ID is
+# another, or whose ID or package cannot be read, is refused, naming the binary and both IDs. The
+# six entries are dev-broker.sh's BINARY_ENTRIES: <binary>=<command directory under cmd/>.
+stack_binaries_from_this_tree() {
+	[ -n "${DEV_BROKER_BINARIES:-}" ] || return 0
+	local entry bin pkg have want refused=0
+	for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
+		agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay; do
+		bin="$DEV_BROKER_BINARIES/${entry%%=*}"
+		pkg="./cmd/${entry#*=}"
+		have="$(go tool buildid "$bin" 2>/dev/null)" || have=""
+		[[ "$have" == */*/*/* ]] && have="$(cut -d/ -f2,3 <<<"$have")" || have=""
+		want="$(cd "$ENVOY_DIR" && go list -export -f '{{.BuildID}}' "$pkg" 2>/dev/null)" || want=""
+		if [ -z "$want" ]; then
+			echo "judge-check: refused: go list -export answered no build ID for $pkg in $ENVOY_DIR, so $bin cannot be tied to this tree" >&2
+			refused=1
+		elif [ "$have" != "$want" ]; then
+			echo "judge-check: refused: $bin was not built from this tree: its main package's build ID is '${have:-unreadable}', and $pkg in $ENVOY_DIR builds '$want'" >&2
+			refused=1
+		fi
+	done
+	if [ "$refused" != 0 ]; then
+		echo "judge-check: build DEV_BROKER_BINARIES again from this tree, or unset it so that dev-broker.sh builds the six" >&2
+		exit 2
+	fi
+}
+if [ "$CHECK_ID" != k10b ]; then stack_binaries_from_this_tree; fi
+
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-$CHECK_ID.XXXXXX")"
 STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
@@ -223,6 +259,19 @@ assert() { # <status> <what the property is> <what was seen>
 	else
 		fail "$2 — $3"
 	fi
+}
+
+# step runs one step a property rests on - a reread, a set of tags, a request, a release, a write
+# a case makes by hand - and answers its status. A step that fails is its own FAIL line, naming
+# the step, so that no property passes over a step that did not happen; the caller also counts it
+# against the property it was for. A command whose failure is the outcome a case reads is not a
+# step: the case reads that outcome itself.
+step() { # <what the step is> <command> [argument...]
+	local what="$1" rc=0
+	shift
+	"$@" || rc=$?
+	if [ "$rc" != 0 ]; then fail "the step \"$what\" did not happen (exit $rc)"; fi
+	return "$rc"
 }
 
 report() {
@@ -368,11 +417,18 @@ reread_all() { # <name>
 # set_fake_tags replaces one secret's tags in the stack's memory store, and upsert_fake_secret
 # (lib/judge-check-controls.sh) adds or replaces a whole secret. They are how a check gets a name
 # the stack does not hold, or moves the policy version, without writing a profiles file of its own.
+# set_fake_tags fails, and leaves the store as it was, for a name the store does not hold or tags
+# that are no JSON object.
 set_fake_tags() { # <store name> <tags json>
 	local tmp="$WORK_DIR/memory-secrets.json"
-	jq --arg name "$1" --argjson tags "$2" \
-		'.secrets = [.secrets[] | if .name == $name then .tags = $tags else . end]' \
-		"$AIRLOCK_MEMORY_SECRETS_FILE" >"$tmp"
+	if ! jq -e --arg name "$1" --argjson tags "$2" '
+		if ($tags | type) == "object" and any(.secrets[]; .name == $name)
+		then .secrets = [.secrets[] | if .name == $name then .tags = $tags else . end]
+		else error("no secret \($name) to retag") end' \
+		"$AIRLOCK_MEMORY_SECRETS_FILE" >"$tmp"; then
+		rm -f "$tmp"
+		return 1
+	fi
 	cat "$tmp" >"$AIRLOCK_MEMORY_SECRETS_FILE"
 	rm -f "$tmp"
 }
@@ -488,14 +544,19 @@ request_detail() { agent-secrets status "$1" --json 2>/dev/null | jq -r '.detail
 # listed answers "yes" when GET /v1/pending — the broker's page and every Dispatch Inbox, which
 # relays it — lists a record for the stack's approver, and "no" when it does not. A record the
 # judge holds (judge_until ahead, a request for judge keys alone) is held off it. listed_for reads
-# the list of another approver.
+# the list of another approver. Either answers yes or no only from a pending list it read: an
+# answer of the route that holds no list (an error body, a refusal, no answer at all) is
+# "unread", which no caller's "yes" or "no" matches, so a property read from it fails.
 listed() { # <record id>
 	listed_for "$AIRLOCK_APPROVER" "$1"
 }
 
 listed_for() { # <approver email> <record id>
-	account_get "/v1/pending?approver=$1" |
-		jq -r --arg r "$2" 'if ([.pending[]? | select(.record_id == $r)] | length) > 0 then "yes" else "no" end'
+	local body
+	body="$(account_get "/v1/pending?approver=$1")" || body=""
+	jq -r --arg r "$2" 'if type == "object" and (.pending | type) == "array"
+		then (if any(.pending[]; .record_id == $r) then "yes" else "no" end)
+		else "unread" end' <<<"${body:-null}" 2>/dev/null || echo unread
 }
 
 # cancel_pending cancels every request of this session that is still pending, so one case's
@@ -508,14 +569,16 @@ cancel_pending() {
 }
 
 # release releases a grant's values as the CLI does, leaving the grant's proxy password in
-# PROXY_PASSWORD and its placeholder in PLACEHOLDER. Neither ever reaches the output.
+# PROXY_PASSWORD and its placeholder in PLACEHOLDER. Neither ever reaches the output. It fails
+# when the release answered no proxy password or no placeholder for the name.
 release() { # <grant id> <name>
 	local url proof RELEASE_JSON
 	url="$AGENT_SECRETS_URL/v1/grants/$1/values"
 	proof="$(agent-secrets sign --method POST --url "$url")"
 	RELEASE_JSON="$(curl -sS -X POST -H "Proof: $proof" "$url")"
-	PLACEHOLDER="$(printf '%s' "$RELEASE_JSON" | jq -r --arg n "$2" '.airlock.names[$n].value // ""')"
-	PROXY_PASSWORD="$(printf '%s' "$RELEASE_JSON" | jq -r '.airlock.proxy_password // ""')"
+	PLACEHOLDER="$(printf '%s' "$RELEASE_JSON" | jq -r --arg n "$2" '.airlock.names[$n].value // ""' 2>/dev/null)"
+	PROXY_PASSWORD="$(printf '%s' "$RELEASE_JSON" | jq -r '.airlock.proxy_password // ""' 2>/dev/null)"
+	[ -n "$PLACEHOLDER" ] && [ -n "$PROXY_PASSWORD" ]
 }
 
 # proxy_for is the proxy URL of one proxy password at one address, credential and all. It is
@@ -769,6 +832,70 @@ forge_judged_approval() { # <request id> <record id> <name bound to S>
 		commit;
 	SQL
 	psql_stack -f "$sql" >/dev/null || { fail "the $mode authority forgery did not apply"; return 1; }
+}
+
+# forge_premigration_fixture writes b1's pre-change rows into a database URL that holds the schema
+# up to migration 0058, and fails when psql refuses any of them: a granted ordinary person
+# request, a granted judged request (a historical legacy judge grant, for the decision_record_id
+# backfill) and a pending judge request with one approval key and one automatic companion. This
+# script writes the records' tables, so this is where b1's fixture rows of them are written.
+forge_premigration_fixture() { # <db url> <enrollment id> <ordinary request> <ordinary record> <ordinary grant> <judged request> <judged record> <pending request> <pending record>
+	local url="$1" enr_id="$2" ord_req="$3" ord_rec="$4" ord_grant="$5" jg_req="$6" jg_rec="$7" jp_req="$8" jp_rec="$9"
+	local ord_body='agent-secrets-record/v1
+{"approver":"approver@example.test","request":"ordinary-signed-request"}'
+	local jg_body='agent-secrets-record/v1
+{"approver":"approver@example.test","request":"judged-signed-request"}'
+	local jp_body='agent-secrets-record/v1
+{"approver":"approver@example.test","request":"pending-judge-signed-request"}'
+	pg_url_run "$url" psql -q -v ON_ERROR_STOP=1 <<SQL
+insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
+  values ('00000000-0000-4000-8000-0000000000b1', 'approver@example.test', 'b1-host', 'b1-launcher-key', '{}', now() + interval '1 day');
+insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
+  values ('$enr_id', 'session', 'b1-box', 'approver@example.test', 'b1-thumbprint',
+          '00000000-0000-4000-8000-0000000000b1', now() + interval '1 hour');
+
+-- 1. Granted ordinary person request.
+insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at)
+  values ('$ord_rec', '$ord_body', 'agent_secret', 'approver@example.test', '$enr_id', now() + interval '12 hours');
+insert into credential_request_events (record_id, event, actor, login)
+  values ('$ord_rec', 'approved', 'human:approver@example.test', 'approver@example.test');
+insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, record_id, decided_at, decided_by)
+  values ('$ord_req', '$enr_id', 'ordinary work', 'granted', 'approver@example.test', 'v1', 900, '$ord_rec', now(), 'human:approver@example.test');
+insert into request_secrets (request_id, name, decision, source)
+  values ('$ord_req', 'ORDINARY_KEY', 'approval', 'memory:ordinary-key');
+insert into grants (id, request_id, enrollment_id, approver, expires_at)
+  values ('$ord_grant', '$ord_req', '$enr_id', 'approver@example.test', now() + interval '15 minutes');
+
+-- 2. Granted judged request (historical legacy judge grant, for decision_record_id backfill check).
+insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at)
+  values ('$jg_rec', '$jg_body', 'agent_secret', 'approver@example.test', '$enr_id', now() + interval '12 hours');
+insert into credential_request_events (record_id, event, actor)
+  values ('$jg_rec', 'approved', 'judge:$AIRLOCK_JUDGE_MODEL');
+insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, record_id, decided_at, decided_by, judge_until)
+  values ('$jg_req', '$enr_id', 'judged work', 'granted', 'approver@example.test', 'v1', 600, '$jg_rec', now(), 'judge:$AIRLOCK_JUDGE_MODEL', now() + interval '2 minutes');
+insert into request_secrets (request_id, name, decision, source)
+  values ('$jg_req', 'JUDGED_GRANTED_KEY', 'approval', 'memory:judged-granted-key');
+
+-- 3. Pending judge request with one approval key and one automatic companion.
+insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at)
+  values ('$jp_rec', '$jp_body', 'agent_secret', 'approver@example.test', '$enr_id', now() + interval '12 hours');
+insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, record_id, judge_until)
+  values ('$jp_req', '$enr_id', 'pending judged work', 'pending', 'approver@example.test', 'v1', 600, now() + interval '12 hours', '$jp_rec', now() + interval '2 minutes');
+insert into request_secrets (request_id, name, decision, source)
+  values ('$jp_req', 'PENDING_JUDGED_KEY', 'approval', 'memory:pending-judged-key'),
+         ('$jp_req', 'AUTO_COMPANION_KEY', 'automatic', 'memory:auto-companion-key');
+SQL
+}
+
+# forge_event_actor makes the approved event of a request's scoped record of one name name another
+# actor than the key row's, which breaks that key's chain, and fails when no such event was
+# changed. This script writes the records' tables, so a4's forgery of an event is written here.
+forge_event_actor() { # <request id> <name>
+	local scoped changed
+	scoped="$(psql_stack -c "select decision_record_id from request_secrets where request_id='$1' and name='$2'")" || return 1
+	[ -n "$scoped" ] || return 1
+	changed="$(psql_stack -c "with changed as (update credential_request_events set actor='human:forged@example.test',login='forged@example.test' where record_id='$scoped' and event='approved' returning 1) select count(*) from changed")" || return 1
+	[ "$changed" = 1 ]
 }
 
 # airlock_refusal_holds reports whether any broker of this stack wrote a refusal record of the

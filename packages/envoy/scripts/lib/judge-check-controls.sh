@@ -82,20 +82,29 @@ go_test_passed() { # <exit code> <log>
 		! grep -qE "$GO_TEST_UNPROVEN" "$2"
 }
 
-# go_test_failed_assertion returns 0 only when the Go test exited nonzero on an
-# actual test assertion (--- FAIL:), never on a build failure, setup failure,
-# skip or empty test selection (GO_TEST_UNPROVEN). Optional third argument pins expected
-# failure text.
-go_test_failed_assertion() { # <exit code> <log> [expected grep -E pattern]
+# go_test_failed_assertion returns 0 only when the Go test exited nonzero on an actual test
+# assertion (--- FAIL:) whose output holds the expected failure text, the named test's own
+# t.Fatalf or t.Errorf words, and never on a build failure, setup failure, skip or empty test
+# selection (GO_TEST_UNPROVEN). A control that names no expected text proves nothing and is
+# refused: a test that failed for another reason than the one the control is about is no control.
+go_test_failed_assertion() { # <exit code> <log> <expected grep -E pattern>
 	[ "$1" != 0 ] &&
+		[ -n "${3:-}" ] &&
 		grep -qE '^--- FAIL:' "$2" &&
 		! grep -qE "$GO_TEST_UNPROVEN" "$2" &&
-		{ [ -z "${3:-}" ] || grep -qE "$3" "$2"; }
+		grep -qE "$3" "$2"
 }
 
-# run_control_test_and_assert mutates a disposable copy, runs one named Go test
-# and asserts that it fails on its assertion rather than compiling/skipping.
-# Leaves CONTROL_TREE and CONTROL_LOG set for callers that also build a broker.
+# go_test_summary is one line of what a named Go test's run said: each test's PASS, FAIL or SKIP
+# line, each assertion's file:line line, and a build or setup failure.
+go_test_summary() { # <log>
+	grep -E '^[[:space:]]*--- (PASS|FAIL|SKIP):|[[:alnum:]_]+_test\.go:[0-9]+:|FAIL[[:space:]]|\[build failed\]|\[setup failed\]' "$1" 2>/dev/null | cut -c1-300 | tr '\n' ' '
+}
+
+# run_control_test_and_assert mutates a disposable copy, runs one named Go test and asserts that
+# it fails on its assertion with the expected failure text, rather than compiling, skipping or
+# failing for another reason. Leaves CONTROL_TREE and CONTROL_LOG set for callers that also build a
+# broker.
 run_control_test_and_assert() { # <label> <file-rel> <perl> <pkg> <regex> <pattern> <sentence>
 	local label="$1" rel="$2" script="$3" pkg="$4" regex="$5" pat="$6" sentence="$7"
 	use_control_tree "$label"
@@ -109,13 +118,13 @@ run_control_test_and_assert() { # <label> <file-rel> <perl> <pkg> <regex> <patte
 	local rc=0
 	run_named_go_test "$CONTROL_TREE" "$pkg" "$regex" "$CONTROL_LOG" || rc=$?
 	local summary
-	summary="$(grep -E '^[[:space:]]*--- (PASS|FAIL|SKIP):|[[:alnum:]_]+_test\.go:[0-9]+:|FAIL[[:space:]]|\[build failed\]|\[setup failed\]' "$CONTROL_LOG" | tr '\n' ' ')"
-	control "$label ($pkg::$regex): exit=$rc — $summary"
+	summary="$(go_test_summary "$CONTROL_LOG")"
+	control "$label ($pkg::$regex): exit=$rc, expected failure text /$pat/ — $summary"
 	if go_test_failed_assertion "$rc" "$CONTROL_LOG" "$pat"; then
-		pass "$sentence — $summary"
+		pass "$sentence, on its failure text /$pat/ — $summary"
 		return 0
 	fi
-	fail "$sentence — exit=$rc, $summary"
+	fail "$sentence, on its failure text /$pat/ — exit=$rc, $summary"
 	return 1
 }
 

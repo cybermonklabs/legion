@@ -23,7 +23,8 @@
 #   (g) go_test_passed and go_test_failed_assertion (lib/judge-check-controls.sh), which read a
 #       named Go test's run, take a run that passed, root and nested, as a pass and a failed
 #       assertion with its expected text as a control's failure, and refuse a SKIP at any depth,
-#       other assertion text, and a build or setup failure, no test files or no test run;
+#       other assertion text, a control that names no expected text, and a build or setup failure,
+#       no test files or no test run;
 #   (h) judge-check.sh's report says UNKNOWN, and fails, when the run evaluated no property, and
 #       counts a run with one property failing as failed;
 #   (i) log_records returns the complete JSON lines of its named message alone, omits malformed
@@ -61,6 +62,16 @@
 #   (q) b2's request-shape reader passes two calls of one key and one guidance each, and fails a
 #       call that names its own key in keys and carries the other key's guidance elsewhere in
 #       its user object.
+#   (r) dev-airlock.sh's pg_identity reads two spellings of one Postgres server and database as
+#       one identity and another database, port or host as another, and dev-airlock.sh refuses
+#       with 2, naming OMP_SESSION_SQL_DSN_FILE and neither URL, and making nothing, a run whose
+#       session store file names its server and database, and starts one whose file names
+#       another database of that server.
+#   (s) stack_binaries_from_this_tree takes a DEV_BROKER_BINARIES bundle whose every binary this
+#       tree built, refuses with 2 a stale binary naming it and both build IDs, and refuses a
+#       tree whose build ID go list cannot answer;
+#   (t) step records a FAIL line for a step that did not happen, set_fake_tags and release fail
+#       for what they could not do, and forge_event_actor fails when it changed no event.
 # The libs are sourced into this shell, each other function is read out of the script that
 # defines it, and all of them run here. Needs bash, jq, perl, python3, git and Linux's /proc.
 set -euo pipefail
@@ -125,6 +136,10 @@ check "Go control classifier rejects a failed assertion with the wrong text" \
 cat "$work/go-assertion.log" "$work/go-nested-skip.log" >"$work/go-fail-with-skip.log"
 check "Go control classifier rejects an assertion failure with a nested SKIP" \
   test "$(go_test_failed_assertion 1 "$work/go-fail-with-skip.log" && echo assertion || echo refused)" = refused
+check "Go control classifier rejects a nested SKIP even where the expected text is there" \
+  test "$(go_test_failed_assertion 1 "$work/go-fail-with-skip.log" 'expected assertion' && echo assertion || echo refused)" = refused
+check "Go control classifier rejects a failed assertion with no expected text, so a control names the failure it is about" \
+  test "$(go_test_failed_assertion 1 "$work/go-assertion.log" && echo assertion || echo refused)" = refused
 for go_bad_case in build setup no-files no-tests; do
   case "$go_bad_case" in
     build) go_bad_line='FAIL example [build failed]' ;;
@@ -140,6 +155,8 @@ for go_bad_case in build setup no-files no-tests; do
     test "$(go_test_passed 0 "$work/go-pass-with-$go_bad_case.log" && echo pass || echo refused)" = refused
   check "Go control classifier rejects an assertion failure with $go_bad_case output" \
     test "$(go_test_failed_assertion 1 "$work/go-fail-with-$go_bad_case.log" && echo assertion || echo refused)" = refused
+  check "Go control classifier rejects an assertion failure with $go_bad_case output even where the expected text is there" \
+    test "$(go_test_failed_assertion 1 "$work/go-fail-with-$go_bad_case.log" 'expected assertion' && echo assertion || echo refused)" = refused
 done
 # A root SKIP with no PASS line, and a build failure that ran no test and printed no --- FAIL: line.
 printf '=== RUN   TestX\n--- SKIP: TestX (0.00s)\nPASS\n' >"$work/go-root-skip.log"
@@ -763,6 +780,187 @@ shape_leak="$(shape_of "$(jq -sc . <(shape_call "$shape_ka" "$shape_ga" "$shape_
 check "b2's request-shape reader passes two calls of one key and one guidance each, and fails a call that also carries the other key's guidance" \
   test "clean=$shape_clean leak=$shape_leak" != "clean=k1,k2 leak=k1,k2" -a "$shape_clean" = "k1,k2"
 [[ "$shape_leak" != "k1,k2" ]] || printf 'b2 shape reader answered %s for a call holding the other key'"'"'s guidance\n' "$shape_leak"
+
+# --- (r) dev-airlock.sh refuses the Postgres of the agents' session store. pg_identity is read
+# out of dev-airlock.sh and run on spellings of one server and database, which must read as one
+# identity, and on another database, port and host, which must not; then the real dev-airlock.sh
+# is run with OMP_SESSION_SQL_DSN_FILE naming DEV_BROKER_POSTGRES_URL's server and database, and
+# with it naming another database of that server, against recording stand-ins of every command
+# the stack would start. ---
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$script_dir/lib/pg-url.sh"
+definition="$(sed -n '/^pg_identity() {/,/^}/p' "$script_dir/dev-airlock.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: dev-airlock.sh defines no pg_identity()\n'; exit 1; }
+eval "$definition"
+identity_stack='postgres://tester:not-a-secret@127.0.0.1:5999/postgres?sslmode=disable'
+same_identity() { # <url>: pg_identity of url shares a line with identity_stack's
+  local a b
+  a="$(pg_identity "$1")" && b="$(pg_identity "$identity_stack")" && grep -qxF -f <(printf '%s\n' "$a") <<<"$b"
+}
+different_identity() { ! same_identity "$1"; }
+check "pg_identity reads localhost, a port in the query string and another user and password as the same server and database" \
+  same_identity 'postgresql://omp:other-pass-not-a-secret@LOCALHOST/postgres?port=5999'
+check "pg_identity reads a dbname= in the query string and a Unix socket directory as the same server and database" \
+  same_identity 'postgres://omp@%2Frun%2Fpostgresql:5999/other?dbname=postgres'
+check "pg_identity reads another database of the same server as another identity" \
+  different_identity 'postgres://tester@127.0.0.1:5999/omp_sessions'
+check "pg_identity reads another port of the same host as another identity" \
+  different_identity 'postgres://tester@127.0.0.1:5432/postgres'
+check "pg_identity reads another host as another identity" \
+  different_identity 'postgres://tester@db.internal.example:5999/postgres'
+guard_dir="$work/session-guard"
+mkdir -p "$guard_dir/bin" "$guard_dir/tmp"
+for stub in psql curl docker go; do
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" %s "$*" >>%q\nexit 1\n' "$stub" "$guard_dir/calls" >"$guard_dir/bin/$stub"
+  chmod +x "$guard_dir/bin/$stub"
+done
+printf 'postgresql://omp:session-canary-not-a-secret@localhost/postgres?port=5999\n' >"$guard_dir/same"
+printf 'postgres://omp:session-canary-not-a-secret@127.0.0.1:5999/omp_sessions\n' >"$guard_dir/other"
+guard_run() { # <session url file>: dev-airlock.sh's exit status, its output in guard_dir/out
+  local rc=0
+  : >"$guard_dir/calls"
+  PATH="$guard_dir/bin:$PATH" TMPDIR="$guard_dir/tmp" DEV_BROKER_POSTGRES_URL="$identity_stack" OMP_SESSION_SQL_DSN_FILE="$1" DEV_BROKER_BINARIES='' \
+    timeout 120 bash "$script_dir/dev-airlock.sh" --one-broker >"$guard_dir/out" 2>&1 || rc=$?
+  echo "$rc"
+}
+guard_status="$(guard_run "$guard_dir/same")"
+guard_refused() {
+  [[ "$guard_status" == 2 ]] && grep -q '^dev-airlock: refused: OMP_SESSION_SQL_DSN_FILE names' "$guard_dir/out" &&
+    ! grep -qiE 'canary|not-a-secret|5999|localhost|127\.0\.0\.1|postgres(ql)?://' "$guard_dir/out" &&
+    [[ ! -s "$guard_dir/calls" ]] && [[ -z "$(find "$guard_dir/tmp" -mindepth 1)" ]]
+}
+check "dev-airlock.sh refuses with 2 a run whose OMP_SESSION_SQL_DSN_FILE names its Postgres server and database, naming the setting and neither URL, and makes nothing" \
+  guard_refused
+guard_refused || { printf 'dev-airlock.sh exited %s, saying:\n' "$guard_status"; cat "$guard_dir/out" "$guard_dir/calls"; }
+guard_status="$(guard_run "$guard_dir/other")"
+guard_passed() {
+  ! grep -q 'OMP_SESSION_SQL_DSN_FILE' "$guard_dir/out" && grep -q '^dev-airlock: workdir ' "$guard_dir/out" &&
+    grep -q '^dev-airlock: starting dev-broker.sh' "$guard_dir/out"
+}
+check "dev-airlock.sh starts a run whose OMP_SESSION_SQL_DSN_FILE names another database of its server (it goes on to make its work directory and start dev-broker.sh)" \
+  guard_passed
+guard_passed || { printf 'dev-airlock.sh exited %s, saying:\n' "$guard_status"; cat "$guard_dir/out"; }
+
+# --- (s) stack_binaries_from_this_tree (judge-check.sh) takes a DEV_BROKER_BINARIES bundle only
+# when the tree built every binary of it. A stand-in go answers `go tool buildid <binary>` with
+# the four-part ID written in the binary, and `go list -export` with the tree's ID of each
+# command's main package (the file tree-ids holds); a bundle of matching IDs passes, one stale
+# binary is refused with 2 naming it and both IDs, and a tree whose ID go list cannot answer is
+# refused, never passed. ---
+definition="$(sed -n '/^stack_binaries_from_this_tree() {/,/^}/p' "$script_dir/judge-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no stack_binaries_from_this_tree()\n'; exit 1; }
+eval "$definition"
+bundle_dir="$work/bundle"
+mkdir -p "$bundle_dir/bin" "$bundle_dir/bundle" "$bundle_dir/envoy"
+cat >"$bundle_dir/bin/go" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+"tool buildid") cat "\$3" ;;
+"list -export") grep "^\${5#./cmd/} " "$bundle_dir/tree-ids" | cut -d' ' -f2 ;;
+*) exit 1 ;;
+esac
+EOF
+chmod +x "$bundle_dir/bin/go"
+: >"$bundle_dir/tree-ids"
+for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
+  agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay; do
+  printf '%s main-action-%s/main-content-%s\n' "${entry#*=}" "${entry#*=}" "${entry#*=}" >>"$bundle_dir/tree-ids"
+  printf 'link-action/main-action-%s/main-content-%s/link-content' "${entry#*=}" "${entry#*=}" >"$bundle_dir/bundle/${entry%%=*}"
+done
+bundle_run() { # the exit status and the refusal lines of stack_binaries_from_this_tree on the bundle
+  local rc=0
+  (PATH="$bundle_dir/bin:$PATH" DEV_BROKER_BINARIES="$bundle_dir/bundle" ENVOY_DIR="$bundle_dir/envoy" \
+    stack_binaries_from_this_tree) >"$bundle_dir/out" 2>&1 || rc=$?
+  printf '%s:%s' "$rc" "$(grep -c '^judge-check: refused: ' "$bundle_dir/out")"
+}
+check "the stack binaries check takes a bundle whose every binary this tree built" \
+  test "$(bundle_run)" = "0:0"
+printf 'link-action/main-action-cipherd/stale-content/link-content' >"$bundle_dir/bundle/broker"
+bundle_said="$(bundle_run)"
+# shellcheck disable=SC2016 # expanded by the inner shell from its arguments
+check "the stack binaries check refuses with 2 a stale broker in the bundle, naming it and both build IDs" \
+  bash -c '[[ "$1" == 2:1 ]] && grep -qF "refused: $2/broker was not built from this tree: its main package'"'"'s build ID is '"'"'main-action-cipherd/stale-content'"'"', and ./cmd/cipherd in $3 builds '"'"'main-action-cipherd/main-content-cipherd'"'"'" "$4"' \
+  _ "$bundle_said" "$bundle_dir/bundle" "$bundle_dir/envoy" "$bundle_dir/out"
+[[ "$bundle_said" == 2:1 ]] || { printf 'the stale bundle answered %s:\n' "$bundle_said"; cat "$bundle_dir/out"; }
+printf 'link-action/main-action-cipherd/main-content-cipherd/link-content' >"$bundle_dir/bundle/broker"
+: >"$bundle_dir/tree-ids"
+check "the stack binaries check refuses a bundle when go list answers no build ID for the tree" \
+  test "$(bundle_run)" = "2:6"
+
+# --- (t) A step a property rests on is no silent pass. step (judge-check.sh) runs a command and
+# answers its status, and a step that failed is a FAIL line of its own naming it; set_fake_tags
+# fails, and leaves the store as it was, for a name the store does not hold and for tags that are
+# no JSON object; release fails when the release answered no proxy password or no placeholder;
+# forge_event_actor fails when it changed no approved event. ---
+for function in pass fail step set_fake_tags release forge_event_actor; do
+  definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
+  [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
+  eval "$definition"
+done
+step_seen="$(
+  VERDICTS=() TOTAL=0 PASSED=0
+  rc=0
+  step "the first step" true || rc=$?
+  one="$rc:${#VERDICTS[@]}"
+  rc=0
+  step "the second step" false || rc=$?
+  echo "$one $rc:${VERDICTS[*]}"
+)"
+check "step answers a passing step's status and records nothing, and a failing step's status with a FAIL line naming it" \
+  test "$step_seen" = '0:0 1:FAIL: the step "the second step" did not happen (exit 1)'
+[[ "$step_seen" == '0:0 1:FAIL: the step "the second step" did not happen (exit 1)' ]] || printf 'step answered: %s\n' "$step_seen"
+tags_dir="$work/set-fake-tags"
+mkdir -p "$tags_dir"
+printf '{"secrets":[{"name":"a","tags":{"x":"1"},"value":"v"}]}\n' >"$tags_dir/store.json"
+tags_seen="$(
+  # shellcheck disable=SC2034 # set_fake_tags reads both
+  WORK_DIR="$tags_dir" AIRLOCK_MEMORY_SECRETS_FILE="$tags_dir/store.json"
+  rc=0
+  set_fake_tags a '{"x":"2"}' || rc=$?
+  echo "set=$rc:$(jq -c '.secrets[0].tags' "$tags_dir/store.json")"
+  rc=0
+  set_fake_tags missing '{"x":"3"}' 2>/dev/null || rc=$?
+  echo "missing=$rc:$(jq -c '.secrets[0].tags' "$tags_dir/store.json")"
+  rc=0
+  set_fake_tags a 'not json' 2>/dev/null || rc=$?
+  echo "notjson=$([ "$rc" != 0 ] && echo refused):$(jq -c '.secrets[0].tags' "$tags_dir/store.json")"
+)"
+check "set_fake_tags sets a held name's tags, and refuses an unheld name and tags that are no JSON, leaving the store as it was" \
+  test "$(tr '\n' ' ' <<<"$tags_seen")" = 'set=0:{"x":"2"} missing=1:{"x":"2"} notjson=refused:{"x":"2"} '
+release_dir="$work/release"
+mkdir -p "$release_dir/bin"
+printf '#!/usr/bin/env bash\necho a-stand-in-proof\n' >"$release_dir/bin/agent-secrets"
+printf '#!/usr/bin/env bash\ncat "%s/answer"\n' "$release_dir" >"$release_dir/bin/curl"
+chmod +x "$release_dir/bin/agent-secrets" "$release_dir/bin/curl"
+release_seen() { # <answer>: release's status and the placeholder it read
+  printf '%s' "$1" >"$release_dir/answer"
+  (
+    # shellcheck disable=SC2034 # release reads it
+    AGENT_SECRETS_URL=http://127.0.0.1:1
+    PATH="$release_dir/bin:$PATH"
+    rc=0
+    release grant-1 KEY || rc=$?
+    echo "$rc:$PLACEHOLDER"
+  )
+}
+check "release answers the placeholder of a release that gave a password and one for the name, and fails for an answer that gave neither" \
+  test "$(release_seen '{"airlock":{"proxy_password":"pw","names":{"KEY":{"value":"ph"}}}}') $(release_seen '{"code":"GRANT_NOT_LIVE"}') $(release_seen 'not json')" = "0:ph 1: 1:"
+event_forged() { # <scoped record>|<changed count>: forge_event_actor's status on those psql answers
+  (
+    answers="$1"
+    psql_stack() {
+      case "$*" in
+        *"select decision_record_id"*) printf '%s\n' "${answers%%|*}" ;;
+        *) printf '%s\n' "${answers#*|}" ;;
+      esac
+    }
+    rc=0
+    forge_event_actor request-1 KEY || rc=$?
+    echo "$rc"
+  )
+}
+check "forge_event_actor succeeds for one approved event changed, and fails for a key with no scoped record and for no event changed" \
+  test "$(event_forged 'rec-1|1') $(event_forged '|0') $(event_forged 'rec-1|0')" = "0 1 1"
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

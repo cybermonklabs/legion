@@ -223,6 +223,11 @@ a check can mount as a broker's self-signed pair.
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/dev-airlock.sh
 ```
 
+`dev-airlock.sh` refuses, with exit 2 and a line naming `OMP_SESSION_SQL_DSN_FILE` and neither URL, to start when that setting is in the environment and its file names the Postgres server and database the run would use: `DEV_BROKER_POSTGRES_URL`, or without it the `dispatch-pg` container's `postgres` database.
+That file holds the URL of the store every agent's session is written to, and a stack on it would create and drop databases beside the sessions.
+The two are compared by server and database, not as text (`pg_identity`): `localhost` and `127.0.0.1`, a `port=`, `host=` or `dbname=` in the query string, another user and another password all read as the same server and database, and a file that cannot be read as one `postgres://` URL is refused too.
+Nothing is created before it refuses.
+
 Everything it makes lives under `${TMPDIR:-/tmp}`, as `dev-broker.sh`'s work
 directory now does. Each bound host (`s.airlock.test` and the rest) listens on port
 443 of a loopback address of its own, because the airlock refuses a request whose
@@ -1127,12 +1132,40 @@ negative control. Selectors: `a1`–`a6` (tier validation, Azure shapes and clas
 profile narrowing and source preservation, routing and live holds, deterministic vetoes across
 create/result/use, lifetimes, CLI and settings), `b1`–`b5` (migration `0059` backfill, framework
 calls and reserved purposes, failure/handover/two-owner pending lists, commit-barrier and
-terminal-state races, audit persistence and owner-scoped revoke), plus the existing `k10`, `k10b`,
+terminal-state races, the sweep's retry of a failed final grant check, audit persistence and
+owner-scoped revoke), plus the existing `k10`, `k10b`,
 `k10c`, `k10d`, `k10e`, `k10f`, `k10g`, `k43` (using the native keyed model barrier) and `k8j`
 checks. Passing `--keep-stack` to `b3` retains an actionable two-owner partial-handover request and
-prints its approval URL for browser inspection. `judge-check.test.sh` tests the stack and control
-helpers, the help's list of checks and the refusal of an unknown one, the classified source audit
-and the Go test classification, with no stack, no broker build and no Postgres.
+prints its approval URL for browser inspection.
+
+`a4` drives each of its six vetoes (an excluded requester, a denied project, unread or stale group
+state, a withheld source, a revoked enrollment and an invalid chain) at three moments, at creation,
+between creation and the result (the model's call held at a barrier while the one fact changes) and
+between the result and use, and prints a `PASS:` or `FAIL:` line for each; the table is above
+`check_a4` in `lib/judge-check-tier.sh`. A step a case rests on (a reread, a set of tags, a request,
+a release) runs through `step`, so a step that did not happen is a `FAIL:` line naming it, never a
+silent pass.
+
+A negative control that runs a Go test names the failure text it requires, the test's own
+`t.Fatalf` words (`go_test_failed_assertion` refuses a control with none), so a control that fails
+for another reason is a `FAIL:` line. A control that runs a broker reads the broker's own refusal
+or log line.
+
+`DEV_BROKER_BINARIES` is taken only when this tree built every binary of the bundle
+(`stack_binaries_from_this_tree`): the build ID Go writes into each binary, `go tool buildid`, must
+be the one `go list -export` answers for that command's main package in this tree. A binary that
+is not is refused, with exit 2 and a line naming the binary and both IDs, before anything starts.
+Unset it to have `dev-broker.sh` build the six from the tree.
+
+`judge-check.sh` writes the tables of the credential requests' records for the checks that need a
+forged or pre-migration row (`forge_judged_approval`, `forge_premigration_fixture`,
+`forge_event_actor`) and no other script does (`TestOnlyTheRequestsPackageWritesTheRecordTables`).
+
+`judge-check.test.sh` tests the stack and control helpers, the help's list of checks and the
+refusal of an unknown one, the classified source audit, the Go test classification, the readers a
+property rests on (`listed_for`, `b5_scan_value`, b2's request-shape reader), the refusal of the
+session store's Postgres by `dev-airlock.sh` and the refusal of a stale binary bundle, with no
+stack, no broker build and no Postgres.
 
 ## listener-deploy-probe.sh
 

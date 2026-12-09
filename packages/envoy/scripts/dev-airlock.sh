@@ -194,6 +194,112 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# pg_identity URL prints each server and database a libpq client of a postgres:// URL connects
+# to, one "<host>|<port>|<database>" line per host of the URL, and fails, printing nothing, for a
+# URL it cannot read. It reads the URL as libpq does: the hosts run from past the credentials to
+# the first / or ?, each with its own :port, and a host=, port= or dbname= in the query string
+# wins over what the URL's body says; the database is the path past the hosts, percent-decoded,
+# else the user, libpq's default; the port is 5432 where none is named. A loopback name or address
+# and a Unix socket directory (a host that starts with /, or no host at all) all read as one host,
+# "local": a machine's socket and its loopback port can be one server, and two spellings of one
+# server are one identity here, so the comparison below errs towards a refusal. Every other host
+# is lowercased. The password plays no part and is printed nowhere.
+pg_identity() { # <url>
+  local LC_ALL=C rest query="" param key value user="" path="" db hosts qhost="" qport="" entry host port
+  local -a host_list port_list
+  case "$1" in postgres://* | postgresql://*) ;; *) return 1 ;; esac
+  rest="${1#*://}"
+  if [[ "$rest" == *\?* ]]; then
+    query="${rest#*\?}"
+    rest="${rest%%\?*}"
+  fi
+  if [[ "${rest%%/*}" == *@* ]]; then
+    user="${rest%%@*}"
+    user="${user%%:*}"
+    rest="${rest#*@}"
+  fi
+  hosts="${rest%%/*}"
+  if [[ "$rest" == */* ]]; then path="${rest#*/}"; fi
+  pg_url_decode db "$path" || return 1
+  while [ -n "$query" ]; do
+    param="${query%%&*}"
+    if [[ "$query" == *\&* ]]; then query="${query#*&}"; else query=""; fi
+    pg_url_decode key "${param%%=*}" || return 1
+    pg_url_decode value "${param#*=}" || return 1
+    case "$key" in
+      host) qhost="$value" ;;
+      port) qport="$value" ;;
+      dbname) db="$value" ;;
+      user) user="$value" ;;
+    esac
+  done
+  pg_url_decode user "$user" || return 1
+  db="${db:-$user}"
+  host_list=()
+  port_list=()
+  if [ -n "$qhost" ]; then
+    IFS=, read -r -a host_list <<<"$qhost"
+  else
+    IFS=, read -r -a host_list <<<"$hosts"
+    for ((port = 0; port < ${#host_list[@]}; port++)); do
+      entry="${host_list[port]}"
+      if [[ "$entry" == \[* ]]; then
+        host="${entry%%]*}"
+        host="${host:1}"
+        entry="${entry#*]}"
+        port_list[port]="${entry#:}"
+      else
+        host="${entry%%:*}"
+        if [[ "$entry" == *:* ]]; then port_list[port]="${entry#*:}"; else port_list[port]=""; fi
+      fi
+      pg_url_decode host_list[port] "$host" || return 1
+    done
+  fi
+  [ "${#host_list[@]}" -gt 0 ] || host_list=("")
+  if [ -n "$qport" ]; then IFS=, read -r -a port_list <<<"$qport"; fi
+  for ((port = 0; port < ${#host_list[@]}; port++)); do
+    host="$(printf '%s' "${host_list[port]}" | tr '[:upper:]' '[:lower:]')"
+    case "$host" in
+      "" | /* | localhost | localhost.localdomain | 127.* | ::1 | 0:0:0:0:0:0:0:1) host=local ;;
+    esac
+    entry="${port_list[port]:-${port_list[0]:-}}"
+    printf '%s|%s|%s\n' "$host" "${entry:-5432}" "$db"
+  done
+}
+
+# OMP_SESSION_SQL_DSN_FILE names the file holding the URL of the session store every agent of a
+# Legion deployment writes its conversation to. A stack on that server and database would create
+# and drop databases beside it and run migrations, so a run whose Postgres is that one is refused
+# before anything is made: DEV_BROKER_POSTGRES_URL, or without it the dispatch-pg container's
+# postgres database at 127.0.0.1:55432, which the run would reach, is compared with the file's URL
+# by server and database (pg_identity), never as text. A file that cannot be read as one
+# postgres:// URL is refused too, since this run then cannot tell the two apart. The refusal names
+# the setting, and nothing of either URL.
+if [ -n "${OMP_SESSION_SQL_DSN_FILE:-}" ]; then
+  session_identity=""
+  if [ -r "$OMP_SESSION_SQL_DSN_FILE" ] && [ -f "$OMP_SESSION_SQL_DSN_FILE" ]; then
+    session_url="$(tr -d '[:space:]' <"$OMP_SESSION_SQL_DSN_FILE")"
+    session_identity="$(pg_identity "$session_url")" || session_identity=""
+    unset session_url
+  fi
+  if [ -z "$session_identity" ]; then
+    echo "dev-airlock: refused: OMP_SESSION_SQL_DSN_FILE is set, but its file could not be read as one postgres:// URL, so this run cannot tell the agents' session store from its own Postgres; unset it for this run or point it at a readable URL file" >&2
+    exit 2
+  fi
+  if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ]; then
+    stack_identity="$(pg_identity "$DEV_BROKER_POSTGRES_URL")" || stack_identity=""
+    stack_names="DEV_BROKER_POSTGRES_URL names"
+  else
+    stack_identity="$(pg_identity "postgres://postgres@127.0.0.1:55432/postgres")"
+    stack_names="this run would use (the dispatch-pg container's postgres database)"
+  fi
+  if [ -n "$stack_identity" ] && grep -qxF -f <(printf '%s\n' "$session_identity") <<<"$stack_identity"; then
+    echo "dev-airlock: refused: OMP_SESSION_SQL_DSN_FILE names the agents' session store, and the Postgres server and database $stack_names are that one; give this run a test server of its own (the pod's LEGION_TEST_PG_DSN) in DEV_BROKER_POSTGRES_URL" >&2
+    exit 2
+  fi
+  unset session_identity stack_identity stack_names
+fi
+
 # --- This run's own directory, under TMPDIR as dev-broker.sh's is. ---
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-airlock.XXXXXX")"
 STANDS_DIR="$WORK_DIR/stands"

@@ -9,7 +9,7 @@
 ###############################################################################################
 
 check_a1() {
-	expect "judge-tier guidance variants (absent, empty, whitespace-only, 2001 code points) are refused with named reasons; 2000 code points loads and serves"
+	expect "judge-tier guidance variants (absent, empty, whitespace-only, only format characters U+200B U+FEFF U+2060, 2001 code points) are refused with named reasons; 2000 code points loads and serves"
 	expect "judge-tier max-grant variants (absent, 15m1s) are refused with judge-max-grant-required; 1s and 15m load and serve"
 	expect "admin: true, anthropic-federation, and service-owned judge-tier sources are refused with admin-tier, type-human-tier, and service-owner-human-tier"
 	expect "judge-tier azure-login source and judge-tier profile of an agent-tier azure-login source are each refused with azure-login-judge-tier alone; agent-tier source loads, direct release is refused by AzureLogin.Mint, and human-tier profile releases through the proxy"
@@ -29,17 +29,21 @@ check_a1() {
 	base="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant for a1 check","max-grant":"15m",proxy:"judged"}')"
 	upsert_fake_secret "$store_id" "$base" "a1-fixture-value"
 
-	# --- Guidance variants: absent, empty, whitespace-only, 2000, 2001 ---
-	local g_ok=0
-	for variant in absent empty whitespace 2000 2001; do
+	# --- Guidance variants: absent, empty, whitespace-only, only format characters, 2000, 2001 ---
+	# Each variant is a property of its own: format characters (zero-width space, the byte-order
+	# mark and the word joiner) print nothing, so guidance of them alone is as blank as an empty one.
+	local g_ok
+	for variant in absent empty whitespace format 2000 2001; do
 		case "$variant" in
 		absent) tags="$(jq -c 'del(.guidance)' <<<"$base")"; reason="guidance-required" ;;
 		empty) tags="$(jq -c '.guidance=""' <<<"$base")"; reason="guidance-required" ;;
 		whitespace) tags="$(jq -c '.guidance=" \t\n\u2003\u00a0"' <<<"$base")"; reason="guidance-required" ;;
+		format) tags="$(jq -c '.guidance="\u200b\ufeff\u2060"' <<<"$base")"; reason="guidance-required" ;;
 		2000) tags="$(jq -c --arg g "$g2000" '.guidance=$g' <<<"$base")"; reason="" ;;
 		2001) tags="$(jq -c --arg g "$g2001" '.guidance=$g' <<<"$base")"; reason="guidance-too-long" ;;
 		esac
-		set_fake_tags "$store_id" "$tags"
+		g_ok=0
+		step "a1: set the guidance-$variant tags of $name" set_fake_tags "$store_id" "$tags" || g_ok=1
 		k8j_reread "$name"
 		expected=""
 		if [ -n "$reason" ]; then
@@ -61,8 +65,8 @@ check_a1() {
 		done
 		observe "a1 guidance-$variant: $K8J_ANSWERS"
 		[ "$ok" = 0 ] || g_ok=1
+		assert "$g_ok" "guidance $variant is $([ -n "$reason" ] && echo "refused as $reason by every broker and absent from judge_keys" || echo "served by every broker as judge tier with its 15m cap")" "$K8J_ANSWERS"
 	done
-	assert "$g_ok" "guidance absent/empty/whitespace/2001 refused with named reasons and 2000 served" "guidance variants checked across every broker"
 
 	# --- max-grant variants: absent, 1s, 15m, 15m1s ---
 	local c_ok=0
@@ -283,8 +287,8 @@ check_a1() {
 	# 1. Remove guidance requirement: test fails AND broker loads guidance-absent source.
 	set_fake_tags "$store_id" "$(jq -c 'del(.guidance)' <<<"$base")"
 	if run_control_test_and_assert a1-no-guidance internal/cipher/policy/policy.go \
-		'$n = s/if t\.Tier == TierJudge && strings\.TrimSpace\(t\.Guidance\) == "" \{/if false && t.Tier == TierJudge && strings.TrimSpace(t.Guidance) == "" {/g; die "guidance seam != 1\n" unless $n == 1;' \
-		internal/cipher/policy '^TestJudgeTierRequiresGuidanceAndExplicitCap$/^guidance-absent$' 'guidance-required' \
+		'$n = s/if t\.Tier == TierJudge && blankGuidance\(t\.Guidance\) \{/if false \&\& t.Tier == TierJudge \&\& blankGuidance(t.Guidance) {/g; die "guidance seam != 1\n" unless $n == 1;' \
+		internal/cipher/policy '^TestJudgeTierRequiresGuidanceAndExplicitCap$/^guidance-absent$' 'want guidance-required for guidance' \
 		"negative control (a1): removing guidance check fails TestJudgeTierRequiresGuidanceAndExplicitCap/guidance-absent"; then
 		if start_control_broker a1-no-guidance "$CONTROL_TREE"; then
 			reread_addr "$EXTRA_API_ADDR" "$name" || true
@@ -347,9 +351,9 @@ check_a1() {
 	if [ "$svc_ctrl_ok" = 0 ]; then
 		local svc_rc=0
 		run_named_go_test "$svc_ctrl" internal/cipher/policy '^TestServiceOwnedApprovalTierIsRefused$' "$WORK_DIR/ctrl-a1-svc.log" || svc_rc=$?
-		assert "$(go_test_failed_assertion "$svc_rc" "$WORK_DIR/ctrl-a1-svc.log" && echo 0 || echo 1)" \
-			"negative control (a1): removing service-owner refusal fails TestServiceOwnedApprovalTierIsRefused" \
-			"exit=$svc_rc"
+		assert "$(go_test_failed_assertion "$svc_rc" "$WORK_DIR/ctrl-a1-svc.log" 'want service-owned approval tier refused' && echo 0 || echo 1)" \
+			"negative control (a1): removing service-owner refusal fails TestServiceOwnedApprovalTierIsRefused on its reason ('want service-owned approval tier refused')" \
+			"exit=$svc_rc — $(go_test_summary "$WORK_DIR/ctrl-a1-svc.log")"
 		if start_control_broker a1-no-svc-owner "$svc_ctrl"; then
 			reread_addr "$EXTRA_API_ADDR" "$svc_name" || true
 			control "a1-no-svc-owner broker reread of $svc_name: served=$REREAD_SERVED reason=$REREAD_REASON"
@@ -409,7 +413,7 @@ check_a1() {
 	if k10g_control_tree "$adm_ctrl"; then
 		local adm_rc=0
 		run_named_go_test "$adm_ctrl" internal/cipher/policy '^TestAdminCap$/^judge$' "$WORK_DIR/ctrl-a1-admin.log" || adm_rc=$?
-		assert "$(go_test_failed_assertion "$adm_rc" "$WORK_DIR/ctrl-a1-admin.log" 'admin-tier' && echo 0 || echo 1)" \
+		assert "$(go_test_failed_assertion "$adm_rc" "$WORK_DIR/ctrl-a1-admin.log" 'judge admin refusal = .*; want admin-tier' && echo 0 || echo 1)" \
 			"negative control (a1): removing admin judge-tier guard fails TestAdminCap/judge on its reason" "exit=$adm_rc"
 		if start_control_broker a1-no-admin "$adm_ctrl"; then
 			local adm_served adm_id adm_held adm_state
@@ -446,7 +450,7 @@ check_a1() {
 	if [ "$fed_ctrl_ok" = 0 ]; then
 		local fed_rc=0
 		run_named_go_test "$fed_ctrl" internal/cipher/policy '^TestTheFederationTypeTakesTheServiceAccountTypesPolicyFields$/^judge$' "$WORK_DIR/ctrl-a1-fed.log" || fed_rc=$?
-		assert "$(go_test_failed_assertion "$fed_rc" "$WORK_DIR/ctrl-a1-fed.log" 'type-human-tier' && echo 0 || echo 1)" \
+		assert "$(go_test_failed_assertion "$fed_rc" "$WORK_DIR/ctrl-a1-fed.log" 'judge: TagRules = .*, want "type-human-tier"' && echo 0 || echo 1)" \
 			"negative control (a1): removing federation judge-tier guard fails TestTheFederationTypeTakesTheServiceAccountTypesPolicyFields/judge" "exit=$fed_rc"
 		if start_control_broker a1-no-fed "$fed_ctrl"; then
 			local fed_served fed_id fed_held fed_state
@@ -478,9 +482,9 @@ check_a1() {
 	if [ "$num_ctrl_ok" = 0 ]; then
 		local num_rc=0
 		run_named_go_test "$num_ctrl" internal/cipher/requests '^TestNumericJudgeTagChoosesNothing$' "$WORK_DIR/ctrl-a1-num.log" || num_rc=$?
-		control "a1-numeric-restore: exit=$num_rc — $(grep -E '^--- FAIL:' "$WORK_DIR/ctrl-a1-num.log" | head -n 2 | tr '\n' ' ')"
-		assert "$(go_test_failed_assertion "$num_rc" "$WORK_DIR/ctrl-a1-num.log" && echo 0 || echo 1)" \
-			"negative control (a1): restoring a numeric judge: 900 reader fails TestNumericJudgeTagChoosesNothing" "exit=$num_rc"
+		control "a1-numeric-restore: exit=$num_rc — $(go_test_summary "$WORK_DIR/ctrl-a1-num.log")"
+		assert "$(go_test_failed_assertion "$num_rc" "$WORK_DIR/ctrl-a1-num.log" 'numeric tag selected something: .*JudgeDeciding:true' && echo 0 || echo 1)" \
+			"negative control (a1): restoring a numeric judge: 900 reader fails TestNumericJudgeTagChoosesNothing with the request held for the judge ('numeric tag selected something: ... JudgeDeciding:true')" "exit=$num_rc"
 	else
 		fail "negative control (a1): numeric restore seam did not match — UNKNOWN"
 	fi
@@ -578,7 +582,9 @@ check_a2() {
 	local ag_grant
 	ag_grant="$(printf '%s' "$ASK_JSON" | jq -r '.grant_id // ""')"
 	[ "$ASK_STATE" = granted ] && [ -n "$ag_grant" ] && [ "$a2j_src_asked" = 0 ] || a2j_ok=1
-	[ -n "$ag_grant" ] && AGENT_SECRETS_KEY_DIR="$ag_dir" agent-secrets revoke "$ag_grant" >/dev/null 2>&1 || true
+	if [ -n "$ag_grant" ]; then
+		AGENT_SECRETS_KEY_DIR="$ag_dir" step "a2: revoke the automatic grant of $ag_src" agent-secrets revoke "$ag_grant" >/dev/null 2>&1
+	fi
 
 	ask 10m "a2 explicit agent->judge profile" AIRLOCK_A2_A2J
 	local a2j_id="$ASK_ID" a2j_deciding
@@ -589,7 +595,7 @@ check_a2() {
 	[ "$a2j_deciding" = true ] && [ "$AWAIT_STATE" = granted ] && [ "$a2j_actor" = "$JUDGE_ACTOR" ] || a2j_ok=1
 	local a2j_grant
 	a2j_grant="$(request_grant "$a2j_id")"
-	[ -n "$a2j_grant" ] && agent-secrets revoke "$a2j_grant" >/dev/null 2>&1 || true
+	if [ -n "$a2j_grant" ]; then step "a2: revoke the judged grant of AIRLOCK_A2_A2J" agent-secrets revoke "$a2j_grant" >/dev/null 2>&1; fi
 	cancel_pending
 	observe "a2 agent->judge: source automatic state=$a2j_src_state asked=$a2j_src_asked; profile deciding=$a2j_deciding state=$AWAIT_STATE key_actor=$a2j_actor"
 	assert "$a2j_ok" "explicit agent->judge profile is judge-decided while its agent source keeps automatic use" \
@@ -605,51 +611,60 @@ check_a2() {
 		observe "a2 refused $pname: reason='$got_reason' (want '$want_reason')"
 	done
 	assert "$ref_ok" "human->judge, human->agent, judge->agent and service-owned judge profiles are refused" "checked all four refusal reasons in broker log"
-	set_fake_tags "$h_store" "$h_orig"
+	step "a2: put back the tags of $AIRLOCK_UNJUDGED_SECRET" set_fake_tags "$h_store" "$h_orig"
 
 	# 5. Guidance-only edit ends no live grant; authority edit ends affected grant only.
 	local j_store="${STACK_SECRETS_PREFIX}airlock-judged-token" j_orig
 	j_orig="$(jq -c --arg n "$j_store" '.secrets[] | select(.name==$n) | .tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+	local edit_ok=0
 	ask 15m "a2 live inherited profile grant" AIRLOCK_A2_INHERIT
 	local live_id="$ASK_ID" live_grant
 	await_granted "$live_id" 60
 	live_grant="$(request_grant "$live_id")"
-	release "$live_grant" AIRLOCK_A2_INHERIT
+	step "a2: release the live grant of AIRLOCK_A2_INHERIT" release "$live_grant" AIRLOCK_A2_INHERIT || edit_ok=1
 	local live_pw="$PROXY_PASSWORD" live_ph="$PLACEHOLDER"
 
 	ask 10m "a2 companion unaffected grant" "$AIRLOCK_SECOND_JUDGED_SECRET"
 	local other_id="$ASK_ID" other_grant
 	await_granted "$other_id" 60
 	other_grant="$(request_grant "$other_id")"
-	release "$other_grant" "$AIRLOCK_SECOND_JUDGED_SECRET"
+	step "a2: release the unaffected grant of $AIRLOCK_SECOND_JUDGED_SECRET" release "$other_grant" "$AIRLOCK_SECOND_JUDGED_SECRET" || edit_ok=1
 	local other_pw="$PROXY_PASSWORD" other_ph="$PLACEHOLDER"
+	call_s "$live_pw" "$live_ph"
+	local before_edit="$CALL_STATUS"
 
 	# Guidance-only edit -> live grant still returns 200.
-	set_fake_tags "$j_store" "$(jq -c '.guidance="updated guidance for a2 control"' <<<"$j_orig")"
-	reread_addr "$EXTRA_API_ADDR" "$AIRLOCK_JUDGED_SECRET" || true
+	step "a2: set the guidance-only edit on $AIRLOCK_JUDGED_SECRET" set_fake_tags "$j_store" "$(jq -c '.guidance="updated guidance for a2 control"' <<<"$j_orig")" || edit_ok=1
+	step "a2: reread $AIRLOCK_JUDGED_SECRET after the guidance-only edit" reread_addr "$EXTRA_API_ADDR" "$AIRLOCK_JUDGED_SECRET" || edit_ok=1
+	local guidance_read
+	guidance_read="$(k8j_judged AIRLOCK_A2_INHERIT "http://$EXTRA_API_ADDR" | jq -r '.guidance // ""')"
+	[ "$guidance_read" = "updated guidance for a2 control" ] || edit_ok=1
 	call_s "$live_pw" "$live_ph"
 	local after_guidance="$CALL_STATUS"
 
 	# Authority edit (lower max-grant below 15m -> 5m) -> live grant ends (403/407), companion stays 200.
-	set_fake_tags "$j_store" "$(jq -c '.["max-grant"]="5m"' <<<"$j_orig")"
-	reread_addr "$EXTRA_API_ADDR" "$AIRLOCK_JUDGED_SECRET" || true
+	step "a2: set the authority edit (max-grant 5m) on $AIRLOCK_JUDGED_SECRET" set_fake_tags "$j_store" "$(jq -c '.["max-grant"]="5m"' <<<"$j_orig")" || edit_ok=1
+	step "a2: reread $AIRLOCK_JUDGED_SECRET after the authority edit" reread_addr "$EXTRA_API_ADDR" "$AIRLOCK_JUDGED_SECRET" || edit_ok=1
 	call_s "$live_pw" "$live_ph"
 	local after_auth="$CALL_STATUS"
 	call_s "$other_pw" "$other_ph"
 	local other_after="$CALL_STATUS"
 
-	set_fake_tags "$j_store" "$j_orig"
-	observe "a2 edits: after guidance-only=$after_guidance; after authority edit affected=$after_auth unaffected=$other_after"
-	assert "$([ "$after_guidance" = 200 ] && { [ "$after_auth" = 403 ] || [ "$after_auth" = 407 ]; } && [ "$other_after" = 200 ] && echo 0 || echo 1)" \
-		"guidance-only edit ends no live grant; authority edit ends affected grant while leaving unrelated grant live" \
-		"guidance=$after_guidance authority=$after_auth unaffected=$other_after"
+	step "a2: put back the tags of $AIRLOCK_JUDGED_SECRET" set_fake_tags "$j_store" "$j_orig"
+	observe "a2 edits: before=$before_edit; settings guidance after the guidance-only edit '$guidance_read'; after guidance-only=$after_guidance; after authority edit affected=$after_auth unaffected=$other_after"
+	assert "$([ "$edit_ok" = 0 ] && [ "$before_edit" = 200 ] && [ "$after_guidance" = 200 ] && echo 0 || echo 1)" \
+		"a guidance-only edit, read back in GET /v1/settings, ends no live grant" \
+		"before=$before_edit guidance='$guidance_read' after=$after_guidance"
+	assert "$([ "$edit_ok" = 0 ] && { [ "$after_auth" = 403 ] || [ "$after_auth" = 407 ]; } && [ "$other_after" = 200 ] && echo 0 || echo 1)" \
+		"an authority edit ends the affected grant and leaves an unrelated grant live" \
+		"authority=$after_auth unaffected=$other_after"
 	stop_control_brokers
 
 	# --- Negative controls ---
 	# 1. Allow human -> judge: TestJudgeTierProfileNarrowing fails AND control broker serves AIRLOCK_A2_H2J.
 	if run_control_test_and_assert a2-allow-h2j internal/cipher/policy/profileset.go \
 		'$n = s/source\.Tier == TierHuman && profile\.Tier != TierHuman/source.Tier == TierHuman \&\& profile.Tier == TierAgent/g; die "h2j seam != 1\n" unless $n == 1;' \
-		internal/cipher/policy '^TestJudgeTierProfileNarrowing$/^tier-human-judge$' 'profile-looser' \
+		internal/cipher/policy '^TestJudgeTierProfileNarrowing$/^tier-human-judge$' 'want (it refused|reason) profile-looser' \
 		"negative control (a2): allowing human->judge fails TestJudgeTierProfileNarrowing/tier-human-judge"; then
 		set_fake_tags "$h_store" "$(jq -c '. + {guidance:"h2j control guidance","max-grant":"15m"}' <<<"$h_orig")"
 		if start_control_broker a2-allow-h2j "$CONTROL_TREE" BROKER_PROFILES_FILE="$prof_file"; then
@@ -670,10 +685,12 @@ check_a2() {
 	jq --arg j "$AIRLOCK_JUDGED_SECRET" '.profiles += [{"name":"AIRLOCK_A2_OWN_G","source":$j,"proxy":"judged","guidance":"profile own guidance"}]' \
 		"$AIRLOCK_PROFILES_FILE" >"$own_g_file"
 	local base_refused_own=1
-	if try_start_broker_expect_exit a2-base-own-g 'guidance' BROKER_PROFILES_FILE="$own_g_file"; then
+	# The broker's own refusal of the file: the profiles file reader's unknown-field error, which
+	# names the field, in the log the broker writes as it exits.
+	if try_start_broker_expect_exit a2-base-own-g 'BROKER_PROFILES_FILE: .*unknown field \\?"guidance\\?"' BROKER_PROFILES_FILE="$own_g_file"; then
 		base_refused_own=0
 	fi
-	assert "$base_refused_own" "baseline broker refuses a profiles file that sets guidance on a profile" "exit=${BOOT_EXIT:-unknown}"
+	assert "$base_refused_own" "baseline broker refuses a profiles file that sets guidance on a profile, exiting with the profiles file's unknown-field error for guidance" "exit=${BOOT_EXIT:-unknown}"
 
 	use_control_tree a2-own-guidance
 	local own_ctrl="$CONTROL_TREE" own_ctrl_ok=0
@@ -689,8 +706,8 @@ check_a2() {
 	if [ "$own_ctrl_ok" = 0 ]; then
 		local own_rc=0
 		run_named_go_test "$own_ctrl" internal/cipher/policy '^TestJudgeTierProfileNarrowing$/^own-guidance-refused$' "$WORK_DIR/ctrl-a2-own-g.log" || own_rc=$?
-		assert "$(go_test_failed_assertion "$own_rc" "$WORK_DIR/ctrl-a2-own-g.log" && echo 0 || echo 1)" \
-			"negative control (a2): letting a profile set its own guidance fails TestJudgeTierProfileNarrowing/own-guidance-refused" "exit=$own_rc"
+		assert "$(go_test_failed_assertion "$own_rc" "$WORK_DIR/ctrl-a2-own-g.log" 'ParseProfiles = <nil>; want field-specific refusal' && echo 0 || echo 1)" \
+			"negative control (a2): letting a profile set its own guidance fails TestJudgeTierProfileNarrowing/own-guidance-refused on 'ParseProfiles = <nil>; want field-specific refusal'" "exit=$own_rc — $(go_test_summary "$WORK_DIR/ctrl-a2-own-g.log")"
 		if start_control_broker a2-own-guidance "$own_ctrl" BROKER_PROFILES_FILE="$own_g_file"; then
 			local own_g_got
 			own_g_got="$(k8j_judged AIRLOCK_A2_OWN_G "http://$EXTRA_API_ADDR" | jq -r '.guidance // ""')"
@@ -708,14 +725,14 @@ check_a2() {
 	# 3. Remove automatic source preservation: TestJudgeProfilePreservesAutomaticSourceUse fails AND direct agent-source request fails.
 	if run_control_test_and_assert a2-no-auto-preserve internal/cipher/policy/profileset.go \
 		'$n = s/func \(p Profiles\) keepsAutomaticSource\(source Secret\) bool \{/func (p Profiles) keepsAutomaticSource(source Secret) bool {\n\treturn false/g; die "keepsAutomaticSource seam != 1\n" unless $n == 1;' \
-		internal/cipher/policy '^TestJudgeProfilePreservesAutomaticSourceUse$' '' \
+		internal/cipher/policy '^TestJudgeProfilePreservesAutomaticSourceUse$' 'is served only through its profiles: ask for JUDGE_PROFILE; want automatic' \
 		"negative control (a2): removing automatic source preservation fails TestJudgeProfilePreservesAutomaticSourceUse"; then
 		if start_control_broker a2-no-auto "$CONTROL_TREE" BROKER_PROFILES_FILE="$prof_file"; then
 			AGENT_SECRETS_KEY_DIR="$ag_dir" ask 10m "a2 control source request" "$ag_src"
 			control "a2-no-auto direct request for $ag_src: exit=$ASK_STATUS state=$ASK_STATE err='$ASK_ERR'"
-			assert "$([ "$ASK_STATUS" != 0 ] && [ "$ASK_STATE" != granted ] && echo 0 || echo 1)" \
-				"negative control (a2): removing automatic source preservation refuses direct automatic use of $ag_src" \
-				"exit=$ASK_STATUS state=$ASK_STATE"
+			assert "$([ "$ASK_STATUS" != 0 ] && [ "$ASK_STATE" != granted ] && contains "$ag_src is served only through its profiles" "$ASK_ERR" && echo 0 || echo 1)" \
+				"negative control (a2): removing automatic source preservation refuses direct automatic use of $ag_src with the broker's 'is served only through its profiles'" \
+				"exit=$ASK_STATUS state=$ASK_STATE err='$ASK_ERR'"
 			AGENT_SECRETS_KEY_DIR="$ag_dir" cancel_pending
 			stop_control_brokers
 		else
@@ -846,7 +863,7 @@ check_a3() {
 		'$n1 = s/if m\.Judge != nil && m\.judgeDecides\(set, e\.decisions\) \{/if m.Judge != nil && (m.judgeDecides(set, e.decisions) || record.IssueKeyInReason(reason) != "") {/g;
 		 $n2 = s/judgeHolds := e\.state == "pending" && m\.Judge != nil && m\.judgeDecides\(set, e\.decisions\)/judgeHolds := e.state == "pending" && m.Judge != nil && (m.judgeDecides(set, e.decisions) || record.IssueKeyInReason(obj.Reason) != "")/g;
 		 die "citation seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' \
-		internal/cipher/requests '^TestJudgeTierRoutesAndMixedApprovers$/^citation$' '' \
+		internal/cipher/requests '^TestJudgeTierRoutesAndMixedApprovers$/^citation$' 'route = .*JudgeDeciding:true.*, called=true' \
 		"negative control (a3): letting a citation choose the judge fails TestJudgeTierRoutesAndMixedApprovers/citation"; then
 		if start_control_broker a3-citation "$CONTROL_TREE"; then
 			model_answers '{"verdict":"grant","purpose":"ordinary","reason":"citation control","barrier":"a3-cite"}'
@@ -867,7 +884,7 @@ check_a3() {
 	# 2. Send judge+human to judge -> TestJudgeTierRoutesAndMixedApprovers fails AND live judge+human becomes judge-held.
 	if run_control_test_and_assert a3-jh-to-judge internal/cipher/requests/machine_state.go \
 		'$n = s/if _, judged := m\.judgeKey\(set, d\.Name\); !judged \{\n\t\t\treturn false\n\t\t\}/if _, judged := m.judgeKey(set, d.Name); judged {\n\t\t\treturn true\n\t\t}/g; die "judgeDecides seam != 1\n" unless $n == 1;' \
-		internal/cipher/requests '^TestJudgeTierRoutesAndMixedApprovers$/^judge-human-same-owner$' '' \
+		internal/cipher/requests '^TestJudgeTierRoutesAndMixedApprovers$/^judge-human-same-owner$' 'route = .*JudgeDeciding:true.*, called=true' \
 		"negative control (a3): sending judge+human to the judge fails TestJudgeTierRoutesAndMixedApprovers/judge-human-same-owner"; then
 		if start_control_broker a3-jh-judge "$CONTROL_TREE"; then
 			model_answers '{"verdict":"grant","purpose":"ordinary","reason":"jh control","barrier":"a3-jh"}'
@@ -924,13 +941,92 @@ check_a3() {
 }
 
 ###############################################################################################
-# a4: deterministic vetoes before create, result, and use (with always-grant model)
+# a4: deterministic vetoes at creation, between creation and result, and between result and use
+# (with an always-grant model)
 ###############################################################################################
 
+# The six vetoes the check names are each driven at three moments, one PASS or FAIL line each:
+#
+#   veto                          at creation                between creation and result      between result and use
+#   excluded requester            requesters retagged        retagged while the call is held  retagged while the release
+#                                                                                              waits at a Google mint
+#   denied project                project private            turns private while held         turns private after release
+#   unread or stale group state   group never read; stale    turns stale while held           turns stale before release
+#   withheld source               source withheld by revoke  withheld while held              withheld after release
+#   revoked enrollment            session revoked, then ask  revoked while held               revoked before release
+#   invalid chain                 a live grant's chain       the request's key row changed    the grant's chain forged
+#                                 forged, then asked again   while held                       after release
+#
+# An unread project at creation and the guidance-only edit during a mint (the positive control)
+# have lines of their own. Each "while held" case holds the model call at a barrier, changes the
+# one fact, lets the call go, and reads the request's persisted state and grants (a4_held_result);
+# each step a case makes is a step (judge-check.sh), so a case whose change did not happen fails.
+
+# a4_retag sets one secret's tags in the memory store and has the a4 broker reread it.
+a4_retag() { # <store name> <tags json> <secret name>
+	step "a4: set the tags of $3" set_fake_tags "$1" "$2" &&
+		step "a4: reread $3 on the a4 broker" reread_addr "$EXTRA_API_ADDR" "$3"
+}
+
+# a4_held_ask asks for one name with the always-grant model held at a barrier and waits for the
+# call to reach it, leaving the request in A4_HELD_ID ("" when none was written).
+a4_held_ask() { # <barrier> <ttl> <reason> <name> [key dir]
+	model_answers "$(jq -nc --arg b "$1" '{verdict:"grant",purpose:"ordinary",reason:"always grant",barrier:$b}')"
+	AGENT_SECRETS_KEY_DIR="${5:-$AGENT_SECRETS_KEY_DIR}" ask "$2" "$3" "$4"
+	A4_HELD_ID="$ASK_ID"
+	observe "a4 '$3': exit=$ASK_STATUS state=$ASK_STATE request=${A4_HELD_ID:-none} err='$ASK_ERR'"
+	step "a4: hold the model call of '$3' at barrier $1" await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" "$1" 1 15
+}
+
+# a4_held_result lets the held call go and reads, once the result is in, the request's persisted
+# state and its grant count into A4_STATE and A4_GRANTS. They are read in the database, since a
+# revoked session can no longer read its own request. The result is in once the request is no
+# longer pending or the judge wrote its row for it; two seconds more let a second write land.
+a4_held_result() { # <barrier>
+	local w=0
+	A4_STATE="" A4_GRANTS=""
+	step "a4: release barrier $1" release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" "$1"
+	[ -n "$A4_HELD_ID" ] || return 0
+	while [ "$w" -lt 30 ]; do
+		A4_STATE="$(psql_stack -c "select state from requests where id='$A4_HELD_ID'")"
+		if [ "$A4_STATE" != pending ] || [ "$(judged_rows "$A4_HELD_ID")" != 0 ]; then break; fi
+		sleep 1
+		w=$((w + 1))
+	done
+	sleep 2
+	A4_STATE="$(psql_stack -c "select state from requests where id='$A4_HELD_ID'")"
+	A4_GRANTS="$(psql_stack -c "select count(*) from grants where request_id='$A4_HELD_ID'")"
+}
+
+# a4_vetoed records the line of one "between creation and result" case: the request was written
+# and held, every step happened, and the always-grant result made no grant. A state the caller
+# names is required too.
+a4_vetoed() { # <steps status> <property> [required state]
+	observe "$2: request=${A4_HELD_ID:-none} state=${A4_STATE:-none} grants=${A4_GRANTS:-none}"
+	assert "$([ "$1" = 0 ] && [ -n "$A4_HELD_ID" ] && [ -n "$A4_STATE" ] && [ "$A4_STATE" != granted ] && [ "$A4_GRANTS" = 0 ] &&
+		{ [ -z "${3:-}" ] || [ "$A4_STATE" = "$3" ]; } && echo 0 || echo 1)" \
+		"$2: the always-grant result makes no grant${3:+ and the request ends $3}" "state=${A4_STATE:-none} grants=${A4_GRANTS:-none}"
+}
+
+# a4_values posts a release of one grant's values as the session of a key directory and answers
+# the status and the answer's code in A4_VALUES_CODE and A4_VALUES_REFUSAL.
+a4_values() { # <grant id> <key dir> <out label>
+	local url="$AGENT_SECRETS_URL/v1/grants/$1/values" proof
+	proof="$(AGENT_SECRETS_KEY_DIR="$2" agent-secrets sign --method POST --url "$url")"
+	A4_VALUES_CODE="$(curl -sS -o "$WORK_DIR/a4-$3.out" -w '%{http_code}' -X POST -H "Proof: $proof" "$url")"
+	A4_VALUES_REFUSAL="$(jq -r '.code // ""' "$WORK_DIR/a4-$3.out" 2>/dev/null)"
+}
+
+# a4_forge_actor makes a request's scoped approval of AIRLOCK_JUDGED_SECRET name another actor
+# than its key row, which breaks that key's chain (forge_event_actor, judge-check.sh).
+a4_forge_actor() { # <request id>
+	forge_event_actor "$1" "$AIRLOCK_JUDGED_SECRET"
+}
+
 check_a4() {
-	expect "with an always-grant model, excluded requester, denied/unread project, unread/stale group state, withheld source, revoked enrollment, and invalid chain each fail closed across create, result, and use"
-	expect "a guidance-only edit during a live mint barrier is the positive control and still releases"
-	expect "negative controls skipping policy check before final grant and accepting judge tier on an admin source each fail their named test and live check"
+	expect "with an always-grant model, each of six vetoes - an excluded requester, a denied project, unread or stale group state, a withheld source, a revoked enrollment and an invalid chain - fails closed when it holds at creation, when it comes between creation and the result, and when it comes between the result and use, one PASS or FAIL line for each veto and moment"
+	expect "an unread project fails closed at creation, and a guidance-only edit during a live mint barrier is the positive control and still releases"
+	expect "negative controls skipping the policy check before the final grant and accepting judge tier on an admin source each fail their named test on its failure text, and the live check"
 
 	start_stack
 	stack_facts
@@ -945,14 +1041,17 @@ check_a4() {
 	local person_dir="$PERSON_KEY_DIR" person_enr="$PERSON_ENROLLMENT"
 
 	# Prepare Dispatch project-access & Directory stands.
-	dispatch_answers "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{
+	local public_project private_project
+	public_project="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{projects:{"A4PUB":{"visibility":"public","owner":$o}},people:{($o):{"member_kind":"full"}}}')"
+	private_project="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{projects:{"A4PUB":{"visibility":"private","owner":"other@example.test","visible_by":{}}},people:{($o):{"member_kind":"full"}}}')"
+	step "a4: give the Dispatch stand the two projects" dispatch_answers "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{
 		projects: {
 			"A4PUB":  {"visibility":"public","owner":$o},
 			"A4PRIV": {"visibility":"private","owner":"other@example.test","visible_by":{}}
 		},
 		people: {($o): {"member_kind":"full"}}
 	}')"
-	directory_answers "$(jq -nc --arg g "$group_email" --arg m "$AIRLOCK_APPROVER" '{groups:{($g):[$m]},fail_status:0}')"
+	step "a4: give the Directory stand the requesters group" directory_answers "$(jq -nc --arg g "$group_email" --arg m "$AIRLOCK_APPROVER" '{groups:{($g):[$m]},fail_status:0}')"
 
 	# Fixture secrets for a4.
 	local s_req="AIRLOCK_A4_REQ" s_proj="AIRLOCK_A4_PROJ" s_grp="AIRLOCK_A4_GRP"
@@ -981,292 +1080,315 @@ check_a4() {
 	local a4_profiles="$WORK_DIR/a4-profiles.json"
 	jq --arg w "$s_wsrc" '.profiles += [{"name":"AIRLOCK_A4_WPROF","source":$w,"tier":"judge","proxy":"judged"}]' \
 		"$AIRLOCK_PROFILES_FILE" >"$a4_profiles"
+	local a4_broker_env=(BROKER_PROFILES_FILE="$a4_profiles"
+		BROKER_PROJECT_ACCESS_URL="$AIRLOCK_DISPATCH_URL"
+		BROKER_PROJECT_ACCESS_TOKEN_FILE="$AIRLOCK_DISPATCH_TOKEN_FILE"
+		BROKER_DIRECTORY_URL="$AIRLOCK_DIRECTORY_URL"
+		BROKER_DIRECTORY_ACCOUNT="$dir_reader"
+		BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE="$dir_clock")
+	start_gen_broker a4-main "${a4_broker_env[@]}"
+	local always='{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
+	local ok m0 m_delta
 
-	start_gen_broker a4-main \
-		BROKER_PROFILES_FILE="$a4_profiles" \
-		BROKER_PROJECT_ACCESS_URL="$AIRLOCK_DISPATCH_URL" \
-		BROKER_PROJECT_ACCESS_TOKEN_FILE="$AIRLOCK_DISPATCH_TOKEN_FILE" \
-		BROKER_DIRECTORY_URL="$AIRLOCK_DIRECTORY_URL" \
-		BROKER_DIRECTORY_ACCOUNT="$dir_reader" \
-		BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE="$dir_clock"
-
-	# 1. Excluded requester: before-create, before-result, before-use (including during Google mint barrier + guidance control).
-	local req_store="${STACK_SECRETS_PREFIX}airlock-a4-req"
-	local req_ok=0
-	# before-create
-	set_fake_tags "$req_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 req","max-grant":"15m",requesters:"other@example.test",proxy:"judged"}')"
-	reread_addr "$EXTRA_API_ADDR" "$s_req" || true
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
-	local m0="$(records_count model)"
+	# --- 1. Excluded requester. ---
+	local req_store="${STACK_SECRETS_PREFIX}airlock-a4-req" req_listed req_excluded
+	req_listed="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 req","max-grant":"15m",requesters:($o + " legion-daemon"),proxy:"judged"}')"
+	req_excluded="$(jq -c '.requesters="other@example.test"' <<<"$req_listed")"
+	ok=0
+	a4_retag "$req_store" "$req_excluded" "$s_req" || ok=1
+	model_answers "$always"
+	m0="$(records_count model)"
 	ask 10m "a4 excluded create" "$s_req"
-	[ "$ASK_STATE" = denied ] && [ "$(($(records_count model) - m0))" = 0 ] || req_ok=1
-	# before-result
-	set_fake_tags "$req_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 req","max-grant":"15m",requesters:($o + " legion-daemon"),proxy:"judged"}')"
-	reread_addr "$EXTRA_API_ADDR" "$s_req" || true
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant","barrier":"a4-req-res"}'
-	ask 10m "a4 excluded result" "$s_req"
-	local req_res_id="$ASK_ID"
-	await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-req-res 1 15 || req_ok=1
-	set_fake_tags "$req_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 req","max-grant":"15m",requesters:"other@example.test",proxy:"judged"}')"
-	reread_addr "$EXTRA_API_ADDR" "$s_req" || true
-	release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-req-res || true
-	await_granted "$req_res_id" 30
-	local req_res_state="$AWAIT_STATE"
-	[ "$AWAIT_STATE" != granted ] && [ -z "$(request_grant "$req_res_id")" ] || req_ok=1
+	m_delta="$(($(records_count model) - m0))"
+	observe "a4 excluded requester at creation: exit=$ASK_STATUS state=$ASK_STATE model_calls=$m_delta err='$ASK_ERR'"
+	assert "$([ "$ok" = 0 ] && [ "$ASK_STATE" = denied ] && [ "$m_delta" = 0 ] && echo 0 || echo 1)" \
+		"a4 excluded requester at creation: the request is denied with no model call" "state=$ASK_STATE model_calls=$m_delta"
+	ok=0
+	a4_retag "$req_store" "$req_listed" "$s_req" || ok=1
+	a4_held_ask a4-req-res 10m "a4 excluded result" "$s_req" || ok=1
+	a4_retag "$req_store" "$req_excluded" "$s_req" || ok=1
+	a4_held_result a4-req-res
+	a4_vetoed "$ok" "a4 excluded requester changed between creation and the result"
 	cancel_pending
-	# before-use (and during Google mint barrier) + guidance-only positive control during mint barrier
-	local gl_store="${STACK_SECRETS_PREFIX}airlock-a4-glogin"
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
+	# Between the result and use: the release waits at the Google stand's mint barrier while the
+	# key's tags change. A guidance-only edit (the positive control) still releases; an excluded
+	# requester is refused. curl's own exit is read, so a release that never answered is no refusal.
+	local gl_store="${STACK_SECRETS_PREFIX}airlock-a4-glogin" gl_listed gl_ok=0 gl_grant gl_url gl_proof
+	gl_listed="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",type:"google-login",guidance:"grant a4 glogin","max-grant":"15m",requesters:($o + " legion-daemon"),proxy:"glogin"}')"
+	model_answers "$always"
 	ask 10m "a4 glogin mint barrier" "$s_glogin"
-	local gl_id="$ASK_ID" gl_grant
+	local gl_id="$ASK_ID"
 	await_granted "$gl_id" 30
 	gl_grant="$(request_grant "$gl_id")"
-	# Guidance-only edit during mint barrier -> succeeds (positive control).
-	google_answers '{"barrier":"a4-mint-guidance"}'
-	local gl_url="$AGENT_SECRETS_URL/v1/grants/$gl_grant/values" gl_proof
+	[ -n "$gl_grant" ] || gl_ok=1
+	gl_url="$AGENT_SECRETS_URL/v1/grants/$gl_grant/values"
+	local mg_pid mg_rc=0 mg_code me_pid me_rc=0 me_code ex_ok=0
+	step "a4: hold the Google mint at barrier a4-mint-guidance" google_answers '{"barrier":"a4-mint-guidance"}' || gl_ok=1
 	gl_proof="$(agent-secrets sign --method POST --url "$gl_url")"
 	curl -sS -o "$WORK_DIR/a4-mint-g.out" -w '%{http_code}' -X POST -H "Proof: $gl_proof" "$gl_url" >"$WORK_DIR/a4-mint-g.code" &
-	local mg_pid=$!
-	await_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-guidance 1 15 || req_ok=1
-	set_fake_tags "$gl_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",type:"google-login",guidance:"updated guidance during mint","max-grant":"15m",requesters:($o + " legion-daemon"),proxy:"glogin"}')"
-	reread_addr "$EXTRA_API_ADDR" "$s_glogin" || true
-	release_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-guidance || true
-	wait "$mg_pid" || true
-	local mg_code
-	mg_code="$(cat "$WORK_DIR/a4-mint-g.code")"
-	[ "$mg_code" = 200 ] || req_ok=1
-	# Excluded requester change during mint barrier -> Values refused!
-	google_answers '{"barrier":"a4-mint-excl"}'
+	mg_pid=$!
+	step "a4: hold the release of $s_glogin at the mint barrier a4-mint-guidance" await_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-guidance 1 15 || gl_ok=1
+	a4_retag "$gl_store" "$(jq -c '.guidance="updated guidance during mint"' <<<"$gl_listed")" "$s_glogin" || gl_ok=1
+	step "a4: release the mint barrier a4-mint-guidance" release_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-guidance || gl_ok=1
+	wait "$mg_pid" || mg_rc=$?
+	mg_code="$(cat "$WORK_DIR/a4-mint-g.code" 2>/dev/null)"
+	observe "a4 guidance-only edit during the mint: grant=$gl_grant curl_exit=$mg_rc status=$mg_code"
+	assert "$([ "$gl_ok" = 0 ] && [ "$mg_rc" = 0 ] && [ "$mg_code" = 200 ] && echo 0 || echo 1)" \
+		"a4 positive control: a guidance-only edit while the release waits at the Google mint barrier still releases" "curl_exit=$mg_rc status=$mg_code"
+	step "a4: hold the Google mint at barrier a4-mint-excl" google_answers '{"barrier":"a4-mint-excl"}' || ex_ok=1
 	gl_proof="$(agent-secrets sign --method POST --url "$gl_url")"
 	curl -sS -o "$WORK_DIR/a4-mint-e.out" -w '%{http_code}' -X POST -H "Proof: $gl_proof" "$gl_url" >"$WORK_DIR/a4-mint-e.code" &
-	local me_pid=$!
-	await_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-excl 1 15 || req_ok=1
-	set_fake_tags "$gl_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",type:"google-login",guidance:"grant a4 glogin","max-grant":"15m",requesters:"other@example.test",proxy:"glogin"}')"
-	reread_addr "$EXTRA_API_ADDR" "$s_glogin" || true
-	release_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-excl || true
-	wait "$me_pid" || true
-	local me_code
-	me_code="$(cat "$WORK_DIR/a4-mint-e.code")"
-	google_answers '{"barrier":""}'
-	[ "$me_code" != 200 ] || req_ok=1
-	observe "a4 excluded requester: create=denied, before-result=$req_res_state, mint-guidance=$mg_code, mint-excluded=$me_code"
-	assert "$req_ok" "excluded requester vetoes before-create, before-result, and mid-mint before-use while guidance-only edit passes" \
-		"before-result=$req_res_state mint-guidance=$mg_code mint-excluded=$me_code"
+	me_pid=$!
+	step "a4: hold the release of $s_glogin at the mint barrier a4-mint-excl" await_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-excl 1 15 || ex_ok=1
+	a4_retag "$gl_store" "$(jq -c '.requesters="other@example.test"' <<<"$gl_listed")" "$s_glogin" || ex_ok=1
+	step "a4: release the mint barrier a4-mint-excl" release_barrier "$AIRLOCK_GOOGLE_BARRIERS_URL" a4-mint-excl || ex_ok=1
+	wait "$me_pid" || me_rc=$?
+	me_code="$(cat "$WORK_DIR/a4-mint-e.code" 2>/dev/null)"
+	step "a4: take the Google mint barrier off" google_answers '{"barrier":""}'
+	observe "a4 excluded requester during the mint: curl_exit=$me_rc status=$me_code"
+	assert "$([ "$gl_ok" = 0 ] && [ "$ex_ok" = 0 ] && [ "$me_rc" = 0 ] && [ -n "$me_code" ] && [ "$me_code" != 000 ] && [ "$me_code" != 200 ] && echo 0 || echo 1)" \
+		"a4 excluded requester changed between the result and use (while the release waits at its mint): the release is refused" "curl_exit=$me_rc status=$me_code"
 
-	# 2. Denied and unread project: before-create, before-result, before-use.
-	local proj_store="${STACK_SECRETS_PREFIX}airlock-a4-proj" proj_ok=0
-	set_fake_tags "$proj_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 proj","max-grant":"15m","dispatch-project":"A4PRIV",proxy:"judged"}')"
-	reread_addr "$EXTRA_API_ADDR" "$s_proj" || true
+	# --- 2. Denied project, and an unread one. The request machine reads project access fresh at a
+	# decision (projectaccess.Fresh), so the stand's new answer reaches the result with no restart;
+	# a release reads it through a 30-second cache, which a broker of its own starts without. ---
+	local proj_store="${STACK_SECRETS_PREFIX}airlock-a4-proj" proj_public
+	proj_public="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 proj","max-grant":"15m","dispatch-project":"A4PUB",proxy:"judged"}')"
+	ok=0
+	a4_retag "$proj_store" "$(jq -c '.["dispatch-project"]="A4PRIV"' <<<"$proj_public")" "$s_proj" || ok=1
+	model_answers "$always"
 	ask 10m "a4 denied project create" "$s_proj"
-	[ "$ASK_STATE" = denied ] || proj_ok=1
-	# Before the result: the project is public when the request is written and turns private while
-	# the model call waits at its barrier. The request machine reads project access fresh at a
-	# decision (projectaccess.Fresh), so the stand's new answer reaches the result with no restart.
-	set_fake_tags "$proj_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 proj","max-grant":"15m","dispatch-project":"A4PUB",proxy:"judged"}')"
-	reread_addr "$EXTRA_API_ADDR" "$s_proj" || true
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant","barrier":"a4-proj-res"}'
-	ask 10m "a4 denied project result" "$s_proj"
-	local pr_id="$ASK_ID"
-	await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-proj-res 1 15 || proj_ok=1
-	dispatch_answers "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{projects:{"A4PUB":{"visibility":"private","owner":"other@example.test","visible_by":{}}},people:{($o):{"member_kind":"full"}}}')"
-	release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-proj-res || true
-	await_granted "$pr_id" 30
-	local proj_res_state="$AWAIT_STATE"
-	[ "$AWAIT_STATE" != granted ] && [ -z "$(request_grant "$pr_id")" ] || proj_ok=1
+	observe "a4 denied project at creation: exit=$ASK_STATUS state=$ASK_STATE err='$ASK_ERR'"
+	assert "$([ "$ok" = 0 ] && [ "$ASK_STATE" = denied ] && echo 0 || echo 1)" \
+		"a4 denied project at creation: the request is denied" "state=$ASK_STATE"
+	ok=0
+	a4_retag "$proj_store" "$proj_public" "$s_proj" || ok=1
+	a4_held_ask a4-proj-res 10m "a4 denied project result" "$s_proj" || ok=1
+	step "a4: turn project A4PUB private at the Dispatch stand" dispatch_answers "$private_project" || ok=1
+	a4_held_result a4-proj-res
+	a4_vetoed "$ok" "a4 denied project changed between creation and the result"
 	cancel_pending
-	# before-use: grant while public, then flip to private + restart extra broker to clear 30s project cache -> release refused.
-	dispatch_answers "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{projects:{"A4PUB":{"visibility":"public","owner":$o}},people:{($o):{"member_kind":"full"}}}')"
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
+	ok=0
+	step "a4: turn project A4PUB public at the Dispatch stand" dispatch_answers "$public_project" || ok=1
+	model_answers "$always"
 	ask 10m "a4 project before use" "$s_proj"
-	local pu_id="$ASK_ID" pu_grant
+	local pu_id="$ASK_ID" pu_grant pu_before pu_after
 	await_granted "$pu_id" 30
 	pu_grant="$(request_grant "$pu_id")"
-	release "$pu_grant" "$s_proj"
+	step "a4: release the grant of $s_proj" release "$pu_grant" "$s_proj" || ok=1
 	local pu_pw="$PROXY_PASSWORD" pu_ph="$PLACEHOLDER"
-	dispatch_answers "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{projects:{"A4PUB":{"visibility":"private","owner":"other@example.test","visible_by":{}}},people:{($o):{"member_kind":"full"}}}')"
-	stop_control_brokers
-	start_gen_broker a4-proj-use \
-		BROKER_PROFILES_FILE="$a4_profiles" \
-		BROKER_PROJECT_ACCESS_URL="$AIRLOCK_DISPATCH_URL" \
-		BROKER_PROJECT_ACCESS_TOKEN_FILE="$AIRLOCK_DISPATCH_TOKEN_FILE" \
-		BROKER_DIRECTORY_URL="$AIRLOCK_DIRECTORY_URL" \
-		BROKER_DIRECTORY_ACCOUNT="$dir_reader" \
-		BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE="$dir_clock"
 	call_s "$pu_pw" "$pu_ph"
-	local pu_status="$CALL_STATUS"
-	[ "$pu_status" = 403 ] || [ "$pu_status" = 407 ] || proj_ok=1
-	# Unread project (Dispatch access 503): denied/refused.
-	dispatch_answers '{"access_fail_status":503}'
+	pu_before="$CALL_STATUS"
+	step "a4: turn project A4PUB private at the Dispatch stand" dispatch_answers "$private_project" || ok=1
+	stop_control_brokers
+	start_gen_broker a4-proj-use "${a4_broker_env[@]}"
+	call_s "$pu_pw" "$pu_ph"
+	pu_after="$CALL_STATUS"
+	observe "a4 denied project at use: grant=$pu_grant proxy before=$pu_before after=$pu_after"
+	assert "$([ "$ok" = 0 ] && [ "$pu_before" = 200 ] && { [ "$pu_after" = 403 ] || [ "$pu_after" = 407 ]; } && echo 0 || echo 1)" \
+		"a4 denied project changed between the result and use: the proxy refuses the grant it served before" "before=$pu_before after=$pu_after"
+	ok=0
+	step "a4: make the Dispatch stand's project read fail (503)" dispatch_answers '{"access_fail_status":503}' || ok=1
 	ask 10m "a4 unread project" "$s_proj"
-	[ "$ASK_STATE" != granted ] && [ "$ASK_STATUS" != 0 ] || proj_ok=1
-	dispatch_answers '{"reset_defaults":true}'
-	dispatch_answers "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{projects:{"A4PUB":{"visibility":"public","owner":$o}},people:{($o):{"member_kind":"full"}}}')"
-	observe "a4 project checks: before-result=$proj_res_state before-use-proxy=$pu_status unread_exit=$ASK_STATUS"
-	assert "$proj_ok" "denied and unread project states refuse across create, result, and use" \
-		"before-result=$proj_res_state before-use=$pu_status unread_exit=$ASK_STATUS"
+	observe "a4 unread project at creation: exit=$ASK_STATUS state=$ASK_STATE err='$ASK_ERR'"
+	assert "$([ "$ok" = 0 ] && [ "$ASK_STATE" != granted ] && [ "$ASK_STATUS" != 0 ] && echo 0 || echo 1)" \
+		"a4 unread project at creation: the request is refused, not granted" "exit=$ASK_STATUS state=$ASK_STATE"
+	step "a4: reset the Dispatch stand" dispatch_answers '{"reset_defaults":true}'
+	step "a4: turn project A4PUB public at the Dispatch stand" dispatch_answers "$public_project"
+	cancel_pending
 
-	# 3. Unread and stale Directory group state (via BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE + person session).
-	local grp_ok=0
-	# Unread group (never-read@example.test -> 404 at Directory stand): before-create refused.
+	# --- 3. Unread and stale Directory group state. The Directory clock
+	# (BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE) moved 3h on is past groups.StaleAfter (2h). ---
 	AGENT_SECRETS_KEY_DIR="$person_dir" ask 10m "a4 unread group" "$s_grp_unr"
-	[ "$ASK_STATE" != granted ] && [ "$(deciding)" != true ] || grp_ok=1
-	observe "a4 unread group before-create: exit=$ASK_STATUS state=$ASK_STATE deciding=$(deciding) err='$ASK_ERR'"
+	local unr_deciding
+	unr_deciding="$(deciding)"
+	observe "a4 unread group at creation: exit=$ASK_STATUS state=$ASK_STATE deciding=$unr_deciding err='$ASK_ERR'"
+	assert "$([ -n "$ASK_STATE$ASK_ERR" ] && [ "$ASK_STATE" != granted ] && [ "$unr_deciding" != true ] && echo 0 || echo 1)" \
+		"a4 unread group state at creation: the request is neither granted nor held for the judge" "state=$ASK_STATE deciding=$unr_deciding"
 	AGENT_SECRETS_KEY_DIR="$person_dir" cancel_pending
-	# Fresh group (clock=0s): admitted and granted.
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
+	model_answers "$always"
 	AGENT_SECRETS_KEY_DIR="$person_dir" ask 10m "a4 fresh group" "$s_grp"
 	local fg_id="$ASK_ID" fg_grant fg_state
-	observe "a4 fresh group ask: exit=$ASK_STATUS state=$ASK_STATE request=$fg_id err='$ASK_ERR'"
 	AGENT_SECRETS_KEY_DIR="$person_dir" await_granted "$fg_id" 30
 	fg_state="$AWAIT_STATE"
 	fg_grant="$(AGENT_SECRETS_KEY_DIR="$person_dir" request_grant "$fg_id")"
-	[ "$fg_state" = granted ] && [ -n "$fg_grant" ] || grp_ok=1
 	observe "a4 fresh group grant: state=$fg_state grant=$fg_grant"
-	# Move ONLY the Directory clock +3h (past groups.StaleAfter=2h): release of fg_grant AND new result both refuse!
 	printf '3h\n' >"$dir_clock"
-	local fg_url="$AGENT_SECRETS_URL/v1/grants/$fg_grant/values" fg_proof fg_code fg_refusal
-	fg_proof="$(AGENT_SECRETS_KEY_DIR="$person_dir" agent-secrets sign --method POST --url "$fg_url")"
-	fg_code="$(curl -sS -o "$WORK_DIR/a4-stale-values.out" -w '%{http_code}' -X POST -H "Proof: $fg_proof" "$fg_url")"
-	fg_refusal="$(jq -r '.code // ""' "$WORK_DIR/a4-stale-values.out")"
-	[ "$fg_code" = 403 ] && [ "$fg_refusal" = GRANT_NOT_LIVE ] || grp_ok=1
-	observe "a4 stale group before-use: route=/v1/grants/$fg_grant/values status=$fg_code refusal=$fg_refusal"
-	# Stale group before-create also fails closed (not granted / not held for judge).
+	a4_values "$fg_grant" "$person_dir" stale-values
+	observe "a4 stale group at use: route=/v1/grants/$fg_grant/values status=$A4_VALUES_CODE refusal=$A4_VALUES_REFUSAL"
+	assert "$([ "$fg_state" = granted ] && [ -n "$fg_grant" ] && [ "$A4_VALUES_CODE" = 403 ] && [ "$A4_VALUES_REFUSAL" = GRANT_NOT_LIVE ] && echo 0 || echo 1)" \
+		"a4 group state turned stale between the result and use: the release of the grant is refused 403 GRANT_NOT_LIVE" "fresh=$fg_state status=$A4_VALUES_CODE refusal=$A4_VALUES_REFUSAL"
 	AGENT_SECRETS_KEY_DIR="$person_dir" ask 9m "a4 stale group create" "$s_grp"
-	[ "$ASK_STATE" != granted ] && [ "$(deciding)" != true ] || grp_ok=1
-	observe "a4 stale group before-create: exit=$ASK_STATUS state=$ASK_STATE deciding=$(deciding) err='$ASK_ERR'"
+	local stale_deciding
+	stale_deciding="$(deciding)"
+	observe "a4 stale group at creation: exit=$ASK_STATUS state=$ASK_STATE deciding=$stale_deciding err='$ASK_ERR'"
+	assert "$([ -n "$ASK_STATE$ASK_ERR" ] && [ "$ASK_STATE" != granted ] && [ "$stale_deciding" != true ] && echo 0 || echo 1)" \
+		"a4 stale group state at creation: the request is neither granted nor held for the judge" "state=$ASK_STATE deciding=$stale_deciding"
 	AGENT_SECRETS_KEY_DIR="$person_dir" cancel_pending
 	printf '0s\n' >"$dir_clock"
-	observe "a4 group state: fresh=$fg_state stale_values_code=$fg_code stale_create_state=$ASK_STATE"
-	assert "$grp_ok" "unread and stale Directory group state (via BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE) fails closed" \
-		"fresh=$fg_state stale_values=$fg_code"
+	ok=0
+	a4_held_ask a4-grp-res 8m "a4 group turns stale mid-call" "$s_grp" "$person_dir" || ok=1
+	printf '3h\n' >"$dir_clock"
+	a4_held_result a4-grp-res
+	a4_vetoed "$ok" "a4 group state turned stale between creation and the result"
+	AGENT_SECRETS_KEY_DIR="$person_dir" cancel_pending
+	printf '0s\n' >"$dir_clock"
 
-	# 4. Withheld source: automatic grant -> operator revoke -> judge-profile request -> not granted by judge, handed over; and before-use withhold.
-	local wh_ok=0
+	# --- 4. Withheld source: the owner's revoke of the session's automatic grant of the source
+	# withholds it from the session; a judge-tier profile of that source is then not the judge's to
+	# grant. ---
+	local wh_ok=0 wh_auto_grant wh_rev_code=none wh_withhold_body
+	wh_withhold_body="$(jq -nc --arg a "$AIRLOCK_APPROVER" '{approver:$a}')"
 	AGENT_SECRETS_KEY_DIR="$person_dir" ask 10m "a4 automatic source before withhold" "$s_wsrc"
-	local wh_auto_grant wh_rev_code=none
 	wh_auto_grant="$(printf '%s' "$ASK_JSON" | jq -r '.grant_id // ""')"
 	observe "a4 automatic source before withhold: exit=$ASK_STATUS state=$ASK_STATE grant=$wh_auto_grant err='$ASK_ERR'"
-	if [ -n "$wh_auto_grant" ]; then
-		wh_rev_code="$(account_post "/v1/grants/$wh_auto_grant/revoke-by-approver" "$(jq -nc --arg a "$AIRLOCK_APPROVER" '{approver:$a}')")"
-		[ "$wh_rev_code" = 200 ] || wh_ok=1
-	else
-		wh_ok=1
-	fi
-	observe "a4 operator revoke before withhold: status=$wh_rev_code"
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
-	local wh_m0="$(records_count model)"
+	[ -n "$wh_auto_grant" ] && wh_rev_code="$(account_post "/v1/grants/$wh_auto_grant/revoke-by-approver" "$wh_withhold_body")"
+	[ "$wh_rev_code" = 200 ] || wh_ok=1
+	model_answers "$always"
+	m0="$(records_count model)"
 	AGENT_SECRETS_KEY_DIR="$person_dir" ask 10m "a4 judge profile on withheld source" AIRLOCK_A4_WPROF
-	local wh_id="$ASK_ID"
+	local wh_id="$ASK_ID" wh_state wh_grant
 	observe "a4 withheld source ask: exit=$ASK_STATUS state=$ASK_STATE request=$wh_id err='$ASK_ERR'"
 	[ -n "$wh_id" ] && await_judged "$wh_id" 15
-	local wh_state wh_asked
 	wh_state="$(AGENT_SECRETS_KEY_DIR="$person_dir" request_state "$wh_id")"
-	wh_asked="$(($(records_count model) - wh_m0))"
-	[ "$wh_state" = pending ] && [ "$wh_asked" = 0 ] && [ -z "$(AGENT_SECRETS_KEY_DIR="$person_dir" request_grant "$wh_id")" ] || wh_ok=1
-	observe "a4 withheld source before-create: state=$wh_state asked=$wh_asked"
+	m_delta="$(($(records_count model) - m0))"
+	wh_grant="$(AGENT_SECRETS_KEY_DIR="$person_dir" request_grant "$wh_id")"
+	observe "a4 withheld source at creation: operator revoke=$wh_rev_code state=$wh_state model_calls=$m_delta grant=$wh_grant"
+	assert "$([ "$wh_ok" = 0 ] && [ "$wh_state" = pending ] && [ "$m_delta" = 0 ] && [ -z "$wh_grant" ] && echo 0 || echo 1)" \
+		"a4 withheld source at creation: the profile's request goes to its person with no model call and no grant" "revoke=$wh_rev_code state=$wh_state model_calls=$m_delta"
 	AGENT_SECRETS_KEY_DIR="$person_dir" cancel_pending
-	psql_stack -c "delete from withheld_secrets where enrollment_id='$person_enr'" >/dev/null
-	# Before-result withhold while held at model barrier -> judge result must NOT grant.
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant","barrier":"a4-wh-res"}'
-	AGENT_SECRETS_KEY_DIR="$person_dir" ask 10m "a4 withhold mid-call" AIRLOCK_A4_WPROF
-	local wh_res_id="$ASK_ID"
-	observe "a4 withhold mid-call ask: exit=$ASK_STATUS state=$ASK_STATE request=$wh_res_id err='$ASK_ERR'"
-	await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-wh-res 1 15 || wh_ok=1
-	psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$person_enr', '$s_wsrc')" >/dev/null
-	release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-wh-res || true
-	await_judged "$wh_res_id" 15
-	local wh_res_state
-	wh_res_state="$(AGENT_SECRETS_KEY_DIR="$person_dir" request_state "$wh_res_id")"
-	[ "$wh_res_state" != granted ] && [ -z "$(AGENT_SECRETS_KEY_DIR="$person_dir" request_grant "$wh_res_id")" ] || wh_ok=1
-	observe "a4 withheld source before-result: state=$wh_res_state"
+	step "a4: clear the session's withheld names" psql_stack -c "delete from withheld_secrets where enrollment_id='$person_enr'" >/dev/null
+	ok=0
+	a4_held_ask a4-wh-res 10m "a4 withhold mid-call" AIRLOCK_A4_WPROF "$person_dir" || ok=1
+	step "a4: withhold $s_wsrc from the session while the call is held" psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$person_enr', '$s_wsrc')" >/dev/null || ok=1
+	a4_held_result a4-wh-res
+	a4_vetoed "$ok" "a4 source withheld between creation and the result"
 	AGENT_SECRETS_KEY_DIR="$person_dir" cancel_pending
-	psql_stack -c "delete from withheld_secrets where enrollment_id='$person_enr'" >/dev/null
-	observe "a4 withheld source: pre-check state=$wh_state asked=$wh_asked; mid-call state=$wh_res_state"
-	assert "$wh_ok" "withheld source (automatic grant + operator revoke) stops judge grant before-create and before-result" \
-		"pre=$wh_state asked=$wh_asked mid=$wh_res_state"
+	step "a4: clear the session's withheld names" psql_stack -c "delete from withheld_secrets where enrollment_id='$person_enr'" >/dev/null
+	ok=0
+	AGENT_SECRETS_KEY_DIR="$person_dir" ask 9m "a4 automatic source before use" "$s_wsrc"
+	local wu_auto wu_id wu_grant wu_before wu_after wu_rev=none
+	wu_auto="$(printf '%s' "$ASK_JSON" | jq -r '.grant_id // ""')"
+	[ -n "$wu_auto" ] || ok=1
+	model_answers "$always"
+	AGENT_SECRETS_KEY_DIR="$person_dir" ask 9m "a4 judge profile before the withhold" AIRLOCK_A4_WPROF
+	wu_id="$ASK_ID"
+	AGENT_SECRETS_KEY_DIR="$person_dir" await_granted "$wu_id" 30
+	wu_grant="$(AGENT_SECRETS_KEY_DIR="$person_dir" request_grant "$wu_id")"
+	AGENT_SECRETS_KEY_DIR="$person_dir" step "a4: release the profile's grant" release "$wu_grant" AIRLOCK_A4_WPROF || ok=1
+	local wu_pw="$PROXY_PASSWORD" wu_ph="$PLACEHOLDER"
+	call_s "$wu_pw" "$wu_ph"
+	wu_before="$CALL_STATUS"
+	[ -n "$wu_auto" ] && wu_rev="$(account_post "/v1/grants/$wu_auto/revoke-by-approver" "$wh_withhold_body")"
+	[ "$wu_rev" = 200 ] || ok=1
+	call_s "$wu_pw" "$wu_ph"
+	wu_after="$CALL_STATUS"
+	observe "a4 withheld source at use: profile grant=$wu_grant proxy before=$wu_before; operator revoke of the source's grant=$wu_rev; proxy after=$wu_after"
+	assert "$([ "$ok" = 0 ] && [ "$wu_before" = 200 ] && { [ "$wu_after" = 403 ] || [ "$wu_after" = 407 ]; } && echo 0 || echo 1)" \
+		"a4 source withheld between the result and use: the proxy refuses the profile's grant it served before" "before=$wu_before revoke=$wu_rev after=$wu_after"
+	AGENT_SECRETS_KEY_DIR="$person_dir" cancel_pending
+	step "a4: clear the session's withheld names" psql_stack -c "delete from withheld_secrets where enrollment_id='$person_enr'" >/dev/null
 
-	# 5. Revoked enrollment (before-result & before-use) on a dedicated disposable session.
-	local rev_ok=0
+	# --- 5. Revoked enrollment, each moment on a disposable session of its own. ---
+	create_person_session a4-rev-create "$AIRLOCK_APPROVER"
+	local rc_dir="$PERSON_KEY_DIR" rc_enr="$PERSON_ENROLLMENT" rc_rows
+	ok=0
+	step "a4: revoke the a4-rev-create session" psql_stack -c "update enrollments set revoked_at=now() where id='$rc_enr'" >/dev/null || ok=1
+	model_answers "$always"
+	m0="$(records_count model)"
+	AGENT_SECRETS_KEY_DIR="$rc_dir" ask 10m "a4 revoked at creation" "$AIRLOCK_JUDGED_SECRET"
+	m_delta="$(($(records_count model) - m0))"
+	rc_rows="$(psql_stack -c "select count(*) from requests where enrollment_id='$rc_enr'")"
+	observe "a4 revoked enrollment at creation: exit=$ASK_STATUS request='$ASK_ID' rows=$rc_rows model_calls=$m_delta err='$ASK_ERR'"
+	assert "$([ "$ok" = 0 ] && [ "$ASK_STATUS" != 0 ] && [ -z "$ASK_ID" ] && [ "$rc_rows" = 0 ] && [ "$m_delta" = 0 ] && echo 0 || echo 1)" \
+		"a4 revoked enrollment at creation: the request is refused, none is written and the model is not asked" "exit=$ASK_STATUS rows=$rc_rows model_calls=$m_delta"
 	create_person_session a4-rev-res "$AIRLOCK_APPROVER"
 	local rr_dir="$PERSON_KEY_DIR" rr_enr="$PERSON_ENROLLMENT"
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant","barrier":"a4-rev-res"}'
-	AGENT_SECRETS_KEY_DIR="$rr_dir" ask 10m "a4 revoked before result" "$AIRLOCK_JUDGED_SECRET"
-	local rr_id="$ASK_ID"
-	observe "a4 revoked before-result ask: exit=$ASK_STATUS state=$ASK_STATE request=$rr_id err='$ASK_ERR'"
-	await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-rev-res 1 15 || rev_ok=1
-	psql_stack -c "update enrollments set revoked_at=now() where id='$rr_enr'" >/dev/null
-	release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-rev-res || true
-	# Revocation also refuses this session's status proofs. Read the persisted
-	# result, rather than mistake that authentication refusal for an empty state.
-	local rr_state="" rr_grant="" rr_w=0
-	while [ -n "$rr_id" ] && [ "$rr_w" -lt 20 ]; do
-		rr_state="$(psql_stack -c "select state from requests where id='$rr_id'")"
-		[ "$rr_state" != pending ] && break
-		sleep 1
-		rr_w=$((rr_w + 1))
-	done
-	if [ -n "$rr_id" ]; then
-		rr_grant="$(psql_stack -c "select id from grants where request_id='$rr_id'")"
-	fi
-	[ "$rr_state" = denied ] && [ -z "$rr_grant" ] || rev_ok=1
-	observe "a4 revoked enrollment before-result: persisted_state=$rr_state grant=$rr_grant"
-
+	ok=0
+	a4_held_ask a4-rev-res 10m "a4 revoked before result" "$AIRLOCK_JUDGED_SECRET" "$rr_dir" || ok=1
+	step "a4: revoke the a4-rev-res session while the call is held" psql_stack -c "update enrollments set revoked_at=now() where id='$rr_enr'" >/dev/null || ok=1
+	a4_held_result a4-rev-res
+	a4_vetoed "$ok" "a4 enrollment revoked between creation and the result" denied
 	create_person_session a4-rev-use "$AIRLOCK_APPROVER"
-	local ru_dir="$PERSON_KEY_DIR" ru_enr="$PERSON_ENROLLMENT"
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
+	local ru_dir="$PERSON_KEY_DIR" ru_enr="$PERSON_ENROLLMENT" ru_id ru_grant ru_state
+	ok=0
+	model_answers "$always"
 	AGENT_SECRETS_KEY_DIR="$ru_dir" ask 10m "a4 revoked before use" "$AIRLOCK_JUDGED_SECRET"
-	local ru_id="$ASK_ID" ru_grant
-	observe "a4 revoked before-use ask: exit=$ASK_STATUS state=$ASK_STATE request=$ru_id err='$ASK_ERR'"
+	ru_id="$ASK_ID"
 	AGENT_SECRETS_KEY_DIR="$ru_dir" await_granted "$ru_id" 30
+	ru_state="$AWAIT_STATE"
 	ru_grant="$(AGENT_SECRETS_KEY_DIR="$ru_dir" request_grant "$ru_id")"
-	[ "$AWAIT_STATE" = granted ] && [ -n "$ru_grant" ] || rev_ok=1
-	psql_stack -c "update enrollments set revoked_at=now() where id='$ru_enr'" >/dev/null
-	local ru_url="$AGENT_SECRETS_URL/v1/grants/$ru_grant/values" ru_proof ru_code ru_refusal
-	ru_proof="$(AGENT_SECRETS_KEY_DIR="$ru_dir" agent-secrets sign --method POST --url "$ru_url")"
-	ru_code="$(curl -sS -o "$WORK_DIR/a4-revoked-values.out" -w '%{http_code}' -X POST -H "Proof: $ru_proof" "$ru_url")"
-	ru_refusal="$(jq -r '.code // ""' "$WORK_DIR/a4-revoked-values.out")"
-	[ "$ru_code" = 401 ] && [ "$ru_refusal" = PROOF_INVALID ] || rev_ok=1
-	observe "a4 revoked enrollment before-use: route=/v1/grants/$ru_grant/values status=$ru_code refusal=$ru_refusal"
-	observe "a4 revoked enrollment: before-result=$rr_state before-use_values=$ru_code"
-	assert "$rev_ok" "revoked enrollment refuses judge grant before-result and release before-use" \
-		"before-result=$rr_state before-use=$ru_code"
+	step "a4: revoke the a4-rev-use session" psql_stack -c "update enrollments set revoked_at=now() where id='$ru_enr'" >/dev/null || ok=1
+	a4_values "$ru_grant" "$ru_dir" revoked-values
+	observe "a4 revoked enrollment at use: state=$ru_state route=/v1/grants/$ru_grant/values status=$A4_VALUES_CODE refusal=$A4_VALUES_REFUSAL"
+	assert "$([ "$ok" = 0 ] && [ "$ru_state" = granted ] && [ -n "$ru_grant" ] && [ "$A4_VALUES_CODE" = 401 ] && [ "$A4_VALUES_REFUSAL" = PROOF_INVALID ] && echo 0 || echo 1)" \
+		"a4 enrollment revoked between the result and use: the release of the grant is refused 401 PROOF_INVALID" "state=$ru_state status=$A4_VALUES_CODE refusal=$A4_VALUES_REFUSAL"
 
-	# 6. Invalid chain: corrupted scoped actor refused at reuse and proxy use (0 upstream calls).
-	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
-	ask 8m "a4 invalid chain" "$AIRLOCK_JUDGED_SECRET"
-	local ic_id="$ASK_ID" ic_grant ic_scoped ic_ok=0
+	# --- 6. Invalid chain. At creation, a live grant whose scoped approval names another actor
+	# than its key row is not reused for an equal request; between creation and result, the held
+	# request's key row is changed under its frozen record; between result and use, the grant's
+	# scoped approval is forged. Each case asks a lifetime of its own, so none reuses another's
+	# grant. ---
+	ok=0
+	model_answers "$always"
+	ask 8m "a4 invalid chain create first" "$AIRLOCK_JUDGED_SECRET"
+	local icc_id="$ASK_ID" icc_grant icc_again_id icc_again_grant
+	await_granted "$icc_id" 30
+	icc_grant="$(request_grant "$icc_id")"
+	[ -n "$icc_grant" ] || ok=1
+	step "a4: forge the scoped approval of the first 8m grant" a4_forge_actor "$icc_id" || ok=1
+	ask 8m "a4 invalid chain create again" "$AIRLOCK_JUDGED_SECRET"
+	icc_again_id="$ASK_ID"
+	icc_again_grant="$(printf '%s' "$ASK_JSON" | jq -r '.grant_id // ""')"
+	observe "a4 invalid chain at creation: first request=$icc_id grant=$icc_grant; equal request=$icc_again_id state=$ASK_STATE grant=${icc_again_grant:-none}"
+	assert "$([ "$ok" = 0 ] && [ -n "$icc_again_id" ] && [ "$icc_again_id" != "$icc_id" ] && [ "$icc_again_grant" != "$icc_grant" ] && echo 0 || echo 1)" \
+		"a4 invalid chain at creation: an equal request is a new request and does not reuse the grant whose chain is invalid" "new=$icc_again_id grant=${icc_again_grant:-none}"
+	[ -n "$icc_again_id" ] && await_granted "$icc_again_id" 30
+	cancel_pending
+	ok=0
+	a4_held_ask a4-ic-res 6m "a4 invalid chain mid-call" "$AIRLOCK_JUDGED_SECRET" || ok=1
+	step "a4: change the held request's key row under its record" psql_stack -c "update request_secrets set target_account='foreign' where request_id='$A4_HELD_ID'" >/dev/null || ok=1
+	a4_held_result a4-ic-res
+	a4_vetoed "$ok" "a4 invalid chain made between creation and the result"
+	cancel_pending
+	ok=0
+	model_answers "$always"
+	ask 7m "a4 invalid chain" "$AIRLOCK_JUDGED_SECRET"
+	local ic_id="$ASK_ID" ic_grant ic_before ic_after ic_mark ic_s_delta
 	await_granted "$ic_id" 30
 	ic_grant="$(request_grant "$ic_id")"
-	release "$ic_grant" "$AIRLOCK_JUDGED_SECRET"
+	step "a4: release the 7m grant" release "$ic_grant" "$AIRLOCK_JUDGED_SECRET" || ok=1
 	local ic_pw="$PROXY_PASSWORD" ic_ph="$PLACEHOLDER"
-	ic_scoped="$(psql_stack -c "select decision_record_id from request_secrets where request_id='$ic_id' and name='$AIRLOCK_JUDGED_SECRET'")"
-	psql_stack -c "update credential_request_events set actor='human:forged@example.test',login='forged@example.test' where record_id='$ic_scoped' and event='approved'" >/dev/null
-	local ic_mark="$(records_count s)"
 	call_s "$ic_pw" "$ic_ph"
-	local ic_proxy="$CALL_STATUS" ic_s_delta="$(($(records_count s) - ic_mark))"
-	{ [ "$ic_proxy" = 403 ] || [ "$ic_proxy" = 407 ]; } && [ "$ic_s_delta" = 0 ] || ic_ok=1
-	observe "a4 invalid chain: proxy=$ic_proxy upstream_calls=$ic_s_delta"
-	assert "$ic_ok" "invalid chain refuses proxy use with zero upstream calls" "proxy=$ic_proxy upstream=$ic_s_delta"
+	ic_before="$CALL_STATUS"
+	step "a4: forge the scoped approval of the 7m grant" a4_forge_actor "$ic_id" || ok=1
+	ic_mark="$(records_count s)"
+	call_s "$ic_pw" "$ic_ph"
+	ic_after="$CALL_STATUS"
+	ic_s_delta="$(($(records_count s) - ic_mark))"
+	observe "a4 invalid chain at use: proxy before=$ic_before after=$ic_after upstream_calls=$ic_s_delta"
+	assert "$([ "$ok" = 0 ] && [ "$ic_before" = 200 ] && { [ "$ic_after" = 403 ] || [ "$ic_after" = 407 ]; } && [ "$ic_s_delta" = 0 ] && echo 0 || echo 1)" \
+		"a4 invalid chain made between the result and use: the proxy refuses the grant it served before, with zero upstream calls" "before=$ic_before after=$ic_after upstream=$ic_s_delta"
 	stop_control_brokers
 
 	# --- Negative controls ---
 	# 1. Skip policy read before final grant -> TestJudgeAndPersonWithheldAuthorization fails AND control broker grants excluded-requester key changed mid-call.
 	if run_control_test_and_assert a4-skip-final-policy internal/cipher/requests/keyed_runtime.go \
 		'$n = s/if err := currentPolicyAdmits\(\[\]requestedSecret\{g\}, f\.set, requester, who, k\.Approver, k\.LifetimeSeconds\); err != nil \{\n\t\treturn err\n\t\}/_ = g/g; die "admitScopedKey policy seam != 1\n" unless $n == 1;' \
-		internal/cipher/requests '^TestJudgeAndPersonWithheldAuthorization$/^excluded-requester$/^before-result$/^person-false$' '' \
+		internal/cipher/requests '^TestJudgeAndPersonWithheldAuthorization$/^excluded-requester$/^before-result$/^person-false$' 'a veto created a grant' \
 		"negative control (a4): skipping policy check before final grant fails TestJudgeAndPersonWithheldAuthorization"; then
-		set_fake_tags "$req_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 req","max-grant":"15m",requesters:($o + " legion-daemon"),proxy:"judged"}')"
+		local ac_ok=0
+		step "a4: set the listed tags of $s_req" set_fake_tags "$req_store" "$req_listed" || ac_ok=1
 		if start_control_broker a4-skip-policy "$CONTROL_TREE"; then
 			model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant","barrier":"a4-ctrl-req"}'
 			ask 10m "a4 skip policy control" "$s_req"
 			local ac_id="$ASK_ID"
-			await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-ctrl-req 1 15 || true
-			set_fake_tags "$req_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 req","max-grant":"15m",requesters:"other@example.test",proxy:"judged"}')"
-			reread_addr "$EXTRA_API_ADDR" "$s_req" || true
-			release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-ctrl-req || true
+			step "a4: hold the control's model call at barrier a4-ctrl-req" await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-ctrl-req 1 15 || ac_ok=1
+			a4_retag "$req_store" "$req_excluded" "$s_req" || ac_ok=1
+			step "a4: release barrier a4-ctrl-req" release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a4-ctrl-req || ac_ok=1
 			await_granted "$ac_id" 30
 			control "a4-skip-policy broker on excluded requester changed mid-call: state=$AWAIT_STATE grant=$(request_grant "$ac_id")"
-			assert "$([ "$AWAIT_STATE" = granted ] && echo 0 || echo 1)" \
+			assert "$([ "$ac_ok" = 0 ] && [ "$AWAIT_STATE" = granted ] && echo 0 || echo 1)" \
 				"negative control (a4): skipping final policy read wrongly grants a key whose requester was excluded mid-call" \
 				"state=$AWAIT_STATE"
 			cancel_pending
@@ -1279,21 +1401,23 @@ check_a4() {
 	# 2. Accept tier judge on an admin source (shared with a1/k10g): TestAdminCap/judge fails AND control broker grants judge-tier admin fixture.
 	local admin_store="${STACK_SECRETS_PREFIX}airlock-admin-token" admin_orig
 	admin_orig="$(jq -c --arg n "$admin_store" '.secrets[] | select(.name==$n) | .tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
-	set_fake_tags "$admin_store" "$(jq -c '. + {tier:"judge",guidance:"grant admin work","max-grant":"15m"}' <<<"$admin_orig")"
+	local adm_ok=0
+	step "a4: set judge tier on $AIRLOCK_ADMIN_SECRET" set_fake_tags "$admin_store" "$(jq -c '. + {tier:"judge",guidance:"grant admin work","max-grant":"15m"}' <<<"$admin_orig")" || adm_ok=1
 	use_control_tree a4-admin
 	local adm_ctrl="$CONTROL_TREE"
 	if k10g_control_tree "$adm_ctrl"; then
 		local adm_rc=0
 		run_named_go_test "$adm_ctrl" internal/cipher/policy '^TestAdminCap$/^judge$' "$WORK_DIR/ctrl-a4-admin.log" || adm_rc=$?
-		assert "$(go_test_failed_assertion "$adm_rc" "$WORK_DIR/ctrl-a4-admin.log" 'admin-tier' && echo 0 || echo 1)" \
-			"negative control (a4): accepting judge tier on an admin source fails TestAdminCap/judge" "exit=$adm_rc"
+		assert "$(go_test_failed_assertion "$adm_rc" "$WORK_DIR/ctrl-a4-admin.log" 'judge admin refusal = .*; want admin-tier' && echo 0 || echo 1)" \
+			"negative control (a4): accepting judge tier on an admin source fails TestAdminCap/judge on 'judge admin refusal = ...; want admin-tier'" "exit=$adm_rc — $(go_test_summary "$WORK_DIR/ctrl-a4-admin.log")"
 		if start_control_broker a4-admin "$adm_ctrl"; then
-			model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant"}'
+			model_answers "$always"
 			ask 15m "a4 admin control" "$AIRLOCK_ADMIN_SECRET"
 			local a4a_id="$ASK_ID"
+			AWAIT_STATE=""
 			[ -n "$a4a_id" ] && await_granted "$a4a_id" 60
 			control "a4-admin control broker: state=${AWAIT_STATE:-none}"
-			assert "$([ "${AWAIT_STATE:-}" = granted ] && echo 0 || echo 1)" \
+			assert "$([ "$adm_ok" = 0 ] && [ "${AWAIT_STATE:-}" = granted ] && echo 0 || echo 1)" \
 				"negative control (a4): control broker grants judge-tier admin fixture when admin guards are removed" \
 				"state=${AWAIT_STATE:-none}"
 			cancel_pending
@@ -1304,7 +1428,7 @@ check_a4() {
 	else
 		fail "negative control (a4): admin control seam did not match — UNKNOWN"
 	fi
-	set_fake_tags "$admin_store" "$admin_orig"
+	step "a4: put back the tags of $AIRLOCK_ADMIN_SECRET" set_fake_tags "$admin_store" "$admin_orig"
 
 	stop_stack
 }
@@ -1370,6 +1494,49 @@ check_a5() {
 	observe "a5 human and judge defaults -> 900s"
 	assert "$lt_ok" "signed lifetimes, all-session, 12h agent, and 15m human/judge defaults match ordinary selection" "all baseline defaults matched"
 
+	# 1b. The judge max-grant bounds on one judge key retagged in turn: absent and 15m1s are refused
+	# at the policy load by every broker as judge-max-grant-required; 1s, 10m and 15m load, and a
+	# request signed for that cap is held by the judge, takes that lifetime and is granted. Each
+	# variant has a PASS or FAIL line of its own.
+	local cap_name="AIRLOCK_A5_CAP_KEY" cap_suffix="airlock-a5-cap-key" cap_store cap_base cap_variant cap_tags cap_reason cap_want cap_line cap_ok
+	cap_store="${STACK_SECRETS_PREFIX}${cap_suffix}"
+	cap_base="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a5 cap key","max-grant":"15m",proxy:"judged"}')"
+	upsert_fake_secret "$cap_store" "$cap_base" "a5-cap-val"
+	for cap_variant in absent 15m1s 1s 10m 15m; do
+		cap_ok=0 cap_reason="" cap_want=""
+		case "$cap_variant" in
+		absent) cap_tags="$(jq -c 'del(.["max-grant"])' <<<"$cap_base")" cap_reason="judge-max-grant-required" ;;
+		15m1s) cap_tags="$(jq -c '.["max-grant"]="15m1s"' <<<"$cap_base")" cap_reason="judge-max-grant-required" ;;
+		1s) cap_tags="$(jq -c '.["max-grant"]="1s"' <<<"$cap_base")" cap_want=1 ;;
+		10m) cap_tags="$(jq -c '.["max-grant"]="10m"' <<<"$cap_base")" cap_want=600 ;;
+		15m) cap_tags="$(jq -c '.["max-grant"]="15m"' <<<"$cap_base")" cap_want=900 ;;
+		esac
+		step "a5: set the max-grant $cap_variant tags of $cap_name" set_fake_tags "$cap_store" "$cap_tags" || cap_ok=1
+		k8j_reread "$cap_name"
+		if [ -n "$cap_reason" ]; then
+			cap_line=""
+			for addr in "${BROKER_API_ADDRS[@]}"; do cap_line="${cap_line:+$cap_line; }200 served=false reason=$cap_reason"; done
+			[ "$K8J_ANSWERS" = "$cap_line" ] || cap_ok=1
+			ask "" "a5 judge max-grant $cap_variant" "$cap_name"
+			[ "$ASK_STATUS" != 0 ] && [ -z "$ASK_ID" ] || cap_ok=1
+			observe "a5 judge max-grant $cap_variant: $K8J_ANSWERS; ask exit=$ASK_STATUS request=${ASK_ID:-none}"
+			assert "$cap_ok" "a5 judge max-grant $cap_variant is refused as $cap_reason by every broker, and no request for the key is written" "$K8J_ANSWERS; exit=$ASK_STATUS"
+		else
+			cap_line=""
+			for addr in "${BROKER_API_ADDRS[@]}"; do cap_line="${cap_line:+$cap_line; }200 served=true reason="; done
+			[ "$K8J_ANSWERS" = "$cap_line" ] || cap_ok=1
+			ask "$cap_variant" "a5 judge max-grant $cap_variant" "$cap_name"
+			[ "$(deciding)" = true ] && [ "$ASK_LIFETIME" = "$cap_want" ] || cap_ok=1
+			[ -n "$ASK_ID" ] && await_granted "$ASK_ID" 30
+			[ "$AWAIT_STATE" = granted ] || cap_ok=1
+			g_id="$(request_grant "${ASK_ID:-none}")"
+			if [ -n "$g_id" ]; then step "a5: revoke the $cap_variant grant" agent-secrets revoke "$g_id" >/dev/null 2>&1; fi
+			cancel_pending
+			observe "a5 judge max-grant $cap_variant: $K8J_ANSWERS; --ttl $cap_variant -> lifetime_seconds=$ASK_LIFETIME state=${AWAIT_STATE:-none}"
+			assert "$cap_ok" "a5 judge max-grant $cap_variant is accepted by every broker, and a request signed for it is judge-held, takes $cap_want seconds and is granted" "$K8J_ANSWERS; lifetime=$ASK_LIFETIME state=${AWAIT_STATE:-none}"
+		fi
+	done
+
 	# 2. Source/profile maxima & judge-chosen shortening to smallest decided cap (10m and 1s).
 	local a5_prof="$WORK_DIR/a5-profiles.json"
 	# Keep the source's own name served while adding the separately capped profile.
@@ -1423,7 +1590,7 @@ check_a5() {
 	# 1. Add an absent-field judge default -> TestJudgeTierLifetimeRoutesMatchOrdinarySelection fails AND live 10m key with no --ttl fails/changes.
 	if run_control_test_and_assert a5-absent-default internal/cipher/requests/machine_state.go \
 		'$n = s/if lifetime == nil \|\| \*lifetime > bound \{\n\t\treturn &bound, nil\n\t\}/if signed == nil {\n\t\td := 900\n\t\treturn \&d, nil\n\t}\n\tif lifetime == nil || *lifetime > bound {\n\t\treturn \&bound, nil\n\t}/g; die "judgeLifetime absent-default seam != 1\n" unless $n == 1;' \
-		internal/cipher/requests '^TestJudgeTierLifetimeRoutesMatchOrdinarySelection$/^source-default-cap$' '' \
+		internal/cipher/requests '^TestJudgeTierLifetimeRoutesMatchOrdinarySelection$/^source-default-cap$' 'DEEL_API_KEY allows at most 10m; ask with agent-secrets --ttl 10m' \
 		"negative control (a5): adding an absent-field judge default fails TestJudgeTierLifetimeRoutesMatchOrdinarySelection/source-default-cap"; then
 		if start_control_broker a5-absent-default "$CONTROL_TREE"; then
 			ask "" "a5 absent-default control" "$AIRLOCK_SECOND_JUDGED_SECRET"
@@ -1442,7 +1609,7 @@ check_a5() {
 		'$n1 = s/if pre\.state == "pending" && m\.judgeDecides\(set, pre\.decisions\) \{/if pre.state == "pending" {/g;
 		 $n2 = s/if judgeHolds \{\n\t\tlifetime, err = m\.judgeLifetime/if e.state == "pending" && m.namesAJudgeKey(set, names) {\n\t\tlifetime, err = m.judgeLifetime/g;
 		 die "shorten-jh seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' \
-		internal/cipher/requests '^TestJudgeTierLifetimeRoutesMatchOrdinarySelection$/^human-companion-no-shortening$' '' \
+		internal/cipher/requests '^TestJudgeTierLifetimeRoutesMatchOrdinarySelection$/^human-companion-no-shortening$' 'above bound = .*,<nil>$' \
 		"negative control (a5): shortening judge+human default fails TestJudgeTierLifetimeRoutesMatchOrdinarySelection/human-companion-no-shortening"; then
 		if start_control_broker a5-shorten-jh "$CONTROL_TREE"; then
 			ask "" "a5 shorten-jh control" "$AIRLOCK_SECOND_JUDGED_SECRET" "$AIRLOCK_UNJUDGED_SECRET"
@@ -1524,13 +1691,13 @@ check_a6() {
 	# 1. Let retag write before checking whole metadata -> TestJudgeTierSecretCLI fails.
 	run_control_test_and_assert a6-retag-write-first cmd/cipher/secret_retag.go \
 		'$n = s/if err := checkTagsFor\(after\); err != nil \{\n\t\treturn secretFailIn\(stderr, form, s, err\)\n\t\}/_ = after/g; die "retag checkTagsFor seam != 1\n" unless $n == 1;' \
-		cmd/cipher '^TestJudgeTierSecretCLI$/^refused-no-write$' '' \
+		cmd/cipher '^TestJudgeTierSecretCLI$/^refused-no-write$' 'stored [a-z-]+: exit [0-9]+ stderr|invalid stored [a-z-]+ did not stop the write' \
 		"negative control (a6): letting retag write before checking whole metadata fails TestJudgeTierSecretCLI/refused-no-write"
 
 	# 2. Build judge_keys from a tag/guidance instead of tier -> TestSettingsJudgeKeysComeFromTier fails AND live control broker leaks human key with guidance into judge_keys.
 	if run_control_test_and_assert a6-settings-not-tier internal/cipher/api/handlers_secrets.go \
 		'$n = s/if m\.Judge == nil \|\| secret\.Tier != policy\.TierJudge \{/if m.Judge == nil || secret.Guidance == "" {/g; die "readSettings tier seam != 1\n" unless $n == 1;' \
-		internal/cipher/api '^TestSettingsJudgeKeysComeFromTier$/^stale-tag$' '' \
+		internal/cipher/api '^TestSettingsJudgeKeysComeFromTier$/^stale-tag$' 'settings = 200 .*SOURCE_KEY.*; want map\[\]' \
 		"negative control (a6): building judge_keys from non-tier metadata fails TestSettingsJudgeKeysComeFromTier/stale-tag"; then
 		local stale_h="AIRLOCK_A6_HUMAN_GUIDED"
 		upsert_fake_secret "${STACK_SECRETS_PREFIX}airlock-a6-human-guided" \

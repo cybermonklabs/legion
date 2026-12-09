@@ -38,10 +38,17 @@
 # one; that the pod session's enrolment id is written beside its key where
 # AGENT_SECRETS_KEY_DIR names it; that the session's renewer runs against the API front with that
 # key directory and the pod's token file; that a usage error exits 2; that the cleanup stops
-# every process the run started, the renewer among them, and drops the database it created; and
+# every process the run started, the renewer among them, and drops the database it created;
 # that the password DEV_BROKER_POSTGRES_URL carries reaches every psql call in PGPASSWORD alone,
-# in no argument, and no banner line.
+# in no argument, and no banner line; and that a run whose OMP_SESSION_SQL_DSN_FILE names another
+# database of the same server starts, while one whose file names DEV_BROKER_POSTGRES_URL's server
+# and database in another spelling (another user and password, localhost for 127.0.0.1, the port
+# in the query string) is refused with 2, naming the setting and neither URL, before it makes
+# anything.
 set -euo pipefail
+# No run of this test reads the session store's URL file of the shell that started it: each run
+# names a file of the test's own.
+unset OMP_SESSION_SQL_DSN_FILE
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
@@ -314,6 +321,13 @@ chmod +x "${fake_bin_dir}/go"
 # name the server without it and carry it in PGPASSWORD, and no banner line may print it.
 readonly admin_url='postgres://tester@127.0.0.1:5999/postgres?sslmode=disable&password=s3cret%40canary'
 readonly log="${temporary_dir}/run.log"
+# The URL files OMP_SESSION_SQL_DSN_FILE names. other-database is another database of the run's
+# own server, which every run below but the refused one is given; same-database is admin_url's
+# server and database spelled otherwise, with a password of its own.
+readonly other_session_file="${temporary_dir}/session-other-database"
+readonly same_session_file="${temporary_dir}/session-same-database"
+printf 'postgres://omp:session-canary-not-a-secret@127.0.0.1:5999/omp_sessions?sslmode=disable\n' >"$other_session_file"
+printf 'postgresql://omp:session-canary-not-a-secret@LOCALHOST/postgres?port=5999\n' >"$same_session_file"
 readonly psql_calls="${temporary_dir}/psql-calls"
 readonly psql_passwords="${temporary_dir}/psql-passwords"
 readonly curl_calls="${temporary_dir}/curl-calls"
@@ -334,7 +348,7 @@ run_stack() {
   : >"$renew_calls"
   : >"$pids_file"
   PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" DEV_BROKER_POSTGRES_URL="$admin_url" \
-    DEV_BROKER_BINARIES='' DEV_BROKER_BROKER_BIN='' \
+    OMP_SESSION_SQL_DSN_FILE="$other_session_file" DEV_BROKER_BINARIES='' DEV_BROKER_BROKER_BIN='' \
     DEV_AIRLOCK_TEST_PSQL_CALLS="$psql_calls" DEV_AIRLOCK_TEST_PSQL_PASSWORDS="$psql_passwords" \
     DEV_AIRLOCK_TEST_CURL_CALLS="$curl_calls" \
     DEV_AIRLOCK_TEST_STANDS_CALLS="$stands_calls" DEV_AIRLOCK_TEST_PIDS="$pids_file" \
@@ -376,6 +390,7 @@ exported() {
 # --- The default run: two brokers. ---
 run_stack
 wait_for_ready
+printf 'PASS: a run whose OMP_SESSION_SQL_DSN_FILE names another database of its own server starts\n'
 
 airlock_dir="$(exported AIRLOCK_DIR)"
 dev_broker_dir="$(exported DEV_BROKER_DIR)"
@@ -871,6 +886,28 @@ for args in "--nope" "--idle-seconds" "--idle-seconds five" "--idle-seconds 5"; 
   fi
 done
 printf 'PASS: a usage error exits 2 and creates nothing (--nope, --idle-seconds with no number, with a word, and below the broker'"'"'s own bound)\n'
+
+# --- A run whose OMP_SESSION_SQL_DSN_FILE names DEV_BROKER_POSTGRES_URL's server and database is
+# refused with 2 before it makes anything, naming the setting and printing neither URL. ---
+: >"$psql_calls"
+: >"$curl_calls"
+: >"$stands_calls"
+before_tmp="$(find "$run_tmpdir" -mindepth 1 -maxdepth 1 | sort)"
+session_status=0
+PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" DEV_BROKER_POSTGRES_URL="$admin_url" \
+  OMP_SESSION_SQL_DSN_FILE="$same_session_file" \
+  DEV_AIRLOCK_TEST_PSQL_CALLS="$psql_calls" DEV_AIRLOCK_TEST_CURL_CALLS="$curl_calls" \
+  DEV_AIRLOCK_TEST_STANDS_CALLS="$stands_calls" DEV_AIRLOCK_TEST_PIDS="$pids_file" \
+  bash "$driver" --one-broker >"$log" 2>&1 || session_status=$?
+after_tmp="$(find "$run_tmpdir" -mindepth 1 -maxdepth 1 | sort)"
+if [[ "$session_status" -ne 2 ]] || ! grep -q '^dev-airlock: refused: OMP_SESSION_SQL_DSN_FILE names' "$log" ||
+  grep -qiE 'canary|5999|localhost|127\.0\.0\.1|omp_sessions|postgres(ql)?://' "$log" ||
+  [[ -s "$psql_calls" || -s "$curl_calls" || -s "$stands_calls" || "$before_tmp" != "$after_tmp" ]]; then
+  cat "$log" >&2
+  echo "FAIL: a run whose OMP_SESSION_SQL_DSN_FILE names its Postgres server and database exited $session_status; want 2, one refusal naming the setting and neither URL, and no psql, curl or stands call and no directory made" >&2
+  exit 1
+fi
+printf 'PASS: a run whose OMP_SESSION_SQL_DSN_FILE names its own Postgres server and database, spelled otherwise, is refused with 2, naming the setting and neither URL, before it makes anything\n'
 
 # --- --help prints the usage and exits 0. ---
 help_status=0
