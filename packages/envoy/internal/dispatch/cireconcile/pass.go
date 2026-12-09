@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -419,7 +418,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 // reactivateHead clears only the stop read before the whole head read, in that same stream.
 // ClearVerifyStop guards its generation and all three stop fields, and changes only those three.
 // No clear answers a verify request: the listener must claim, ask and pass ClaimStillHeld again.
-func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head contracts.CIHead, carriage cistore.Carriage, pull pullHead, c *counts) *stop {
+func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head contracts.CIHead, carriage headCarriage, pull pullHead, c *counts) *stop {
 	evidence, at, err := r.readNamedPull(ctx, pull, c)
 	if at != nil {
 		return at
@@ -492,13 +491,13 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) {
 // carries nothing, and the pass reads the head as the listing pass read every open head.
 // A read that fails is counted failed, read again after the verify loop's wait and named at
 // WARN, and answers ok false.
-func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (cistore.Carriage, bool) {
+func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (headCarriage, bool) {
 	carriage, err := writer.CarriesHead(owner, repo, number, head.sha)
 	if err != nil {
 		c.failed++
 		r.headFailed(head, r.clock())
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		return cistore.Carriage{}, false
+		return headCarriage{}, false
 	}
 	if !c.marks {
 		carriage.Carried = carriage.Overflowed && !carriage.Stopped

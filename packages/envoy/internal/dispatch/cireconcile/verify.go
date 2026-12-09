@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -709,7 +708,7 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
 		return false, ctx.Err() == nil
 	}
-	if outcome != cistore.RetirementStopped && outcome != cistore.RetirementEnded {
+	if !retirementEndsEpisode(outcome) {
 		return false, true
 	}
 	if recordStop != nil {
