@@ -110,14 +110,12 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 // priority or parent_key, so every event appended by this batch omits resolved_priority from its
 // issue_list, whether queued before or after this call.
 func (b *WriteBatch) MarkResolvedPriorityPending() {
-	if b != nil {
-		b.resolvedPriorityPending = true
-	}
+	b.resolvedPriorityPending = true
 }
 
 // ResolvedPriorityPending reports whether this batch carries the pending-priority mark.
 func (b *WriteBatch) ResolvedPriorityPending() bool {
-	return b != nil && b.resolvedPriorityPending
+	return b.resolvedPriorityPending
 }
 
 // queueAdvisory preserves Queue's error context while tracking the lock's result in Send.
