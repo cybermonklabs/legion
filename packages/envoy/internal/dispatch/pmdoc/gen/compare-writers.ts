@@ -320,8 +320,8 @@ function deeperThanItemAbove(lines: string[], at: number, line: string): boolean
  * Whether the blank line `lines[at]` is one the head's join rule adds before the shape's sub-item
  * (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts): it follows a line of an item's
  * words; the line after it is a bare marker, deeper than the nearest list marker line above it, so
- * it opens that item's sublist; and the next line after that marker that is not blank stands
- * deeper than the marker, so the sub-item holds a block after its empty paragraph.
+ * it opens that item's sublist; and the line immediately after that marker is not blank and
+ * stands deeper than the marker, so the sub-item holds a block after its empty paragraph.
  */
 function isAddedBlank(lines: string[], at: number): boolean {
   const before = lines[at - 1];
@@ -336,8 +336,8 @@ function isAddedBlank(lines: string[], at: number): boolean {
   )
     return false;
   if (!deeperThanItemAbove(lines, at, after)) return false;
-  const block = lines.slice(at + 2).find((line) => !blankLine.test(line));
-  return block !== undefined && depth(block) > depth(after);
+  const block = lines[at + 2];
+  return block !== undefined && !blankLine.test(block) && depth(block) > depth(after);
 }
 
 /**

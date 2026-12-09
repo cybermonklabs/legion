@@ -213,6 +213,57 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
+// An emptied task followed by a code block, a quote or a footnote definition is outside the
+// sublist fix: each writer must keep main's exact bytes, even though no Markdown reads the
+// emptied task back as a task. The first six rows are compare-writers.ts's unparsedFixtures:
+// three second items and three first sub-items under words, all tight. Their bytes are main's
+// headless and live writings from the tool's emptied-task-code control. The last three rows
+// leave the nested task spread, so they also guard against removing its empty paragraph. Main's
+// preset writer puts a blank line after that paragraph, then inserts the task box after the
+// marker's newline: the box's line ends in a space, and the block starts on the following line.
+const emptiedTaskBlockRows: readonly (readonly [
+  markdown: string,
+  written: string,
+  spread?: boolean,
+])[] = [
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
+  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
+  ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
+  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],
+  [
+    "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
+    "* P\n  *\n  [ ] \n    ```\n    x\n    ```\n",
+    true,
+  ],
+  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  *\n  [ ] \n    > q\n", true],
+  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  *\n  [ ] \n    [^m]: note\n", true],
+];
+for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
+  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its writing: ${JSON.stringify(markdown)}`, async () => {
+    const engine = await createHeadlessProof();
+    const parsed = engine.parseMarkdown(markdown).toJSON() as Json;
+    const read = engine.schema.nodeFromJSON(spread ? parsed : tight(parsed));
+    const [doc] = emptyTask(read, "X");
+    const item = doc.firstChild?.lastChild;
+    const sublist = item?.lastChild;
+    const task = sublist?.type.name === "bullet_list" ? sublist.firstChild : item;
+    expect(task?.attrs.checked).toBe(false);
+    expect(task?.attrs.spread).toBe(spread);
+    expect(task?.firstChild?.content.size).toBe(0);
+    expect(engine.serializeMarkdown(doc)).toBe(written);
+    await withMarksEditor(
+      "",
+      ({ handle }) => {
+        handle.setDocumentJSON(doc.toJSON());
+        expect(handle.getMarkdown()).toBe(written);
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
 // An item with words whose sublist's first item holds an empty paragraph and then another block: a
 // code block, a footnote definition, a quote, a heading, a rule, a table or a typed block, in a
 // bullet and in an ordered list. In the tight rows every list is tight, as the editor's Enter and

@@ -1,12 +1,14 @@
 /** @stack real
- * Dispatch stores the Markdown of an item with words whose sublist's first item opens with a code
- * block or a quote, which Tab makes, and serves that Markdown again when the editor reopens. */
+ * A priority description's editor stores the Markdown of an item with words whose sublist's first
+ * item opens with a code block or a quote, which Tab makes, and reopens it with that sublist kept.
+ * No document row stays: its save uses the Go renderer, whose writing of every R4 shape
+ * c-sublist-writers proves, so it already passes without the Proof writers' fix. */
 import type { Page } from "@playwright/test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
-import { createIssue, createPriority, createProject, getArtifactText, listPriorities } from "./api";
-import { documentEditor, openSpec } from "./editor";
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { createPriority, listPriorities } from "./api";
 import { type Item, listItems } from "./list-items";
 import { expect, type Locator, test } from "./test";
 
@@ -59,77 +61,62 @@ async function placeCaretInEmptyItem(editor: Locator, selector: string): Promise
   }, selector);
 }
 
-/** The editor of `surface`, opened on `markdown`, and how to read the Markdown Dispatch stores
- *  for it. A document's stored Markdown is the Go renderer's writing of the live document; a
- *  priority description's is the browser editor's own writing, which the editor saves. */
-async function openEditor(
+/** The priority description's editor, opened on `markdown`, and how to read the Markdown
+ *  Dispatch stores for it: the browser editor's own writing, which the editor saves. */
+async function openPriorityDescription(
   page: Page,
-  surface: "document" | "priority description",
   markdown: string
 ): Promise<{ editor: Locator; stored: () => Promise<string> }> {
-  if (surface === "priority description") {
-    const priority = await createPriority({
-      description: markdown,
-      owner: "alice",
-      title: "Sublist under an item's words",
-    });
-    await page.goto(`/priorities/${priority.id}`);
-    const stored = async () =>
-      (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
-    return { editor: page.getByRole("textbox", { exact: true, name: "Description" }), stored };
-  }
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: markdown,
+  const priority = await createPriority({
+    description: markdown,
+    owner: "alice",
     title: "Sublist under an item's words",
   });
-  await openSpec(page, issue.key, "Parent");
-  const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
-  return { editor: documentEditor(page), stored };
+  await page.goto(`/priorities/${priority.id}`);
+  const stored = async () =>
+    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
+  return { editor: page.getByRole("textbox", { exact: true, name: "Description" }), stored };
 }
 
-for (const surface of ["document", "priority description"] as const) {
-  for (const [label, markdown, selector, block] of [
-    ["code block", "- Parent\n- ```\n  code text\n  ```\n", "pre", "code"],
-    ["quote", "- Parent\n- > Quoted text\n", "blockquote", "blockquote"],
-  ] as const) {
-    // SLOW(>=2s): Opens a real editor, presses Tab, waits for the save, then reloads the page.
-    // Tab moves the second item, which opens with the block, into the first item's sublist, so the
-    // sublist's first item holds an empty paragraph and then the block. A bare marker interrupts no
-    // paragraph: written on the line after `Parent`, it would read back as `Parent *` holding the
-    // block, and the sublist would be gone.
-    test(`${surface}: Tab keeps a ${label} as a sublist's first block under an item's words`, async ({
-      page,
-    }) => {
-      const { editor, stored } = await openEditor(page, surface, markdown);
-      await expect(editor).toContainText("Parent");
-      const flat: Item[] = [
-        ["Parent", null],
-        ["", null],
-      ];
-      expect(await listItems(editor)).toEqual(flat);
-      await placeCaretInEmptyItem(editor, selector);
-      await page.keyboard.press("Tab");
-      const nested: Item[] = [
-        ["Parent", null],
-        ["", "Parent"],
-      ];
-      expect(await listItems(editor)).toEqual(nested);
-      await expect(editor.locator(`li li ${selector}`)).toHaveCount(1);
-      await editor.blur();
-      // The editor saves after an edit, so the stored Markdown may hold an earlier step first;
-      // once it has saved, CommonMark reads the sublist under `Parent`, its item holding the block.
-      const kept: StoredItem[] = [
-        ["Parent", null, ["list"]],
-        ["", "Parent", [block]],
-      ];
-      await expect.poll(async () => storedItems(await stored())).toEqual(kept);
-      await page.reload();
-      await expect(editor).toContainText("Parent");
-      expect(await listItems(editor)).toEqual(nested);
-      await expect(editor.locator(`li li ${selector}`)).toHaveCount(1);
-      expect(storedItems(await stored())).toEqual(kept);
-    });
-  }
+for (const [label, name, selector, block] of [
+  ["code block", "list-item-opening-with-a-code-block-after-words", "pre", "code"],
+  ["quote", "list-item-opening-with-a-quote-after-words", "blockquote", "blockquote"],
+] as const) {
+  // SLOW(>=2s): Opens a real editor, presses Tab, waits for the save, then reloads the page.
+  // Tab moves the second item, which opens with the block, into the first item's sublist, so the
+  // sublist's first item holds an empty paragraph and then the block. A bare marker interrupts no
+  // paragraph: written on the line after `Parent`, it would read back as `Parent *` holding the
+  // block, and the sublist would be gone.
+  test(`priority description: Tab keeps a ${label} as a sublist's first block under an item's words`, async ({
+    page,
+  }) => {
+    const { editor, stored } = await openPriorityDescription(page, fixture(name).markdown);
+    await expect(editor).toContainText("Parent");
+    const flat: Item[] = [
+      ["Parent", null],
+      ["", null],
+    ];
+    expect(await listItems(editor)).toEqual(flat);
+    await placeCaretInEmptyItem(editor, selector);
+    await page.keyboard.press("Tab");
+    const nested: Item[] = [
+      ["Parent", null],
+      ["", "Parent"],
+    ];
+    expect(await listItems(editor)).toEqual(nested);
+    await expect(editor.locator(`li li ${selector}`)).toHaveCount(1);
+    await editor.blur();
+    // The editor saves after an edit, so the stored Markdown may hold an earlier step first;
+    // once it has saved, CommonMark reads the sublist under `Parent`, its item holding the block.
+    const kept: StoredItem[] = [
+      ["Parent", null, ["list"]],
+      ["", "Parent", [block]],
+    ];
+    await expect.poll(async () => storedItems(await stored())).toEqual(kept);
+    await page.reload();
+    await expect(editor).toContainText("Parent");
+    expect(await listItems(editor)).toEqual(nested);
+    await expect(editor.locator(`li li ${selector}`)).toHaveCount(1);
+    expect(storedItems(await stored())).toEqual(kept);
+  });
 }

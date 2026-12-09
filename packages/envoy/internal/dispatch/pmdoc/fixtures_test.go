@@ -150,6 +150,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters",
 		"links-after-an-address-written-in-full", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
 		"links", "list-item-code-blank-lines",
+		"list-item-opening-with-a-code-block-after-words", "list-item-opening-with-a-quote-after-words",
 		"list-item-with-lazy-lines-and-brackets",
 		"list-items-chained-50-deep", "list-nested-33-deep", "list-nested-49-deep-with-blank-lines",
 		"list-spacing-in-containers", "lists-after-code-after-a-list", "lists-after-code-after-a-quote",
