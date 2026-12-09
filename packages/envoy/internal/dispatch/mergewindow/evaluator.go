@@ -684,12 +684,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
-	// carry is handed its end as a moment rather than reading it from its context, whose
-	// Deadline on a clocktest.Fake reports the parent's, not the fake's own.
-	carryEnd := started.Add(carryTimeout)
-	carryCtx, cancelCarry := e.clock().WithDeadline(workerCtx, carryEnd)
-	carried := e.carry(carryCtx, carryEnd, m.repo, fetch, &s, &m.cost)
-	cancelCarry()
+	carried := e.carry(workerCtx, started.Add(carryTimeout), m.repo, fetch, &s, &m.cost)
 	w := newWindow(s)
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
@@ -854,14 +849,18 @@ func baseHeads(s Snapshot) map[string]string {
 // (proveBaseUnknown). An older worker that omits conflict merges supplies no proof. With no base
 // the worker is asked nothing and the pass is complete, as before the first repository read.
 //
-// ctx ends at end, the carry's half of the pass's worker budget (judge). The forward-merge calls
-// end accountReadReserve before end, so the account links, which no memo keeps and each pass that
-// judges reads from GitHub again, are read under ctx in that reserve even where the worker holds a
-// request to its end. carry keeps every answer that passes its checks, whatever error its call
-// answers beside it: a request that did not complete leaves only its own pairs unread, each
-// approval that needs one of them unread (carryUnread) and never ready, and the next pass asks the
-// worker only those pairs.
-func (e *Evaluator) carry(ctx context.Context, end time.Time, repo, token string, s *Snapshot, cost *passCost) bool {
+// carry runs under a context of workerCtx that ends at end, the carry's half of the pass's worker
+// budget (judge). It is handed end as a moment rather than reading it from a context, since the
+// Deadline of a context a clocktest.Fake makes reports the parent's, not the fake's own. The
+// forward-merge calls end accountReadReserve before end, so the account links, which no memo keeps
+// and each pass that judges reads from GitHub again, are read under carry's context in that
+// reserve even where the worker holds a request to its end. carry keeps every answer that passes
+// its checks, whatever error its call answers beside it: a request that did not complete leaves
+// only its own pairs unread, each approval that needs one of them unread (carryUnread) and never
+// ready, and the next pass asks the worker only those pairs.
+func (e *Evaluator) carry(workerCtx context.Context, end time.Time, repo, token string, s *Snapshot, cost *passCost) bool {
+	ctx, cancel := e.clock().WithDeadline(workerCtx, end)
+	defer cancel()
 	s.PullRequests = slices.Clone(s.PullRequests)
 	// review is whether s's repository is in review mode: in check mode approval is the approval
 	// check alone, so no pull request needs approval proof and the worker is asked for none.

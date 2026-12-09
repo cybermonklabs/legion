@@ -685,6 +685,6 @@ func finishHeldCarryPass(t *testing.T, h *mergewindowtest.Harness, held <-chan c
 		t.Fatal("the held request contains no pair")
 	}
 	armed := h.Clock.AwaitArmed(t, "the held forward-merge request's deadline", 1)
-	h.Clock.Advance(armed[0].Sub(h.Clock.Now()))
+	h.Clock.Set(armed[0])
 	testwait.Receive(t, "the pass to finish after the held request's deadline", done)
 }

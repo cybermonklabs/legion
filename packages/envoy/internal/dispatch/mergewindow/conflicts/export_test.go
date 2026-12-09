@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 )
 
 // SetMaintainEvery makes each repository start a maintenance pass after every n fetches,
@@ -125,6 +126,13 @@ const GitWaitDelay = gitWaitDelay
 // it (forwardBy). Its caller calls it while h answers no request.
 func WaitForwardMerges(h http.Handler) {
 	h.(*handler).forwarding.Wait()
+}
+
+// ForwardAnswers answers the put and the take of the collector forwardBy makes for the answers of
+// n forward-merge pairs whose work runs under work (forwardAnswers).
+func ForwardAnswers(work context.Context, n int) (put func(k int, a ForwardMergeAnswer), take func(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer) {
+	c := &forwardAnswers{work: work, answers: make([]ForwardMergeAnswer, n), answered: make([]bool, n)}
+	return c.put, c.take
 }
 
 // EnterBase readies the base of the repository repo of h for a request at base, with ctx, as a

@@ -96,6 +96,8 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 	}
 	for pairs := range slices.Chunk(req.Pairs, maxQuestions) {
 		if ctx.Err() != nil {
+			rest := req.Pairs[len(res.Answers):]
+			unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), context.Cause(ctx)))
 			break
 		}
 		part := req
@@ -110,9 +112,6 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 			continue
 		}
 		res.Answers = append(res.Answers, got.Answers...)
-	}
-	if rest := req.Pairs[len(res.Answers):]; len(rest) > 0 {
-		unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), context.Cause(ctx)))
 	}
 	return res, errors.Join(errs...)
 }

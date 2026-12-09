@@ -106,12 +106,12 @@ type ForwardMergePair struct {
 // (ForwardMergeAnswer), in the repository Repo, whose commits the worker fetches with FetchToken.
 // Deadline, an RFC 3339 time in JSON and absent when zero, is the moment the caller stops waiting
 // for the response. Where it is later than the worker's clock when the request arrives, the worker
-// answers by Deadline less deadlineMargin (5 seconds), the time the response has to reach the
-// caller, and at once where that moment has passed; each pair it has not finished by then has an
-// error answer that names the deadline (forwardBy). A request with no deadline, or with one
-// already past, is answered once every pair is: an older client sends none, and a deadline
-// already past says only that the two clocks differ. A worker that reads no deadline ignores the
-// field, since decode refuses no field it does not know.
+// answers by Deadline less deadlineMargin, the time the response has to reach the caller, and at
+// once where that moment has passed; each pair it has not finished by then has an error answer
+// that names the deadline (forwardBy). A request with no deadline, or with one already past, is
+// answered once every pair is: an older client sends none, and a deadline already past says only
+// that the two clocks differ. A worker that reads no deadline ignores the field, since decode
+// refuses no field it does not know.
 type ForwardMergeRequest struct {
 	Repo       string             `json:"repo"`
 	FetchToken string             `json:"fetch_token"`
@@ -645,15 +645,13 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-// forwardBy answers each pair of req, in the request's order (forwardAll). With no deadline, or
-// one that is not later than now, it answers once every pair has its answer, under ctx, as a
-// worker that reads no deadline does. Else it answers once every pair has its answer or at the
-// deadline less deadlineMargin, whichever comes first, and at once where that moment has passed.
-// The pair work, prepareAll's fetch included, then runs on a goroutine of its own (h.forwarding),
-// under a context that ends as the answers are taken: work that still waits for the fetch lock,
-// the store, a comparison slot, another request's re-merge of the same merge, or a git, is off the
-// response's path, and stops at its next point of cancellation. Each pair with no answer by then
-// has an error answer that names the deadline, and an answer that comes after is dropped.
+// forwardBy answers each pair of req, in the request's order (forwardAll), by req.Deadline as
+// ForwardMergeRequest says, now being the moment the request arrived. Where it has a moment to
+// answer by still ahead, the pair work, prepareAll's fetch included, runs on a goroutine of its
+// own (h.forwarding), under a context that ends at that moment: work that still waits for the
+// fetch lock, the store, a comparison slot, another request's re-merge of the same merge, or a
+// git, is off the response's path, and stops at its next point of cancellation. The answers are
+// taken (forwardAnswers) once every pair has one or that context has ended, whichever comes first.
 func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest, now time.Time) []ForwardMergeAnswer {
 	if req.Deadline.IsZero() || !req.Deadline.After(now) {
 		answers := make([]ForwardMergeAnswer, len(req.Pairs))
@@ -665,6 +663,7 @@ func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest, now ti
 	if respondBy.After(now) {
 		work, cancel := context.WithDeadline(ctx, respondBy)
 		defer cancel()
+		answers.work = work
 		done := make(chan struct{})
 		h.forwarding.Go(func() {
 			defer close(done)
@@ -675,40 +674,50 @@ func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest, now ti
 		case <-work.Done():
 		}
 	}
-	return answers.take(req.Pairs, fmt.Errorf("the worker had not answered this pair by %s, %s before the request's deadline %s",
-		respondBy.Format(time.RFC3339Nano), deadlineMargin, req.Deadline.Format(time.RFC3339Nano)))
+	return answers.take(req.Pairs, req.Deadline)
 }
 
-// forwardAnswers collects the answers of a forward-merge request's pairs from work that can end
-// after the response is written (forwardBy): take fixes the answers the response holds, and put
-// drops each answer that comes after.
+// forwardAnswers collects the answers of a forward-merge request's pairs from the pair work, which
+// runs under work and can go on after the response is written (forwardBy). An answer counts only
+// where put has it while work is live: once work has ended, a pair's answer comes too late, the
+// error of the work that end stopped among them, and the pair has the error answer that names the
+// deadline (take).
 type forwardAnswers struct {
+	// work is the pair work's context, nil where no work runs, and then nothing puts.
+	work     context.Context
 	mu       sync.Mutex
 	answers  []ForwardMergeAnswer
 	answered []bool
-	taken    bool
 }
 
-// put keeps a, pair k's answer, unless the answers have been taken.
+// put keeps a, pair k's answer, unless work has ended. It reads work's end under the lock take
+// holds, and a pair's work that work's end stopped answers that end only once work.Err() reports
+// it, so put drops such an answer whether it comes before take or after.
 func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.taken {
+	if c.work.Err() == nil {
 		c.answers[k], c.answered[k] = a, true
 	}
 }
 
-// take ends the collection and answers each pair's answer, in order, with an error answer of
-// unanswered for each of pairs that has none. put writes nothing after it, so its caller reads the
-// answers with no lock.
-func (c *forwardAnswers) take(pairs []ForwardMergePair, unanswered error) []ForwardMergeAnswer {
+// take answers each pair's answer, in order, with an error answer for each of pairs that has none,
+// naming deadline, the request's, and the moment the worker answers by; it makes that error once,
+// at the first such pair. Its caller calls it once the pair work has returned or work has ended,
+// so put writes nothing after it, and that caller reads the answers with no lock.
+func (c *forwardAnswers) take(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.taken = true
+	var late error
 	for k, answered := range c.answered {
-		if !answered {
-			c.answers[k] = forwardErrorAnswer(pairs[k], unanswered)
+		if answered {
+			continue
 		}
+		if late == nil {
+			late = fmt.Errorf("the worker had not answered this pair by %s, %s before the request's deadline %s",
+				deadline.Add(-deadlineMargin).Format(time.RFC3339Nano), deadlineMargin, deadline.Format(time.RFC3339Nano))
+		}
+		c.answers[k] = forwardErrorAnswer(pairs[k], late)
 	}
 	return c.answers
 }

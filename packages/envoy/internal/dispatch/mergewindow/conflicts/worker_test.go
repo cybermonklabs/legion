@@ -664,17 +664,19 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 					}
 					continue
 				}
-				why := row.third
+				// whys holds what the answer's error may say, one of them at least.
+				whys := []string{row.third}
 				if i < 128 {
 					// The second request's error is its 503, or, where the context ends during
 					// it, either that or the context's end.
-					why = "503"
+					whys = []string{"503"}
 					if row.cancelsSecond {
-						why = ""
+						whys = append(whys, context.Canceled.Error())
 					}
 				}
-				if a.Pair != pairs[i] || a.Error == "" || !strings.Contains(a.Error, why) || a.ForwardMergeOnly || a.ConflictMerges != nil {
-					t.Fatalf("answer %d: %+v, want pair %+v with an error saying %q, not forward-merge-only, with no conflict merges", i, a, pairs[i], why)
+				says := slices.ContainsFunc(whys, func(why string) bool { return strings.Contains(a.Error, why) })
+				if a.Pair != pairs[i] || a.Error == "" || !says || a.ForwardMergeOnly || a.ConflictMerges != nil {
+					t.Fatalf("answer %d: %+v, want pair %+v with an error saying one of %q, not forward-merge-only, with no conflict merges", i, a, pairs[i], whys)
 				}
 			}
 			mu.Lock()
@@ -814,21 +816,9 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	main := o.SHA("main")
-	// s.txt with its line numbered line replaced by text: two edits far apart merge cleanly.
-	s := func(line int, text string) string {
-		var b strings.Builder
-		for i := 1; i <= 9; i++ {
-			if i == line {
-				b.WriteString(text)
-			} else {
-				fmt.Fprintf(&b, "s%d", i)
-			}
-			b.WriteByte('\n')
-		}
-		return b.String()
-	}
-	from := o.Commit(t, work, main, "edit s1", map[string]string{"s.txt": s(1, "s1 from")})
-	base := o.Commit(t, work, main, "edit s9", map[string]string{"s.txt": s(9, "s9 base")})
+	// Two edits of s.txt far apart merge cleanly.
+	from := o.Commit(t, work, main, "edit s1", map[string]string{"s.txt": bodyLines("s", map[int]string{1: "s1 from"})})
+	base := o.Commit(t, work, main, "edit s9", map[string]string{"s.txt": bodyLines("s", map[int]string{9: "s9 base"})})
 	// to merges base into from, so re-merging its parents merges the contents of s.txt.
 	o.Git(t, work, "checkout", "--quiet", "--detach", from)
 	o.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
@@ -977,6 +967,44 @@ func TestAForwardMergeRequestWithNoDeadlineWaitsForEveryPair(t *testing.T) {
 				t.Fatalf("answers:\n  got:  %+v\n  want: %+v", got.answers, want)
 			}
 		})
+	}
+}
+
+// TestAnAnswerPutOnceThePairWorkEndedCountsAsNone: the collector of a forward-merge request's
+// answers (conflicts.ForwardAnswers) keeps each answer put while the pair work's context is live,
+// an error answer among them, and drops one put once that context has ended, even where it comes
+// before the answers are taken: a pair whose work that end stopped answers the context's error,
+// which must not stand in for the answer that names the deadline. Each pair with no answer kept
+// has that answer, and every answer stands in the request's order.
+func TestAnAnswerPutOnceThePairWorkEndedCountsAsNone(t *testing.T) {
+	t.Parallel()
+	pairs := make([]conflicts.ForwardMergePair, 4)
+	for i := range pairs {
+		pairs[i] = conflicts.ForwardMergePair{From: fmt.Sprintf("%040x", i), To: fmt.Sprintf("%040x", len(pairs)+i)}
+	}
+	work, end := context.WithCancel(t.Context())
+	defer end()
+	put, take := conflicts.ForwardAnswers(work, len(pairs))
+	timely := []conflicts.ForwardMergeAnswer{
+		{Pair: pairs[0], ForwardMergeOnly: true, ConflictMerges: []string{}},
+		{Pair: pairs[1], Error: "the fetch of the pair's commits failed"},
+	}
+	put(0, timely[0])
+	put(1, timely[1])
+	end()
+	// What a pair's work that the context's end stopped answers (execute): the context's error.
+	put(2, conflicts.ForwardMergeAnswer{Pair: pairs[2], Error: work.Err().Error()})
+	deadline := time.Now().Add(time.Hour)
+	got := take(pairs, deadline)
+	if len(got) != len(pairs) {
+		t.Fatalf("%d answers for %d pairs", len(got), len(pairs))
+	}
+	if !forwardAnswersEqual(got[:2], timely) {
+		t.Fatalf("the answers put while the pair work's context was live:\n  got:  %+v\n  want: %+v", got[:2], timely)
+	}
+	// The third pair's answer came once the context had ended, and the fourth has none.
+	for k := 2; k < len(pairs); k++ {
+		requireLateAnswer(t, got[k], pairs[k], deadline)
 	}
 }
 

@@ -82,11 +82,14 @@ var baseMovePause func(base string)
 // memo.
 var remergePause func(merge string)
 
-// gitWaitDelay bounds how long a git command takes to return once its context has ended
-// (exec.Cmd.WaitDelay). git is killed then, but a process it started, such as the fetch of a lazy
-// promisor blob read and that fetch's upload-pack, can live on holding git's output pipes, and
-// execute would otherwise wait for it to exit while its caller holds the store's read lock, which
-// keeps a base move and a maintenance pass's third stage, and then every question, waiting.
+// gitWaitDelay bounds how long a git command takes to return once its context has ended, which
+// kills git, or once git has exited on its own (exec.Cmd.WaitDelay). A process git started, such
+// as the fetch of a lazy promisor blob read and that fetch's upload-pack, can live on holding
+// git's output pipes, and execute would otherwise wait for it to exit while its caller holds the
+// store's read lock, which keeps a base move and a maintenance pass's third stage, and then every
+// question, waiting. Once the delay has run, os/exec closes those pipes, whether or not that
+// process still runs, and execute returns what it read; a git that had exited with success then
+// answers an error that wraps exec.ErrWaitDelay, since its output may be cut short.
 const gitWaitDelay = 10 * time.Second
 
 // fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
@@ -1315,7 +1318,9 @@ func discardPackFile(path, trash string) error {
 // own helpers through its exec path. Remote calls name their origin without storing it.
 // A git whose ctx ends is killed, and execute then answers ctx.Err() whatever git's exit was, so
 // no caller reads a killed git's exit status as git's answer (exitOne). It returns within
-// gitWaitDelay of that end even where a process git started still holds git's output open.
+// gitWaitDelay of that end, or of git's own exit, even where a process git started still holds
+// git's output open; a git that exited with success then answers an error that wraps
+// exec.ErrWaitDelay (gitWaitDelay).
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
