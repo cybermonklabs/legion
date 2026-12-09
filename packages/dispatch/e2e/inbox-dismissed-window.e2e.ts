@@ -149,18 +149,63 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
         log(`focus ${describe(this)} ${JSON.stringify(options ?? null)} ${stack()}`);
         return focus.call(this, options);
       };
+      // Between the focus on the drawer and its next scroll: every element of the drawer whose
+      // height changed, every one that left, and every mutation in it.
+      let snap: { rects: [Element, number, number][]; top: number } | null = null;
+      const mutations: string[] = [];
+      new MutationObserver((records) => {
+        if (snap === null) return;
+        for (const record of records) {
+          if (mutations.length >= 60) break;
+          if (!(record.target instanceof Element) || !record.target.closest('[data-testid="inbox-drawer"]'))
+            continue;
+          mutations.push(
+            `${record.type} ${describe(record.target)} ${record.attributeName ?? ""} +${record.addedNodes.length} -${record.removedNodes.length} ${[...record.removedNodes].map((node) => describe(node)).join(",").slice(0, 200)}`
+          );
+        }
+      }).observe(document, { attributes: true, childList: true, subtree: true });
       document.addEventListener(
         "scroll",
         (event) => {
           const target = event.target;
           const at = target instanceof Element ? target.scrollTop : window.scrollY;
           log(`scroll event ${describe(target)} at ${at}`);
+          if (snap !== null && target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
+            const changed: string[] = [];
+            for (const [el, top, height] of snap.rects) {
+              if (!el.isConnected) {
+                if (height > 0) changed.push(`gone ${describe(el)} top=${top} h=${height}`);
+                continue;
+              }
+              const rect = el.getBoundingClientRect();
+              if (Math.abs(rect.height - height) > 1)
+                changed.push(`${describe(el)} h ${height} -> ${rect.height} top ${top} -> ${rect.top}`);
+            }
+            log(`after fallback: scrollTop ${snap.top} -> ${at}; ${changed.length} changed:\n  ${changed.slice(0, 60).join("\n  ")}\n mutations:\n  ${mutations.join("\n  ")}`);
+            snap = null;
+            mutations.length = 0;
+          }
         },
         true
       );
       document.addEventListener(
         "focusin",
-        (event) => log(`focusin ${describe(event.target)}`),
+        (event) => {
+          log(`focusin ${describe(event.target)}`);
+          const target = event.target;
+          if (target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
+            snap = {
+              rects: [...target.querySelectorAll("*")]
+                .slice(0, 6000)
+                .map((el) => {
+                  const rect = el.getBoundingClientRect();
+                  return [el, rect.top, rect.height] as [Element, number, number];
+                }),
+              top: target.scrollTop,
+            };
+            mutations.length = 0;
+          }
+        },
         true
       );
     });
