@@ -1027,9 +1027,10 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 // analyzes a table of the statement while the runs go on changes those inputs, and the next run
 // can take another plan (a sequential scan of search_text_versions becomes an index-only scan of
 // its search_text_versions_item_start once its pages are all-visible), which the agreement check
-// then fails. Autovacuum takes SHARE UPDATE EXCLUSIVE on the table it works on and skips a table
-// whose lock it cannot take at once (VACOPT_SKIP_LOCKED, table_recheck_autovac, autovacuum.c);
-// a VACUUM, ANALYZE or CREATE INDEX of another session waits until tx ends. Rows are read and
+// then fails. Autovacuum takes SHARE UPDATE EXCLUSIVE on the table it works on, and an
+// autovacuum that is not for wraparound skips a table it cannot lock at once (VACOPT_SKIP_LOCKED,
+// table_recheck_autovac, autovacuum.c), where one for wraparound waits for the lock as a VACUUM,
+// ANALYZE or CREATE INDEX of another session does, until tx ends. Rows are read and
 // written as before, since ROW EXCLUSIVE does not conflict with the lock. The locks come before
 // the first run, and taking each reads the invalidation messages already sent, so a VACUUM that
 // ended just before is read by every run alike. A table that the role may not update stays

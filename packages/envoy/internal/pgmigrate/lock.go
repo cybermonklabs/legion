@@ -179,6 +179,19 @@ type Locking struct {
 	// again at its next reading; the statement watched never waits for it and never fails by it
 	// (TestAWatchConnIsWhereTheLockWatchReads).
 	WatchConn func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
+	// BuildOutlivesCancel, where true, has ExecNonTransactional run a build's own CREATE INDEX
+	// CONCURRENTLY on a context that ctx's end does not reach (context.WithoutCancel). When a
+	// context ends during a statement, pgx breaks the statement's read, and a broken read makes it
+	// send Postgres a CancelRequest for the backend (pgconn's asyncClose), which stops the build and
+	// leaves its index INVALID. With this set, ctx's end does neither: the statement reads on until
+	// Postgres answers, and the caller, which holds the connection, decides what becomes of it
+	// (store.Store.BuildSearchIndexes leaves it to the build, which outlives the process's
+	// shutdown, as a killed process's would). The drop of the build's INVALID leftover, a drop
+	// migration's drop, the session's settings and the lock watch keep ctx and its cancellation.
+	BuildOutlivesCancel bool
+	// outliveCancel is BuildOutlivesCancel on the one call of execWatched that runs a build's own
+	// statement (ExecNonTransactional), and false on every other.
+	outliveCancel bool
 	// firstLockMode is the mode Exec's first lock takes, as LOCK TABLE's IN … MODE clause writes
 	// it; empty is share update exclusive, production's (FirstLockTimeout says why). A test sets
 	// one that conflicts with a plain write, as the control of the rule that no plain write waits
@@ -696,9 +709,13 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 	return l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}, signIn, func(ctx context.Context) error {
 		var err error
 		if migration.NonTransactional {
+			statementCtx := ctx
+			if l.outliveCancel {
+				statementCtx = context.WithoutCancel(ctx)
+			}
 			// The extended protocol independently refuses a second statement, even if the server's
 			// parser ever differs from the loader's reading.
-			_, err = conn.Exec(ctx, migration.SQL, pgx.QueryExecModeExec)
+			_, err = conn.Exec(statementCtx, migration.SQL, pgx.QueryExecModeExec)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
 		}

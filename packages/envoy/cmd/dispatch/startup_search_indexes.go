@@ -174,8 +174,9 @@ const (
 
 // startSearchIndexBuild starts the background build of the search indexes where the boot left it
 // to the background (buildSearchIndexesAtBoot), on the process's context, so it stops with the
-// server. Its retry is api.SearchIndexBuildRetry, or DISPATCH_TEST_SEARCH_INDEX_RETRY's under the
-// test hooks.
+// server; a build it is in the middle of then runs on in its backend to the index's end
+// (store.BuildSearchIndexes). Its retry is api.SearchIndexBuildRetry, or
+// DISPATCH_TEST_SEARCH_INDEX_RETRY's under the test hooks.
 func (startup *startupState) startSearchIndexBuild() {
 	if !startup.searchIndexesInBackground {
 		return

@@ -1,23 +1,21 @@
 package api
 
 import (
-	"maps"
+	"net/http"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A delete of a comment or a message writes the post's search_items row as its cleared body
-// leaves it, in the delete's own transaction (clearDeletedPostBody, store.QueueSearchItemWrite),
-// so no keyword search finds the post once the delete commits, though the search items worker
-// has not run. The server is one whose process runs that worker (searchItemsWorkerRuns), as
+// A search of the present leaves out a comment or a message its delete has marked, at the read
+// of search_items (searchBM25PostStands), so no keyword search answers or counts the post once
+// the delete commits, though the search items worker has not rewritten the post's row from the
+// cleared body: the server is one whose process runs that worker (searchItemsWorkerRuns), as
 // production's is, so a search drains nothing before it reads, and nothing here runs the worker
-// between the deletes and the searches: search_items_queue still holds each delete's own row when
-// they run. Both searches, by keywords alone and by keywords and meaning, find both posts before
-// the deletes, so their absence after is the deletes'. The worker's batch over the deletes' rows
-// then changes neither row: the delete wrote the values that batch writes, which its upsert's
-// guard leaves as they stand. A delete that wrote no row would leave the post's row to the worker
-// a tick later, and the keyword half would answer the deleted post until then.
+// between the deletes and the searches, where search_items_queue still holds each delete's own
+// row. Each search, of the posts' word and of conditions alone (whose list is each kind's newest
+// items), by keywords alone and by keywords and meaning, finds and counts both posts before the
+// deletes, so their absence after is the deletes'. The worker's rewrite of the rows from the
+// cleared bodies then leaves the word unmatched, and the empty vector it writes still meets the
+// conditions alone, which the read leaves out the posts of as well.
 func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *testing.T) {
 	t.Parallel()
 	const word = "zarquondel"
@@ -31,7 +29,11 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 	}
 	// What the worker would have written by the time a person deletes a post they wrote.
 	drainSearchItems(t, ctx, database)
-	queries := []string{"q=" + word + "&keywords_only=true", "q=" + word}
+	queries := []string{
+		"q=" + word + "&keywords_only=true", "q=" + word,
+		"q=the+-ferryboat&keywords_only=true", "q=the+-ferryboat",
+	}
+	before := map[string]int{}
 	for _, query := range queries {
 		page := searchResponse(t, handler, query)
 		for kind, id := range posts {
@@ -40,6 +42,10 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 					query, page.Results, kind, id)
 			}
 		}
+		if page.Total < len(posts) {
+			t.Fatalf("before the deletes %s counted %d; want both posts among them", query, page.Total)
+		}
+		before[query] = page.Total
 	}
 
 	deleteThreadComment(t, handler, posts["comment"], "alice")
@@ -54,37 +60,26 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 			t.Fatalf("search_items_queue holds no row of the deleted %s %s; want its delete's own, so that no worker ran before the searches", kind, id)
 		}
 	}
+	requireNoDeletedPost(t, handler, "before the search items worker ran", queries, posts, before)
+
+	drainSearchItems(t, ctx, database)
+	requireNoDeletedPost(t, handler, "after the search items worker rewrote their rows", queries, posts, before)
+}
+
+// requireNoDeletedPost fails t where a search of queries answers one of posts, kind to id, all of
+// them deleted, or counts other than the total it counted before the deletes less the posts.
+func requireNoDeletedPost(t *testing.T, handler http.Handler, when string, queries []string, posts map[string]string, before map[string]int) {
+	t.Helper()
 	for _, query := range queries {
 		page := searchResponse(t, handler, query)
 		for kind, id := range posts {
 			if hit := searchResultOf(page, kind, id); hit != nil {
-				t.Errorf("%s answered the deleted %s %s (deleted_at %v) before the search items worker ran; want no hit of it",
-					query, kind, id, hit.DeletedAt)
+				t.Errorf("%s, %s answered the deleted %s %s (deleted_at %v); want no hit of it", when, query, kind, id, hit.DeletedAt)
 			}
 		}
-	}
-
-	written := searchItemRowVersions(t, database, posts)
-	drainSearchItems(t, ctx, database)
-	if drained := searchItemRowVersions(t, database, posts); !maps.Equal(written, drained) {
-		t.Errorf("the worker's batch over the deletes' queue rows rewrote their search_items rows (row versions %v, then %v); "+
-			"want them as the deletes wrote them, the values the worker writes", written, drained)
-	}
-}
-
-// searchItemRowVersions is the row version (xmin) of the search_items row of each of posts, kind
-// to id, by kind and id. It fails t unless each post has its row, since a version of no row would
-// compare equal to another and say nothing.
-func searchItemRowVersions(t *testing.T, database *store.Store, posts map[string]string) map[string]string {
-	t.Helper()
-	versions := map[string]string{}
-	for kind, id := range posts {
-		var version string
-		if err := database.Pool.QueryRow(t.Context(), `select xmin::text from search_items where kind = $1 and id = $2`,
-			kind, id).Scan(&version); err != nil {
-			t.Fatalf("read the search_items row of the %s %s: %v", kind, id, err)
+		if want := before[query] - len(posts); page.Total != want {
+			t.Errorf("%s, %s counted %d; want %d, the %d it counted before the deletes less the deleted posts",
+				when, query, page.Total, want, before[query])
 		}
-		versions[kind+"/"+id] = version
 	}
-	return versions
 }

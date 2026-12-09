@@ -13,10 +13,9 @@ import (
 // SearchIndexBuildRetry is how long the background build of the search indexes waits before it
 // tries again after a try that another session held off (store.ErrSearchIndexBuildHeld) or that
 // failed. A minute: the session that holds the key is another process building, or the backend
-// of a process killed in mid-build, whose bm25 build runs on to the end of its scan, minutes at
-// production's volume, and which then leaves the index INVALID for the next try to drop and build
-// again. A shorter wait buys nothing while the holder builds, and one try a minute costs one
-// statement.
+// of a process that stopped or was killed in mid-build, which finishes that build, minutes at
+// production's volume, before it frees the key. A shorter wait buys nothing while the holder
+// builds, and one try a minute costs one statement.
 const SearchIndexBuildRetry = time.Minute
 
 // RunSearchIndexBuild builds the search indexes and then the binary meaning graphs in the
@@ -28,9 +27,9 @@ const SearchIndexBuildRetry = time.Minute
 // interval, once one read of the catalog says no other process built them meanwhile; a search of
 // the present refuses until the search indexes are built (searchIndexesReady), and runs its comment
 // and document meaning arms on the float graph until the binary graphs are (meaningWalkNow). ctx
-// ending is no failure: it is how the server stops the task, and a bm25 build it cut short leaves
-// its backend building until its scan ends, and then an INVALID index the next try, this process's
-// or another's, drops and builds again.
+// ending is no failure: it is how the server stops the task, and a build it ends in mid-way, of a
+// search index or a graph, runs on in its backend, which finishes the index and then frees the key
+// (store.BuildSearchIndexes), so the next try, this process's or another's, finds the index built.
 func RunSearchIndexBuild(ctx context.Context, database *store.Store, retry time.Duration) {
 	runSearchIndexBuildOn(ctx, clock.Real(), database, retry)
 }

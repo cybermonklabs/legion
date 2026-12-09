@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -356,4 +357,221 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		t.Fatalf("the build answered %q, %v; want every search index built: %q", got.built, got.err, want)
 	}
 	requireIndexesReady(t, store, keywordIndexGroup, true, "after the build that outwaited its watch's readings")
+}
+
+// slowSearchIndexName is the name of slowSearchIndex's index.
+const slowSearchIndexName = "search_index_test_slow"
+
+// slowSearchIndex makes an index on search_items whose concurrent build takes seconds, for a test
+// that ends a build in mid-way: 150 rows of search_items, and an expression index over an immutable
+// SQL function that sleeps 20 ms a row, so its build sleeps about 3 s. A login that owns the
+// database, as the stock test role does, may make both.
+func slowSearchIndex(t *testing.T, store *Store) SearchIndex {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := store.Pool.Exec(ctx, `create function search_index_test_slow(n int) returns int
+		language sql immutable as $$ select n from pg_sleep(0.02) $$`); err != nil {
+		t.Fatalf("make the slow index's function: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'comment', 'slow-' || i, now(), 'comment', 'slow-' || i, 'a slow build', to_tsvector('english', 'a slow build')
+		from generate_series(1, 150) i`); err != nil {
+		t.Fatalf("write the slow index's rows of search_items: %v", err)
+	}
+	return SearchIndex{slowSearchIndexName, `on search_items ((search_index_test_slow(length(id))))`}
+}
+
+// buildSlowIndex is buildSearchIndexGroups over the slow index alone (slowSearchIndex), on
+// search_items under the runner's own memory, as the search indexes are built.
+func buildSlowIndex(ctx context.Context, store *Store, slow SearchIndex) ([]string, error) {
+	return store.buildSearchIndexGroups(ctx, []searchIndexGroup{{"search_items", []SearchIndex{slow}, nil}})
+}
+
+// awaitSlowIndexBuilding waits until a backend builds the slow index (slowSearchIndex) in its
+// building phase (pg_stat_progress_create_index) and answers that backend's pid.
+func awaitSlowIndexBuilding(t *testing.T, store *Store) int {
+	t.Helper()
+	return testwait.Until(t, "a backend building "+slowSearchIndexName, func() (int, bool) {
+		var pid int
+		err := store.Pool.QueryRow(context.Background(), `select p.pid
+			from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
+			where c.relname = $1 and p.phase like 'building index%'`, slowSearchIndexName).Scan(&pid)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("read the slow index's build: %v", err)
+		}
+		return pid, true
+	})
+}
+
+// backendState is pg_stat_activity's state of the backend pid, "" where no backend has it.
+func backendState(t *testing.T, store *Store, pid int) string {
+	t.Helper()
+	var state string
+	err := store.Pool.QueryRow(context.Background(), `select coalesce(state, '') from pg_stat_activity where pid = $1`, pid).Scan(&state)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("read backend %d: %v", pid, err)
+	}
+	return state
+}
+
+// awaitBackendGone waits until no backend has the pid.
+func awaitBackendGone(t *testing.T, store *Store, pid int) {
+	t.Helper()
+	testwait.Until(t, "backend "+strconv.Itoa(pid)+" to end", func() (string, bool) {
+		state := backendState(t, store, pid)
+		return state, state == ""
+	})
+}
+
+// slowIndexOnTable answers the slow index's oid on search_items, whether pg_index reads it valid,
+// and whether there is one.
+func slowIndexOnTable(t *testing.T, store *Store) (oid uint32, valid, found bool) {
+	t.Helper()
+	err := store.Pool.QueryRow(context.Background(), `select i.indexrelid, i.indisvalid
+		from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = 'search_items'::regclass and c.relname = $1`, slowSearchIndexName).Scan(&oid, &valid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, false
+	}
+	if err != nil {
+		t.Fatalf("read the slow index: %v", err)
+	}
+	return oid, valid, true
+}
+
+// endSlowBuildInMidway runs the build over the slow index alone (buildSlowIndex), ends
+// its context once a backend builds the index, as a shutdown ends the process's, and requires the
+// call to answer the context's end with nothing built while that backend is still building, the
+// index still not valid. It answers the backend's pid and the index's oid.
+func endSlowBuildInMidway(t *testing.T, store *Store, slow SearchIndex) (pid int, oid uint32) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type answer struct {
+		built []string
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		built, err := buildSlowIndex(ctx, store, slow)
+		answered <- answer{built, err}
+	}()
+	pid = awaitSlowIndexBuilding(t, store)
+	cancel()
+	got := testwait.Receive(t, "the build to answer once its context ended", answered)
+	if !errors.Is(got.err, context.Canceled) || len(got.built) != 0 {
+		t.Fatalf("the build whose context ended answered %q, %v; want nothing built and the context's end", got.built, got.err)
+	}
+	if state := backendState(t, store, pid); state != "active" {
+		t.Fatalf("once the build answered, the build's backend %d is %q; want it active, building on", pid, state)
+	}
+	oid, valid, found := slowIndexOnTable(t, store)
+	if !found || valid {
+		t.Fatalf("once the build answered, the slow index is there: %t, valid: %t; want it there and not yet valid", found, valid)
+	}
+	return pid, oid
+}
+
+// awaitSlowIndexValid waits until the slow index is valid and requires it to be the index of oid,
+// the one the ended build was building: no drop and no other build made it.
+func awaitSlowIndexValid(t *testing.T, store *Store, oid uint32, pid int) {
+	t.Helper()
+	now := testwait.Until(t, "the slow index to be valid", func() (uint32, bool) {
+		// The backend's state is read before the index's, so an index read not valid after the
+		// backend has ended is one that backend left so.
+		ended := backendState(t, store, pid) == ""
+		oid, valid, found := slowIndexOnTable(t, store)
+		switch {
+		case !found:
+			t.Fatalf("the slow index is gone from search_items while its build ran on")
+		case !valid && ended:
+			t.Fatalf("the build's backend %d ended and left the slow index INVALID; want it to finish the index", pid)
+		}
+		return oid, valid
+	})
+	if now != oid {
+		t.Fatalf("the slow index turned valid under oid %d; want %d, the index the ended build was building", now, oid)
+	}
+}
+
+// A search index build whose context ends in mid-build, as the process's shutdown ends it, runs
+// on (buildOutlivingContext): buildSearchIndexGroups answers the context's end at once, the build's
+// backend is still building after it, and the index then turns valid under the oid it was being
+// built as, with no other call building it, before that backend ends and the key is free. The
+// control, TestASearchIndexBuildCancelledOnPgxsOwnPathIsLeftInvalid, ends the same build on pgx's
+// own cancel path and finds the index INVALID.
+func TestASearchIndexBuildWhoseContextEndsRunsOnToAValidIndex(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	slow := slowSearchIndex(t, store)
+	pid, oid := endSlowBuildInMidway(t, store, slow)
+	awaitSlowIndexValid(t, store, oid, pid)
+	awaitBackendGone(t, store, pid)
+	var granted bool
+	if err := store.Pool.QueryRow(context.Background(), "select pg_try_advisory_lock($1) and pg_advisory_unlock($1)", SearchIndexLockKey).Scan(&granted); err != nil || !granted {
+		t.Fatalf("once the build's backend %d ended, the search index build's key is free: %t, %v; want free", pid, granted, err)
+	}
+}
+
+// While a build whose context ended runs on in its backend, a second build finds the key held:
+// it answers ErrSearchIndexBuildHeld, builds nothing, and drops nothing, so one backend alone
+// builds the index, and the index then turns valid under the oid the first build was building.
+func TestASecondSearchIndexBuildFindsTheKeyHeldWhileAnEndedBuildRunsOn(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	slow := slowSearchIndex(t, store)
+	pid, oid := endSlowBuildInMidway(t, store, slow)
+	built, err := buildSlowIndex(context.Background(), store, slow)
+	if !errors.Is(err, ErrSearchIndexBuildHeld) || len(built) != 0 {
+		t.Fatalf("the second build while the first build's backend runs on answered %q, %v; want nothing built and ErrSearchIndexBuildHeld", built, err)
+	}
+	var builders []int
+	rows, err := store.Pool.Query(context.Background(), `select p.pid from pg_stat_progress_create_index p
+		join pg_class c on c.oid = p.index_relid where c.relname = $1`, slowSearchIndexName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builders, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(builders, []int{pid}) {
+		t.Fatalf("after the second build, the backends building the slow index are %v; want the first build's alone, %d", builders, pid)
+	}
+	awaitSlowIndexValid(t, store, oid, pid)
+	awaitBackendGone(t, store, pid)
+}
+
+// The control of the two tests above: the same slow build, run as the store ran a build
+// before BuildOutlivesCancel (pgmigrate.Locking.ExecNonTransactional on a connection of the pool,
+// with the caller's context), ended by that context in mid-build. pgx breaks the statement's read
+// and sends a CancelRequest, the backend stops the build, and the index is left INVALID for the
+// next build to drop and build from the start.
+func TestASearchIndexBuildCancelledOnPgxsOwnPathIsLeftInvalid(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	slow := slowSearchIndex(t, store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pooled, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := pooled.Conn()
+	done := make(chan error, 1)
+	go func() {
+		done <- pgmigrate.Locking{}.ExecNonTransactional(ctx, conn, pgmigrate.Migration{Name: "search index " + slow.Name, SQL: slow.Statement(), NonTransactional: true}, nil)
+	}()
+	pid := awaitSlowIndexBuilding(t, store)
+	cancel()
+	if err := testwait.Receive(t, "the build on pgx's own cancel path to answer", done); err == nil {
+		t.Fatalf("the build whose context ended on pgx's own cancel path answered no error; want the cancellation")
+	}
+	pooled.Release()
+	awaitBackendGone(t, store, pid)
+	if _, valid, found := slowIndexOnTable(t, store); !found || valid {
+		t.Fatalf("after the build cancelled on pgx's own path, the slow index is there: %t, valid: %t; want it there and INVALID", found, valid)
+	}
 }
