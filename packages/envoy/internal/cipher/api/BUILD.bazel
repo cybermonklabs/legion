@@ -105,6 +105,7 @@ go_test(
         "introspect_test.go",
         "judge_chain_test.go",
         "judge_hold_test.go",
+        "judge_tier_inventory_test.go",
         "keyset_routes_export_test.go",
         "launcher_key_race_test.go",
         "launcher_read_key_test.go",

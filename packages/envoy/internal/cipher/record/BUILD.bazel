@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "chain.go",
         "groups.go",
+        "keyed.go",
+        "keyed_chain.go",
         "record.go",
         "sign.go",
         "verify.go",
@@ -27,6 +29,7 @@ go_test(
     srcs = [
         "canonical_login_test.go",
         "groups_test.go",
+        "keyed_test.go",
         "login_hint_test.go",
         "origin_test.go",
         "reason_projects_test.go",

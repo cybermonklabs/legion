@@ -23,6 +23,7 @@ go_test(
         "airlocktest_test.go",
         "castand_test.go",
         "github_test.go",
+        "stands_proof_test.go",
     ],
     embed = [":proxyrulestest"],
     deps = [
@@ -35,6 +36,7 @@ go_test(
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
     ],

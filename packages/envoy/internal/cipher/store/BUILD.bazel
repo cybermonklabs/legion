@@ -47,6 +47,7 @@ go_test(
         "guards_search_path_test.go",
         "iam_test.go",
         "identity_test.go",
+        "judge_key_migration_test.go",
         "migrate_guard_test.go",
         "person_signin_fold_test.go",
         "person_signin_test.go",
@@ -61,6 +62,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
