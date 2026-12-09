@@ -202,7 +202,8 @@ const dragText: Gesture = async ({ place, step }) => {
     const point = { x: caret.left - 1, y: (caret.top + caret.bottom) / 2 };
     const mapped = view.posAtCoords({ left: point.x, top: point.y });
     const $mapped = mapped === null ? null : view.state.doc.resolve(mapped.pos);
-    const cell = $mapped === null || $mapped.depth < 1 ? undefined : $mapped.node($mapped.depth - 1);
+    const cell =
+      $mapped === null || $mapped.depth < 1 ? undefined : $mapped.node($mapped.depth - 1);
     if (
       $mapped === null ||
       $mapped.parent.type.name !== "paragraph" ||
