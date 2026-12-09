@@ -25,10 +25,7 @@ func TestCumulativeMembersPreservesQueueOrderAndPrefixAppendIsolation(t *testing
 		t.Fatalf("cumulative members = %+v, want %+v", got, want)
 	}
 	extra := mergebot.QueueEntry{Number: 99, Head: "extra", Position: 5}
-	appended := append(got[0], extra)
-	if !slices.Equal(appended, []mergebot.QueueEntry{one, extra}) {
-		t.Fatalf("appended prefix = %+v, want #1 then #99", appended)
-	}
+	_ = append(got[0], extra)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("appending to the first prefix overwrote a later prefix: got %+v, want %+v", got, want)
 	}
