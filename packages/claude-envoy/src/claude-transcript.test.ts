@@ -1,5 +1,12 @@
 import { expect, spyOn, test } from "bun:test"
-import { appendFileSync, statSync, utimesSync } from "node:fs"
+import {
+  appendFileSync,
+  renameSync,
+  statSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
@@ -347,6 +354,48 @@ test("a read whose transcript's times keep moving without growth is refused at t
   expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
+// An index pass that proves its transcript replaced or truncated fails the read at once with its
+// warning, rather than reading again: a pass from the same index could join rows of two versions.
+// The read after it indexes the new file from its start.
+test("a read whose transcript is replaced while it indexes is refused at once with a warning, and the next read indexes the new file", async () => {
+  const rows = [user("r1", null, "replaced first"), user("r2", "r1", "replaced second")]
+  let calls = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    calls += 1
+    if (calls !== 1) return
+    const replacement = `${path}.replacement`
+    writeFileSync(replacement, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+    renameSync(replacement, path)
+  })
+  expect(await source.read()).toBeUndefined()
+  expect(calls).toBe(1)
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(
+    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  )
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "r1" }, { tag: "r2" }])
+  expect(warnings).toHaveLength(1)
+})
+
+test("a read whose transcript is truncated while it indexes is refused at once with a warning, and the next read indexes the empty file", async () => {
+  let calls = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    calls += 1
+    if (calls === 1) truncateSync(path, 0)
+  })
+  expect(await source.read()).toBeUndefined()
+  expect(calls).toBe(1)
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(
+    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  )
+  const next = await source.read()
+  if (next === undefined) throw new Error("Expected the truncated transcript")
+  expect([...next.messages]).toEqual([])
+  expect(warnings).toHaveLength(1)
+})
+
 test("a body read whose snapshot's times move without growth while it runs answers once the append completes", async () => {
   const { path, source, warnings } = await twoRowTranscript(() => undefined)
   const read = await source.read()
@@ -423,6 +472,39 @@ test("a body read whose row-identity index's times stay moved without growth is 
   expect(answer).toBeUndefined()
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — the row-identity index `)
+})
+
+// The row-identity index is read again while it is changing, as the transcript is, and the
+// warning at the read's bound names the file that stayed changed.
+test("a read whose row-identity index's times keep moving without growth while it indexes is refused at the bound, with a warning that names the index", async () => {
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== identities) return opened
+    const read = opened.read.bind(opened)
+    // Every look an index pass takes reads the file, so each one finds its times moved.
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      moveTimes(identities)
+      return read(buffer, offset, length, position)
+    }) as typeof opened.read
+    return opened
+  })
+  try {
+    const started = performance.now()
+    const read = await source.read()
+    const elapsed = performance.now() - started
+    expect(read).toBeUndefined()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toStartWith(
+      `${TRANSCRIPT_READ_FAILED} — the row-identity index changed during indexing`,
+    )
+    expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+  } finally {
+    opens.mockRestore()
+  }
 })
 
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {

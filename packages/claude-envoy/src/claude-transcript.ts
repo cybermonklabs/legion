@@ -172,11 +172,20 @@ function parseRow(line: string): JsonObject | undefined {
   return undefined
 }
 
-/** The file changed in place during a read, as a rewrite or an append in progress does. */
+/** The file was `changing` during a read: an append in progress, or a rewrite in place that kept
+ * the anchored bytes. */
 class TranscriptChanged extends Error {
   constructor(message = "the transcript changed during indexing") {
     super(message)
   }
+}
+
+/** What an index pass throws for a file it did not find `current`. Only a `changing` file may
+ * settle on a later pass; a stale one is proven rewritten, replaced or truncated. */
+function indexingFailure(state: Exclude<VersionState, "current">): Error {
+  return state === "changing"
+    ? new TranscriptChanged()
+    : new Error("the transcript changed during indexing")
 }
 
 async function refreshIndex<Row>(
@@ -192,8 +201,9 @@ async function refreshIndex<Row>(
     let previous: JsonlIndex<Row> | undefined
     if (cached !== undefined && sameFile(stamp, cached.stamp)) {
       if (sameSizeAndTimes(stamp, cached.stamp)) {
-        if ((await versionState(path, cached, file)) === "current") return cached
-        throw new TranscriptChanged()
+        const state = await versionState(path, cached, file)
+        if (state === "current") return cached
+        throw indexingFailure(state)
       }
       if (stamp.size > cached.stamp.size && (await matchesAnchors(file, cached.anchors))) {
         previous = cached
@@ -234,12 +244,10 @@ async function refreshIndex<Row>(
       }
     }
     const version = { anchors, stamp }
-    if (
-      offset !== stamp.size ||
-      (await versionState(path, version, file, previous)) !== "current"
-    ) {
-      throw new TranscriptChanged()
-    }
+    // A read that ends short of the size the pass began with found the file truncated.
+    const state =
+      offset === stamp.size ? await versionState(path, version, file, previous) : "stale"
+    if (state !== "current") throw indexingFailure(state)
     // Readers take their own message metadata before an await; no reader keeps this map.
     const rows = previous?.rows
     if (rows === undefined) return { ...version, complete, leaf, rows: updates }
@@ -265,10 +273,13 @@ async function refreshIndex<Row>(
 const REREAD_PAUSE_MS = 10
 const CHANGE_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4
 
-/** `refreshIndex`, read again while it finds the file changed, until the read's deadline. A failed
- * pass leaves `cached` as it was, so each pass starts from the same index. */
+/** `refreshIndex`, read again while it finds the file `changing`, until the read's deadline, where
+ * the error names the file by `label`. A failed pass leaves `cached` as it was, so each pass starts
+ * from the same index. A proven rewrite, replacement, truncation or short read fails the read at
+ * once: no later look clears it, and a pass from that `cached` could join rows of two versions. */
 async function refreshIndexAcrossAppends<Row>(
   path: string,
+  label: string,
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
   deadline: number,
@@ -281,7 +292,7 @@ async function refreshIndexAcrossAppends<Row>(
     }
     if (performance.now() >= deadline) {
       throw new TranscriptChanged(
-        `the transcript changed during indexing and stayed changed past the read's ${CHANGE_WAIT_MS} ms wait`,
+        `${label} changed during indexing and stayed changed past the read's ${CHANGE_WAIT_MS} ms wait`,
       )
     }
     await delay(REREAD_PAUSE_MS)
@@ -912,6 +923,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     if (writing === undefined && pending.size > 0) void flush()
     const snapshot = await refreshIndexAcrossAppends(
       source,
+      "the transcript",
       native,
       (data, range, body) => describeNativeRow(data, range, body, options),
       deadline,
@@ -923,7 +935,13 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     native = snapshot
     const inFlight = writing
     try {
-      identities = await refreshIndexAcrossAppends(index, identities, describeIdentity, deadline)
+      identities = await refreshIndexAcrossAppends(
+        index,
+        "the row-identity index",
+        identities,
+        describeIdentity,
+        deadline,
+      )
     } catch (error) {
       // Old transcripts may have no annotations. A failure reading a known file is not that.
       const failure = error as NodeJS.ErrnoException
