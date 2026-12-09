@@ -411,6 +411,19 @@ jobs:
           --also-reads=//.github/ci/jobs:action_setup_bazel --also-reads=//:.github/ci/configurations.json
           --also-reads=//bazel:repository_inputs --also-reads=//.github/scripts:ci_entry_history_inputs
           --also-reads=//tools/bazelci/cmd/bazel-replay
+      # why: .github/ci-notes/ci.md#which-pull-request-a-failed-target-names
+      - &executed_targets
+        name: Write each test target this entry executed, with its input keys
+        if: ${{ always() && github.event_name == 'push' }}
+        timeout-minutes: 5
+        env:
+          ENTRY: ${{ matrix.entry.entry }}
+          JOB: ${{ github.job }}
+        run: >-
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
+          bazel run --config=ci //tools/bazelci/cmd/bazel-replay -- executed-targets
+          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job "$JOB" --entry "$ENTRY"
+          --keep "$RUNNER_TEMP/bazel-kept" --out "$RUNNER_TEMP/bazel-executed/executed-targets.json"
       # Of this job's own steps, this one holds the bucket, region and setup-bazel's credential
       # outputs in its env:.
       # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
@@ -456,6 +469,16 @@ jobs:
         with:
           name: bazel-failed-${{ job.check_run_id }}
           path: ${{ runner.temp }}/bazel-failed/failed-targets.json
+          if-no-files-found: ignore
+          retention-days: 90
+      # why: .github/ci-notes/ci.md#which-pull-request-a-failed-target-names
+      - &executed_targets_upload
+        name: Keep the job's executed test spawns
+        if: ${{ always() && github.event_name == 'push' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-executed-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/bazel-executed/executed-targets.json
           if-no-files-found: ignore
           retention-days: 90
       - name: Report ci-ok when this job decides a merge-group run
@@ -523,6 +546,7 @@ jobs:
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
       - *failed_targets
+      - *executed_targets
       - *daily_comparison
       - name: Stop the cache reader
         if: always()
@@ -546,6 +570,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - *failed_targets_upload
+      - *executed_targets_upload
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -617,6 +642,7 @@ jobs:
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
       - *failed_targets
+      - *executed_targets
       - *daily_comparison
       # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
       # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
@@ -695,6 +721,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - *failed_targets_upload
+      - *executed_targets_upload
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

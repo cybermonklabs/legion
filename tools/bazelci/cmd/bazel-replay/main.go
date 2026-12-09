@@ -192,7 +192,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newCosts(stdout), newFailedInputs(stdout, stderr))
+	root.AddCommand(newCosts(stdout), newFailedInputs(stdout, stderr), newExecutedTargets(stdout))
 	f := root.Flags()
 	f.StringVar(&o.repo, "repo", publicRepository, "the repository, whose visibility also sets the price of its artifact storage")
 	f.StringVar(&o.workflow, "workflow", "ci.yaml", "the workflow whose runs are replayed")

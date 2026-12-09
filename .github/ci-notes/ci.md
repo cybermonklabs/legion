@@ -272,6 +272,21 @@ Dispatch's merge bot reads it to find which pull requests of a red group reach e
 - It carries the rule for the files that reach every target without a graph edge (`tools/bazelci/cmd/bazel-replay/graph.go#globalNames`, including `.bazelignore`, and the workflows' directory, `tools/bazelci/cmd/bazel-replay/failedinputs.go#globalDirs`), so the reader applies those rules and no copy; and the checkout's packages, less those `--deleted_packages` removes, so a removed file reaches the targets that read its package's BUILD file.
 - The step runs after the driver invocation is collected, since its own `bazel run` replaces `$RUNNER_TEMP/bazel-invocation`, and before the cache reader stops; it runs only where `bazel-shards run` failed, and has a ten-minute timeout.
 
+Each failed target also carries `failed_input_keys`: the sorted, distinct keys of its failed
+test attempts, computed by `execlog.(*Log).InputKey`, without another encoding. The paired
+compact log must be complete, readable and from the build events' invocation. Each failed
+result must match its own TestRunner output directory and attempt; XML-generation spawns do
+not count. A missing or refused log, unmatched failed attempt or incomplete key leaves that
+target with no keys. This optional field keeps the failed-target format at version 1 and does
+not change which targets failed or which files they read.
+
+On a staging push, every shard, browser and lint entry also runs `bazel-replay executed-targets`
+and uploads its one `executed-targets.json` as `bazel-executed-<job.check_run_id>`. It lists every
+test summary with each matched TestRunner spawn's input key and `cache_hit` marker, excluding
+XML generation. Missing or refused logs and unkeyed or unmatched spawns make it incomplete.
+A cached result supplies no evidence of execution: a retry's pass requires a spawn at the
+confirmed key with `cache_hit: false`. These steps read the kept logs and start no new test.
+
 What the reader may conclude from the file, the contract its reader holds to:
 
 - The file covers the targets of the entry's configuration groups, and nothing else the job runs: the step that runs the groups is named `Run this entry's configuration groups` in each of the shard, browser and lint jobs, and that name is the contract.

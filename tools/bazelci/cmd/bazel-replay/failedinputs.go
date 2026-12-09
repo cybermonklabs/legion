@@ -65,9 +65,10 @@ type failedTargetsFile struct {
 }
 
 type failedTarget struct {
-	Label  string   `json:"label"`
-	Status string   `json:"status"`
-	Inputs []string `json:"inputs"`
+	Label           string   `json:"label"`
+	Status          string   `json:"status"`
+	Inputs          []string `json:"inputs"`
+	FailedInputKeys []string `json:"failed_input_keys,omitempty"`
 }
 
 type failedOptions struct {
@@ -262,6 +263,12 @@ func jobFailedTargets(root, keep string, groups []planGroup, also []string, quer
 		})
 		if reason != "" {
 			why = append(why, fmt.Sprintf("group %s: %s", k.group.Configuration, reason))
+		}
+		if len(targets) > 0 {
+			log := keptExecutionLog(keep, k.group.Configuration)
+			for i := range targets {
+				targets[i].FailedInputKeys = failedInputKeys(k.stream, log, targets[i].Label)
+			}
 		}
 		for _, t := range targets {
 			if t.Inputs != nil {

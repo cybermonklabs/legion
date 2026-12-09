@@ -12,6 +12,11 @@ publication; its base is the merge base with main and its registry mode is merge
 Each push ref gets its own concurrency group. A tree-check dispatch carries `merge-bot-intent`,
 names the run `merge-bot check <intent>` and groups it by run id so recovery can find it.
 
+Staging entries also upload `executed-targets.json`, with each matched test spawn's existing
+input key and cache-hit marker. Failed-target files add the keys of each failed attempt.
+Both writers refuse keys from absent, partial, unknown or mismatched invocation logs, so
+cached or unproven execution cannot admit a retry's pass.
+
 Workflow Postgres services use the package's pgvector-on-PostgreSQL-18 image, pinned to the digest Envoy's `internal/testpg` uses.
 The browser suite's shard and alone targets instead run through `dispatch-browser-target.sh` in the browser image.
 Their stacks use that image's PostgreSQL 18 and pgvector binaries through `DISPATCH_E2E_PG_BIN`, not nested Docker.

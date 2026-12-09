@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 func capturedStream(t *testing.T, shape string) *bep.Stream {
@@ -912,5 +913,80 @@ func TestFailedInputsRetainsFailuresWithUnreadableCanonicalOptions(t *testing.T)
 				t.Errorf("known failure lost its label or inputs: %+v", got.Targets[0])
 			}
 		})
+	}
+}
+
+func TestFailedInputsNamesTheKeyOfEachFailedSpawn(t *testing.T) {
+	s := capturedStream(t, "flaky")
+	log, err := execlog.ReadFile(capturedFile("flaky", "execution-log.binpb.zst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "6b1078504f71446c82182b64936a87aa4194d1c685dcd528c4d0858c97d35d19"
+	if got := failedInputKeys(s, log, "//:flaky_test"); !slices.Equal(got, []string{key}) {
+		t.Fatalf("failed spawn keys %q, want the recorded failed attempt's key %s", got, key)
+	}
+}
+
+func TestFailedInputsLeavesTheKeysEmptyWithoutALog(t *testing.T) {
+	s := capturedStream(t, "failure")
+	if got := failedInputKeys(s, nil, "//:fail_test"); len(got) != 0 {
+		t.Fatalf("missing log supplied keys %q", got)
+	}
+}
+
+func TestFailedInputsRefusesUnmatchedAndIncompleteSpawnKeys(t *testing.T) {
+	for _, fault := range []string{"unknown fields", "cut log", "other invocation", "unmatched output", "incomplete input", "missing failed attempt"} {
+		t.Run(fault, func(t *testing.T) {
+			s := capturedStream(t, "flaky")
+			log, err := execlog.ReadFile(capturedFile("flaky", "execution-log.binpb.zst"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawn := log.TestSpawns("//:flaky_test")[0]
+			switch fault {
+			case "unknown fields":
+				log.Unknown = []string{"Spawn field 999"}
+			case "cut log":
+				log.Cut = &execlog.Cut{Err: errors.New("cut")}
+			case "other invocation":
+				log.Invocation.ID = "another"
+			case "unmatched output":
+				s.TestResults[0].Outputs[0].URI = "file:///different/test.log"
+			case "incomplete input":
+				log.Invocation.HashFunctionName = "unknown"
+			case "missing failed attempt":
+				spawn.TargetLabel = "//:unrelated_test"
+			}
+			if got := failedInputKeys(s, log, "//:flaky_test"); len(got) != 0 {
+				t.Fatalf("%s supplied keys %q", fault, got)
+			}
+		})
+	}
+}
+
+func TestFailedInputsAddsKeysWithoutChangingTheFailedTargets(t *testing.T) {
+	root := workspaceOf(t, "BUILD.bazel", "fail_test.sh")
+	o := jobOptions(t, root, "", testGroup{configuration: "failed", events: capturedFile("failure", "bep.json")})
+	groups, err := planGroups(o.plan, o.job, o.entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := func([]string, []string) (*Graph, error) { return capturedGraph(t), nil }
+	before := jobFailedTargets(root, o.keep, groups, nil, query)
+	raw, err := os.ReadFile(capturedFile("failure", "execution-log.binpb.zst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(o.keep, "failed-0000", "execution-log.binpb.zst"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after := jobFailedTargets(root, o.keep, groups, nil, query)
+	if len(after.Targets) != 1 || !slices.Equal(after.Targets[0].FailedInputKeys, []string{"869d302189cca94bcc86fdff996cda67892c41be43472481f93599d1946f008c"}) {
+		t.Fatalf("failed target keys %+v", after.Targets)
+	}
+	after.Targets[0].FailedInputKeys = nil
+	if mustJSON(t, before) != mustJSON(t, after) {
+		t.Fatalf("key enrichment changed old fields: %s versus %s", mustJSON(t, before), mustJSON(t, after))
 	}
 }
