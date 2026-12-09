@@ -155,6 +155,7 @@ GROUPS = [
         "TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut",
         "TestARelaunchedRoleHolderReclaimsItsRoleAndItsOwnStopFreesIt",
         "TestARelayBackoffAfterAHealthyRunStartsAgainFromTheFirst",
+        "TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait",
         "TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands",
         "TestARelayReplyTokenCannotBeGuessed",
         "TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead",

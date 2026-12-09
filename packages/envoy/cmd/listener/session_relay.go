@@ -522,10 +522,14 @@ type relayRun struct {
 	cancel    context.CancelCauseFunc
 	// done is closed once the run's goroutine has returned.
 	done chan struct{}
-	// lockedAt is when the last restart took the session's lock, on the relay's clock, after its
-	// waits for a restart turn and for that lock, so time spent in line is no part of how long the
-	// run served. Only the run's own goroutine reads or writes it.
-	lockedAt time.Time
+	// lockedAt is when the run's last restart took the session's lock, on the relay's clock, after
+	// its waits for a restart turn and for that lock, so time spent in line is no part of how long
+	// the run served. heardAt is when the pull that restart started last heard the server, on the
+	// same clock, as relayNATS read it before it detached or stopped that pull; zero when that pull
+	// heard nothing from the server. The relay clears heardAt before each relayNATS, so a call that
+	// starts no pull leaves it zero. The run served from lockedAt to heardAt (sessionRelays.relay).
+	// Only the run's own goroutine reads or writes them.
+	lockedAt, heardAt time.Time
 	// restartedAt is the mark (sessionDelivery.mark) the run's last successful restart at the ack
 	// floor took before it read the session's topics and consumer, 0 before the first one
 	// (relayRun.restartedBefore).
@@ -1061,8 +1065,13 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // After a pause, the wait doubles from pauseFirst to pauseMax. Only a registration or claim heard
 // after the frame it paused on went out can cut that wait short (relayRun.waitPause).
 //
-// A run that served for at least relayRetryMax since its restart took the session's lock ends
-// that failure episode, so the next failure waits from relayRetryFirst again.
+// A run whose pull went on hearing the server, a message or a status such as a heartbeat
+// (bus.SessionPull.HeardServer), until at least relayRetryMax after its restart took the session's
+// lock ends that failure episode, so the next failure waits from relayRetryFirst again. The run is
+// measured to the last moment its pull heard the server (relayRun.heardAt), not to the moment
+// relayNATS returns: a pull that stalls (bus.ErrSessionPullStalled) has heard nothing for twice its
+// heartbeat, as long as relayRetryMax, and a detach's drain comes after the run stopped serving, so
+// neither counts as serving. A run whose pull never heard the server keeps the wait it had.
 //
 // A pull the connection's reconnect ended, or a restart's call lost with its connection
 // (relayReconnected: pullEnded, restartFailed), waits for neither: the relay restarts at the
@@ -1096,14 +1105,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 	}()
 	retry, pause, paused, resumed := relayRetryFirst, m.pauseFirst, false, false
 	for {
-		clk := m.clk()
-		began := clk.Now()
+		run.heardAt = time.Time{}
 		outcome := m.relayNATS(ctx, run)
-		from := began
-		if run.lockedAt.After(from) {
-			from = run.lockedAt
-		}
-		if clk.Now().Sub(from) >= relayRetryMax {
+		if !run.heardAt.IsZero() && run.heardAt.Sub(run.lockedAt) >= relayRetryMax {
 			retry = relayRetryFirst
 		}
 		switch outcome {
@@ -1123,7 +1127,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 					slog.String("receipt_wait", m.receiptWait.String()),
 					slog.String("backoff", pause.String()))
 			}
-			goesOn, woken := run.waitPause(ctx, clk, pause, run.pausedOn)
+			goesOn, woken := run.waitPause(ctx, m.clk(), pause, run.pausedOn)
 			if !goesOn {
 				return
 			}
@@ -1135,7 +1139,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			}
 			pause = min(pause*2, m.pauseMax)
 		case relayRetry:
-			if !run.waitRetry(ctx, clk, retry) {
+			if !run.waitRetry(ctx, m.clk(), retry) {
 				return
 			}
 			retry = min(retry*2, relayRetryMax)
@@ -1425,6 +1429,14 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// that it could not acknowledge - leaves them where they are.
 	endedByPull := false
 	defer func() {
+		// When the pull last heard the server is read before anything below detaches or stops
+		// it: a detach's drain marks the pull heard as it hands over what nats.go still held,
+		// though the run had stopped serving. The pull answers how long ago on its own clock
+		// (bus.WithPullClock), and the relay subtracts that from its own clock's now, so no
+		// moment of one clock is compared with a moment of the other.
+		if ago, heard := pull.HeardServer(); heard {
+			run.heardAt = m.clk().Now().Add(-ago)
+		}
 		if ctx.Err() == nil {
 			if endedByPull {
 				// A kept pull whose connection is connected is detached at once
