@@ -49,6 +49,14 @@ Each item below names an input and its default, then what it means.
   The script makes the path absolute, because `dash-refused` runs the command in another directory.
   A negative control names the command of another tree here, with no change to the checkout
 
+- `VERIFICATION_RESULTS_E2E_CASES` — unset
+
+  a comma-separated list of the case names below, with surrounding whitespace removed.
+  Unset runs all cases in their existing order, including the three explicit/quoted attribution cases.
+  A set empty value, an empty list item or an unknown name exits 2 before any build, database reset or service start.
+  The route probe `the-results-route-is-served` always runs first.
+  The shell and the standalone driver use the same validation; `bun scripts/e2e/verification-results.ts --validate-cases` validates without connecting to anything
+
 - `VERIFICATION_RESULTS_E2E_DISPATCH_PORT` — `19061`
 
   the server's port; refused when something already answers on it
@@ -74,11 +82,19 @@ The setup line names the command the run uses.
 Each run gets `DISPATCH_HOST=omp`, the run's own session, `DISPATCH_URL` and token, and a scratch `HOME`, and the driver gives it a stdin and a working directory when a step needs them.
 The bases case reads two of its answers through the command, which is the surface a reviewer reads.
 The three cases of a bare `-` drive the command for every step, and judge each step by its exit code and what it printed.
-The driver's setup seeds the fake GitHub with two repositories — `acme/verification-live`, whose default branch `main` holds three of the run's commits, and `acme/verification-hidden`, which the installation lookup answers 404 for — sets each as a project's default repository, and waits for the delivery intake to bind its durable, which it does with no `delivery_settings` row; the durable's first bind starts at the stream's next message, so no case publishes an envelope before it.
+The driver seeds three fake GitHub repositories and makes each the default repository of a project.
+The default branch `main` of `acme/verification-live` holds the branch fixtures.
+The installation lookup for `acme/verification-hidden` answers 404.
+The issues and own PR of `acme/verification-sweep` stay separate from the recorded quoted-evidence inputs.
+Setup waits for the delivery intake to bind its durable consumer, without a `delivery_settings` row.
+The consumer starts at the stream's next message, so no case publishes an envelope before the bind.
 `acme/verification-live`'s `commits` names every commit a case records at, since the record route asks GitHub whether the repository holds a result's commit and refuses one it does not; the one commit it names nowhere is what the refusal case drives.
-`commit_pulls` is empty on purpose:
-the record route's read-through asks GitHub which pull requests name a result's commit, so with no answer there the only thing that can teach Dispatch a head is the envelope a case publishes.
-`pulls`, what GitHub answers about one pull request, is empty until the attribution case seeds the two its own stored rows name, since one reader alone reads it: the reconcile's refresh of a stored head row.
+`commit_pulls` starts empty:
+legacy cases still learn heads only from envelopes, while the new read-through cases seed a mapping for their own fixed head.
+Reseeding retains earlier PRs, commit-pulls mappings and the separate repository.
+Known PRs answer the paginated `/pulls/{number}/commits` route with their messages, or `200 []` when none were seeded.
+The single-PR and commit-pulls routes return the same complete object, including `html_url`, `user.login`, labels and timestamps.
+`/__fixture/requests` retains `check_runs` and also reports GET counts by pathname as `paths`; every repository seed resets both.
 Each case after the first seeds the issue it drives, with a spec that marks one requirement and a Verification document holding that case's checks.
 The seed then gives the run's session the tester role of that issue through `PUT /api/v1/issues/{key}/role-holders`, written as the Legion daemon of the issue's project (`legion-daemon:<PROJECT>`), which the server takes from the agent token because it runs without `DISPATCH_LEGION_STATUS_SCOPE` and its projects record no proven sessions.
 Dispatch stores, as a result's role, the role its recording session holds on the issue it is recorded on, so every result the session records there is the tester's, whatever role the call names.
@@ -233,3 +249,172 @@ DATABASE_URL=… [DISPATCH_BIN=<envoy-dispatch>] \
 #   exit 1
 git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 ```
+
+## Explicit and quoted attribution process proofs
+
+Run these on a host that may start the process stack, not in an issue pod.
+They need the tools and isolated loopback PostgreSQL database described above, with `pgvector` installed.
+Never name conversation storage as `DATABASE_URL`.
+Each invocation resets the named database, so controls must run sequentially or use separate databases and ports.
+All binaries, source copies, logs and caches belong under the caller's `TMPDIR`.
+No browser or web build is needed.
+
+The normal command still runs every case:
+
+```sh
+DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" \
+  bash scripts/e2e/verification-results.sh
+```
+
+The focused good run uses the head driver, CLI and fixture with a prebuilt head server:
+
+```sh
+DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" \
+  VERIFICATION_RESULTS_E2E_CASES=k-explicit-trailer-ownership,k-attribution-move-explains-text,k-quoted-evidence-moves-nothing \
+  bash scripts/e2e/verification-results.sh
+```
+
+- `k-explicit-trailer-ownership` keeps one fixed PR head on A while B precedes `Dispatch: A` in its title and body.
+  Two prose edits have distinct source delivery IDs and timestamps.
+  Every edit checks the stored owner, unchanged move payloads, the API's result standing and actual `dispatch results`.
+  A complete GitHub refresh and the four delivery-row paths below must agree with that owner and standing result.
+
+- `k-attribution-move-explains-text` starts each trigger with A owning a fixed real PR head and a standing result.
+  Only its body trailer changes to `Dispatch: B`.
+  The API and actual `dispatch results` must show A's result at another commit and B's result standing at the same fixed head.
+  The shared `assertMove` checks both issues through the events API and actual `dispatch read --all-events`.
+  Each side must hold exactly one A-to-B event with identical repo, number, URL, from, to, `title_body` source and the complete reason `the body's trailer "Dispatch: B"` with the real B key substituted.
+  The same assertion runs for every trigger in the inventory below.
+  Replaying an identical delivery ID twice and then delivering a new prose-only edit under B must append no move.
+  A separately inserted retained event without `reason` must decode through the API and render through the real CLI.
+  That retained fixture is not counted as proof of a new event writer.
+
+- `k-quoted-evidence-moves-nothing` reads `scripts/e2e/testdata/quoted-metadata-neutral.json`.
+  It preserves the two observed shapes' key order, repetitions, blank lines, bare citations and commit trailers.
+  Only `SWEEP-1`, `QUOTE-1` and `QUOTE-2` become server-assigned fixture issue keys.
+  `TEXT-8`, `TEXT-256` and bare `#110` through `#120` remain unknown and unlinked.
+  The sweep issue resolves to `acme/verification-sweep`; both quoted issues resolve to `acme/verification-live`.
+  The first quoted issue starts done with a previous merged PR P0 and a result standing at P0's merge.
+  The sweep starts with its own open PR and external links, all snapshotted before either recorded shape.
+  After every path, neither recorded PR may have an owner or an event on either quoted issue.
+  P0, its standing result, and every sweep link and its own canonical PR must stay.
+  The case prints the mapped metadata, six input lists, complete stored head/delivery rows, event payloads, canonical issue PRs and result answers.
+  Failures accumulate across both shapes, so a merge-base run reports both wrong owners, their incorrect events and lost P0 selection instead of stopping at the first mismatch.
+  None of these three cases gates its owner/event assertions on an attribution-rule version; the legacy case keeps its existing version assertions.
+
+### Canonical writer and trigger inventory
+
+All new attribution events come from `delivery.UpsertPullRequestHead` → `writeHeadAttributionAndLinkRead` in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`.
+The latter writes both sides inside the head transaction and publishes them after commit.
+The driver exercises three distinct inputs to that canonical writer, with the following real-process triggers:
+
+| Driver trigger | Production call path | What forces this path |
+| --- | --- | --- |
+| `envelope-intake` | `Intake.handlePullRequestEnvelope` → `recordPullRequestHead` → `upsertHeadUnderCanonicalName` | Complete normalized body, state and head repository; the delivery reconcile lease is held and the fake's single-PR read count must be zero. |
+| `complete-github-refresh` | `Reconcile.reconcilePullRequestHeads` → `refreshPullRequestHead` → `freshPullRequestHead` → `upsertHeadUnderCanonicalName` | Set `checked_at` null, seed the complete changed GitHub answer, wait for the checked stamp and require a single-PR endpoint read. |
+| `post-result-read-through` | `api.readThroughPullRequests` in `results.go` → `Attributor.ReadThroughCommitPulls` → `StoreCommitPulls` → `upsertHeadUnderCanonicalName` | Keep the real head fixed, change only its stored SHA, seed its commit-pulls mapping, then POST a result before any result read. |
+| `get-result-api-read-through` | `comparisonReader.readThroughHead` → `storeCommitPulls` in `results_comparison.go` → `ReadThroughCommitPulls` → `StoreCommitPulls` | The same absent stored SHA, with an existing result and a writer credential; GET results is the first read. |
+| `get-result-cli-read-through` | The same writer GET path, entered by actual `dispatch results` | The command is the first results read after arming the absent stored SHA. |
+| `get-merged-time-refresh` | `fillMergeTimes` → `refreshMerge` in `api/results_merge.go` → `RefreshPullRequestHead` → `freshPullRequestHead` | Two old merged rows lack `merged_at`; hold the delivery lease, GET results and require complete reads of both PRs. |
+| `get-missing-merge-commit-refresh` | `comparisonReader.mergeOn` → `mergeCommitOf` → `refreshMerge` → `RefreshPullRequestHead` | One merged row has a merge time but lacks its merge SHA; an `after_merge` comparison forces the complete read independently of the two-row ordering path. |
+
+Every row above ends with the same owner, standing and two-sided `assertMove` assertions.
+The delivery lease is the real two-key `duty` lease (`leaseNamespace = 0x4C4F4F50`, `hashtext('delivery-reconcile')`), held by a scratch `psql` connection only while another writer is being tested.
+It is released on every exit; no production mutation flag or new test API is used.
+The read-through triggers require commit-pulls reads and zero single-PR reads, so reconcile cannot supply their proof.
+
+These additional production callers use the complete-refresh writer already covered above, not separate event writers:
+
+- `prclose.pass.try` (`internal/dispatch/prclose/close.go:121`) calls `FreshPullRequestHead`, which calls `freshPullRequestHead` (`delivery/pull_request_heads.go:2185–2189`).
+  `startup_delivery.go:39–40,120–125` passes the process's same broker and attributor to the closer.
+
+- `WindowReconcile.headRow` (`delivery/window_reconcile.go:1851`) calls `refreshPullRequestHead` with `r.broker`.
+
+- `WindowReconcile.readLinkedHeads` (`delivery/window_reconcile.go:2017`) calls that same function with `r.broker` and `owedRead=true`.
+  That flag changes linked-read retry bookkeeping, not the reason-bearing head, broker or head/event transaction.
+  Production wires both through `WithHeads(attributor, broker)` (`cmd/dispatch/startup_github_loops.go:147–148`; `delivery/window_reconcile.go:151–153`).
+
+All three callers retain `headRow`'s `AttributionReason` (`pull_request_heads.go:2081–2088`) through `freshPullRequestHead` and `upsertHeadUnderCanonicalName` (`:2214–2235`) to the same transaction.
+The harness does not enable close or merge-window subsystems solely to repeat this writer.
+Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-local answers; they do not write canonical heads or attribution events.
+
+### Delivery-row paths deliberately emit no attribution event
+
+`deliveryProof` enables delivery through `PUT /api/v2/settings/delivery`, using the separate sweep repository as `deploy_repo`, readable fake installation permissions and `octocat` as both envelope author and fetched `user.login`.
+It seeds merged time, merge SHA, labels and first-commit authored time.
+Each explicit/quoted shape exercises:
+
+1. A merged normalized envelope → `completePullRequest` → `resolveStoredIssueKey` → `UpsertPullRequest`.
+
+2. A partial stored row → `Reconcile.completePartialPullRequest` → the same completion.
+
+3. A complete row with unread inputs → `readAttributionInputs` → `resolveStoredIssueKey` → `StoreAttributionInputs`.
+
+4. A stored row with all six input arrays and null `attribution_checked_at` → database-only `AttributePullRequests`.
+
+The six stored arrays must equal the fixture lists read by the complete path.
+For each SQL-only re-resolution the driver first gives the delivery row the old owner, waits for completion and compares event counts before and after.
+The owner must change to the trailer's owner, or nobody for quoted evidence, without an attribution event.
+These rows are not canonical-head writers.
+
+### Required negative controls
+
+Keep the driver, CLI and neutral fixture at the good head for all server controls.
+Build each server from a separate isolated source copy off-pod; do not mutate the working checkout or add runtime policy switches.
+For example, after preparing each source copy under `TMPDIR`, build its binary with:
+
+```sh
+go -C "$TMPDIR/<control-source>/packages/envoy" build \
+  -o "$TMPDIR/<control-name>" ./cmd/dispatch
+```
+
+Apply these exact source mutations in separate head copies:
+
+- `trailer-prose-first`: in `delivery/attribution.go`, move `rankTitleBodyMention` before `rankBodyTrailer` in the rank constants and make the numeric ranks in `attributionCandidates` match that order.
+  The title/body mention arm must precede the body's trailer arm while all other eligibility and stop rules stay.
+  The explicit case must fail on the wrong B owner or lost A result, not setup or version.
+
+- `move-no-reason`: in `delivery/pull_request_heads.go`, add `omitempty` to `IssuePullRequestAttributionEventPayload.Reason`'s JSON tag.
+  In `writeHeadAttributionAndLinkRead`, clear `payload.Reason` only when both `left` and `head.IssueKey` are non-nil.
+  Keep the ownership write, both issue appends and initial nobody-to-A explanations.
+  Ownership must still move; `assertMove` must fail on the later A-to-B event's missing reason/API and CLI explanation.
+
+- `move-no-departed`: in `writeHeadAttributionAndLinkRead`, use `[]*string{head.IssueKey}` instead of `[]*string{left, head.IssueKey}` only when both keys are non-nil.
+  Keep the same head write, complete payload, initial nobody-to-A event and reached event.
+  The departed issue's API/CLI assertion must fail on the A-to-B move.
+
+- `move-no-reached`: use `[]*string{left}` only when both keys are non-nil; otherwise retain the original issue loop.
+  The reached issue's API/CLI assertion must fail while ownership still moves and the initial nobody-to-A event stays.
+
+Run each binary against the same corresponding head case:
+
+```sh
+DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/trailer-prose-first" \
+  VERIFICATION_RESULTS_E2E_CASES=k-explicit-trailer-ownership \
+  bash scripts/e2e/verification-results.sh
+
+DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/move-no-reason" \
+  VERIFICATION_RESULTS_E2E_CASES=k-attribution-move-explains-text \
+  bash scripts/e2e/verification-results.sh
+
+DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/move-no-departed" \
+  VERIFICATION_RESULTS_E2E_CASES=k-attribution-move-explains-text \
+  bash scripts/e2e/verification-results.sh
+
+DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/move-no-reached" \
+  VERIFICATION_RESULTS_E2E_CASES=k-attribution-move-explains-text \
+  bash scripts/e2e/verification-results.sh
+```
+
+For quoted evidence, build the server from the merge base, whose title/body mentions precede commit trailers, not from a head copy with a version constant changed.
+Pass that prebuilt binary to the unchanged head driver:
+
+```sh
+DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-merge-base" \
+  VERIFICATION_RESULTS_E2E_CASES=k-quoted-evidence-moves-nothing \
+  bash scripts/e2e/verification-results.sh
+```
+
+That control must exit 1 and print both `shape 1 #501 wrong owner` and `shape 2 #502 wrong owner`, their quoted issues' incorrect move payloads, and `lost canonical P0 #490`.
+A setup failure or an attribution-rule mismatch proves none of this.
+Save the full output for the good run and every control.

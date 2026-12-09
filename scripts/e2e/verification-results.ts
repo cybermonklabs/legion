@@ -38,12 +38,48 @@ import type {
   CheckBlock,
   CheckResult,
   CheckResultRecorded,
+  IssuePullRequestAttributionEventPayload,
   IssueSummaryPage,
 } from "@legion/contracts";
 import { connect, StringCodec } from "nats";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from
 // it here. The type import above is erased before the driver runs.
 import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
+
+const caseNames = [
+  "the-results-route-is-served",
+  "a2-record-and-read",
+  "a4-a-push-moves-the-head",
+  "a-fork-pull-request-is-no-basis",
+  "a5-a-closed-issue-takes-the-after-merge-result",
+  "a10-a-default-branch-result-follows-the-branch",
+  "a-result-at-a-commit-the-repository-does-not-hold-is-refused",
+  "an-unreadable-repository-answers-unknown",
+  "k-compared-commit-the-bases-each-check-names",
+  "after-merge-answer",
+  "deploy-recorded",
+  "k-attribution-what-decides-a-pull-request-issue",
+  "k-explicit-trailer-ownership",
+  "k-attribution-move-explains-text",
+  "k-quoted-evidence-moves-nothing",
+  "dash-refused",
+  "dash-refused-every-flag",
+  "values-kept",
+] as const;
+const caseInput = process.env.VERIFICATION_RESULTS_E2E_CASES;
+const selectedCases =
+  caseInput === undefined ? undefined : new Set(caseInput.split(",").map((name) => name.trim()));
+const unknownCases = [...(selectedCases ?? [])].filter(
+  (name) => !caseNames.some((known) => known === name)
+);
+if (unknownCases.length > 0) {
+  console.error(
+    `VERIFICATION_RESULTS_E2E_CASES has unknown case(s): ${unknownCases.map((name) => JSON.stringify(name)).join(", ")}; choose from ${caseNames.join(", ")}`
+  );
+  process.exit(2);
+}
+// The shell validates selection before building, resetting the database or starting a service.
+if (process.argv[2] === "--validate-cases") process.exit(0);
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.VERIFICATION_RESULTS_E2E_AGENT_TOKEN ?? "";
@@ -80,6 +116,7 @@ const session = "verification-results-e2e";
 /** The repository the proof's issues resolve to, and the one the App is not installed on. */
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
+const sweepRepo = "acme/verification-sweep";
 
 /** The commits the proof's repository holds, which is every commit a case records against it:
  *  the record route asks GitHub whether the repository the check's issue resolves to holds a
@@ -352,10 +389,12 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
 /** Publishes one normalized `pull_request` envelope, the shape Envoy relays and the shape
  *  Dispatch's intake reads: the envelope's `payload` is the flat string map, and its subject is
  *  `notifications.github.<owner>.<repo>.pr.<number>` with each segment's dots written `_`. */
-async function publishPullRequest(payload: Record<string, string>): Promise<string> {
-  const [owner, name] = repo.split("/");
+async function publishPullRequest(
+  payload: Record<string, string>,
+  eventID = `verification-results-pr-${payload.number}-${payload.action}-${payload.head_sha.slice(0, 7)}`
+): Promise<string> {
+  const [owner, name] = (payload.repo ?? repo).split("/");
   const subject = `notifications.github.${String(owner).replaceAll(".", "_")}.${String(name).replaceAll(".", "_")}.pr.${payload.number}`;
-  const eventID = `verification-results-pr-${payload.number}-${payload.action}-${payload.head_sha.slice(0, 7)}`;
   nats.publish(
     subject,
     codec.encode(
@@ -603,6 +642,7 @@ function note(line: string): void {
 const results: { name: string; ok: boolean }[] = [];
 
 async function runCase(name: string, body: () => Promise<string | undefined>): Promise<void> {
+  if (selectedCases !== undefined && !selectedCases.has(name) && name !== caseNames[0]) return;
   console.log(`== ${name}`);
   let failure: string | undefined;
   try {
@@ -636,14 +676,9 @@ function summarise(stopped?: string): never {
 // repository does not hold. What each commit is for stands at its own declaration above, which
 // is the one list of them.
 //
-// `commit_pulls` is empty on purpose: the record route's read-through asks GitHub which pull
-// requests name a result's commit, and with no answer there the only thing that can teach
-// Dispatch a head is the envelope the cases publish.
-//
-// `pulls` is what GitHub answers about one pull request, which is read by one reader alone: the
-// reconcile's refresh of a stored head row. The attribution case seeds the two pull requests its
-// own stored rows name, since their titles name an issue this run creates, and the fixture route
-// replaces the whole map, so the seed is written here once and sent again with them.
+// Commit-pulls starts empty so legacy result cases learn heads only from envelopes.
+// The read-through cases add their own answers. Reseeds preserve every earlier PR and mapping,
+// including the sweep repository, because the fake's fixture route replaces its entire map.
 
 /** One pull request the fake answers for, as its single-pull-request route reads a fixture:
  *  the head commit, the repository the head branch is in, the state and the title. */
@@ -657,12 +692,26 @@ interface FakePullRequest {
   readonly head_ref?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
+  readonly body?: string;
+  readonly messages?: readonly string[];
+  readonly author?: string;
+  readonly created_at?: string;
+  readonly updated_at?: string;
+  readonly labels?: readonly string[];
 }
 
 const githubPulls: Record<string, FakePullRequest> = {};
+const githubCommitPulls: Record<string, readonly number[]> = {};
+const sweepGithubPulls: Record<string, FakePullRequest> = {};
 
-async function seedRepositories(pulls: Record<string, FakePullRequest>): Promise<void> {
+async function seedRepositories(
+  pulls: Record<string, FakePullRequest>,
+  commitPulls: Record<string, readonly number[]> = {},
+  sweepPulls: Record<string, FakePullRequest> = {}
+): Promise<void> {
   Object.assign(githubPulls, pulls);
+  Object.assign(githubCommitPulls, commitPulls);
+  Object.assign(sweepGithubPulls, sweepPulls);
   const seeded = await fetch(new URL("/__fixture/repos", githubUrl), {
     body: JSON.stringify({
       [repo]: {
@@ -681,6 +730,7 @@ async function seedRepositories(pulls: Record<string, FakePullRequest>): Promise
           [commits.answerLater]: [commits.answerMerge],
         },
         commits: Object.values(heldCommits),
+        commit_pulls: githubCommitPulls,
         contents: "read",
         default_branch: "main",
         installation_id: 256,
@@ -688,6 +738,14 @@ async function seedRepositories(pulls: Record<string, FakePullRequest>): Promise
         pulls: githubPulls,
       },
       [hiddenRepo]: { contents: "read", installation_id: 257, installation_missing: true },
+      [sweepRepo]: {
+        actions: "read",
+        contents: "read",
+        default_branch: "main",
+        installation_id: 258,
+        pull_requests: "read",
+        pulls: sweepGithubPulls,
+      },
     }),
     headers: { "Content-Type": "application/json" },
     method: "PUT",
@@ -700,6 +758,7 @@ await seedRepositories({});
 for (const [key, name, defaultRepo] of [
   ["VRF", "Verification results", repo],
   ["VRH", "Verification results, unreadable repository", hiddenRepo],
+  ["VRS", "Verification results, separate repository", sweepRepo],
 ] as const) {
   await asPerson("POST", "/api/v1/projects", { key, name }).catch((error: unknown) =>
     setupFailed(`project ${key}`, error)
@@ -1738,6 +1797,23 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       want: `${linkedOverTitle} by external_link`,
     },
   ];
+  // The no-trailer body fallback still needs a complete (empty) commits answer under this rule.
+  await seedRepositories(
+    Object.fromEntries(
+      envelopes.map((envelope) => [
+        String(envelope.number),
+        {
+          body: envelope.body,
+          head_ref: envelope.head_ref,
+          head_repo: repo,
+          head_sha: envelope.head,
+          merged: false,
+          state: "open",
+          title: envelope.title,
+        },
+      ])
+    )
+  );
   for (const envelope of envelopes) {
     await publishPullRequest({
       action: "opened",
@@ -1750,6 +1826,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       merged: "false",
       number: String(envelope.number),
       repo,
+      state: "open",
       title: envelope.title,
       updated_at: new Date(Date.now() - 60_000).toISOString(),
       url: `https://github.com/${repo}/pull/${envelope.number}`,
@@ -1761,6 +1838,12 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     note(`#${envelope.number} on ${envelope.head_ref}, titled ${JSON.stringify(envelope.title)}`);
     note(`  is stored as ${stored}`);
     if (stored !== wanted) return `#${envelope.number} is stored as ${stored}, want ${wanted}`;
+  }
+  const liveReads = await githubReads();
+  if (
+    envelopes.some((envelope) => (liveReads[`/repos/${repo}/pulls/${envelope.number}`] ?? 0) !== 0)
+  ) {
+    return "a complete GitHub refresh satisfied a legacy live-envelope attribution assertion";
   }
 
   // The child's own pull request answers for the child's checks and for none of the parent's.
@@ -1888,6 +1971,905 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   return afterPush.length === childMoves.length
     ? undefined
     : `${child} records ${afterPush.length} moves after the push, want ${childMoves.length}`;
+});
+
+// --- explicit and quoted attribution through the real writers ----------------------------------
+
+function requireProof(holds: boolean, why: string): asserts holds {
+  if (!holds) throw new Error(why);
+}
+
+function sqlText(text: string): string {
+  return `'${text.replaceAll("'", "''")}'`;
+}
+
+function sqlTexts(texts: readonly string[]): string {
+  return `array[${texts.map(sqlText).join(",")}]::text[]`;
+}
+
+let proofClock = Date.now() - 60_000;
+function proofTime(): string {
+  return new Date(++proofClock).toISOString();
+}
+
+function proofSHA(number: number, variant = 0): string {
+  return (number * 16 + variant).toString(16).padStart(40, "0");
+}
+
+function proofPull(number: number, body: string): FakePullRequest {
+  return {
+    author: "octocat",
+    base_ref: "main",
+    body,
+    created_at: new Date(Date.now() - 120_000).toISOString(),
+    head_ref: "work/neutral",
+    head_repo: repo,
+    head_sha: proofSHA(number),
+    labels: [],
+    merged: false,
+    messages: ["The change\n"],
+    state: "open",
+    title: "The change",
+    updated_at: proofTime(),
+  };
+}
+
+async function awaitSQL(statement: string, holds: (value: string) => boolean): Promise<string> {
+  const deadline = Date.now() + headWaitMs;
+  let value = await sql(statement);
+  while (!holds(value) && Date.now() < deadline) {
+    await Bun.sleep(pollMs);
+    value = await sql(statement);
+  }
+  requireProof(holds(value), `SQL condition did not settle: ${statement}; last answer ${value}`);
+  return value;
+}
+
+/** Hold the real loop's lease, not its row locks, while a particular intake/API writer is tested.
+ *  This also waits for any pass already running to finish before the fixture is armed. */
+async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void> {
+  const child = Bun.spawn(["psql", databaseUrl, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
+    stderr: "pipe",
+    stdin: "pipe",
+    stdout: "pipe",
+    timeout: 2 * headWaitMs,
+  });
+  const errors = new Response(child.stderr).text();
+  const reader = child.stdout.getReader();
+  try {
+    child.stdin.write(
+      `set statement_timeout = '30s'; select pg_advisory_lock(1280266064, hashtext('delivery-reconcile')); select 'proof-lease-held';\n`
+    );
+    let answer = "";
+    while (!answer.includes("proof-lease-held")) {
+      const chunk = await reader.read();
+      requireProof(!chunk.done, `psql ended before taking the delivery lease: ${answer}`);
+      answer += new TextDecoder().decode(chunk.value);
+    }
+    await body();
+  } finally {
+    child.stdin.end();
+    await reader.cancel();
+    const code = await child.exited;
+    const stderr = await errors;
+    requireProof(code === 0, `delivery lease holder exited ${code}: ${stderr}`);
+  }
+}
+
+interface ProofHead {
+  readonly repo: string;
+  readonly number: number;
+  readonly issue_key: string | null;
+  readonly attribution_source: string;
+  readonly attribution_rule: number;
+  readonly head_sha: string;
+  readonly state: string;
+  readonly checked_at: string | null;
+}
+
+async function proofHead(number: number, repository = repo): Promise<ProofHead> {
+  const row = await sql(
+    `select row_to_json(h) from pull_request_heads h where repo = ${sqlText(repository)} and number = ${number}`
+  );
+  requireProof(row !== "", `${repository}#${number} has no stored head`);
+  note(`stored head ${row}`);
+  return JSON.parse(row) as ProofHead;
+}
+
+async function expectProofOwner(
+  number: number,
+  owner: string | null,
+  repository = repo
+): Promise<void> {
+  const head = await proofHead(number, repository);
+  requireProof(
+    head.issue_key === owner,
+    `${repository}#${number} owner ${head.issue_key ?? "nobody"}, want ${owner ?? "nobody"}`
+  );
+}
+
+async function githubReads(): Promise<Record<string, number>> {
+  const response = await fetch(new URL("/__fixture/requests", githubUrl));
+  requireProof(response.ok, `fake GitHub request counters answered ${response.status}`);
+  const read = (await response.json()) as { paths: Record<string, number> };
+  note(`GitHub endpoint reads ${JSON.stringify(read.paths)}`);
+  return read.paths;
+}
+
+function proofEnvelope(
+  number: number,
+  pull: FakePullRequest,
+  action = "edited",
+  repository = repo
+): Record<string, string> {
+  return {
+    action,
+    author: pull.author ?? "octocat",
+    base_ref: pull.base_ref ?? "main",
+    body: pull.body ?? "",
+    body_truncated: "false",
+    head_ref: pull.head_ref ?? "work/neutral",
+    head_repo: pull.head_repo,
+    head_sha: pull.head_sha,
+    kind: "pr",
+    merge_commit_sha: pull.merge_commit_sha ?? "",
+    merged: String(pull.merged),
+    merged_at: pull.merged_at ?? "",
+    number: String(number),
+    repo: repository,
+    state: pull.state,
+    title: pull.title,
+    updated_at: pull.updated_at ?? proofTime(),
+    url: `https://github.com/${repository}/pull/${number}`,
+  };
+}
+
+async function deliverProof(
+  number: number,
+  pull: FakePullRequest,
+  id: string,
+  action = "edited",
+  repository = repo
+): Promise<void> {
+  const envelope = proofEnvelope(number, pull, action, repository);
+  note(`envelope ${id}: ${JSON.stringify(envelope)}`);
+  await publishPullRequest(envelope, id);
+  await awaitSQL(
+    `select count(*) from applied_deliveries where delivery_id = ${sqlText(id)} and effect = 'pull_request_head'`,
+    (value) => value === "1"
+  );
+}
+
+async function refreshProof(number: number, pull: FakePullRequest): Promise<void> {
+  await seedRepositories({ [number]: pull });
+  await sql(
+    `update pull_request_heads set checked_at = null where repo = ${sqlText(repo)} and number = ${number}`
+  );
+  await awaitSQL(
+    `select checked_at is not null from pull_request_heads where repo = ${sqlText(repo)} and number = ${number}`,
+    (value) => value === "t"
+  );
+  const reads = await githubReads();
+  requireProof(
+    (reads[`/repos/${repo}/pulls/${number}`] ?? 0) > 0,
+    `complete refresh never read #${number}`
+  );
+}
+
+async function movePayloads(
+  key: string,
+  number: number
+): Promise<IssuePullRequestAttributionEventPayload[]> {
+  const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
+    type: string;
+    payload: IssuePullRequestAttributionEventPayload;
+  }[];
+  const moves = events
+    .filter(
+      (event) =>
+        event.type === "issue.pull_request_attribution_changed" && event.payload.number === number
+    )
+    .map((event) => event.payload);
+  note(`${key} #${number} event payloads ${JSON.stringify(moves)}`);
+  return moves;
+}
+
+async function readCommand(key: string): Promise<string> {
+  const run = await runDispatch(["read", "--issue", key, "--all-events"]);
+  note(`dispatch read --issue ${key} --all-events:\n${run.stdout}${run.stderr}`);
+  requireProof(run.code === 0, `dispatch read ${key} exited ${run.code}`);
+  return run.stdout;
+}
+
+async function assertMove(number: number, from: string, to: string): Promise<void> {
+  const expected: IssuePullRequestAttributionEventPayload = {
+    repo,
+    number,
+    url: `https://github.com/${repo}/pull/${number}`,
+    from,
+    to,
+    source: "title_body",
+    reason: `the body's trailer "Dispatch: ${to}"`,
+  };
+  const failures: string[] = [];
+  for (const key of [from, to]) {
+    const moves = (await movePayloads(key, number)).filter(
+      (move) => move.from === from && move.to === to
+    );
+    if (moves.length !== 1) failures.push(`${key}: ${moves.length} A-to-B events, want one`);
+    for (const move of moves) {
+      for (const [field, value] of Object.entries(expected)) {
+        if (move[field as keyof typeof move] !== value) {
+          failures.push(
+            `${key}: ${field} ${JSON.stringify(move[field as keyof typeof move])}, want ${JSON.stringify(value)}`
+          );
+        }
+      }
+    }
+    const printed = await readCommand(key);
+    const line = printed
+      .split("\n")
+      .find((text) => text.includes(`Pull request ${repo}#${number} moved from ${from} to ${to}`));
+    if (line === undefined || !line.includes(`decided by title_body: ${expected.reason}`)) {
+      failures.push(
+        `${key}: dispatch read has no complete deciding-text event line for #${number}`
+      );
+    }
+  }
+  requireProof(failures.length === 0, failures.join("; "));
+}
+
+async function standingProof(key: string, check: string, sha: string, want: string): Promise<void> {
+  const answer = await checkOf(key, check);
+  const row = (answer.results ?? []).find((result) => result.commit_sha === sha);
+  const actual = row === undefined ? "absent" : standsOf(row);
+  note(`${key} API result standing ${JSON.stringify(answer)}`);
+  const printed = await resultsCommand(key);
+  note(`dispatch results --issue ${key}:\n${printed}`);
+  requireProof(actual === want, `${key} result stands ${actual}, want ${want}`);
+  requireProof(
+    printed.includes(
+      want === "at_basis"
+        ? `That commit is the head of pull request #`
+        : "is none of the compared commits"
+    ),
+    `${key} CLI does not show ${want}`
+  );
+  if (want === "at_basis") {
+    requireProof(answer.pass_stands.answer === "yes", `${key} has no standing pass`);
+    requireProof(printed.includes("A pass stands: yes"), `${key} CLI has no standing pass`);
+  }
+}
+
+async function recordProof(key: string, check: string, sha: string): Promise<void> {
+  await record(key, {
+    check,
+    commit: sha,
+    observed: "The fixed pull request head passed.",
+    run: "bash scripts/e2e/verification-results.sh",
+    surface: "cli",
+  });
+}
+
+let deliveryConfigured = false;
+async function enableProofDelivery(): Promise<void> {
+  if (deliveryConfigured) return;
+  await asSession("PUT", "/api/v2/settings/delivery", {
+    deploy_repo: sweepRepo,
+    deploy_workflow_path: ".github/workflows/deploy.yml",
+    production_job_names: ["release"],
+    pr_checks_workflow_path: ".github/workflows/checks.yml",
+    population_authors: ["octocat"],
+  });
+  deliveryConfigured = true;
+}
+
+function fixtureKeys(...texts: readonly string[]): string[] {
+  return [
+    ...new Set(texts.flatMap((text) => text.match(/\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b/g) ?? [])),
+  ];
+}
+
+/** Inputs are printed and compared with the real complete read before seeding the bulk resolver. */
+function fixtureInputs(pull: FakePullRequest): Record<string, string[]> {
+  const trailers = (text: string) =>
+    fixtureKeys(
+      ...Array.from(text.matchAll(/^[ \t]*dispatch:[ \t]+(.*)$/gim), (match) => match[1] ?? "")
+    );
+  const messages = pull.messages ?? [];
+  return {
+    attribution_title_keys: fixtureKeys(pull.title, pull.body ?? ""),
+    attribution_cited_issues: [
+      ...new Set(
+        Array.from(
+          (pull.body ?? "").matchAll(/#([1-9][0-9]*)/g),
+          (match) => `https://github.com/${repo}/issues/${match[1]}`
+        )
+      ),
+    ],
+    attribution_branch_keys: fixtureKeys((pull.head_ref ?? "").toUpperCase()),
+    attribution_commit_keys: fixtureKeys(...messages),
+    attribution_body_trailer_keys: trailers(pull.body ?? ""),
+    attribution_commit_trailer_keys: [
+      ...new Set(messages.flatMap((message) => trailers(message.slice(message.indexOf("\n") + 1)))),
+    ],
+  };
+}
+
+async function deliveryRow(number: number): Promise<Json> {
+  const raw = await sql(
+    `select row_to_json(d) from delivery_pull_requests d where repo = ${sqlText(repo)} and number = ${number}`
+  );
+  requireProof(raw !== "", `#${number} has no delivery row`);
+  note(`stored delivery row ${raw}`);
+  return JSON.parse(raw) as Json;
+}
+
+/** These SQL-only owners are intentionally not attribution-event writers.
+ *  Each path is observed independently; an incorrect owner does not hide the next path. */
+async function deliveryProof(
+  number: number,
+  pull: FakePullRequest,
+  oldOwner: string,
+  want: string | null,
+  observe: (path: string, body: () => Promise<void>) => Promise<void>
+): Promise<void> {
+  await enableProofDelivery();
+  const merged: FakePullRequest = {
+    ...pull,
+    merged: true,
+    state: "closed",
+    merged_at: proofTime(),
+    merge_commit_sha: pull.head_sha,
+    updated_at: proofTime(),
+  };
+  await seedRepositories({ [number]: merged });
+  const inputs = fixtureInputs(merged);
+  note(`#${number} fixture input lists ${JSON.stringify(inputs)}`);
+  const assertDelivery = async () => {
+    const row = await deliveryRow(number);
+    requireProof(
+      row.issue_key === want,
+      `delivery #${number} owner ${String(row.issue_key)}, want ${want ?? "nobody"}`
+    );
+    for (const [column, values] of Object.entries(inputs)) {
+      requireProof(
+        JSON.stringify(row[column]) === JSON.stringify(values),
+        `delivery #${number} ${column} differs from fixture input ${JSON.stringify(values)}`
+      );
+    }
+  };
+  await observe("delivery merged-envelope completePullRequest", async () => {
+    await deliverProof(number, merged, `proof-${number}-merge`, "closed");
+    await awaitSQL(
+      `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
+      (value) => value === "1"
+    );
+    await assertDelivery();
+  });
+  for (const path of [
+    "partial completion",
+    "single input backfill",
+    "bulk stored inputs",
+  ] as const) {
+    await observe(`delivery ${path} (no event writer)`, async () => {
+      const before = await sql(
+        `select count(*) from events where type = 'issue.pull_request_attribution_changed' and payload->>'repo' = ${sqlText(repo)} and payload->>'number' = '${number}'`
+      );
+      const assignments = Object.entries(inputs)
+        .map(
+          ([column, values]) =>
+            `${column} = ${path === "bulk stored inputs" ? sqlTexts(values) : "null"}`
+        )
+        .join(", ");
+      await sql(`update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
+        ${assignments}, partial = ${path === "partial completion"}, attribution_inputs_stale = false,
+        attribution_checked_at = null
+        where repo = ${sqlText(repo)} and number = ${number}`);
+      await awaitSQL(
+        `select not partial and attribution_title_keys is not null and attribution_checked_at is not null
+        from delivery_pull_requests where repo = ${sqlText(repo)} and number = ${number}`,
+        (value) => value === "t"
+      );
+      await assertDelivery();
+      const after = await sql(
+        `select count(*) from events where type = 'issue.pull_request_attribution_changed' and payload->>'repo' = ${sqlText(repo)} and payload->>'number' = '${number}'`
+      );
+      requireProof(
+        after === before,
+        `delivery ${path} emitted an attribution move (${before} -> ${after})`
+      );
+    });
+  }
+}
+
+await runCase("k-explicit-trailer-ownership", async () => {
+  const a = await seedIssue(
+    "VRF",
+    "The explicit trailer owner",
+    checkFor("head", "The fixed head keeps its standing result.")
+  );
+  const b = await seedIssue(
+    "VRF",
+    "The incidental prose issue",
+    checkFor("prose", "Prose does not take a pull request.")
+  );
+  const number = 201;
+  let pull = {
+    ...proofPull(number, `${b} is evidence, not ownership.\n\nDispatch: ${a}`),
+    title: `${b}: evidence before the trailer`,
+  };
+  await withoutDeliveryReconcile(async () => {
+    await seedRepositories({ [number]: pull });
+    await deliverProof(number, pull, "explicit-open", "opened");
+    await expectProofOwner(number, a);
+    const reads = await githubReads();
+    requireProof(
+      (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
+      "a complete refresh satisfied the envelope-only assertion"
+    );
+  });
+  await recordProof(a, "head", pull.head_sha);
+  await standingProof(a, "head", pull.head_sha, "at_basis");
+  const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);
+  for (const edit of [1, 2]) {
+    pull = {
+      ...pull,
+      title: `${b}: prose edit ${edit}`,
+      body: `${b} is still only evidence, revision ${edit}.\n\nDispatch: ${a}`,
+      updated_at: proofTime(),
+    };
+    await withoutDeliveryReconcile(async () => {
+      await seedRepositories({ [number]: pull });
+      await deliverProof(number, pull, `explicit-prose-${edit}`);
+      await expectProofOwner(number, a);
+      const reads = await githubReads();
+      requireProof(
+        (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
+        "prose edit was satisfied by the reconcile"
+      );
+    });
+    await standingProof(a, "head", pull.head_sha, "at_basis");
+    requireProof(
+      JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]) === before,
+      "a prose-only edit appended an attribution move"
+    );
+  }
+  await refreshProof(number, pull);
+  await expectProofOwner(number, a);
+  await standingProof(a, "head", pull.head_sha, "at_basis");
+  const failures: string[] = [];
+  await deliveryProof(number, pull, b, a, async (path, body) => {
+    note(`path ${path}`);
+    try {
+      await body();
+      await expectProofOwner(number, a);
+      await standingProof(a, "head", pull.head_sha, "at_basis");
+    } catch (error) {
+      failures.push(`${path}: ${error instanceof Error ? error.message : error}`);
+    }
+  });
+  return failures.length === 0 ? undefined : failures.join("; ");
+});
+
+await runCase("k-attribution-move-explains-text", async () => {
+  // The three canonical-write families are intake, complete PR reads, and commit-pulls.
+  // API entry points have different gates, so each is forced before any other results read.
+  const paths = [
+    "envelope-intake",
+    "complete-github-refresh",
+    "post-result-read-through",
+    "get-result-api-read-through",
+    "get-result-cli-read-through",
+    "get-merged-time-refresh",
+    "get-missing-merge-commit-refresh",
+  ] as const;
+  const failures: string[] = [];
+  for (const [index, path] of paths.entries()) {
+    note(`canonical write path ${path}`);
+    try {
+      const after = checkFor("after", "The merge is read through.").replace(
+        'surface="cli"',
+        'when="after_merge" surface="cli"'
+      );
+      const a = await seedIssue(
+        "VRF",
+        `Departed issue for ${path}`,
+        checkFor("head", "The fixed head stands here before the move.") + after
+      );
+      const b = await seedIssue(
+        "VRF",
+        `Reached issue for ${path}`,
+        checkFor("head", "The same head stands here after the move.") +
+          checkFor("trigger", "Recording a result reads through GitHub.")
+      );
+      const number = 301 + index;
+      const initial = proofPull(number, `Dispatch: ${a}`);
+      await withoutDeliveryReconcile(async () => {
+        await seedRepositories({ [number]: initial });
+        await deliverProof(number, initial, `${path}-initial`, "opened");
+        await expectProofOwner(number, a);
+      });
+      await recordProof(a, "head", initial.head_sha);
+      await recordProof(b, "head", initial.head_sha);
+      if (path === "get-missing-merge-commit-refresh")
+        await recordProof(a, "after", initial.head_sha);
+      await standingProof(a, "head", initial.head_sha, "at_basis");
+      await standingProof(b, "head", initial.head_sha, "other_commit");
+      // Only the deciding body line changes. The real PR's identity, head and other text stay.
+      const moved: FakePullRequest = {
+        ...initial,
+        body: `Dispatch: ${b}`,
+        updated_at: proofTime(),
+      };
+      if (path === "complete-github-refresh") {
+        await refreshProof(number, moved);
+      } else {
+        await withoutDeliveryReconcile(async () => {
+          if (path === "envelope-intake") {
+            await seedRepositories({ [number]: moved });
+            await deliverProof(number, moved, `${path}-move`);
+            const reads = await githubReads();
+            requireProof(
+              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
+              "the complete refresh, not the envelope, moved ownership"
+            );
+          } else if (path.includes("read-through")) {
+            await seedRepositories({ [number]: moved }, { [initial.head_sha]: [number] });
+            // Change only the stored copy's SHA. The real fixed head is now absent in SQL,
+            // so neither POST's HeadAttributedTo nor GET's headStoredAt can skip the read.
+            await sql(
+              `update pull_request_heads set head_sha = '${proofSHA(number, 1)}' where repo = ${sqlText(repo)} and number = ${number}`
+            );
+            if (path === "post-result-read-through") {
+              await recordProof(b, "trigger", initial.head_sha);
+            } else if (path === "get-result-api-read-through") {
+              note(`triggering API results ${JSON.stringify(await checksOf(a))}`);
+            } else {
+              note(`triggering dispatch results:\n${await resultsCommand(a)}`);
+            }
+            const reads = await githubReads();
+            requireProof(
+              (reads[`/repos/${repo}/commits/${initial.head_sha}/pulls`] ?? 0) > 0,
+              `${path} did not read commit-pulls`
+            );
+            requireProof(
+              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
+              `${path} was satisfied by a complete refresh`
+            );
+          } else {
+            const merged: FakePullRequest = {
+              ...moved,
+              merged: true,
+              state: "closed",
+              merged_at: proofTime(),
+              merge_commit_sha: initial.head_sha,
+              updated_at: proofTime(),
+            };
+            const companionNumber = number + 1000;
+            const companion: FakePullRequest = {
+              ...initial,
+              head_sha: proofSHA(companionNumber),
+              merged: true,
+              state: "closed",
+              merged_at: new Date(Date.now() - 180_000).toISOString(),
+              merge_commit_sha: proofSHA(companionNumber),
+            };
+            await seedRepositories({
+              [number]: merged,
+              ...(path === "get-merged-time-refresh" ? { [companionNumber]: companion } : {}),
+            });
+            await sql(`update pull_request_heads set state = 'merged',
+              merged_at = ${path === "get-merged-time-refresh" ? "null" : sqlText(merged.merged_at ?? "")},
+              merge_commit_sha = ${path === "get-merged-time-refresh" ? sqlText(initial.head_sha) : "''"},
+              attribution_rule = ${path === "get-merged-time-refresh" ? 1 : attributionRuleVersion}
+              where repo = ${sqlText(repo)} and number = ${number}`);
+            if (path === "get-merged-time-refresh") {
+              await sql(`insert into pull_request_heads
+                (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, attribution_rule, checked_at)
+                values (${sqlText(repo)}, ${companionNumber}, '${companion.head_sha}', 'work/neutral', 'main', 'merged',
+                  '${a}', 'title_body', 'The companion merge', 'https://github.com/${repo}/pull/${companionNumber}', 1, now())`);
+            }
+            note(`triggering merged API results ${JSON.stringify(await checksOf(a))}`);
+            const reads = await githubReads();
+            requireProof(
+              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) > 0,
+              `${path} did not make its complete PR read`
+            );
+            if (path === "get-merged-time-refresh") {
+              requireProof(
+                (reads[`/repos/${repo}/pulls/${companionNumber}`] ?? 0) > 0,
+                "fillMergeTimes did not refresh both unordered merges"
+              );
+            }
+          }
+          await expectProofOwner(number, b);
+        });
+      }
+      await expectProofOwner(number, b);
+      await standingProof(a, "head", initial.head_sha, "other_commit");
+      await standingProof(b, "head", initial.head_sha, "at_basis");
+      await assertMove(number, a, b);
+
+      const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);
+      await withoutDeliveryReconcile(async () => {
+        // Replay the exact envelope twice (same source delivery ID), then a distinct prose edit.
+        // A final acknowledged delivery is the barrier, not a fixed sleep.
+        const current = githubPulls[String(number)] as FakePullRequest;
+        await deliverProof(number, current, `${path}-replay`);
+        await deliverProof(number, current, `${path}-replay`);
+        const prose = {
+          ...current,
+          body: `Only prose changes.\n\nDispatch: ${b}`,
+          updated_at: proofTime(),
+        };
+        await seedRepositories({ [number]: prose });
+        await deliverProof(number, prose, `${path}-prose`);
+        const deadline = Date.now() + headWaitMs;
+        for (;;) {
+          const info = await (await nats.jetstreamManager()).consumers.info(
+            "ENVOY_NOTIFICATIONS",
+            "delivery-events"
+          );
+          if (info.num_ack_pending === 0 && info.num_pending === 0) break;
+          requireProof(Date.now() < deadline, "replayed envelope was never acknowledged");
+          await Bun.sleep(pollMs);
+        }
+        await expectProofOwner(number, b);
+      });
+      requireProof(
+        JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]) === before,
+        `${path}: replay or prose appended another move`
+      );
+      note(`ok canonical write path ${path}`);
+    } catch (error) {
+      const failure = `${path}: ${error instanceof Error ? error.message : error}`;
+      failures.push(failure);
+      note(`FAIL canonical write path ${failure}`);
+    }
+  }
+  // Retained events intentionally have no reason. Insert one historical payload, never use it
+  // as evidence that a real writer emitted a new move, and read it through both actual readers.
+  const legacy = await seedIssue(
+    "VRF",
+    "The retained attribution event",
+    checkFor("legacy", "An older event still reads.")
+  );
+  const payload = {
+    repo,
+    number: 399,
+    url: `https://github.com/${repo}/pull/399`,
+    from: null,
+    to: legacy,
+    source: "title_body",
+  };
+  await sql(`with bumped as (
+    update issues set last_seq = last_seq + 1, last_event_at = now() where key = '${legacy}' returning key, last_seq
+  ) insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+    select key, last_seq, 'issue.pull_request_attribution_changed',
+      '{"kind":"system","id":"delivery-attribution"}'::jsonb, ${sqlText(JSON.stringify(payload))}::jsonb, false, now() from bumped`);
+  const retained = await movePayloads(legacy, 399);
+  const printed = await readCommand(legacy);
+  if (
+    retained.length !== 1 ||
+    retained[0]?.reason !== undefined ||
+    !printed.includes(
+      `Pull request ${repo}#399 moved from no issue to ${legacy}, decided by title_body`
+    )
+  ) {
+    failures.push("retained event without reason did not decode and render");
+  }
+  return failures.length === 0 ? undefined : failures.join("; ");
+});
+
+await runCase("k-quoted-evidence-moves-nothing", async () => {
+  const sweep = await seedIssue(
+    "VRS",
+    "The sweep issue in another repository",
+    checkFor("sweep", "Its links and own pull request stay.")
+  );
+  const quoted = [
+    await seedIssue(
+      "VRF",
+      "The first quoted evidence issue",
+      checkFor("p0", "The previous merge keeps its standing result.").replace(
+        'surface="cli"',
+        'when="after_merge" surface="cli"'
+      )
+    ),
+    await seedIssue(
+      "VRF",
+      "The second quoted evidence issue",
+      checkFor("quote", "Quoted evidence delivers no work here.")
+    ),
+  ];
+  const p0Number = 490;
+  const ownNumber = 499;
+  const p0: FakePullRequest = {
+    ...proofPull(p0Number, `Dispatch: ${quoted[0]}`),
+    merged: true,
+    state: "closed",
+    merged_at: new Date(Date.now() - 180_000).toISOString(),
+    merge_commit_sha: proofSHA(p0Number),
+  };
+  const own = { ...proofPull(ownNumber, `Dispatch: ${sweep}`), head_repo: sweepRepo };
+  await asPerson("PATCH", issuePath(sweep), {
+    external_links: [
+      { url: `https://github.com/${sweepRepo}/pull/${ownNumber}` },
+      { url: "https://example.com/sweep-evidence" },
+    ],
+  });
+  await seedRepositories({ [p0Number]: p0 }, {}, { [ownNumber]: own });
+  await withoutDeliveryReconcile(async () => {
+    await deliverProof(p0Number, p0, "quoted-p0", "opened");
+    await deliverProof(ownNumber, own, "quoted-own", "opened", sweepRepo);
+  });
+  await recordProof(quoted[0] as string, "p0", p0.head_sha);
+  await asPerson("PATCH", issuePath(quoted[0] as string), { status: "done" });
+  const sweepBefore = (await asSession("GET", issuePath(sweep))) as Json;
+  const quotedBefore = (await asSession("GET", issuePath(quoted[0] as string))) as Json;
+  note(`sweep before ${JSON.stringify(sweepBefore)}`);
+  note(`quoted P0 before ${JSON.stringify(quotedBefore)}`);
+  requireProof(
+    sweepBefore.resolved_repo === sweepRepo && quotedBefore.resolved_repo === repo,
+    "the fixture issues do not resolve to the required distinct repositories"
+  );
+  requireProof(
+    (sweepBefore.pull_request as Json | undefined)?.number === ownNumber,
+    "sweep has no canonical PR before the recorded inputs"
+  );
+  requireProof(
+    (quotedBefore.pull_request as Json | undefined)?.number === p0Number &&
+      quotedBefore.status === "done",
+    "the first quoted issue does not start done at P0"
+  );
+  const baseline = await checkOf(quoted[0] as string, "p0");
+  note(`P0 standing before ${JSON.stringify(baseline)}`);
+  requireProof(
+    baseline.pass_stands.answer === "yes" &&
+      baseline.results?.some(
+        (result) => result.commit_sha === p0.head_sha && standsOf(result) === "at_basis"
+      ) === true,
+    "P0 has no standing result before the recorded inputs"
+  );
+
+  const raw = (await Bun.file(
+    new URL("./testdata/quoted-metadata-neutral.json", import.meta.url)
+  ).json()) as {
+    id: string;
+    title: string;
+    body: string;
+    head_ref: string;
+    messages: string[];
+  }[];
+  requireProof(
+    raw.length === 2 && raw[0]?.id === "first" && raw[1]?.id === "second",
+    "the two observed shapes are missing or reordered"
+  );
+  const substitutions: Record<string, string> = {
+    "SWEEP-1": sweep,
+    "QUOTE-1": quoted[0] as string,
+    "QUOTE-2": quoted[1] as string,
+  };
+  const mapText = (text: string) =>
+    text.replace(/\b(?:SWEEP-1|QUOTE-1|QUOTE-2)\b/g, (key) => substitutions[key] as string);
+  const shapes = raw.map((shape, index) => ({
+    ...proofPull(501 + index, mapText(shape.body)),
+    title: mapText(shape.title),
+    head_ref: mapText(shape.head_ref),
+    messages: shape.messages.map(mapText),
+  }));
+  note(`mapped observed metadata ${JSON.stringify(shapes)}`);
+  for (const [index, shape] of shapes.entries())
+    note(`shape ${index + 1} key lists ${JSON.stringify(fixtureInputs(shape))}`);
+  const unknown = await sql(`select count(*) from issues where key in ('TEXT-8', 'TEXT-256')`);
+  const cited = Array.from(
+    { length: 11 },
+    (_, index) => `https://github.com/${repo}/issues/${110 + index}`
+  );
+  const linkedCitations = await sql(
+    `select count(*) from issue_external_links where url = any(${sqlTexts(cited)})`
+  );
+  requireProof(
+    unknown === "0" && linkedCitations === "0",
+    "TEXT keys or bare citation numbers were made known/linked"
+  );
+  const failures: string[] = [];
+  const active = new Set<number>();
+  const invariants = async (path: string) => {
+    // Collect, rather than throw: the merge-base control must name BOTH wrong owners and events.
+    for (const index of active) {
+      const number = 501 + index;
+      const head = await proofHead(number);
+      if (head.issue_key !== null)
+        failures.push(
+          `${path}: shape ${index + 1} #${number} wrong owner ${head.issue_key}, want nobody`
+        );
+      for (const key of quoted) {
+        const moves = await movePayloads(key as string, number);
+        if (moves.length !== 0)
+          failures.push(
+            `${path}: ${key} has incorrect move events for shape ${index + 1}: ${JSON.stringify(moves)}`
+          );
+      }
+    }
+    for (const key of quoted) {
+      const issue = (await asSession("GET", issuePath(key as string))) as Json;
+      note(
+        `${path}: canonical quoted issue ${JSON.stringify({ key, pull_request: issue.pull_request, status: issue.status })}`
+      );
+      if (
+        key === quoted[0] &&
+        ((issue.pull_request as Json | undefined)?.number !== p0Number || issue.status !== "done")
+      ) {
+        failures.push(
+          `${path}: ${key} lost canonical P0 #${p0Number}: ${JSON.stringify(issue.pull_request)}`
+        );
+      }
+      if (key === quoted[1] && issue.pull_request !== undefined && issue.pull_request !== null)
+        failures.push(
+          `${path}: ${key} acquired a quoted PR: ${JSON.stringify(issue.pull_request)}`
+        );
+    }
+    const current = await checkOf(quoted[0] as string, "p0");
+    note(`${path}: P0 result standing ${JSON.stringify(current)}`);
+    if (
+      current.pass_stands.answer !== "yes" ||
+      current.results?.some(
+        (result) => result.commit_sha === p0.head_sha && standsOf(result) === "at_basis"
+      ) !== true
+    ) {
+      failures.push(`${path}: P0's result lost standing: ${JSON.stringify(current)}`);
+    }
+    const sweepNow = (await asSession("GET", issuePath(sweep))) as Json;
+    note(
+      `${path}: sweep links/canonical PR ${JSON.stringify({ external_links: sweepNow.external_links, pull_request: sweepNow.pull_request })}`
+    );
+    if (
+      JSON.stringify(sweepNow.external_links) !== JSON.stringify(sweepBefore.external_links) ||
+      JSON.stringify(sweepNow.pull_request) !== JSON.stringify(sweepBefore.pull_request)
+    )
+      failures.push(`${path}: sweep links or canonical PR changed`);
+    await expectProofOwner(ownNumber, sweep, sweepRepo);
+  };
+  const observe = async (path: string, body: () => Promise<void>) => {
+    note(`quoted path ${path}`);
+    try {
+      await body();
+    } catch (error) {
+      failures.push(`${path}: ${error instanceof Error ? error.message : error}`);
+    }
+    await invariants(path);
+  };
+  for (const [index, shape] of shapes.entries()) {
+    const number = 501 + index;
+    active.add(index);
+    await observe(`shape ${index + 1} live normalized envelope`, async () => {
+      await withoutDeliveryReconcile(async () => {
+        await seedRepositories({ [number]: shape });
+        await deliverProof(number, shape, `quoted-${number}-open`, "opened");
+        const reads = await githubReads();
+        requireProof(
+          (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
+          "reconcile supplied the envelope's attribution"
+        );
+      });
+    });
+    await observe(`shape ${index + 1} complete refresh`, async () => {
+      await refreshProof(number, shape);
+    });
+    try {
+      await deliveryProof(number, shape, quoted[index] as string, null, async (path, body) => {
+        await observe(`shape ${index + 1} ${path}`, body);
+      });
+    } catch (error) {
+      failures.push(
+        `shape ${index + 1} delivery setup: ${error instanceof Error ? error.message : error}`
+      );
+    }
+  }
+  for (const failure of failures) note(`quoted failure: ${failure}`);
+  return failures.length === 0 ? undefined : failures.join("; ");
 });
 
 // --- a bare `-` given to a text flag -----------------------------------------------------------

@@ -17,10 +17,15 @@ interface FakeGithubRepo {
       title: string;
       body?: string;
       head_ref?: string;
+      head_repo?: string;
       base_ref?: string;
       updated_at?: string;
       merged_at?: string;
       merge_commit_sha?: string;
+      author?: string;
+      created_at?: string;
+      labels?: readonly string[];
+      messages?: readonly string[];
     }
   >;
   readonly check_runs?: Record<

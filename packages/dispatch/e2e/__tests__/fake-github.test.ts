@@ -1,0 +1,85 @@
+import { expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
+import { withoutHarnessPort } from "../harness-ports";
+import { rowLimit, runBounded } from "./bounded-subprocess";
+
+// One bounded child owns the fake and exits with it; no browser or Dispatch stack is started.
+test(
+  "GitHub attribution reads page commits and return complete consistent pull requests",
+  async () => {
+    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+    const run = await runBounded({
+      argv: [
+        process.execPath,
+        "--eval",
+        `import { strict as assert } from "node:assert";
+let origin = "";
+const log = console.log;
+console.log = (line) => {
+  const match = /fake github listener on (127\\.0\\.0\\.1:\\d+)/.exec(String(line));
+  if (match) origin = "http://" + match[1];
+  log(line);
+};
+// Static import would boot the side-effectful listener before its ready-line capture is installed.
+await import(${JSON.stringify(module)});
+assert.ok(origin, "fake GitHub did not report its address");
+const sha = "1".repeat(40);
+const date = "2026-01-02T03:04:05Z";
+const messages = Array.from({length: 101}, (_, i) => "Commit " + i + "\\n\\nDispatch: PROOF-1");
+const seed = {"acme/widgets": {
+  installation_id: 1, contents: "read", actions: "read", pull_requests: "read",
+  commit_pulls: {[sha]: [7]},
+  pulls: {
+    7: {head_sha: sha, head_repo: "acme/widgets", head_ref: "work/neutral", base_ref: "main",
+      state: "closed", merged: true, title: "A change", body: "Dispatch: PROOF-1",
+      author: "octocat", labels: ["non-task"], created_at: date, updated_at: date,
+      merged_at: date, merge_commit_sha: sha, messages},
+    8: {head_sha: sha, state: "open", title: "No commit messages"}
+  }
+}};
+assert.equal((await fetch(origin + "/__fixture/repos", {
+  method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(seed)
+})).status, 200);
+const get = async (path) => {
+  const response = await fetch(origin + path);
+  assert.equal(response.status, 200, path);
+  return response.json();
+};
+const pull = await get("/repos/acme/widgets/pulls/7");
+assert.equal(pull.html_url, "https://github.com/acme/widgets/pull/7");
+assert.deepEqual(pull.user, {login: "octocat"});
+assert.deepEqual(pull.labels, [{name: "non-task"}]);
+assert.equal(pull.body, "Dispatch: PROOF-1");
+for (const field of ["created_at", "updated_at", "merged_at"]) assert.equal(pull[field], date);
+assert.equal(pull.merge_commit_sha, sha);
+assert.deepEqual(await get("/repos/acme/widgets/commits/" + sha + "/pulls"), [pull]);
+const first = await get("/repos/acme/widgets/pulls/7/commits?per_page=100&page=1");
+const last = await get("/repos/acme/widgets/pulls/7/commits?per_page=100&page=2");
+assert.equal(first.length, 100);
+assert.equal(last.length, 1);
+assert.deepEqual([...first, ...last].map((c) => c.commit.message), messages);
+assert.equal(first[0].commit.author.date, date);
+assert.match(first[0].sha, /^[a-f0-9]{40}$/);
+assert.notEqual(first[0].sha, last[0].sha);
+assert.deepEqual(await get("/repos/acme/widgets/pulls/7/commits?per_page=1"), [first[0]]);
+assert.deepEqual(await get("/repos/acme/widgets/pulls/8/commits"), []);
+assert.equal((await fetch(origin + "/repos/acme/widgets/pulls/999/commits")).status, 404);
+assert.equal((await fetch(origin + "/repos/acme/widgets/pulls/999")).status, 500);
+const counters = await get("/__fixture/requests");
+assert.equal(counters.paths["/repos/acme/widgets/pulls/7/commits"], 3);
+assert.deepEqual(counters.check_runs, {});
+await fetch(origin + "/__fixture/repos", {method: "PUT", body: JSON.stringify(seed)});
+assert.deepEqual((await get("/__fixture/requests")).paths, {});
+console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters");
+process.exit(0);`,
+      ],
+      bound: "short",
+      env: withoutHarnessPort("fakeGithub"),
+      from: import.meta.url,
+    });
+    console.log(run.stdout);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("PASS complete pull, commit-pulls, paginated messages");
+  },
+  rowLimit("short")
+);

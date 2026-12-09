@@ -116,6 +116,9 @@ dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-19061}
 envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-19063}
 github_port=${VERIFICATION_RESULTS_E2E_GITHUB_PORT:-19065}
 
+# Refuse unknown case names before any build, database reset or service start.
+bun "$root/scripts/e2e/verification-results.ts" --validate-cases || exit "$?"
+
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
 # PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them: require_loopback_dsn in
