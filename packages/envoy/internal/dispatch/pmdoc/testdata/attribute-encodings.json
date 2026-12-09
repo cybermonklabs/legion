@@ -1,6 +1,10 @@
 {
-  "command": "cd packages/envoy && PMDOC_CAPTURE_BASE=843acbaa181a3a27152f30c7c6799c7d97766d39 PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-  "base": "843acbaa181a3a27152f30c7c6799c7d97766d39",
+  "command": "cd packages/envoy && PMDOC_CAPTURE_BASE=1df7a8a205d2fee021c983d5a5c1ba62ce06adec PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+  "base": "1df7a8a205d2fee021c983d5a5c1ba62ce06adec",
+  "recapture_commands": [
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+  ],
   "inputs": [
     {
       "source": "corpus",
@@ -950,28 +954,6 @@
     },
     {
       "source": "corpus",
-      "name": "testdata/corpus/hard-break-before-inline-html-then-a-paragraph.md",
-      "input_sha256": "509a13a1b37c585cfe12e82911235c7101aab688362bdd2eda2939c837336205",
-      "fields": {
-        "full_json": "sha256:12530bfbb09aa6b9243b59c3c668b8d3ab17002620c194e80385e97018243026",
-        "markdown": "x\\\n<i>a</i>\n\nThe second paragraph is here.\n",
-        "token": "sha256:74dc886c40dc9e0547dd8febbcd85b99ebbc116dc3d9393d0371b483175aed23",
-        "token_block_spans": "sha256:f1a83edbab1e8c83aaf1c582b122026a368431754961870f99cc807aa3b7b23d"
-      }
-    },
-    {
-      "source": "corpus",
-      "name": "testdata/corpus/hard-breaks-before-inline-html.md",
-      "input_sha256": "d2aabf50a71c3758fbc3c2b17523051e57cffe37e3ee3b4eb68d5d735e5cc085",
-      "fields": {
-        "full_json": "sha256:1039ce1a2b929f32e965c35a30e961234c60a71176d3ef134021aa8ae808d7ac",
-        "markdown": "sha256:d2aabf50a71c3758fbc3c2b17523051e57cffe37e3ee3b4eb68d5d735e5cc085",
-        "token": "sha256:7897aacbf98e1249db258a63da5e6c96d48011380e6d8e0e61acb82f35ceb605",
-        "token_block_spans": "sha256:6624d91886e0102cbfc6f8bc5041c17506a47775f501048263e0b60549c06cbd"
-      }
-    },
-    {
-      "source": "corpus",
       "name": "testdata/corpus/heading-line-breaks.md",
       "input_sha256": "4fe542f5a37fc70912e3727ebede50fca89c6b219f91995170f24a3b76fcd65a",
       "fields": {
@@ -1709,17 +1691,6 @@
     },
     {
       "source": "corpus",
-      "name": "testdata/corpus/ordered-sublists-starting-at-1-under-words.md",
-      "input_sha256": "928fdbe768e9516b90d1dc50c059b4e45c451f39b414d0900ec428ff88d4c650",
-      "fields": {
-        "full_json": "sha256:a739c8a6d8fc75fdbfd99573c43311210634427aa453f2ce5164b9b3bd451133",
-        "markdown": "sha256:928fdbe768e9516b90d1dc50c059b4e45c451f39b414d0900ec428ff88d4c650",
-        "token": "sha256:aeebc24c0a1797e68056cd303f71f2782878fc6a2ae5cbb16d322e772ac123bb",
-        "token_block_spans": "sha256:fc29045311cf1a931ff03757e0b2855cafdbdcbeae4957dcb758a3a5f2cb78c2"
-      }
-    },
-    {
-      "source": "corpus",
       "name": "testdata/corpus/outer-fence-closing-unclosed-inner-blocks.md",
       "input_sha256": "26cb9a281e50074cadb85379512a41a1ec89ba875efc3e7b96794b565e28121b",
       "fields": {
@@ -2127,17 +2098,6 @@
     },
     {
       "source": "corpus",
-      "name": "testdata/corpus/table-header-only.md",
-      "input_sha256": "0a99bed63f7f08ad4790576ddab01eefe3536db10b241221fa9d64112a8752bb",
-      "fields": {
-        "full_json": "sha256:1da8b70ef4c89201199a6f44dc22f4ef2d61cde6ccd4d9e9291e20013a1a9931",
-        "markdown": "| h1 | h2 |\n| --- | --- |\n",
-        "token": "sha256:683a454c851b4e1ae7280ea5a4a8e317fce0412b8ef6d6976b2ed32388baf50f",
-        "token_block_spans": "sha256:939d61efd13fd9f0340357b55bbc0640b4da7c5540de5878d338dd4dd1e3a3af"
-      }
-    },
-    {
-      "source": "corpus",
       "name": "testdata/corpus/table-header-rows-of-other-cell-counts.md",
       "input_sha256": "4c8dd67aa6517e45f8ff4d4b9ac24fc5ae795575d34f465a5455f41796bbbc97",
       "fields": {
@@ -2145,17 +2105,6 @@
         "markdown": "sha256:8ae4be681da9a740618be8d5ac4bbe04a9db9c53f8a0891b953e4089c5612588",
         "token": "sha256:10776c06e25d4944ca750c5cc2383eb3ebf8f466fc16d6f733b29d55f4f369d0",
         "token_block_spans": "sha256:359b805e0aeeefe45a128384d6e1b5784396501d8b39923593eaf44e04429e65"
-      }
-    },
-    {
-      "source": "corpus",
-      "name": "testdata/corpus/table-padded-row-then-full-table.md",
-      "input_sha256": "20662c7543f5a77e7054c5a70c4f9e6ab717ea9d07ae856cd09e23d35862d3d8",
-      "fields": {
-        "full_json": "sha256:1d984628779d343dc028034b159db81e6aef06253e8f8f4fe04b7abf79d1872d",
-        "markdown": "sha256:20662c7543f5a77e7054c5a70c4f9e6ab717ea9d07ae856cd09e23d35862d3d8",
-        "token": "sha256:183b8c9b98b2c7e34b1fd8ae1564b8bbc3fc2f7216e2a3f52b18cdfac0a1ac8d",
-        "token_block_spans": "sha256:a98f4ac099a1d008d0eee0dc21a6713e6625480a34a703eeb5ab375ef3c29661"
       }
     },
     {
@@ -2441,28 +2390,6 @@
         "version.full_json": "sha256:12ba95709c5c4bb9ddbe969e59001b8c1f31ed6fe97a9d5fb6f0f096262f9759",
         "version.markdown": "sha256:3f90ff9032f08b4ab27271f5cb288914055a208b318217ba59cdbde58794eb33",
         "version.token": "sha256:a88ed3120a83ce1231d995b02cda09b9bce8830dabb86262c22c4643f6d66d0e",
-        "version.token_block_spans": "null"
-      }
-    },
-    {
-      "source": "corpus-display",
-      "name": "testdata/corpus-display/table-short-row-then-full-table.md",
-      "input_sha256": "814cca63ca1ec0384e783e26967a282ba96e9f1ff547bff2eb9f4d484877685b",
-      "fields": {
-        "body.display_json": "sha256:204cb1a2e8f65323524026e37973c536faf27ec975a9d7ca83fe6dbd522c491f",
-        "body.full_json": "sha256:dd4c68468767251e9c18c2d568b0bc11ecb86e649d37baea7718de0537f1127d",
-        "body.markdown": "sha256:20662c7543f5a77e7054c5a70c4f9e6ab717ea9d07ae856cd09e23d35862d3d8",
-        "body.token": "sha256:183b8c9b98b2c7e34b1fd8ae1564b8bbc3fc2f7216e2a3f52b18cdfac0a1ac8d",
-        "body.token_block_spans": "null",
-        "latest.display_json": "sha256:204cb1a2e8f65323524026e37973c536faf27ec975a9d7ca83fe6dbd522c491f",
-        "latest.full_json": "sha256:dd4c68468767251e9c18c2d568b0bc11ecb86e649d37baea7718de0537f1127d",
-        "latest.markdown": "sha256:20662c7543f5a77e7054c5a70c4f9e6ab717ea9d07ae856cd09e23d35862d3d8",
-        "latest.token": "sha256:183b8c9b98b2c7e34b1fd8ae1564b8bbc3fc2f7216e2a3f52b18cdfac0a1ac8d",
-        "latest.token_block_spans": "null",
-        "version.display_json": "sha256:204cb1a2e8f65323524026e37973c536faf27ec975a9d7ca83fe6dbd522c491f",
-        "version.full_json": "sha256:dd4c68468767251e9c18c2d568b0bc11ecb86e649d37baea7718de0537f1127d",
-        "version.markdown": "sha256:20662c7543f5a77e7054c5a70c4f9e6ab717ea9d07ae856cd09e23d35862d3d8",
-        "version.token": "sha256:183b8c9b98b2c7e34b1fd8ae1564b8bbc3fc2f7216e2a3f52b18cdfac0a1ac8d",
         "version.token_block_spans": "null"
       }
     },
@@ -3954,38 +3881,6 @@
     },
     {
       "source": "fixtures.json",
-      "name": "hard-break-before-inline-html-then-a-paragraph",
-      "input_sha256": "5a61d34ca68a0a15776665ff65dc30ee0ca27fb0df9daf4cb498b8e757d0e5ee",
-      "fields": {
-        "after_append_paragraph": "sha256:7387b3b367011a8f6b2717b88ea8a7eeabe17a2178f51952ef4704620a1110a4",
-        "after_append_table": "sha256:e20579aecade3fdba1b40f1634a9860678ceefa0e69101f13a1c396a00319092",
-        "after_copy_marked_run": "sha256:7387b3b367011a8f6b2717b88ea8a7eeabe17a2178f51952ef4704620a1110a4",
-        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:12530bfbb09aa6b9243b59c3c668b8d3ab17002620c194e80385e97018243026",
-        "markdown": "x\\\n<i>a</i>\n\nThe second paragraph is here.\n",
-        "no_write": "true",
-        "token": "sha256:74dc886c40dc9e0547dd8febbcd85b99ebbc116dc3d9393d0371b483175aed23",
-        "token_block_spans": "sha256:f1a83edbab1e8c83aaf1c582b122026a368431754961870f99cc807aa3b7b23d"
-      }
-    },
-    {
-      "source": "fixtures.json",
-      "name": "hard-breaks-before-inline-html",
-      "input_sha256": "80508b9bab2bfbee4a96052f438a4462f422636032780127302eb54760531b33",
-      "fields": {
-        "after_append_paragraph": "sha256:17ed2775b482131036ba492336d60d1f58e6ed5a1881d67ec469642ca567510b",
-        "after_append_table": "sha256:e1236b014e10bd5b1ea957829bca31d663ea18d8a4254af07c28565b4350d3ed",
-        "after_copy_marked_run": "sha256:17ed2775b482131036ba492336d60d1f58e6ed5a1881d67ec469642ca567510b",
-        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:260377a6f1dadf61fb7a7ee91ce5c7da650a3bb05760d91c4ad80c13d8efea7c",
-        "markdown": "sha256:d2aabf50a71c3758fbc3c2b17523051e57cffe37e3ee3b4eb68d5d735e5cc085",
-        "no_write": "true",
-        "token": "sha256:7897aacbf98e1249db258a63da5e6c96d48011380e6d8e0e61acb82f35ceb605",
-        "token_block_spans": "sha256:6624d91886e0102cbfc6f8bc5041c17506a47775f501048263e0b60549c06cbd"
-      }
-    },
-    {
-      "source": "fixtures.json",
       "name": "heading-line-breaks",
       "input_sha256": "06ce42f44d3aac122f5ffdfb3bfa7fc36c3d2ebdb61e73c9c898167315ef89cb",
       "fields": {
@@ -5058,22 +4953,6 @@
     },
     {
       "source": "fixtures.json",
-      "name": "ordered-sublists-starting-at-1-under-words",
-      "input_sha256": "87dc92cd49e16cf8fcaa8d5e61bba4f7fe1f44989892ce531fdcb19dc1bab341",
-      "fields": {
-        "after_append_paragraph": "sha256:6ab0873a2cdcc396ff890d225d109538b1877cea77f1ab3caa66c113bb9db572",
-        "after_append_table": "sha256:a7dc275f4dc58048b7594f55d98f2784c942489f99231e0fbd4743ad75a6f9a2",
-        "after_copy_marked_run": "sha256:6ab0873a2cdcc396ff890d225d109538b1877cea77f1ab3caa66c113bb9db572",
-        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:847e52d35ac65732f28739aacf74c29c3d49bec6d69333fc5265299b00bc6762",
-        "markdown": "sha256:928fdbe768e9516b90d1dc50c059b4e45c451f39b414d0900ec428ff88d4c650",
-        "no_write": "true",
-        "token": "sha256:aeebc24c0a1797e68056cd303f71f2782878fc6a2ae5cbb16d322e772ac123bb",
-        "token_block_spans": "sha256:fc29045311cf1a931ff03757e0b2855cafdbdcbeae4957dcb758a3a5f2cb78c2"
-      }
-    },
-    {
-      "source": "fixtures.json",
       "name": "outer-fence-closing-unclosed-inner-blocks",
       "input_sha256": "73ac5f926ef288471581eabbecd198198a67e396d4c82e5902fa85b0b918828c",
       "fields": {
@@ -5666,22 +5545,6 @@
     },
     {
       "source": "fixtures.json",
-      "name": "table-header-only",
-      "input_sha256": "51af7209b643af1c4a051bbd5fe5b74048e0e8b432b8f9620e842709c28b5c8d",
-      "fields": {
-        "after_append_paragraph": "sha256:4fbbe5b3fd1f5fa61435f51be9d8f83af0f37c7505788bbefe92c80117435c81",
-        "after_append_table": "sha256:6b5911a9429f3d7693740952ce6954c71ca5d18ad61f422dfa483167ca41370c",
-        "after_copy_marked_run": "sha256:4fbbe5b3fd1f5fa61435f51be9d8f83af0f37c7505788bbefe92c80117435c81",
-        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:a47752384efa84f50b8acd47e65b4ea9f8885e047353fe4bd705c6745ae91e5a",
-        "markdown": "| h1 | h2 |\n| --- | --- |\n",
-        "no_write": "true",
-        "token": "sha256:683a454c851b4e1ae7280ea5a4a8e317fce0412b8ef6d6976b2ed32388baf50f",
-        "token_block_spans": "sha256:939d61efd13fd9f0340357b55bbc0640b4da7c5540de5878d338dd4dd1e3a3af"
-      }
-    },
-    {
-      "source": "fixtures.json",
       "name": "table-header-rows-of-other-cell-counts",
       "input_sha256": "2f8436efd1df408f8848e1aa97afe0e2e3f1391f7d7a77d761519d9963f788dc",
       "fields": {
@@ -5694,22 +5557,6 @@
         "no_write": "true",
         "token": "sha256:10776c06e25d4944ca750c5cc2383eb3ebf8f466fc16d6f733b29d55f4f369d0",
         "token_block_spans": "sha256:359b805e0aeeefe45a128384d6e1b5784396501d8b39923593eaf44e04429e65"
-      }
-    },
-    {
-      "source": "fixtures.json",
-      "name": "table-padded-row-then-full-table",
-      "input_sha256": "6660e4c12c21d3362ef2780721110837e8ac483c63fd7a271dcdce6a47614f00",
-      "fields": {
-        "after_append_paragraph": "sha256:53d568453abd894debfde29a2d848099c4d7243c1961f72c6ded0cdddae6b4b6",
-        "after_append_table": "sha256:5f62193938b5438897b03a45f3aa7fb62023bb78a2ece54bd82cc28743fb3916",
-        "after_copy_marked_run": "sha256:53d568453abd894debfde29a2d848099c4d7243c1961f72c6ded0cdddae6b4b6",
-        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:5556a30a5b04538b8b5947692940de588e7988bc2dc11795f995bae3e91d68ce",
-        "markdown": "sha256:20662c7543f5a77e7054c5a70c4f9e6ab717ea9d07ae856cd09e23d35862d3d8",
-        "no_write": "true",
-        "token": "sha256:183b8c9b98b2c7e34b1fd8ae1564b8bbc3fc2f7216e2a3f52b18cdfac0a1ac8d",
-        "token_block_spans": "sha256:a98f4ac099a1d008d0eee0dc21a6713e6625480a34a703eeb5ab375ef3c29661"
       }
     },
     {
@@ -6130,7 +5977,9 @@
         "no_write": "true",
         "token": "sha256:ee9d7a63d180dd6f58056e261e5fb6c5de56c5f8f63de1bd5ee1388a399a15fc",
         "token_block_spans": "null"
-      }
+      },
+      "captured_at": "head of INFRA-7440 after 54786d0b",
+      "reason": "dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502"
     },
     {
       "source": "in-memory-ygo",
@@ -6143,7 +5992,9 @@
         "no_write": "true",
         "token": "sha256:b6d46c8d6908ec0a9e9b30846caa33187726bda92a6315899693d43eea284584",
         "token_block_spans": "null"
-      }
+      },
+      "captured_at": "head of INFRA-7440 after 54786d0b",
+      "reason": "dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502"
     },
     {
       "source": "in-memory-ygo",
@@ -6164,7 +6015,7 @@
         "colspan_read_as_number": "9007199254740992",
         "equal_to:colspan-2^53": "true",
         "equal_with_block_ids_to:colspan-2^53": "true",
-        "full_json": "sha256:5e5c525970aa182c93c536414d3edf36c7d0041d07815b2b57413d4e0a3a9b65",
+        "full_json": "sha256:087e066458e586b20d5008537ed585f79806fe8c5b96318b596610c1d2f90de5",
         "markdown": "sha256:edad35ab6a2e0bbccf3fbbd36522a08590f5e13655e4d6bb7701fd581f43c092",
         "no_write": "true",
         "token": "sha256:5e5c525970aa182c93c536414d3edf36c7d0041d07815b2b57413d4e0a3a9b65",
@@ -6284,7 +6135,9 @@
         "no_write": "true",
         "token": "sha256:7a0dbf6fd63622ae8bb482c807f07d717e88d2585783681d8cb5bd8f32981ea1",
         "token_block_spans": "null"
-      }
+      },
+      "captured_at": "7481eb71e2e7a1bd40abfb4206768ac29d90e9aa",
+      "reason": "dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1"
     }
   ]
 }
