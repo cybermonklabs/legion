@@ -5,11 +5,15 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The page-bound judgments, apart from the brokers and the load that feed them.
@@ -243,6 +247,130 @@ func TestAMetricSampleIsReadByItsExactName(t *testing.T) {
 	}
 	if _, ok := metricSample(text, "cipher_audit_export_lag_seconds"); ok {
 		t.Error("an absent series is read")
+	}
+}
+
+// The lag sampler's hold (holdLagSampler) takes the real lag sample, store.SampleAuditExportLag on
+// the store's work pool through the relay, at its setup statement, the first after its BEGIN,
+// before it reads anything: while held, its transaction is that BEGIN and the one held statement,
+// unanswered, and the sample has not returned. Let go, the same transaction reads on and commits,
+// and the sample answers the age of the oldest unexported row, one the test wrote ten minutes in
+// the past, read at the database's clock after the hold: no less than that row's age during the
+// hold, and no more than its age after the sample.
+func TestTheLagSamplerHoldStopsBeforeReadingAndResumes(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := storetest.URL(t)
+	server, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	relay := pgrelay.Start(t, server.Host)
+	through, err := relay.URL(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A cleanup, not a defer: Close waits for every checked-out connection, so it runs after the
+	// cleanup below lets a held sample go, also when a Fatal ends the test.
+	t.Cleanup(st.Close)
+	work, err := st.WorkPool(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := connectToBroker(t, dsn)
+	var generation string
+	if err := db.QueryRow(ctx, `insert into audit(at,kind,actor,detail,facts) values(clock_timestamp()-interval '10 minutes','request.created','audit-runtime','{"note":"lag-held"}','{}') returning source_generation::text`).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	age := func() float64 {
+		t.Helper()
+		var seconds float64
+		if err := db.QueryRow(ctx, "select extract(epoch from clock_timestamp()-min(at))::float8 from audit where source_generation=$1", generation).Scan(&seconds); err != nil {
+			t.Fatal(err)
+		}
+		return seconds
+	}
+	sent := func(tx pgrelay.Transaction) []string {
+		var out []string
+		for _, s := range tx.Statements {
+			out = append(out, string(s.Steered)+": "+sourceSQL(s.SQL))
+		}
+		return out
+	}
+
+	hold := holdLagSampler(relay)
+	t.Cleanup(hold.letGo)
+	type sample struct {
+		lag float64
+		err error
+	}
+	done := make(chan sample, 1)
+	go func() {
+		lag, err := store.SampleAuditExportLag(ctx, work, nil)
+		done <- sample{lag, err}
+	}()
+	// The hold has taken the sample once it reports it; a sample that ends first went past it.
+	if !testwait.Until(t, "the lag sample to reach its hold or to end", func() (bool, bool) {
+		taken := len(hold.entered) > 0
+		return taken, taken || len(done) > 0
+	}) {
+		got := <-done
+		t.Fatalf("the lag sample ended (lag %v, error %v) without the hold taking it", got.lag, got.err)
+	}
+	if !hold.await(time.Second) {
+		t.Fatal("the hold took the lag sample, and await did not report it")
+	}
+	// The hook reports the hold before the relay records the statement it holds.
+	steered := testwait.Until(t, "the relay to record the held statement", func() ([]pgrelay.Statement, bool) {
+		s := relay.Steered()
+		return s, len(s) > 0
+	})
+	if len(steered) != 1 || steered[0].Conn != hold.Conn || steered[0].Steered != pgrelay.ActionHold {
+		t.Fatalf("the relay steered %+v; want the one statement held on relay connection %d", steered, hold.Conn)
+	}
+	sampleTx := func() pgrelay.Transaction {
+		for _, tx := range relay.Transactions() {
+			for _, s := range tx.Statements {
+				if s.Conn == steered[0].Conn && s.Ordinal == steered[0].Ordinal {
+					return tx
+				}
+			}
+		}
+		return pgrelay.Transaction{}
+	}
+	open := sampleTx()
+	if len(open.Statements) != 2 || open.Statements[1].Ordinal != steered[0].Ordinal || !open.Statements[1].End.IsZero() || !open.End.IsZero() || sourceKindOf(open) != "" {
+		t.Fatalf("while held, the lag sample's transaction sent %q; want its BEGIN and the held statement after it, unanswered, and no read", sent(open))
+	}
+	select {
+	case got := <-done:
+		t.Fatalf("the held lag sample returned (lag %v, error %v) before its hold was let go", got.lag, got.err)
+	default:
+	}
+	atHold := age()
+
+	letAt := time.Now()
+	hold.letGo()
+	got := testwait.Receive(t, "the lag sample let go", done)
+	after := age()
+	if got.err != nil {
+		t.Fatalf("the lag sample let go: %v", got.err)
+	}
+	if got.lag < 600 || got.lag < atHold || got.lag > after {
+		t.Errorf("the lag sample let go answered %v s; want the age of the row written ten minutes in the past, read after the hold: from its %v s during the hold to its %v s after the sample", got.lag, atHold, after)
+	}
+	resumed := sampleTx()
+	finished := sourceKindOf(resumed) == "sampler" && !resumed.End.IsZero() && len(resumed.Statements) > 2 &&
+		resumed.Statements[1].Ordinal == steered[0].Ordinal && resumed.Statements[1].Code == "" && !resumed.Statements[1].End.Before(letAt)
+	for i, s := range resumed.Statements {
+		finished = finished && (i < 2 || !s.Start.Before(letAt))
+	}
+	if !finished {
+		t.Errorf("let go, the lag sample's transaction sent %q; want the held statement answered after the release, then the sample's reads, all sent after it, and its end", sent(resumed))
 	}
 }
 

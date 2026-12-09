@@ -752,7 +752,7 @@ func exportLag(t *testing.T, x *exportRun) {
 	entered := make(chan struct{}, 1)
 	var once sync.Once
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if strings.Contains(sourceSQL(s.SQL), "set_config('statement_timeout'") {
+		if lagSampleSetupSQL(s.SQL) {
 			once.Do(func() { entered <- struct{}{} })
 			return pgrelay.Steering{Hold: gate}
 		}
