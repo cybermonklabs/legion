@@ -616,7 +616,7 @@ const MESSAGES = "/anthropic/v1/messages";
  * settles (`readOwnerAccepting` in `extensions/legion.ts`). */
 const ISSUE_RECORD = "/legion/v1/issues/FALL-1/record";
 
-// dispatch://INFRA-1824 (its check c-legion): Oh My Pi's router chooses the route of a run once,
+// The return at a turn: Oh My Pi's router chooses the route of a run once,
 // so a session that fell back to the chain's next model stayed on it for the rest of that run,
 // which is the rest of a Legion task. The pinned build ends a fallback run at its next turn's
 // request once its router would choose the session's own model again, and goes on with the task
