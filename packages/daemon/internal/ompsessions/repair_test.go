@@ -397,15 +397,7 @@ func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 // TestTheClientHoldsUnderEveryLeftSetting fail where ConnectURL stops setting execMode.
 func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	t.Helper()
-	return tracedConnIn(t, dsn, trace, 0)
-}
-
-// tracedConnIn is tracedConn in the query mode mode, 0 for the one ConnectURL gives a connection.
-func tracedConnIn(t *testing.T, dsn string, trace *tracer, mode pgx.QueryExecMode) *Conn {
-	t.Helper()
-	if mode == 0 {
-		mode = clientMode(t, dsn)
-	}
+	mode := clientMode(t, dsn)
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)

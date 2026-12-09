@@ -28,6 +28,8 @@ go_test(
         "leftlog_test.go",
         "leftsettings_test.go",
         "ompsessions_test.go",
+        "opening_owned_test.go",
+        "opening_test.go",
         "order_test.go",
         "planted_test.go",
         "readdsn_test.go",
@@ -57,6 +59,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
     ],
 )
 

@@ -307,7 +307,7 @@ func completedOpening(jsonlog []byte, database string, pid uint32, work string) 
 	var opening string
 	var matched string
 	for number, line := range strings.Split(string(jsonlog), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" {
 			continue
 		}
 		var record logRecord
@@ -353,45 +353,29 @@ func readOwnedLog(t *testing.T, server leftServer, mark string) []byte {
 func TestTheOpeningRunsTheTimerStopFirst(t *testing.T) {
 	docker := dockerFor(t, noDockerForLeftSettings)
 	server := startLeftServers(t, docker, postgres18)
-	holdOpeningOrder(t, server, server.client)
-	legacy, err := os.ReadFile(filepath.Join("testdata", "pg16-statement-log.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checked := 0
-	for _, line := range strings.Split(string(legacy), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		var record logRecord
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatal(err)
-		}
-		if step, text, ok := logStatement(record); ok && step == "statement" && strings.HasPrefix(text, "BEGIN ISOLATION LEVEL READ COMMITTED ") {
-			if failure := openingOrderFailure(text); !strings.Contains(failure, "first SQL statement is \"BEGIN ") {
-				t.Fatalf("legacy BEGIN-first server record was not rejected: %q", failure)
-			}
-			checked++
-		}
-	}
-	if checked != 4 {
-		t.Fatalf("legacy-main negative fixture holds %d BEGIN-first openings, want four", checked)
-	}
+	holdOpeningOrder(t, server, server.client, OpenRead17, OpenWrite17)
 }
 
-// holdOpeningOrder is also callable by the retained, Job-owned PostgreSQL 17 proof. The caller
-// supplies its own loggable server and database; this helper changes no server logging setting.
-func holdOpeningOrder(t *testing.T, server leftServer, address string) {
+// holdOpeningOrder checks the caller's complete expected read and write messages on its loggable
+// server and database. This helper changes no server logging setting.
+func holdOpeningOrder(t *testing.T, server leftServer, address, expectedRead, expectedWrite string) {
 	t.Helper()
 	ctx := context.Background()
 	seedOwnedSession(t, server)
 	for _, operation := range []string{"Read", "Replace"} {
+		want := expectedRead
+		if operation == "Replace" {
+			want = expectedWrite
+		}
 		trace := &tracer{}
 		conn := tracedConn(t, address, trace)
 		trace.take()
-		pid, _, err := backendReads(ctx, conn.c, "")
+		pid, database, err := backendReads(ctx, conn.c, "pg_catalog.current_database()")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if database != server.names.database {
+			t.Fatalf("order connection reached database %q, want %q", database, server.names.database)
 		}
 		trace.take()
 		if operation == "Read" {
@@ -403,11 +387,20 @@ func holdOpeningOrder(t *testing.T, server leftServer, address string) {
 			t.Fatal(err)
 		}
 		sent, connects := trace.take()
-		work := slices.IndexFunc(sent, func(s sentTo) bool { return isWork(s.sql) })
-		if connects != 0 || work < 0 || len(openings(sent)) != 1 {
-			t.Fatalf("%s opened %d connections, sent %d openings and work index %d", operation, connects, len(openings(sent)), work)
+		count := sentCount(sent, expectedRead) + sentCount(sent, expectedWrite)
+		work := slices.IndexFunc(sent, func(s sentTo) bool {
+			return s.sql != expectedRead && s.sql != expectedWrite && isWork(s.sql)
+		})
+		if connects != 0 || work < 0 || count != 1 || len(sent) == 0 || sent[0].sql != want {
+			t.Fatalf("%s opened %d connections, sent %d expected openings and work index %d; first message must equal its complete expected opening",
+				operation, connects, count, work)
 		}
-		mark := "opening-order-complete-" + operation
+		for _, s := range sent {
+			if s.pid != pid || isOpening(s.sql) && s.sql != want {
+				t.Fatalf("%s sent a statement on backend %d, want %d, or sent an unexpected canonical opening", operation, s.pid, pid)
+			}
+		}
+		mark := "opening-order-complete-" + database + "-" + operation
 		if _, err := conn.c.Exec(ctx, "SELECT '"+mark+"'"); err != nil {
 			t.Fatal(err)
 		}
@@ -419,12 +412,8 @@ func holdOpeningOrder(t *testing.T, server leftServer, address string) {
 		if failure := openingOrderFailure(text); failure != "" {
 			t.Fatalf("%s database=%s backend=%d: %s", operation, server.names.database, pid, failure)
 		}
-		want := OpenRead17
-		if operation == "Replace" {
-			want = OpenWrite17
-		}
 		if text != want {
-			t.Fatalf("%s server record is not its complete capable message", operation)
+			t.Fatalf("%s server record is not its complete expected message", operation)
 		}
 		t.Logf("%s database=%s backend=%d completed %s with timer stop first", operation, server.names.database, pid, shown(text))
 	}

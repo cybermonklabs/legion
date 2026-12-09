@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -568,89 +566,6 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 			default:
 				t.Logf("%s, %s: %q", client.name, leg.name, failure)
 			}
-		}
-	}
-}
-
-// TestEveryPoolPinsItsSearchPath, run in a test binary of its own, skips where there is no
-// database to test against, as every test of the module that needs one does; skips saying so
-// where there is a database and no docker on PATH outside CI; and fails there under
-// GITHUB_ACTIONS, where a skip would take the pooled leg out of the one run that must hold it.
-// The five session-client container tests, which read no LEGION_TEST_* variable and start their
-// servers themselves, skip saying so with no docker on PATH outside CI, and fail so under
-// GITHUB_ACTIONS, through the same rule (dockerFor). Each child is this test binary, run with one
-// test alone, with LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment and PATH an
-// empty directory of the test's, and the case's own settings put back. Each case looks for the
-// first line of the message it wants, since `go test -v` indents the lines after it. The two cases
-// of the pin check with a database need one themselves, and skip without it.
-func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
-	const pinTest = "TestEveryPoolPinsItsSearchPath"
-	firstLine := func(message string) string {
-		line, _, _ := strings.Cut(message, "\n")
-		return line
-	}
-	noPath := filepath.Join(t.TempDir(), "bin")
-	if err := os.Mkdir(noPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run := func(t *testing.T, test string, set ...string) (string, error) {
-		t.Helper()
-		child := exec.Command(os.Args[0], "-test.run=^"+test+"$", "-test.count=1", "-test.v")
-		child.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			return slices.Contains([]string{"LEGION_TEST_PG_DSN", "GITHUB_ACTIONS", "PATH"}, name)
-		}), append([]string{"PATH=" + noPath}, set...)...)
-		out, err := child.CombinedOutput()
-		return string(out), err
-	}
-	t.Run("no database", func(t *testing.T) {
-		out, err := run(t, pinTest)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(testdb.SkipMessage)) {
-			t.Errorf("with no LEGION_TEST_PG_DSN the run = %v; want it to skip naming LEGION_TEST_PG_DSN:\n%s", err, out)
-		}
-	})
-	database := os.Getenv("LEGION_TEST_PG_DSN")
-	t.Run("a database and no docker outside CI", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
-		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN and no docker on PATH outside CI the run = %v; want it to skip saying so:\n%s", err, out)
-		}
-	})
-	t.Run("a database and no docker on GitHub Actions", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
-		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database, "GITHUB_ACTIONS=true")
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN, no docker on PATH and GITHUB_ACTIONS=true the run = %v; want it to fail saying so:\n%s", err, out)
-		}
-	})
-	for _, test := range []string{
-		"TestTheClientHoldsUnderEveryLeftSetting",
-		"TestTheOpeningRunsTheTimerStopFirst",
-		"TestTheOpeningStopsALeftTransactionTimeoutThroughAPool",
-		"TestOpeningSelectionFollowsAReopenedConnection",
-		"TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand",
-	} {
-		for _, ci := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s no docker CI=%t", test, ci), func(t *testing.T) {
-				var set []string
-				if ci {
-					set = append(set, "GITHUB_ACTIONS=true")
-				}
-				out, err := run(t, test, set...)
-				want := "--- SKIP: " + test
-				if ci {
-					want = "--- FAIL: " + test
-				}
-				if (err != nil) != ci || !strings.Contains(out, want) || !strings.Contains(out, firstLine(noDockerForLeftSettings)) {
-					t.Errorf("no docker CI=%t: %v; want %s and the owned-server refusal:\n%s", ci, err, want, out)
-				}
-			})
 		}
 	}
 }

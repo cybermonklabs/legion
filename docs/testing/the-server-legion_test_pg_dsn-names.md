@@ -19,10 +19,6 @@ The opening-order, pooled-timer, cross-major reopen and real-psql tests use thes
 Each fixture owns its superuser, a private same-uid socket directory and a mounted JSON log with `logging_collector=on`, `log_min_duration_statement=0` and `log_min_error_statement=error`.
 No test enables logging on the shared server that `LEGION_TEST_PG_DSN` names or reads a CI service's stderr as JSON log output.
 
-The statement-log fixtures are real captures, never hand-written expected SQL.
-Regenerate them from real PostgreSQL 16.16 and 18.6 containers by running the four `psql` sessions documented in each fixture's header and checking startup `ParameterStatus("server_version")` against `SHOW server_version`.
-Write `pg16-openings-log.jsonl`, `pg18-openings-log.jsonl`, `pg16-opening-status.txt` and `pg18-opening-status.txt` into `internal/ompsessions/testdata`.
-The log headers record their producer commands, log settings and `open.go` hash; the status captures record the matching startup and `SHOW server_version` values.
-The log test refuses a missing or stale capture.
-The live matrix also requires the server log's recognized opening count, recorded per backend, to equal the client's sent count exactly; other windows' statements cannot cover a missing opening.
-The original `pg16-statement-log.jsonl` is immutable historical raw output, including its producer header and old symbol names: its BEGIN-first main record is the order assertion's negative control.
+The retained `pg16-opening-status.txt` and `pg18-opening-status.txt` files in `internal/ompsessions/testdata` record real startup `ParameterStatus("server_version")` values that agreed with `SHOW server_version` on PostgreSQL 16.16 and 18.6.
+Their `# Producer:` headers name `captureOpeningFixtures`, whose source, commands and raw captures are retained in the immutable historical proof packets, not in the current repository.
+The live matrix requires the server log's recognized opening count, recorded per backend, to equal the client's sent count exactly; other windows' statements cannot cover a missing opening.

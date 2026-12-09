@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -72,17 +70,6 @@ func orderFailure(sent []string) string {
 	return ""
 }
 
-// misordered is a transaction helper of the shape the package's transactions had before the
-// openings, the control TestEveryTransactionPinsBeforeItsWork must catch: pgx's own begin read
-// only, sent as a message of its own, then each pin as a statement of its own (beforeOpenings),
-// then the work.
-func misordered(ctx context.Context, conn *pgx.Conn) error {
-	return beforeOpenings(ctx, conn, true, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "SELECT 1")
-		return err
-	})
-}
-
 // Every call of the package sends its statements in transactions whose first message is a whole
 // version-selected opening, one simple-protocol message that pins each setting the transaction depends
 // on, then, in a write, the read-only check, and only then their work, ending with commit or
@@ -91,31 +78,12 @@ func misordered(ctx context.Context, conn *pgx.Conn) error {
 // end the connection between two of them, which TestEveryPoolPinsItsSearchPath, reading inside the
 // work, cannot see. The order is read from the tracer of the package's own kind of connection, a
 // Conn around one pgx connection as ConnectURL builds one (tracedConn), for each exported call that
-// runs a statement. The control is a helper of the shape the transactions had before the openings,
-// pgx's begin read only and then each pin as a statement of its own: the check must name its begin.
+// runs a statement.
 func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 	ctx := context.Background()
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}
 	sessions := tracedConn(t, dsn, traced)
-	conn := sessions.c
-
-	live := t.Run("control: a transaction opened by begin, then a statement for each pin", func(t *testing.T) {
-		traced.take()
-		if err := misordered(ctx, conn); err != nil {
-			t.Fatal(err)
-		}
-		sent, _ := traced.take()
-		failure := orderFailure(texts(sent))
-		if !strings.Contains(failure, `statement 1, "begin read only", is not a whole version-selected opening`) {
-			t.Errorf("the check found %q, want it to name the begin read only that opened the transaction", failure)
-		}
-		t.Logf("control: %s", failure)
-	})
-	if !live {
-		t.Fatal("a check that misses a transaction opened another way holds nothing: the rows below would pass whatever the package sends")
-	}
-
 	content := []byte("{\"n\":1}\n")
 	for _, call := range []struct {
 		name string

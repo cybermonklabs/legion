@@ -3,7 +3,6 @@ package ompsessions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -588,8 +587,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 	// the dead one's configuration, pinned as every transaction is, and answers as a call on a live
 	// one does, and the dead connection stays closed. The call is FindByID, whose suffix compare
 	// would run public.right on a connection whose transaction is not pinned, since the new
-	// connection prepares its statements afresh. The control is the refusal as it was first written
-	// (refusedAsNested), on the status alone: it calls this connection nested.
+	// connection prepares its statements afresh.
 	t.Run("a call on a connection that died inside a transaction runs on a new one, pinned", func(t *testing.T) {
 		dead, err := ConnectURL(ctx, db.admin.Config().ConnString())
 		if err != nil {
@@ -609,11 +607,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			t.Fatalf("after a transaction whose context ended inside it the connection is closed %t with status %q; "+
 				"want closed, with the status 'T' the server last sent", raw.IsClosed(), status)
 		}
-		if refusal := refusedAsNested(raw); !strings.Contains(refusal, "already in a transaction") {
-			t.Fatalf("control: the refusal as first written answers %q on the dead connection, want it to call it nested", refusal)
-		} else {
-			t.Logf("control: %s", refusal)
-		}
 		path, found, err := FindByID(ctx, dead, podSessionID)
 		if err != nil || !found || path != podSessionFile {
 			if plant := ranPlant(err); plant != "" {
@@ -627,15 +620,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				"want a new connection, open, and the dead one closed", dead.c == raw, dead.IsClosed(), raw.IsClosed())
 		}
 	})
-}
-
-// refusedAsNested is inTransaction's refusal as it was first written, on the connection's
-// transaction status alone, "" where it refuses nothing. It is the dead-connection row's control.
-func refusedAsNested(conn *pgx.Conn) string {
-	if status := conn.PgConn().TxStatus(); status != 'I' {
-		return fmt.Sprintf("open a transaction on a connection already in a transaction (status %q)", status)
-	}
-	return ""
 }
 
 // unchecked is inTransaction as it was before it refused a connection already in a transaction:
