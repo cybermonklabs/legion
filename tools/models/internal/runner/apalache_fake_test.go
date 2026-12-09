@@ -15,15 +15,18 @@ import (
 // may start it in a synctest bubble and stop it outside. kill ends it as a crash would; hang makes
 // its look wait for the look's context, as a dial to a server that answers nothing does; refuse
 // makes its port refuse a connection; disown leaves it no listening socket of its own, as where
-// another process's listener took its port.
+// another process's listener took its port; unread makes looks fail to read its sockets, as where
+// a read of /proc fails; crash makes it exit as its next look reads it.
 type fakeServer struct {
-	pid, port int
-	mu        sync.Mutex
-	exit      string
-	refusing  bool
-	disowned  bool
-	hanging   bool
-	stopped   bool
+	pid, port  int
+	mu         sync.Mutex
+	exit       string
+	refusing   bool
+	disowned   bool
+	hanging    bool
+	crashing   bool
+	unreadable int // The looks left that fail to read its sockets; below 0, every look.
+	stopped    bool
 }
 
 func (f *fakeServer) Pid() int     { return f.pid }
@@ -49,19 +52,40 @@ func (f *fakeServer) Observe(ctx context.Context) Observation {
 	f.mu.Unlock()
 	if hanging {
 		<-ctx.Done()
-		return Observation{State: Ended, Detail: ctx.Err().Error()}
+		return Observation{State: Ended}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.crashing && f.exit == "" {
+		f.exit = "signal: killed"
+	}
 	switch {
 	case f.exit != "":
-		return Observation{State: Exited, Detail: "exited (" + f.exit + "): fake server output"}
+		return Observation{State: Exited}
+	case f.unreadable != 0:
+		if f.unreadable > 0 {
+			f.unreadable--
+		}
+		return Observation{State: Unknown, Detail: fmt.Sprintf("pid %d's tcp table: permission denied", f.pid)}
 	case f.disowned:
 		return Observation{State: Unowned, Detail: "no socket"}
 	case f.refusing:
 		return Observation{State: Refused, Detail: fmt.Sprintf("listening on port %d, where a dial failed: connection refused", f.port)}
 	}
-	return Observation{State: Ready, Port: f.port, Detail: fmt.Sprintf("listening on port %d", f.port)}
+	return Observation{State: Ready, Port: f.port}
+}
+
+// unread makes its next n looks fail to read its sockets; every look, where n is below 0.
+func (f *fakeServer) unread(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unreadable = n
+}
+
+func (f *fakeServer) crash() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.crashing = true
 }
 
 func (f *fakeServer) hang() {

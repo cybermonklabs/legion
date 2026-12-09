@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 // fixtureProc reads one captured case directory under testdata/apalache-endpoints/.
@@ -87,25 +85,23 @@ func (f fixtureProc) table(_ int, name string) ([]byte, error) {
 
 // seqProc serves one procReader per observation, holding the last entry for subsequent looks.
 type seqProc struct {
-	mu      sync.Mutex
-	steps   []func(pid int) procReader
-	calls   int
-	lastPID int
+	mu    sync.Mutex
+	steps []func() procReader
+	calls int
 }
 
-func (s *seqProc) current(pid int) procReader {
+func (s *seqProc) current() procReader {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.lastPID = pid
 	idx := s.calls
 	if idx >= len(s.steps) {
 		idx = len(s.steps) - 1
 	}
-	return s.steps[idx](pid)
+	return s.steps[idx]()
 }
 
 func (s *seqProc) links(pid int) ([]string, error) {
-	r := s.current(pid)
+	r := s.current()
 	links, err := r.links(pid)
 	if err != nil {
 		s.mu.Lock()
@@ -116,7 +112,7 @@ func (s *seqProc) links(pid int) ([]string, error) {
 }
 
 func (s *seqProc) table(pid int, name string) ([]byte, error) {
-	r := s.current(pid)
+	r := s.current()
 	data, err := r.table(pid, name)
 	if err != nil || name == "tcp6" {
 		s.mu.Lock()
@@ -124,6 +120,17 @@ func (s *seqProc) table(pid int, name string) ([]byte, error) {
 		s.mu.Unlock()
 	}
 	return data, err
+}
+
+// pidsRead is a procReader that records the pid each read of descriptors asks for.
+type pidsRead struct {
+	procReader
+	pids []int
+}
+
+func (r *pidsRead) links(pid int) ([]string, error) {
+	r.pids = append(r.pids, pid)
+	return r.procReader.links(pid)
 }
 
 // fakeChild implements child for deterministic synctest readiness tests.
@@ -292,10 +299,14 @@ func TestApalacheOwnedEndpointUsesOnlyChildListeningSockets(t *testing.T) {
 	})
 }
 
-// TestApalacheReadinessRejectsUnownedAndUncertainEndpoints verifies every readiness transition:
-// foreign LISTEN sockets, non-LISTEN sockets, single owned LISTEN + dial, tcp4/tcp6 same-port
-// deduplication, multiple distinct ports, transient/persistent procfs read failures, no listener,
-// refused dial, child exit before/during observation, cancellation, and expired deadline.
+// TestApalacheReadinessRejectsUnownedAndUncertainEndpoints drives a start through each readiness
+// transition: a foreign LISTEN socket beside a live child that owns none, an owned socket not in
+// LISTEN, one owned LISTEN port that a dial reaches, IPv4 and IPv6 sockets on one port, several
+// owned ports, reads that fail and then succeed, reads that fail to the deadline, no listener, a
+// refused dial, the child's exit before a look, during its reads and during its dial, and
+// cancellation. Each start reads its child's pid alone. A start whose deadline passed before it
+// began is TestStartApalacheStartsNothingAfterItsDeadline. The last subtest looks at a started
+// server, whose port its start saw.
 func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 	jvm := loadEndpointFixture(t, "jvm-port0")
 	foreignBeside := loadEndpointFixture(t, "foreign-beside-owned")
@@ -311,147 +322,118 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 		tcp6:    foreignBeside.tcp6,
 	}
 
-	type row struct {
-		name         string
-		setup        func(t *testing.T, ch *fakeChild) (procReader, func(context.Context, string) error)
-		cancelAfter  time.Duration
-		wantPort     int
-		wantDialAddr string
-		wantNoDial   bool
-		wantStopped  bool
-		wantErrParts []string
-	}
-
-	rows := []row{
+	rows := []struct {
+		name string
+		// reader serves the child's looks; where it is nil, setup makes one that acts on the child.
+		reader procReader
+		setup  func(ch *fakeChild) procReader
+		// dial answers each dial, which connects where dial is nil.
+		dial        func(ch *fakeChild) error
+		cancelAfter time.Duration
+		wantPort    int
+		// wantDial is the address of every dial, or "" where no dial may run.
+		wantDial string
+		// wantErr is the context error that a start which ends before its child exits wraps, and
+		// then stops the child; nil where the child is ready or exits.
+		wantErr error
+		// wantParts is what the error names beside the child's pid and --port=0: what the looks
+		// saw, or the child's exit and output.
+		wantParts []string
+	}{
 		{
-			name: "foreign LISTEN with live child and no owned socket",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return foreignOnly, func(context.Context, string) error { return nil }
-			},
-			wantNoDial:   true,
-			wantStopped:  true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) did not serve: context deadline exceeded", "no socket"},
+			name:      "foreign LISTEN with live child and no owned socket",
+			reader:    foreignOnly,
+			wantErr:   context.DeadlineExceeded,
+			wantParts: []string{"no socket"},
 		},
 		{
-			name: "owned socket not LISTEN",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return nonListen, func(context.Context, string) error { return nil }
-			},
-			wantNoDial:   true,
-			wantStopped:  true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) did not serve: context deadline exceeded", "2 sockets, none listening"},
+			name:      "owned socket not LISTEN",
+			reader:    nonListen,
+			wantErr:   context.DeadlineExceeded,
+			wantParts: []string{"2 sockets, none listening"},
 		},
 		{
-			name: "exactly one owned LISTEN port and successful dial",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return jvm, func(context.Context, string) error { return nil }
-			},
-			wantPort:     37661,
-			wantDialAddr: "localhost:37661",
+			name:     "exactly one owned LISTEN port and successful dial",
+			reader:   jvm,
+			wantPort: 37661,
+			wantDial: "localhost:37661",
 		},
 		{
-			name: "tcp4 and tcp6 one-port deduplication",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return tcp4And6, func(context.Context, string) error { return nil }
-			},
-			wantPort:     41234,
-			wantDialAddr: "localhost:41234",
+			name:     "tcp4 and tcp6 one-port deduplication",
+			reader:   tcp4And6,
+			wantPort: 41234,
+			wantDial: "localhost:41234",
 		},
 		{
-			name: "multiple distinct owned LISTEN ports",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return multiplePorts, func(context.Context, string) error { return nil }
-			},
-			wantNoDial:   true,
-			wantStopped:  true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) did not serve: context deadline exceeded", "listening on ports 38107, 45271"},
+			name:      "multiple distinct owned LISTEN ports",
+			reader:    multiplePorts,
+			wantErr:   context.DeadlineExceeded,
+			wantParts: []string{"listening on ports 38107, 45271"},
 		},
 		{
 			name: "transient fd and table failure then owned readiness",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				seq := &seqProc{steps: []func(int) procReader{
-					func(int) procReader { return fixtureProc{fdErr: os.ErrNotExist} },
-					func(int) procReader {
-						return fixtureProc{fdLinks: jvm.fdLinks, tcpErr: os.ErrPermission, tcp6: jvm.tcp6}
-					},
-					func(int) procReader { return jvm },
-				}}
-				return seq, func(context.Context, string) error { return nil }
-			},
-			wantPort:     37661,
-			wantDialAddr: "localhost:37661",
+			reader: &seqProc{steps: []func() procReader{
+				func() procReader { return fixtureProc{fdErr: os.ErrNotExist} },
+				func() procReader { return fixtureProc{fdLinks: jvm.fdLinks, tcpErr: os.ErrPermission, tcp6: jvm.tcp6} },
+				func() procReader { return jvm },
+			}},
+			wantPort: 37661,
+			wantDial: "localhost:37661",
 		},
 		{
-			name: "persistent read failure to deadline",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return fixtureProc{fdLinks: jvm.fdLinks, tcpErr: os.ErrPermission, tcp6: jvm.tcp6},
-					func(context.Context, string) error { return nil }
-			},
-			wantNoDial:   true,
-			wantStopped:  true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) did not serve: context deadline exceeded", "tcp table", "permission denied"},
+			name:      "persistent read failure to deadline",
+			reader:    fixtureProc{fdLinks: jvm.fdLinks, tcpErr: os.ErrPermission, tcp6: jvm.tcp6},
+			wantErr:   context.DeadlineExceeded,
+			wantParts: []string{"tcp table", "permission denied"},
 		},
 		{
-			name: "no listener to deadline",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return noListener, func(context.Context, string) error { return nil }
-			},
-			wantNoDial:   true,
-			wantStopped:  true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) did not serve: context deadline exceeded", "no socket"},
+			name:      "no listener to deadline",
+			reader:    noListener,
+			wantErr:   context.DeadlineExceeded,
+			wantParts: []string{"no socket"},
 		},
 		{
-			name: "refused dial on owned LISTEN port",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return jvm, func(context.Context, string) error { return errors.New("connection refused") }
-			},
-			wantDialAddr: "localhost:37661",
-			wantStopped:  true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) did not serve: context deadline exceeded", "listening on port 37661, where a dial failed: connection refused"},
+			name:      "refused dial on owned LISTEN port",
+			reader:    jvm,
+			dial:      func(*fakeChild) error { return errors.New("connection refused") },
+			wantDial:  "localhost:37661",
+			wantErr:   context.DeadlineExceeded,
+			wantParts: []string{"port 37661", "connection refused"},
 		},
 		{
 			name: "child exit before observation",
-			setup: func(_ *testing.T, ch *fakeChild) (procReader, func(context.Context, string) error) {
-				ch.finish("exit status 1", "bind failed")
-				return jvm, func(context.Context, string) error { return nil }
+			setup: func(ch *fakeChild) procReader {
+				ch.finish("exit status 1", "bind failed") // Before the start's first look.
+				return jvm
 			},
-			wantNoDial:   true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) exited (exit status 1) before it served", "observed: nothing", "output: bind failed"},
+			wantParts: []string{"exit status 1", "observed: nothing", "bind failed"},
 		},
 		{
 			name: "child exit during procfs observation",
-			setup: func(_ *testing.T, ch *fakeChild) (procReader, func(context.Context, string) error) {
-				seq := &seqProc{steps: []func(int) procReader{
-					func(int) procReader {
-						ch.finish("exit status 2", "crashed during start")
-						return jvm
-					},
-				}}
-				return seq, func(context.Context, string) error { return nil }
+			setup: func(ch *fakeChild) procReader {
+				return &seqProc{steps: []func() procReader{func() procReader {
+					ch.finish("exit status 2", "crashed during start")
+					return jvm
+				}}}
 			},
-			wantNoDial:   true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) exited (exit status 2) before it served", "output: crashed during start"},
+			wantParts: []string{"exit status 2", "crashed during start"},
 		},
 		{
-			name: "child exit during dial",
-			setup: func(_ *testing.T, ch *fakeChild) (procReader, func(context.Context, string) error) {
-				return jvm, func(context.Context, string) error {
-					ch.finish("signal: killed", "killed during dial")
-					return nil
-				}
+			name:   "child exit during dial",
+			reader: jvm,
+			dial: func(ch *fakeChild) error {
+				ch.finish("signal: killed", "killed during dial")
+				return nil
 			},
-			wantDialAddr: "localhost:37661",
-			wantErrParts: []string{"pid 4201 (started with --port=0) exited (signal: killed) before it served", "output: killed during dial"},
+			wantDial:  "localhost:37661",
+			wantParts: []string{"signal: killed", "killed during dial"},
 		},
 		{
-			name: "cancellation during wait",
-			setup: func(*testing.T, *fakeChild) (procReader, func(context.Context, string) error) {
-				return noListener, func(context.Context, string) error { return nil }
-			},
-			cancelAfter:  120 * time.Millisecond,
-			wantNoDial:   true,
-			wantStopped:  true,
-			wantErrParts: []string{"pid 4201 (started with --port=0) did not serve: context canceled", "no socket"},
+			name:        "cancellation during wait",
+			reader:      noListener,
+			cancelAfter: 120 * time.Millisecond,
+			wantErr:     context.Canceled,
+			wantParts:   []string{"no socket"},
 		},
 	}
 
@@ -459,15 +441,22 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ch := newFakeChild(4201)
-				reader, dialFn := tc.setup(t, ch)
+				reader := tc.reader
+				if tc.setup != nil {
+					reader = tc.setup(ch)
+				}
+				read := &pidsRead{procReader: reader}
 				var dialed []string
 				proc := &apalacheProcess{
 					child:     ch,
 					requested: 0,
-					proc:      reader,
-					dial: func(ctx context.Context, addr string) error {
+					proc:      read,
+					dial: func(_ context.Context, addr string) error {
 						dialed = append(dialed, addr)
-						return dialFn(ctx, addr)
+						if tc.dial == nil {
+							return nil
+						}
+						return tc.dial(ch)
 					},
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -479,66 +468,71 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 					}()
 				}
 				srv, err := awaitPort(ctx, proc)
-				if tc.wantPort != 0 {
+				switch {
+				case tc.wantPort != 0:
 					if err != nil || srv == nil || srv.Port() != tc.wantPort {
 						t.Fatalf("awaitPort = (%v, %v), want port %d", srv, err, tc.wantPort)
 					}
-					if ch.wasStopped() {
-						t.Fatal("ready child was stopped")
-					}
-				} else {
-					if srv != nil || err == nil {
-						t.Fatalf("awaitPort = (%v, %v), want error", srv, err)
-					}
-					for _, part := range tc.wantErrParts {
+				case srv != nil || err == nil:
+					t.Fatalf("awaitPort = (%v, %v), want an error", srv, err)
+				case tc.wantErr != nil && !errors.Is(err, tc.wantErr),
+					tc.wantErr == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
+					t.Fatalf("awaitPort error %q; want it to wrap the context's error %v, or none where the child exits", err, tc.wantErr)
+				default:
+					for _, part := range append([]string{"pid 4201 ", "--port=0"}, tc.wantParts...) {
 						if !strings.Contains(err.Error(), part) {
-							t.Errorf("error %q does not contain %q", err.Error(), part)
+							t.Errorf("error %q does not name %q", err, part)
 						}
 					}
-					if ch.wasStopped() != tc.wantStopped {
-						t.Fatalf("child stopped = %t, want %t", ch.wasStopped(), tc.wantStopped)
-					}
 				}
-				if tc.wantNoDial && len(dialed) != 0 {
-					t.Fatalf("unexpected dials %v", dialed)
+				if ch.wasStopped() != (tc.wantErr != nil) {
+					t.Fatalf("child stopped = %t, want %t", ch.wasStopped(), tc.wantErr != nil)
 				}
-				if tc.wantDialAddr != "" && !slices.Contains(dialed, tc.wantDialAddr) {
-					t.Fatalf("dialed %v, want %q", dialed, tc.wantDialAddr)
+				if slices.ContainsFunc(read.pids, func(pid int) bool { return pid != 4201 }) {
+					t.Fatalf("the start read pids %v, want its child's 4201 alone", read.pids)
+				}
+				if tc.wantDial == "" && len(dialed) != 0 ||
+					tc.wantDial != "" && (len(dialed) == 0 || slices.ContainsFunc(dialed, func(addr string) bool { return addr != tc.wantDial })) {
+					t.Fatalf("dialed %v, want %q", dialed, tc.wantDial)
 				}
 			})
 		})
 	}
 
-	t.Run("deadline already expired before start", func(t *testing.T) {
-		dir := t.TempDir()
-		file(t, dir, "apalache-mc", "#!/bin/sh\ntouch \"$0.ran\"\nexec sleep 600\n")
-		ended, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-		defer cancel()
-		srv, err := startApalache(ended, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=0"}, Dir: dir}, 0)
-		if srv != nil || err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "started nothing:") {
-			t.Fatalf("startApalache after deadline = (%v, %v), want started nothing + deadline exceeded", srv, err)
-		}
-		if manifest.RegularFile(filepath.Join(dir, "apalache-mc.ran")) {
-			t.Fatal("launcher ran after deadline")
-		}
-	})
-
-	t.Run("Observe rejects foreign replacement listener on a live child", func(t *testing.T) {
-		ch := newFakeChild(4202)
-		dialed := false
-		p := &apalacheProcess{
-			child:     ch,
-			requested: 0,
-			port:      39161,
-			proc:      foreignOnly, // Child owns no socket; foreign listener is in tcp table.
-			dial: func(context.Context, string) error {
-				dialed = true
-				return nil
-			},
-		}
-		obs := p.Observe(t.Context())
-		if obs.State != Unowned || dialed {
-			t.Fatalf("Observe = %+v (dialed=%t), want State=Unowned without dialing foreign listener", obs, dialed)
+	t.Run("Observe of a started server refuses a port it does not own", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			reader procReader
+			parts  []string
+		}{
+			// The child owns no socket, and another process listens on its port.
+			{"another process's listener on its port", foreignOnly, []string{"no socket"}},
+			// The child listens on one port, not the one its start saw.
+			{"its own listener on another port", jvm, []string{"37661", "39161"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				read := &pidsRead{procReader: tc.reader}
+				dialed := false
+				p := &apalacheProcess{
+					child:     newFakeChild(4202),
+					requested: 0,
+					port:      39161,
+					proc:      read,
+					dial: func(context.Context, string) error {
+						dialed = true
+						return nil
+					},
+				}
+				o := p.Observe(t.Context())
+				if o.State != Unowned || dialed || !slices.Equal(read.pids, []int{4202}) {
+					t.Fatalf("Observe = %+v, dialed %t, pids read %v; want Unowned, no dial, and its child's 4202 read alone", o, dialed, read.pids)
+				}
+				for _, part := range tc.parts {
+					if !strings.Contains(o.Detail, part) {
+						t.Errorf("detail %q does not name %q", o.Detail, part)
+					}
+				}
+			})
 		}
 	})
 }
@@ -565,43 +559,67 @@ func TestApalacheOwnedListenerHelper(t *testing.T) {
 	}
 }
 
-// TestStartApalacheNeverAcceptsAForeignListener exercises startApalache against real OS processes
-// and real /proc: a live child that binds nothing is never declared ready when a foreign listener
-// accepts in the same network namespace, whereas a child that binds its own port is discovered on
-// its own distinct port while the foreign listener remains held.
+// countedLooks reads the real /proc, records the pid of each look that reads both TCP tables, and
+// closes looked once want looks have. The one start that uses it makes its looks one after another.
+type countedLooks struct {
+	procfs
+	want   int
+	pids   []int
+	looked chan struct{}
+}
+
+func (c *countedLooks) table(pid int, name string) ([]byte, error) {
+	data, err := c.procfs.table(pid, name)
+	if name == "tcp6" && err == nil {
+		if c.pids = append(c.pids, pid); len(c.pids) == c.want {
+			close(c.looked)
+		}
+	}
+	return data, err
+}
+
+// TestStartApalacheNeverAcceptsAForeignListener runs real processes and reads the real /proc while
+// another process's listener accepts connections in their network namespace: a live child that
+// binds nothing is never ready, its start dials nothing, and the start stops and reaps the child
+// when its context ends; a child that binds a port of its own is ready on that port.
 func TestStartApalacheNeverAcceptsAForeignListener(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("procfs owned-endpoint discovery is Linux-only")
 	}
+	foreign, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer foreign.Close()
+	foreignPort := foreign.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			conn, err := foreign.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	// The foreign listener is in the namespace's tables, which each look at a child reads.
+	if ports, _, err := listening(procfs("/proc"), os.Getpid()); err != nil || !slices.Contains(ports, foreignPort) {
+		t.Fatalf("foreign listener port %d not visible in /proc/self/net/tcp: ports=%v err=%v", foreignPort, ports, err)
+	}
 
-	t.Run("live child without listener beside foreign listener", func(t *testing.T) {
-		foreign, err := net.Listen("tcp4", "127.0.0.1:0")
+	// The test ends the start's context once the start has looked at the child three times, so no
+	// clock decides whether it looked while the foreign listener accepted; the context's timeout
+	// only ends a start whose looks never read the tables.
+	t.Run("live child without listener", func(t *testing.T) {
+		dir := t.TempDir()
+		file(t, dir, "apalache-mc", "#!/bin/sh\nexec sleep 600\n")
+		child, err := checker.Start(checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=0"}, Dir: dir})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer foreign.Close()
-		foreignPort := foreign.Addr().(*net.TCPAddr).Port
-		go func() {
-			for {
-				conn, err := foreign.Accept()
-				if err != nil {
-					return
-				}
-				conn.Close()
-			}
-		}()
-
-		// Confirm the foreign listener is actually visible in the shared network namespace.
-		selfPorts, _, err := listening(procfs("/proc"), os.Getpid())
-		if err != nil || !slices.Contains(selfPorts, foreignPort) {
-			t.Fatalf("foreign listener port %d not visible in /proc/self/net/tcp: ports=%v err=%v", foreignPort, selfPorts, err)
-		}
-
-		dir := t.TempDir()
-		pidFile := filepath.Join(dir, "pid")
-		file(t, dir, "apalache-mc", "#!/bin/sh\necho $$ > '"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\nexec sleep 600\n")
-
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		t.Cleanup(func() { child.Stop() })
+		looks := &countedLooks{procfs: "/proc", want: 3, looked: make(chan struct{})}
+		var dialed []string
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		type result struct {
 			srv Server
@@ -609,50 +627,42 @@ func TestStartApalacheNeverAcceptsAForeignListener(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			srv, err := startApalache(ctx, checker.Command{
-				Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=0"},
-				Dir:  dir,
-			}, 0)
+			srv, err := awaitPort(ctx, &apalacheProcess{child: child, requested: 0, proc: looks, dial: func(ctx context.Context, addr string) error {
+				dialed = append(dialed, addr)
+				return dialTCP(ctx, addr)
+			}})
 			done <- result{srv, err}
 		}()
-
-		for !manifest.RegularFile(pidFile) {
-			select {
-			case r := <-done:
-				t.Fatalf("startApalache returned before child wrote pid: srv=%v err=%v", r.srv, r.err)
-			case <-time.After(10 * time.Millisecond):
+		select {
+		case <-looks.looked:
+		case r := <-done:
+			t.Fatalf("the start ended before it looked at the child %d times: (%v, %v)", looks.want, r.srv, r.err)
+		}
+		cancel()
+		r := <-done
+		pid := child.Pid()
+		switch {
+		case r.srv != nil || !errors.Is(r.err, context.Canceled):
+			t.Fatalf("start = (%v, %v), want no server and the cancellation", r.srv, r.err)
+		case len(dialed) != 0:
+			t.Fatalf("the start dialed %v, want no dial: the child owns no listener", dialed)
+		case slices.ContainsFunc(looks.pids, func(p int) bool { return p != pid }):
+			t.Fatalf("the start read pids %v, want its child's %d alone", looks.pids, pid)
+		}
+		for _, part := range []string{fmt.Sprintf("pid %d ", pid), "--port=0", "no socket"} {
+			if !strings.Contains(r.err.Error(), part) {
+				t.Errorf("error %q does not name %q", r.err, part)
 			}
 		}
-		// Give startApalache several poll ticks while the foreign listener is open, then end ctx.
-		time.Sleep(200 * time.Millisecond)
-		cancel()
-
-		r := <-done
-		data, readErr := os.ReadFile(pidFile)
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-		if r.srv != nil || r.err == nil || readErr != nil || pid == 0 {
-			t.Fatalf("startApalache = (%v, %v), pid file %q (%v); want error and no server", r.srv, r.err, data, readErr)
+		if strings.Contains(r.err.Error(), fmt.Sprintf("port %d", foreignPort)) {
+			t.Errorf("error %q names the foreign listener's port %d", r.err, foreignPort)
 		}
-		wantPrefix := fmt.Sprintf("pid %d (started with --port=0) did not serve: context canceled; observed:", pid)
-		if !strings.HasPrefix(r.err.Error(), wantPrefix) || !strings.Contains(r.err.Error(), "no socket") {
-			t.Fatalf("error = %q, want prefix %q and observation 'no socket'", r.err.Error(), wantPrefix)
-		}
-		if strings.Contains(r.err.Error(), strconv.Itoa(foreignPort)) {
-			t.Fatalf("error %q named foreign listener port %d", r.err.Error(), foreignPort)
-		}
-		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Fatalf("child pid %d still exists after startApalache returned: %v", pid, err)
+		if err := syscall.Kill(pid, 0); !child.Exited() || !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("child pid %d still exists after its start ended (exited %t, kill: %v)", pid, child.Exited(), err)
 		}
 	})
 
-	t.Run("child owns its own listener beside foreign listener", func(t *testing.T) {
-		foreign, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer foreign.Close()
-		foreignPort := foreign.Addr().(*net.TCPAddr).Port
-
+	t.Run("child owns its own listener", func(t *testing.T) {
 		exe, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)

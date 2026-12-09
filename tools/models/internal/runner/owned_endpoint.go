@@ -45,8 +45,8 @@ const (
 	Ended
 )
 
-// Observation is one look at the server: what it showed, the port it owns where it is Ready, and
-// what the look saw, which a diagnostic names.
+// Observation is one look at the server: what it showed, the port it owns where it is Ready, and,
+// where it is Unknown, Unowned or Refused, what the look saw, which a diagnostic names.
 type Observation struct {
 	State  Readiness
 	Port   int
@@ -176,32 +176,24 @@ type apalacheProcess struct {
 
 func (p *apalacheProcess) Port() int { return p.port }
 
-// Observe looks once, within ctx, at whether the process still owns its port and accepts a
-// connection there.
-func (p *apalacheProcess) Observe(ctx context.Context) Observation { return p.observe(ctx, p.port) }
-
 func (p *apalacheProcess) String() string {
 	return fmt.Sprintf("pid %d (started with --port=%d)", p.Pid(), p.requested)
 }
 
-func (p *apalacheProcess) exited() Observation {
-	return Observation{State: Exited, Detail: fmt.Sprintf("exited (%s): %s", p.Exit(), p.Tail())}
-}
-
-// observe looks once, within ctx, at whether p's process owns LISTEN sockets on exactly one port,
-// on want where want is not 0, and accepts a dial there. It reads that the process has not exited
-// before it reads its sockets, after, and again before it reports Ready.
-func (p *apalacheProcess) observe(ctx context.Context, want int) Observation {
+// Observe looks once, within ctx, at whether p's process owns LISTEN sockets on exactly one port,
+// on p.port once its start has seen that port, and accepts a dial there. It reads that the process
+// has not exited before it reads its sockets, after, and again before it reports Ready.
+func (p *apalacheProcess) Observe(ctx context.Context) Observation {
 	if p.Exited() {
-		return p.exited()
+		return Observation{State: Exited}
 	}
-	if err := ctx.Err(); err != nil {
-		return Observation{State: Ended, Detail: err.Error()}
+	if ctx.Err() != nil {
+		return Observation{State: Ended}
 	}
 	ports, sockets, err := listening(p.proc, p.Pid())
 	switch {
 	case p.Exited():
-		return p.exited()
+		return Observation{State: Exited}
 	case err != nil:
 		return Observation{State: Unknown, Detail: err.Error()}
 	case len(ports) == 0 && sockets == 0:
@@ -210,23 +202,23 @@ func (p *apalacheProcess) observe(ctx context.Context, want int) Observation {
 		return Observation{State: Unowned, Detail: fmt.Sprintf("%d sockets, none listening", sockets)}
 	case len(ports) > 1:
 		return Observation{State: Unowned, Detail: "listening on ports " + joinPorts(ports)}
-	case want != 0 && ports[0] != want:
-		return Observation{State: Unowned, Detail: fmt.Sprintf("listening on port %d, not on its port %d", ports[0], want)}
+	case p.port != 0 && ports[0] != p.port:
+		return Observation{State: Unowned, Detail: fmt.Sprintf("listening on port %d, not on its port %d", ports[0], p.port)}
 	}
 	port := ports[0]
 	if err := p.dial(ctx, net.JoinHostPort("localhost", strconv.Itoa(port))); err != nil {
 		switch {
 		case p.Exited():
-			return p.exited()
+			return Observation{State: Exited}
 		case ctx.Err() != nil:
-			return Observation{State: Ended, Detail: ctx.Err().Error()}
+			return Observation{State: Ended}
 		}
 		return Observation{State: Refused, Detail: fmt.Sprintf("listening on port %d, where a dial failed: %v", port, err)}
 	}
 	if p.Exited() {
-		return p.exited()
+		return Observation{State: Exited}
 	}
-	return Observation{State: Ready, Port: port, Detail: fmt.Sprintf("listening on port %d", port)}
+	return Observation{State: Ready, Port: port}
 }
 
 func joinPorts(ports []int) string {
@@ -238,31 +230,44 @@ func joinPorts(ports []int) string {
 }
 
 // awaitPort waits until p's process owns LISTEN sockets on exactly one port and accepts a dial
-// there, it exits, or ctx ends, looking again every startupCadence. Where ctx ends first it stops
-// the process. An error names the process, the port its command asked for, and each distinct thing
-// the looks saw, in the order first seen, with how often.
+// there, it exits, or ctx ends, looking again startupCadence after each look. Where ctx ends first
+// it stops the process. An error names the process, the port its command asked for, and each
+// distinct thing the looks saw, in the order first seen, with how often.
 func awaitPort(ctx context.Context, p *apalacheProcess) (Server, error) {
 	var seen observations
+	var next *time.Timer // Made at the first wait, so a start that decides at its first look makes none.
+	defer func() {
+		if next != nil {
+			next.Stop()
+		}
+	}()
+look:
 	for {
-		o := p.observe(ctx, 0)
+		o := p.Observe(ctx)
 		switch o.State {
 		case Ready:
 			p.port = o.Port
 			return p, nil
 		case Exited:
-			return nil, fmt.Errorf("%s exited (%s) before it served; observed: %s; output: %s", p, p.Exit(), &seen, p.Tail())
+			break look
 		case Unknown, Unowned, Refused:
 			seen.add(o.Detail)
 		}
+		if next == nil {
+			next = time.NewTimer(startupCadence)
+		} else {
+			next.Reset(startupCadence)
+		}
 		select {
 		case <-p.Done():
-			return nil, fmt.Errorf("%s exited (%s) before it served; observed: %s; output: %s", p, p.Exit(), &seen, p.Tail())
+			break look
 		case <-ctx.Done():
 			p.Stop()
 			return nil, fmt.Errorf("%s did not serve: %w; observed: %s", p, ctx.Err(), &seen)
-		case <-time.After(startupCadence):
+		case <-next.C:
 		}
 	}
+	return nil, fmt.Errorf("%s exited (%s) before it served; observed: %s; output: %s", p, p.Exit(), &seen, p.Tail())
 }
 
 // observations is each distinct thing a start's looks saw, in the order first seen, with how often.

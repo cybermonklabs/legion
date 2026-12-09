@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -450,6 +449,58 @@ func TestFailedTranspileStopsProbingItsServerAtItsDeadline(t *testing.T) {
 	})
 }
 
+// A failed transpile's look that cannot read its server's sockets decides nothing: the transpile
+// looks again startupCadence later, and keeps Quint's error and the server once a look sees the
+// server serve, or reaches its bound and keeps the server, which it could not show had stopped
+// serving. A look that sees the server exit names the exit at once. On the fake clock the command
+// takes 600ms of the 1s bound.
+func TestFailedTranspileLooksAgainAtAServerItCouldNotRead(t *testing.T) {
+	const quint = "error: [QNT404] Name 'missing' not found"
+	for _, tc := range []struct {
+		name     string
+		look     func(*fakeServer)
+		took     time.Duration
+		timedOut bool
+		// served: the failure is Quint's own. Otherwise the transpile is NORESULT naming the server
+		// and reason.
+		served bool
+		reason string
+	}{
+		{name: "one look fails to read, the next sees it serve", look: func(f *fakeServer) { f.unread(1) }, took: 650 * time.Millisecond, served: true},
+		{name: "every look fails to read", look: func(f *fakeServer) { f.unread(-1) }, took: time.Second, timedOut: true},
+		{name: "a look sees it exit", look: (*fakeServer).crash, took: 600 * time.Millisecond, reason: "signal: killed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, q, servers := transpileFixture(t, 1, 0)
+				s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+					time.Sleep(600 * time.Millisecond)
+					tc.look(servers.first(t))
+					return checker.Output{Code: 1, Stderr: quint + "\n"}
+				}
+				dir := filepath.Join(s.work, "tree")
+				began := time.Now()
+				_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+				waited := time.Since(began)
+				f := servers.first(t)
+				name := serverName(f)
+				switch {
+				case err == nil || !strings.Contains(err.Error(), quint):
+					t.Fatalf("failed transpile: %v; want Quint's error %q in it", err, quint)
+				case waited != tc.took || ran.TimedOut() != tc.timedOut || tc.timedOut && ran.Timeout != time.Second:
+					t.Fatalf("failed transpile ended after %v with timeout %v; want after %v, timed out %t at the 1s bound", waited, ran.Timeout, tc.took, tc.timedOut)
+				case tc.served && (ran.Problem != "" || strings.Contains(err.Error(), name)):
+					t.Fatalf("failed transpile on a server that serves: %v (%+v); want Quint's error alone", err, ran)
+				case !tc.served && (!strings.Contains(ran.Problem, name) || !strings.Contains(ran.Problem, tc.reason)):
+					t.Fatalf("failed transpile: problem %q; want NORESULT naming %s and %q", ran.Problem, name, tc.reason)
+				case (tc.served || tc.timedOut) && f.wasStopped():
+					t.Fatal("the transpile stopped a server it could not show had stopped serving")
+				}
+			})
+		})
+	}
+}
+
 // A transpile whose command fails at its deadline takes no lock to learn how its server fared, even
 // where the lock is free: the deadline has passed, so the row gives the bound and the field that
 // raises it, not the exit of a server that crashed under the command. On the fake clock the
@@ -471,16 +522,20 @@ func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
 	})
 }
 
-// A start whose context has ended starts no launcher. A launcher it started would name its pid in
-// the error.
+// A start whose context has ended starts no launcher: the launcher, whose first act marks that it
+// ran, never runs, and the error says the start started nothing, where a launcher it started would
+// name its pid.
 func TestStartApalacheStartsNothingAfterItsDeadline(t *testing.T) {
 	dir := t.TempDir()
-	file(t, dir, "apalache-mc", "#!/bin/sh\nexec sleep 600\n")
+	file(t, dir, "apalache-mc", "#!/bin/sh\ntouch \"$0.ran\"\nexec sleep 600\n")
 	ended, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	proc, err := startApalache(ended, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=0"}, Dir: dir}, 0)
-	if proc != nil || err == nil || err.Error() != "started nothing: context deadline exceeded" {
-		t.Fatalf("start after the deadline: %v, %v; want no process and %q", proc, err, "started nothing: context deadline exceeded")
+	if proc != nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "started nothing:") {
+		t.Fatalf("start after the deadline: %v, %v; want no process and a deadline error that says it started nothing", proc, err)
+	}
+	if manifest.RegularFile(filepath.Join(dir, "apalache-mc.ran")) {
+		t.Fatal("the launcher ran after the deadline")
 	}
 }
 
@@ -607,44 +662,40 @@ func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 		}
 		s.runSearchForTest(t, *m, []string{"exhaustive"})
 	})
-	const want = "quint compile --target=tlaplus main: the Apalache server started with --port=0 did not serve within the transpile bound of 1s: pid 1000 (started with --port=0) did not serve: context deadline exceeded; observed: no socket; raise depths.ci.exhaustive.timeouts.transpile"
-	onlyNoResult(t, s, want)
-	if detail := s.results.Rows[0].Verdict.Detail; detail != want || waited != time.Second {
-		t.Fatalf("detail %q (want %q), start waited %v", detail, want, waited)
+	onlyNoResult(t, s, "quint compile --target=tlaplus main: ")
+	detail := s.results.Rows[0].Verdict.Detail
+	for _, part := range []string{"pid 1000 ", "--port=0", "observed: no socket", "depths.ci.exhaustive.timeouts.transpile"} {
+		if !strings.Contains(detail, part) {
+			t.Errorf("detail %q does not name %q", detail, part)
+		}
+	}
+	if waited != time.Second {
+		t.Fatalf("the start waited %v, want the 1s bound", waited)
 	}
 }
 
-// The real start stops a launcher that has not served when its context ends. The test ends the
-// context only once the launcher has written its pid, its own start signal, so no clock decides
-// whether the launcher ran before the start gave up on it.
-func TestStartApalacheStopsALauncherThatNeverAccepts(t *testing.T) {
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "pid")
-	file(t, dir, "apalache-mc", "#!/bin/sh\necho $$ > '"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\nexec sleep 600\n")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		_, err := startApalache(ctx, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=0"}, Dir: dir}, 0)
-		result <- err
-	}()
-	for !manifest.RegularFile(pidFile) {
-		select {
-		case err := <-result:
-			t.Fatalf("the start returned before the launcher started: %v", err)
-		case <-time.After(10 * time.Millisecond):
-		}
+// A start that returns a server with no port of its own, as a start given to the run may, gives
+// the transpile NORESULT naming the server's pid and its --port=0, and the run stops that server
+// and never sends Quint to localhost:0.
+func TestApalacheServerWithoutAnAssignedPortIsStoppedAndNoResult(t *testing.T) {
+	s, m := searchFixture(t)
+	var started []*fakeServer
+	s.StartServer = func(context.Context, checker.Command, int) (Server, error) {
+		f := &fakeServer{pid: 1000}
+		started = append(started, f)
+		return f, nil
 	}
-	cancel()
-	err := <-result
-	data, readErr := os.ReadFile(pidFile)
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	wantPrefix := fmt.Sprintf("pid %d (started with --port=0) did not serve: context canceled; observed:", pid)
-	if err == nil || !strings.HasPrefix(err.Error(), wantPrefix) || readErr != nil || pid == 0 {
-		t.Fatalf("start: %v (want prefix %q); pid file %q (%v)", err, wantPrefix, data, readErr)
+	t.Cleanup(func() { s.server.stop() })
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		t.Errorf("a checker ran without a server's port: %v", c.Args)
+		return checker.Output{}
 	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("launcher pid %d still exists (%v)", pid, err)
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	onlyNoResult(t, s, "quint compile --target=tlaplus main: ")
+	detail := s.results.Rows[0].Verdict.Detail
+	if len(started) != 1 || !started[0].wasStopped() || !strings.Contains(detail, "pid 1000 ") || !strings.Contains(detail, "--port=0") {
+		t.Fatalf("%d servers started, the first stopped %t, detail %q; want one, stopped, and its pid and --port=0 named",
+			len(started), len(started) == 1 && started[0].wasStopped(), detail)
 	}
 }
 

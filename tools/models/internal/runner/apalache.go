@@ -223,6 +223,13 @@ func (a *apalacheServer) gone(ctx context.Context, deadline time.Time, proc Serv
 	}
 	defer a.unlock()
 	name := serverName(proc)
+	var next *time.Timer // Made at the first wait, so a look that decides at once makes none.
+	defer func() {
+		if next != nil {
+			next.Stop()
+		}
+	}()
+look:
 	for proc == a.proc && !proc.Exited() {
 		o := proc.Observe(waited)
 		switch o.State {
@@ -237,12 +244,17 @@ func (a *apalacheServer) gone(ctx context.Context, deadline time.Time, proc Serv
 			a.discard()
 			return fmt.Sprintf("%s %s: %s", name, how, o.Detail), nil
 		case Exited:
-			continue
+			break look
+		}
+		if next == nil {
+			next = time.NewTimer(startupCadence)
+		} else {
+			next.Reset(startupCadence)
 		}
 		select {
 		case <-waited.Done():
 			return "", waited.Err()
-		case <-time.After(startupCadence):
+		case <-next.C:
 		}
 	}
 	detail := fmt.Sprintf("%s exited (%s): %s", name, proc.Exit(), proc.Tail())
