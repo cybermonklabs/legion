@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The reviewer's prompt no longer says that the `Pull request line` that `dispatch results` prints
+  under each head of a check CI proves belongs in that head's pull-request body. It says that no
+  role copies that line into a body, and that the body's `Checks` line names `dispatch results`
+  and the head at a role's handoff.
+time: 2026-12-09T22:43:19Z
+custom:
+  Issue: pr7783
