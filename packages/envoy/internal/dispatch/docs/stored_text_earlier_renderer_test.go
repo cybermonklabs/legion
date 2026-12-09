@@ -11,6 +11,7 @@ import (
 // indenting the HTML. A renderer that indents that HTML must use a different stamp, or reads
 // with and without blocks answer different texts for the same document token.
 func TestATextReadOfAVersionAnEarlierRendererWroteUnderTheSameStampAnswersOneText(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedSettledDocument(t, service, artifactID, "x\\\n    <div>\n")
