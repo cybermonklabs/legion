@@ -716,9 +716,7 @@ lock_record_runs() {
 # gave itself, and a refusal prints it to a terminal or a log, so a carriage return, an escape
 # sequence or a newline must not reach either as it is. It reads byte by byte (LC_ALL=C), so a byte
 # that is not UTF-8 is escaped, and so is each byte of a printable character outside ASCII: é is
-# \xc3\xa9. .github/scripts/race_memory.py's printable differs there: it keeps é, and writes a
-# character Python does not print, such as U+202E, as \u202e. Both keep every control character
-# out of the log.
+# \xc3\xa9.
 printable() { escape_bytes "$1" "\\\\"; }
 
 # printable_field TEXT: TEXT as printable writes it, but each backslash kept as it is. A lock record
@@ -760,35 +758,29 @@ ms_seconds() { printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"; }
 # after its wait (3 s by default).
 LOCK_LOOK_SECONDS=3
 
-# bounded SECONDS FUNCTION ARGS...: FUNCTION ARGS, a function in scope with printable and
-# escape_bytes, run in a shell of its own under `timeout SECONDS`, its output passed on as it
-# comes. It fails with 3 when the bound ended FUNCTION first, and with FUNCTION's own status
-# otherwise. timeout signals its whole process group, so a program FUNCTION was waiting on ends
-# with it. The walks it bounds read a file of every process of the machine, and one such file can
-# answer slowly or never: a process's command line is whatever its process gave itself to read.
+# bounded_list SECONDS FUNCTION ARGS...: FUNCTION ARGS, a function in scope with printable and
+# escape_bytes, run in a shell of its own under `timeout SECONDS`, its output joined with ", ".
+# It fails with 3 when the bound ended FUNCTION first, and with FUNCTION's own status otherwise.
+# timeout signals its whole process group, so a program FUNCTION was waiting on ends with it.
+# The walks it bounds read a file of every process of the machine, and one such file can answer
+# slowly or never: a process's command line is whatever its process gave itself to read.
 # The shell gets this one's proc_root, set or not, as the walks read it.
-bounded() {
-  local seconds=$1 status=0
+bounded_list() {
+  local seconds=$1 found status=0
   shift
-  proc_root=${proc_root:-} timeout -k 1 "$seconds" bash -c "$(declare -f printable escape_bytes "$1"); \"\$@\"" bounded "$@" || status=$?
+  # declare -f includes printable's escape_bytes dependency in the child shell.
+  found=$(proc_root=${proc_root:-} timeout -k 1 "$seconds" bash -c "$(declare -f printable escape_bytes "$1"); \"\$@\"" bounded_list "$@") || status=$?
+  found=${found//$'\n'/, }
+  [ -z "$found" ] || printf '%s\n' "$found"
   case $status in
     124 | 137) return 3 ;;
   esac
   return "$status"
 }
 
-# bounded_list SECONDS FUNCTION ARGS...: bounded's output joined with ", ", with its exit status.
-bounded_list() {
-  local found status=0
-  found=$(bounded "$@") || status=$?
-  found=${found//$'\n'/, }
-  [ -z "$found" ] || printf '%s\n' "$found"
-  return "$status"
-}
-
 # lock_holders FILE SECONDS: "pid N (command)" of each process whose descriptor 9 is open on FILE,
 # joined with ", ", each command line through printable. Finding them stats every process's
-# descriptor 9, so the walk is bounded to SECONDS (bounded): it prints the holders it found before
+# descriptor 9, so the walk is bounded to SECONDS (bounded_list): it prints the holders it found before
 # the bound and fails with 3 when the bound ended it.
 lock_holders() {
   bounded_list "$2" lock_holders_walk "$1"
@@ -824,6 +816,8 @@ lock_take() {
 }
 
 # lock_try FILE: try FILE's lock on descriptor 8; keep it on 9 and write its record when taken.
+# Set LOCK_TAKEN to 1 when taken, 0 otherwise. Call as a plain command, never a condition, so
+# set -e still applies to opening the file, keeping its descriptor and writing its record.
 lock_try() {
   local file=$1
   exec 8<>"$file"
@@ -831,10 +825,11 @@ lock_try() {
     # The duplicate shares the locked open file description, so descriptor 9 keeps the lock.
     exec 9<&8 8<&-
     lock_take "$file"
+    LOCK_TAKEN=1
     return 0
   fi
   exec 8<&-
-  return 1
+  LOCK_TAKEN=0
 }
 
 lock_root() {
@@ -870,7 +865,8 @@ lock_root() {
   local record="" holders="" runs=false cut="" deadline left look
   deadline=$(($(now_ms) + LOCK_WAIT_TRIES * 100))
   while :; do
-    lock_try "$file" && return 0
+    lock_try "$file"
+    ((LOCK_TAKEN)) && return 0
     record=$(cat -- "$file" 2>/dev/null || true)
     if [[ $(lock_field token "$record") =~ ^[0-9a-f]{32}$ ]]; then
       if lock_record_runs "$record"; then
@@ -883,7 +879,11 @@ lock_root() {
       # refusal then says; a look that ran to its end clears what an earlier one left.
       look=0 cut=""
       holders=$(lock_holders "$file" "$(ms_seconds "$left")") || look=$?
-      ((look != 3)) || cut=$(ms_seconds "$left")
+      case $look in
+        0) ;;
+        3) cut=$(ms_seconds "$left") ;;
+        *) return "$look" ;;
+      esac
       [ -n "$holders" ] && break
     fi
     (($(now_ms) + 100 < deadline)) || break
@@ -903,12 +903,18 @@ lock_root() {
   # byte, prints with its control characters escaped.
   run=$(printable_field "$run")
   if ! $runs && [ -z "$holders" ]; then
-    cut=""
-    holders=$(lock_holders "$file" "$LOCK_LOOK_SECONDS") || cut=$LOCK_LOOK_SECONDS
+    look=0 cut=""
+    holders=$(lock_holders "$file" "$LOCK_LOOK_SECONDS") || look=$?
+    case $look in
+      0) ;;
+      3) cut=$LOCK_LOOK_SECONDS ;;
+      *) return "$look" ;;
+    esac
   fi
   # The looks can take what was left of the wait and more, and a holder that ended while one ran
   # has let the lock go: so it is tried once more before the refusal.
-  lock_try "$file" && return 0
+  lock_try "$file"
+  ((LOCK_TAKEN)) && return 0
   # One message names the holder and the rule, so a step's not-run record (run-step.sh), which
   # keeps the message a refusal dies with, names the holder too.
   if $runs; then

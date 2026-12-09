@@ -459,16 +459,15 @@ stop_one() {
 # the result is empty.
 #
 # Looking for an inode among the descriptors reads a link of every descriptor of every process on
-# the machine, so the look is one `find`, never a program per descriptor (a `readlink` per
-# descriptor took minutes on a shared machine), and it is bounded to SECONDS (common.sh's
-# bounded): port_holder prints the holders it found and fails with 3 when the bound ended it.
+# the machine, so the look is one `find`, never a program per descriptor, and it is bounded to
+# SECONDS (common.sh's bounded_list): port_holder prints the holders it found and fails with 3
+# when the bound ended it.
 #
 # Each table is read by one awk, front to back, as scripts/e2e/lib/rig.sh's listening_holders
 # reads it, never by bash's `read`: on a file it can seek, `read` takes a block and seeks back to
 # the end of its line, once for each row, and the kernel makes a /proc table again for every seek,
-# from its current sockets. Over a host's table of 27,000 rows that was 214 s a pass, and once
-# sockets come and go the offset it seeks back to no longer starts a row, so a row can be cut or
-# missed.
+# from its current sockets. Once sockets come and go the offset it seeks back to no longer starts
+# a row, so a row can be cut or missed.
 port_holder() {
   bounded_list "$2" port_holder_walk "$1"
 }
@@ -492,7 +491,13 @@ port_holder_walk() {
   [ "${#names[@]}" -gt 0 ] || return 0
   local -A seen=()
   local -a links=()
-  mapfile -t links < <(find "$proc"/[0-9]*/fd -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>/dev/null)
+  # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
+  mapfile -t links < <(
+    for file in "$proc"/[0-9]*/fd; do
+      [ -d "$file" ] || continue
+      printf '%s\0' "$file"
+    done | find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>/dev/null
+  )
   for link in "${links[@]}"; do
     pid=${link#"$proc"/}
     pid=${pid%%/*}
@@ -518,20 +523,26 @@ PORT_HOLDER_SECONDS=30
 # first, whoever holds it, a port inside the machine's ephemeral range, which any outgoing
 # connection may take as its source port before this process binds it.
 check_port() {
-  local name=$1 key=$2 p holders block cut=""
+  local name=$1 key=$2 p holders block cut="" look=0
+  local remedy="or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
   p=$(port "$key")
   if port_in_ephemeral "$p"; then
     die "port $p ($key, for $name) is inside this machine's ephemeral range $(ephemeral_range | tr ' ' '-') (ip_local_port_range), so any outgoing connection may take it as its source port before $name binds it; rerun stack.sh setup with no port variable set, which moves every recorded port inside that range to this root's block below it, or set ${PORT_VAR[$key]} to a port outside that range and rerun stack.sh setup with it set, then stack.sh start"
   fi
   port_open "$p" || return 0
-  holders=$(port_holder "$p" "$PORT_HOLDER_SECONDS") || cut=" (the look for the processes holding it stopped at its $PORT_HOLDER_SECONDS s bound, so others may hold it too)"
+  holders=$(port_holder "$p" "$PORT_HOLDER_SECONDS") || look=$?
+  case $look in
+    0) ;;
+    3) cut=" (the look for the processes holding it stopped at its $PORT_HOLDER_SECONDS s bound, so others may hold it too)" ;;
+    *) return "$look" ;;
+  esac
   [ -n "$holders" ] &&
-    die "port $p ($key, for $name) is already in use by $holders$cut, which is not this stack's; stop it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
+    die "port $p ($key, for $name) is already in use by $holders$cut, which is not this stack's; stop it and rerun stack.sh start, $remedy"
   [ -z "$cut" ] ||
-    die "port $p ($key, for $name) is already in use, and the look for the process of this PID namespace that holds it stopped at its $PORT_HOLDER_SECONDS s bound before it found one; stop whatever holds it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
+    die "port $p ($key, for $name) is already in use, and the look for the process of this PID namespace that holds it stopped at its $PORT_HOLDER_SECONDS s bound before it found one; stop whatever holds it and rerun stack.sh start, $remedy"
   block=$(port_block "$LOADTEST_ROOT")
   [ "$p" = "$(default_port "$key" "$block")" ] ||
-    die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
+    die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, $remedy"
   die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same 10 ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
 }
 
