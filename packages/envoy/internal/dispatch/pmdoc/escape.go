@@ -83,10 +83,12 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
-		// Before a character written as a reference, a backslash would escape its `&`; before a
-		// line feed it would form a hard break.
+		// Before a character written as a reference (a carriage return always, a space or a tab
+		// where it needs one), a backslash would escape the reference's `&`; before a line feed it
+		// would form a hard break.
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && (value[offset+1] == '\n' || value[offset+1] == '\r') ||
+			offset+1 < len(value) && value[offset+1] == '\r' ||
+			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
 			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
 				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
