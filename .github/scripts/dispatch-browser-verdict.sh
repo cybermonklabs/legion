@@ -5,8 +5,8 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-verdict.sh <binaries> <dashboard> <shard> <alone>
-#       <multiprocess> <visual> <stub-values>
+#   .github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <binaries> <dashboard>
+#       <shard> <alone> <multiprocess> <visual> <stub-values>
 #
 # The seven are the results of seven of the nine jobs the merge job needs, in that order:
 # `${{ needs.binaries.result }}`, `${{ needs.dashboard.result }}`, `${{ needs.shard.result }}`,
@@ -22,13 +22,12 @@
 # in every call of this workflow and on every lane: a `skipped` there is a producer that did not
 # run, which leaves every one of those jobs skipped as well, and the six results below read a
 # lane that ran nothing exactly as they read a lane whose jobs the lane's own `if:` held back.
-# The lanes keep that reading: the alone, two-process and visual jobs skip by their own `if:` on
-# the lanes that do not run them, and so does the stub-values job on the references lane.
+# The alone, two-process and visual jobs skip on the lanes that do not run them; modelled jobs
+# also skip when their Bazel unit was not selected.
 #
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out of
-# check-ci-filters.sh's reduction of what a go command compiles.
+# gives.
 #
 # It reads $RUNNER_TEMP/report.json, the report the merge step wrote, for the failed rows of the
 # run. The third of the job's failures, a leg that owed a blob report and uploaded none, is
@@ -37,19 +36,23 @@
 #
 # Run from anywhere, with $RUNNER_TEMP set:
 #   .github/scripts/dispatch-browser-verdict.sh success success success skipped skipped success success
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Fail when a leg failed or the
-# merged report holds a failed row".
+# CI runs it in dispatch-browser.yaml's merge jobs; --no-reading-three omits a reference to
+# reading three from a failed-row message when that reading did not run.
 set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-verdict.sh takes the results of the seven jobs it reports on:" \
-    ".github/scripts/dispatch-browser-verdict.sh <binaries> <dashboard> <shard> <alone>" \
-    "<multiprocess> <visual> <stub-values>. It was given: $*"
+    ".github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <binaries> <dashboard>" \
+    "<shard> <alone> <multiprocess> <visual> <stub-values>. It was given: $*"
   exit 1
 }
 
+reading_three=true
+if [ "${1:-}" = "--no-reading-three" ]; then
+  reading_three=false
+  shift
+fi
 [ "$#" -eq 7 ] || usage "$@"
-
 failed=0
 case "$2" in
   success) ;;
@@ -75,8 +78,12 @@ report="$RUNNER_TEMP/report.json"
 if [ -f "$report" ]; then
   unexpected=$(jq '.stats.unexpected' "$report")
   if [ "$unexpected" -gt 0 ]; then
-    echo "::error::the merged report holds $unexpected failed rows;" \
-      "reading three above says which legs they came from"
+    if [ "$reading_three" = true ]; then
+      echo "::error::the merged report holds $unexpected failed rows;" \
+        "reading three above says which legs they came from"
+    else
+      echo "::error::the merged report holds $unexpected failed rows"
+    fi
     failed=1
   fi
 fi

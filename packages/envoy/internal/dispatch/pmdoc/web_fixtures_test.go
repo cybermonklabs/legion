@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // checkWebFixture is the `--check` of pmdoc/gen, for the fixture Go writes rather than the ones
@@ -20,23 +22,17 @@ import (
 //	go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture -args --check
 var checkWebFixture = flag.Bool("check", false, "fail when the committed web display fixture is stale instead of writing it")
 
-// pmdocSourceDir is this package's folder, independent of the process's working directory.
-// Native Go records this file's absolute path; Bazel records a workspace-relative path,
-// resolved under TEST_SRCDIR/_main like the repository's other test runners.
+// pmdocSourceDir is this package's own folder, found from this file's own path rather than from
+// the process's working directory: a compiled test binary is run from wherever its caller
+// stands, and gen/differential.sh runs it from the repository root, where a path relative to the
+// process reaches nothing.
 func pmdocSourceDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("this test binary carries no path for web_fixtures_test.go")
 	}
-	if !filepath.IsAbs(file) {
-		runfiles := os.Getenv("TEST_SRCDIR")
-		if runfiles == "" {
-			t.Fatalf("relative source path %q requires Bazel's TEST_SRCDIR", file)
-		}
-		file = filepath.Join(runfiles, "_main", file)
-	}
-	return filepath.Dir(file)
+	return filepath.Dir(testcheckout.Runfile(file))
 }
 
 // webFixturePath is where the fixture lands: inside the web app, beside the tests that import
