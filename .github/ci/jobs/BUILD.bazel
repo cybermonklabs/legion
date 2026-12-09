@@ -748,11 +748,11 @@ job_steps_test(
 
 # envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
-# reads the two committed documents from the checkout; its architecture-check and spec-check steps
-# judge the actions' default directories (.dispatch/architecture and .dispatch/spec); and its
-# spec-check guard step reads every regular file under .github/workflows, .github/actions,
-# .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not reach those
-# directories or OpenAPI documents, so they are named here.
+# reads the committed entries of the two documents from the checkout; its architecture-check and
+# spec-check steps judge the actions' default directories (.dispatch/architecture and
+# .dispatch/spec); and its spec-check guard step reads every regular file under .github/workflows,
+# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not
+# reach those directories or OpenAPI entries, so they are named here.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -770,8 +770,7 @@ job_steps_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
-        "//packages/contracts:schemas/dispatch-openapi.json",
-        "//packages/contracts:schemas/dispatch-openapi-v2.json",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
@@ -1096,10 +1095,11 @@ job_steps_test(
 )
 
 # proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml. The job's two installs read
-# //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts over
-# the two OpenAPI documents, //packages/contracts:api_documents), and no test target of the job
-# holds them: this one does, so a change to the lock, a manifest, the proof editor's tarball or
-# the postinstall inputs runs the job.
+# //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts, which
+# assembles the two OpenAPI documents from their committed entries,
+# //packages/contracts:api_documents), and no test target of the job holds them: this one does, so
+# a change to the lock, a manifest, the proof editor's tarball or the postinstall inputs runs the
+# job.
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [

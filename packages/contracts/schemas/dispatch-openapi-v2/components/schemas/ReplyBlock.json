@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "node": {
+      "type": "string"
+    },
+    "occurrence": {
+      "type": "integer"
+    },
+    "quote": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "removed": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "node",
+    "block_id",
+    "text",
+    "removed"
+  ],
+  "type": "object"
+}
