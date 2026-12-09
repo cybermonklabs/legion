@@ -15,6 +15,7 @@ go_library(
         "settle_start.go",
         "shape.go",
         "shape_counts.go",
+        "shape_plan_parts.go",
         "shape_text.go",
         "shapeline.go",
         "sizes.go",
@@ -80,6 +81,8 @@ go_test(
     name = "dispatch-seed_test",
     srcs = [
         "ask_nodes_test.go",
+        "counts_layout_test.go",
+        "counts_repeatability_test.go",
         "counts_test.go",
         "decision_step_tick_test.go",
         "expert_press_test.go",

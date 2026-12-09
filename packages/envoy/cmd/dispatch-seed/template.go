@@ -56,7 +56,7 @@ const (
 	inUsePause  = 200 * time.Millisecond
 )
 
-// sessionPoll is how often endSessions reads whether a session is still on a build.
+// sessionPoll is how often testdb.EndSessions reads whether a session is still on a build.
 const sessionPoll = 50 * time.Millisecond
 
 // templateStep is one run of the template step, `dispatch-seed --counts <file> --template-on
@@ -309,7 +309,7 @@ func (s templateStep) build(ctx context.Context, conn *pgx.Conn, server *url.URL
 	if _, err := conn.Exec(ctx, "alter database "+identifier(building)+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close %s to connections: %w", building, err)
 	}
-	if err := endSessions(ctx, conn, building); err != nil {
+	if err := testdb.EndSessions(ctx, conn, building, func() <-chan time.Time { return time.After(sessionPoll) }); err != nil {
 		return err
 	}
 	if err := execWhileInUse(ctx, conn, "alter database "+identifier(building)+" rename to "+identifier(template.name)); err != nil {
@@ -332,14 +332,6 @@ func resetEmbeddingsAutovacuum(ctx context.Context, databaseURL string) error {
 		return fmt.Errorf("reset embeddings' autovacuum settings: %w", err)
 	}
 	return nil
-}
-
-// endSessions ends each client session of the login still on database and waits until Postgres
-// lists none (testdb.EndSessions, every sessionPoll), under ctx: the seed closes its pool before it
-// returns, but Postgres ends a backend a moment after its client closes the connection, and a rename
-// waits for none.
-func endSessions(ctx context.Context, conn *pgx.Conn, database string) error {
-	return testdb.EndSessions(ctx, conn, database, func() <-chan time.Time { return time.After(sessionPoll) })
 }
 
 // sweepShapeTemplates is step five: it drops each other template of shape on conn's server, and
