@@ -916,8 +916,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "mergeWindowQueueCaps", true
 		}
 	}
-	for repo := range args.MergeBotModes {
-		if bus.HoldsSeed(repo) {
+	for repo, mode := range args.MergeBotModes {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(mode) {
 			return "mergeBotModes", true
 		}
 	}
