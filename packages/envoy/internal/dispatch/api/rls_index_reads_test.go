@@ -133,7 +133,9 @@ type indexUse struct {
 // message_block_refs, ask_block_refs) targets one of groupCBlockLinkTargets comments ending at
 // groupCRead (four links from distinct items per target, including groupCRead itself). So a read
 // keyed on one item's uuid or one component's address is a rare match in a table of many rows, and
-// a target-plus-item probe narrows a four-row target bucket to one row, as production's do.
+// a target-plus-item probe narrows a four-row target bucket to one row. With one link per target,
+// the typed index and the text-keyed index cost the same, and the plan would follow the indexes'
+// physical state rather than the read.
 const (
 	groupCProject = "REFX"
 	groupCIssue   = groupCProject + "-1"
@@ -162,11 +164,7 @@ var (
 	groupCComment   = groupCID("c", groupCRead)
 	groupCMessage   = groupCID("e", groupCRead)
 	groupCComponent = fmt.Sprintf("%s/part-%d", groupCProject, groupCRead)
-	// groupCFixture writes the rows and analyzes every table it wrote. Post block links
-	// (comment_block_refs, message_block_refs, ask_block_refs) fan in 4 links per target across
-	// groupCBlockLinkTargets target comments ending at groupCRead so target-and-item lookups gain
-	// selectivity from the typed third key column, while document block_refs keep one link per
-	// comment.
+	// groupCFixture writes the rows and analyzes every table it wrote.
 	groupCFixture = []string{
 		`insert into projects (key, name, default_assignee) values ('` + groupCProject + `', 'Reference index', 'alice')`,
 		fmt.Sprintf(`insert into issues (key, project_key, number, title, created_by, rank)
