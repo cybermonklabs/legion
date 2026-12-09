@@ -450,6 +450,11 @@ export interface MessageStartEvent {
  * v18.18.6-sami.20261130-161159). Only the members this package reads are typed. */
 export interface SessionStopEvent {
   readonly last_assistant_message?: unknown;
+  /** The host sets this true once a `session_stop` answer has already continued this run (Oh My
+   * Pi's `#sessionStopHookActive`, `session/agent-session.ts:7489,7517` at
+   * v18.18.6-sami.20261201-121057; Claude Code and Codex name the same field in their `Stop` hook
+   * input), so a handler that continues a turn reads it to never continue its own continuation. */
+  readonly stop_hook_active?: boolean;
   /** Aborted when the settle pass is (a user interrupt, a shutdown). */
   readonly signal: AbortSignal;
 }

@@ -3565,6 +3565,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // bound. A pane given no task at all is the bound's to cover, and a later prompt costs
   // nothing — the step itself claims once however often it runs.
   let reportFirstTurn: (() => void) | undefined
+  // The live id, which follows a `/clear`: the marker is the session's own, in the state directory
+  // the turn-end stale-ask hook reads for the id its `Stop` names.
+  const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -3573,6 +3576,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
+          sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
@@ -3613,11 +3617,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
       // for a restarting daemon.
       // A `ready_for_update` that answered blocks no `Stop` of its turn (`answerLegionTool`), as
       // the Oh My Pi host's `onUpdateAnswered` does (`createLegionTool` in
-      // `packages/pi-legion/src/tools.ts`).
+      // `packages/pi-legion/src/tools.ts`): neither the phase reminder's nor, through the marker
+      // in the live session's Dispatch state directory, the turn-end stale-ask check's.
       const answer = await answerLegionTool(
         legionRuntime,
         request.params.arguments ?? {},
-        { updateAnswered: () => phaseHook?.updateAnswered() },
+        {
+          updateAnswered: () => phaseHook?.updateAnswered(),
+          sessionStateDirectory,
+          warn: logLegionLine,
+        },
         extra.signal,
       )
       return mcpResult(answer)
