@@ -2,26 +2,42 @@ load(":bindings.bzl", "consumer_bindings")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["bindings.bzl", "defs.bzl", "repositories.bzl"])
+exports_files([
+    "bindings.bzl",
+    "defs.bzl",
+    "repositories.bzl",
+])
 
 config_setting(
     name = "linux_amd64",
-    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
 )
 
 config_setting(
     name = "linux_arm64",
-    constraint_values = ["@platforms//os:linux", "@platforms//cpu:aarch64"],
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
 )
 
 config_setting(
     name = "darwin_amd64",
-    constraint_values = ["@platforms//os:osx", "@platforms//cpu:x86_64"],
+    constraint_values = [
+        "@platforms//os:osx",
+        "@platforms//cpu:x86_64",
+    ],
 )
 
 config_setting(
     name = "darwin_arm64",
-    constraint_values = ["@platforms//os:osx", "@platforms//cpu:aarch64"],
+    constraint_values = [
+        "@platforms//os:osx",
+        "@platforms//cpu:aarch64",
+    ],
 )
 
 # Required payload identities, not an execution list. The configured aspect
