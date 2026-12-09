@@ -48,11 +48,11 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   "kind": "file_rename",
   "sources": ["packages/envoy/internal/dispatch/asks"],
   "destinations": ["packages/envoy/internal/dispatch/modules/asks"],
-  "non_go_targets": [".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
+  "non_go_targets": [".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
   "symbols": {"internal/dispatch/asks": "internal/dispatch/modules/asks"},
   "symbols_scope": "module",
   "reads": ["packages/envoy/**"],
-  "writes": ["packages/envoy", ".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
+  "writes": ["packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
 }
 ```
 
