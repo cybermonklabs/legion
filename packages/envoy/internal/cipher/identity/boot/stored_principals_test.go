@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // recordedPrincipalsFile is what enroll's recorder wrote on the commit named in it: every
@@ -413,7 +414,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	// launcher, exactly as the recorder's rig did.
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

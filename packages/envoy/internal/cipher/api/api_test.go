@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testApprover owns DEEL_API_KEY, a human-tier secret, so every request for it is an approval
@@ -146,14 +147,16 @@ func newTestServerWith(t *testing.T, adjust func(*api.Deps)) *testServer {
 // otherwise, such as one whose token exchange has a Google issuer.
 func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
-	return newTestServerOf(t, file, nil, adjust, providerOptions...)
+	return newTestServerOf(t, file, clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t), adjust, providerOptions...)
 }
 
 // newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
 // request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
 // (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer). providerOptions configure its OAuth provider, as newProfiledTestServer's do.
-func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
+// (newHoldServer). arm reaches identity and exchange keys deadlines and this server's key source.
+// Tests of those bounds pass nil and an unwrapped clk (nil keeps clock.Real()), so production
+// deadlines and clock operations remain intact. providerOptions configure its OAuth provider.
+func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
 
@@ -180,7 +183,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(arm))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
@@ -227,6 +230,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
+	providerOptions = append([]ciphertest.ProviderOption{ciphertest.WithKeysWaitArm(arm)}, providerOptions...)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
@@ -247,7 +251,8 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		// The page signs people in at the same local issuer, which stands in for every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine),
 		// The recorder above reads each arrival on the same clock.
-		Clock: clk,
+		Clock:       clk,
+		KeysWaitArm: arm,
 	}
 	adjust(&deps)
 	api.Register(mux, deps)

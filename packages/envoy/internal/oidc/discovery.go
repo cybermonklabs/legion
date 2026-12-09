@@ -210,8 +210,8 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 }
 
 // LazyOption changes discovery retry timings or the bounds on calls to an issuer.
-// NewKeys, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
-// timings change nothing for those constructors.
+// NewKeys, NewKeysAt, DiscoveredVerifier and CheckClient take WithWaitArm too;
+// discovery retry timings change nothing for those constructors.
 type LazyOption func(*lazyOptions)
 
 // WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts, in
@@ -255,8 +255,8 @@ func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	return arm
 }
 
-// WithWaitArm replaces the bounds on discovery, key reads, code exchange, refresh,
-// revocation, CheckClient requests and LazyVerifier.WaitWithin with arm.
+// WithWaitArm replaces the bounds on discovery, key reads (including NewKeysAt),
+// code exchange, refresh, revocation, CheckClient requests and LazyVerifier.WaitWithin with arm.
 // Tests of issuer answers pass testwait.BoundArm so a slow local issuer is not
 // mistaken for an outage at a production timeout. Tests of those timeouts pass no
 // arm. A nil arm restores the production bounds. Options apply in their order.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -226,14 +227,14 @@ func startCopyIssuer(t *testing.T, subjects ...string) (string, minted) {
 // a verifier that takes anything.
 func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T) {
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject)
-	// Every read below - the discovery, each verify, the refusals and the 404 - carries the shared
-	// wait's context and is asked again while the issuer has not answered it (issuerAnswered), so
-	// no read of the `sh serve.sh` issuer this test starts has a span that decides the row.
+	// Every read below carries the shared wait's context. Both verifiers also carry its arm,
+	// so the discovery and key-read bounds cannot mistake a slow local issuer for an outage.
+	// issuerAnswered retries transport errors other than a deadline ending the read.
 	ctx := testwait.Context(t)
 
 	// Built as cmd/listener builds it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE
 	// (oidc.NewLazyVerifier), with the discovery its background run makes done here first.
-	verifier := oidc.NewLazyVerifier(issuer, testMintAudience)
+	verifier := oidc.NewLazyVerifier(issuer, testMintAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 	issuerRead(t, "the listener's verifier to discover the copy's issuer", func() error { return verifier.Discover(ctx) })
 	for _, subject := range []string{testDispatchSubject, testRunnerSubject} {
 		claims, err := issuerAnswered(t, "the copy's issuer to answer the verify of "+subject+"'s token", func() (oidc.Claims, error) {
@@ -253,7 +254,7 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	}); !errors.Is(err, oidc.ErrSignature) {
 		t.Errorf("a token of a key the issuer does not serve was answered %v, not a signature failure", err)
 	}
-	elsewhere := oidc.NewLazyVerifier(issuer, "another-audience")
+	elsewhere := oidc.NewLazyVerifier(issuer, "another-audience", oidc.WithWaitArm(testwait.BoundArm(t)))
 	issuerRead(t, "a verifier of another audience to discover the copy's issuer", func() error { return elsewhere.Discover(ctx) })
 	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify at a verifier of another audience", func() (oidc.Claims, error) {
 		return elsewhere.Verify(ctx, run.tokens[testDispatchSubject])
@@ -293,24 +294,22 @@ type issuerAnswer[T any] struct {
 	Err   error
 }
 
-// issuerAnswered asks read until the copy's issuer has answered it, and returns that answer. A read
-// the issuer did not answer ended in a transport error, a *url.Error somewhere in its chain: the
-// connection was refused, or the verifier's own attempt bound ended it (internal/oidc:
-// discoveryAttemptTimeout 10 s, no second discovery within discoveryRetrySpacing 5 s, the key
-// read's FetchTimeout; go-oidc returns the request's error as it is, and Keys.read wraps it with
-// %w). Such a read is no verdict, since a loaded machine can end it, and the row asks again. Every
-// other answer is the issuer answering and is returned at once: the refusals this row reads, and a
-// fault the issuer answered, such as a discovery document or a key set served at the wrong path,
-// that does not parse, or that names another issuer. oidc.ErrIssuerUnavailable is not the class to
-// ask again on, because discovery wraps every one of those answered faults in it as well. The wait's
-// one bound is the test binary's deadline.
+// issuerAnswered asks read until the copy's issuer has answered it, and returns that answer.
+// A transport error (*url.Error) is retried unless it matches context.DeadlineExceeded:
+// a verifier's own bound ending a read is returned at once, never hidden by another attempt.
+// The verifiers use the test's wait arm, so a slow local issuer can be read until the test's
+// give-up. Other URL errors, including a refused connection, still ask again.
+// Every non-transport answer is returned at once: the refusals this row reads and faults such
+// as a discovery document or key set that does not parse or names another issuer.
+// oidc.ErrIssuerUnavailable alone is not a reason to retry, because discovery wraps those
+// answered faults in it too. The wait's bound is the test binary's deadline.
 func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T, error) {
 	t.Helper()
 	got := testwait.Until(t, what, func() (issuerAnswer[T], bool) {
 		var a issuerAnswer[T]
 		a.Value, a.Err = read()
 		var unanswered *url.Error
-		return a, !errors.As(a.Err, &unanswered)
+		return a, !errors.As(a.Err, &unanswered) || errors.Is(unanswered, context.DeadlineExceeded)
 	})
 	return got.Value, got.Err
 }

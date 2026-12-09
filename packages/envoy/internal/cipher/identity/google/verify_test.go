@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -23,10 +24,11 @@ func newGoogleVerifier(t *testing.T) (tokens, *oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	verifier, err := oidc.New(context.Background(), issuer.URL(), googleTokenAudience)
+	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
+		t.Fatalf("oidc.NewKeys: %v", err)
 	}
+	verifier := oidc.NewWithKeys(issuer.URL(), googleTokenAudience, keys)
 	return tokens{verifier: verifier}, issuer, key
 }
 

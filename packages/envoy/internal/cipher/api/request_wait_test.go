@@ -45,14 +45,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newHoldServer is a test server, every dependency wired as newTestServer wires it, on the
-// clocktest.Fake it answers beside it: the clock the answer recorder reads each request's arrival
-// on and the server counts a held read's wait on (newTestServerOf). The fake stands at the wall
-// clock's present until the row moves it.
+// newHoldServer is a test server, every dependency wired as newTestServer wires it, its key reads
+// and keys deadlines armed alike (testwait.BoundArm), but on the clocktest.Fake it answers beside
+// it, unwrapped: the clock the answer recorder reads each request's arrival on, the server counts
+// a held read's wait on and each route's bound runs on (newTestServerOf). The fake stands at the
+// wall clock's present until the row moves it.
 func newHoldServer(t *testing.T) (*testServer, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Now())
-	return newTestServerOf(t, "", fake, func(*api.Deps) {}), fake
+	return newTestServerOf(t, "", fake, testwait.BoundArm(t), func(*api.Deps) {}), fake
 }
 
 // otherBroker is a second broker process on ts's database, as the broker's second replica is: a
@@ -455,7 +456,7 @@ func (tr *ownerAndStateTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.r
 func TestAHeldReadStepsOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
 	tracer := &ownerAndStateTracer{second: make(chan struct{}, 1), release: make(chan struct{})}
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	ts := newTestServerOf(t, "", nil, nil, func(d *api.Deps) {
 		traced, err := store.Open(testwait.Context(t), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
 		if err != nil {
 			t.Fatalf("open a traced store on the test schema: %v", err)

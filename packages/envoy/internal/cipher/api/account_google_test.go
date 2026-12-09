@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -47,7 +48,7 @@ func newGoogleCallerServer(t *testing.T) *googleCallers {
 	t.Helper()
 	google := oidctest.New(t)
 	key := google.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), google.URL())
+	keys, err := oidc.NewKeys(context.Background(), google.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys for Google: %v", err)
 	}

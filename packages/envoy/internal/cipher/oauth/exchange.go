@@ -169,6 +169,10 @@ type ExchangeConfig struct {
 	// exchange is composed whether or not any identity or issuer is, because the token-exchange
 	// grant is the exchange client's only grant and a caller it refuses must be refused by name.
 	Registry *identity.Registry
+	// KeysWaitArm replaces exchangeKeysContext's keys deadline for tests of issuer answers,
+	// not of that deadline. Nil keeps exchangeReadLimit and exchangeReadReserve;
+	// production leaves it unset. The arm must preserve an earlier end of the request.
+	KeysWaitArm oidc.WaitArm
 	// MachineCredentials creates or re-uses the launcher credential a machine holds, in the
 	// transaction the exchange carries (oauthstore.TxFrom), and answers its id. Every secrets
 	// route is an enrollment's, and an enrollment is made under a launcher credential and a
@@ -436,8 +440,16 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 // where that set holds the key, however stale. The token types live as long as the exchange, with
 // no step after their last lookup to release the deadline's timer, so ctx's end releases it, if
 // the deadline has not.
-func exchangeKeysContext(ctx context.Context) context.Context {
-	deadline, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+// A non-nil arm replaces that deadline with the test's arm of exchangeReadLimit;
+// nil keeps the production limit and reserve.
+func exchangeKeysContext(ctx context.Context, arm oidc.WaitArm) context.Context {
+	var deadline context.Context
+	var cancel context.CancelFunc
+	if arm == nil {
+		deadline, cancel = projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	} else {
+		deadline, cancel = arm(ctx, exchangeReadLimit)
+	}
 	context.AfterFunc(ctx, cancel)
 	return oidc.WithKeysDeadline(ctx, deadline)
 }
@@ -455,7 +467,7 @@ type exchangeTypes struct {
 
 // GetRFC8693TokenTypes is the exchange's token types, each JWT type's key lookup waiting on ctx.
 func (c exchangeTypes) GetRFC8693TokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
-	return c.exchange.tokenTypes(exchangeKeysContext(ctx))
+	return c.exchange.tokenTypes(exchangeKeysContext(ctx, c.exchange.KeysWaitArm))
 }
 
 // customJWTTypeFactory is compose.RFC8693CustomJWTTypeFactory reading its token types through

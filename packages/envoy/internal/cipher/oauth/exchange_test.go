@@ -192,11 +192,11 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	clusterKeys, err := oidc.NewKeys(context.Background(), cluster.URL())
+	clusterKeys, err := oidc.NewKeys(context.Background(), cluster.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("cluster keys: %v", err)
 	}
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
+	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
@@ -218,7 +218,7 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	for _, change := range changes {
 		change(&id)
 	}
-	config := oauth.ExchangeConfig{Registry: id.registry(t)}
+	config := oauth.ExchangeConfig{Registry: id.registry(t), KeysWaitArm: testwait.BoundArm(t)}
 	inner := newFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange = config
 		adjust(c)

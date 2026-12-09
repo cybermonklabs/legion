@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -54,17 +56,20 @@ func privDispatch(t *testing.T) *projectaccesstest.Server {
 }
 
 // hiddenServer is a test server reading privDispatch through a Swappable, so a test can take
-// Dispatch down (downDispatch) and bring it back, with each of adjust applied after.
+// Dispatch down (downDispatch) and bring it back, with each of adjust applied after. Its server
+// clock is newTestServer's (clocktest.TimeoutsAtGiveUp): no row of it measures a bound.
 func hiddenServer(t *testing.T, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
 	t.Helper()
-	return hiddenServerOn(t, nil, adjust...)
+	return hiddenServerOn(t, clocktest.TimeoutsAtGiveUp(t, clock.Real()), adjust...)
 }
 
+// hiddenServerOn is hiddenServer on clk (newTestServerOf). Whatever clk is, its key reads and keys
+// deadlines are armed at the test's give-up (testwait.BoundArm): no caller measures them.
 func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
 	t.Helper()
 	access := &projectaccesstest.Swappable{}
 	access.Serve(privDispatch(t))
-	return newTestServerOf(t, "", clk, func(d *api.Deps) {
+	return newTestServerOf(t, "", clk, testwait.BoundArm(t), func(d *api.Deps) {
 		d.Machine.Projects = access
 		for _, change := range adjust {
 			change(d)

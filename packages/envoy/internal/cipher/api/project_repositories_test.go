@@ -577,7 +577,7 @@ func googleEdgeServer(t *testing.T, services string) (ts *testServer, dispatch *
 // or signs with google's keys itself.
 func googleEdgeServerOf(t *testing.T, google *oidctest.Issuer, services string) (*testServer, *projectaccesstest.Server) {
 	t.Helper()
-	keys, err := oidc.NewKeys(context.Background(), google.URL())
+	keys, err := oidc.NewKeys(context.Background(), google.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

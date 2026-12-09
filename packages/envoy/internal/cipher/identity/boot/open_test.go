@@ -17,19 +17,21 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
 type countingKeys struct {
 	mu    sync.Mutex
 	reads map[string]int
+	arm   oidc.WaitArm
 }
 
 func (k *countingKeys) keys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	k.mu.Lock()
 	k.reads[issuer]++
 	k.mu.Unlock()
-	return oidc.NewKeys(ctx, issuer)
+	return oidc.NewKeys(ctx, issuer, oidc.WithWaitArm(k.arm))
 }
 
 // issuers is one stand-in issuer for each provider's tokens.
@@ -73,7 +75,7 @@ func everyIssuer(i issuers) map[string]string {
 // actor type, the API's callers in the providers' order, and the pod verifier.
 func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 	b, err := boot.Open(context.Background(), settingsOf(t, everyIssuer(i)), reads.keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -115,7 +117,7 @@ func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 // TestOpenReadsNoIssuerItIsNotTold: a broker told about no issuer reads no key set, registers
 // every type unconfigured, has no pod verifier and authenticates no API or NATS caller.
 func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -150,7 +152,7 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 		{name: "no Google issuer", env: nil, want: map[string]string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, err := boot.Open(context.Background(), settingsOf(t, c.env), (&countingKeys{reads: map[string]int{}}).keys)
+			b, err := boot.Open(context.Background(), settingsOf(t, c.env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -296,7 +298,7 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 		"BROKER_NATS_K8S_AUDIENCE": "nats-cluster", "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
 		"BROKER_POD_REGISTRATION_AUDIENCE": "broker-registration",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -317,7 +319,7 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 // machine type unconfigured.
 func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
 	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 	b, err := boot.Open(context.Background(), settingsOf(t, map[string]string{
 		"BROKER_GOOGLE_OIDC_ISSUER": i.google.URL(), "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
 	}), reads.keys)
@@ -338,7 +340,7 @@ func TestOpenListsEveryProvidersEntries(t *testing.T) {
 		"BROKER_EXCHANGE_ACCOUNTS":  "system:serviceaccount:example-ns:example-worker=ACME=ada@example.com",
 		"BROKER_EXCHANGE_WORKFLOWS": "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -379,7 +381,7 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 		"BROKER_VM_SERVICES":              "example-jobs=" + jobFleet,
 		"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": jobFleet + "=PRIVA",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -416,7 +418,7 @@ func TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem(t *testing.T) {
 	env := everyIssuer(i)
 	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=shared-session"
 	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=shared-session"
-	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err == nil {
 		t.Fatal("Open took two entries that fix one session name, want the refusal")
 	}
@@ -440,7 +442,7 @@ func TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst(t *testing.T) {
 	env := everyIssuer(i)
 	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=*"
 	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=*"
-	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err == nil {
 		t.Fatal("Open took two entries that each fix the session name \"*\", want the refusal")
 	}

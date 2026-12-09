@@ -791,7 +791,7 @@ func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T)
 		fake:    fake,
 		entered: make(chan stalledKindRead, 2),
 	}
-	ts := newTestServerOf(t, "", fake, func(d *api.Deps) { d.Enroll.Projects = stalled })
+	ts := newTestServerOf(t, "", fake, nil, func(d *api.Deps) { d.Enroll.Projects = stalled })
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
 	own, _ := ts.mintLauncherCredential(t, bob, "bob-laptop")
 	stalled.stall.Store(true)
@@ -833,7 +833,7 @@ func TestTheMachineLoginRoutesBoundTheMemberKindReadOnTheDefaultClock(t *testing
 	const bob = "bob@example.com"
 	stand := projectaccesstest.NewServer(t, nil, map[string]string{bob: projectaccess.MemberFull})
 	recorded := &recordingKinds{answers: projectaccess.New(stand.URL, stand.Account, nil)}
-	ts := newTestServerWith(t, func(d *api.Deps) { d.Enroll.Projects = recorded })
+	ts := newTestServerOf(t, "", nil, nil, func(d *api.Deps) { d.Enroll.Projects = recorded })
 
 	status, body := ts.ui(t, http.MethodGet, "/v1/launcher-credentials?approver="+url.QueryEscape(bob), nil)
 	if status != http.StatusOK {

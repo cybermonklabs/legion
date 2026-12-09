@@ -46,6 +46,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -293,7 +295,14 @@ type providerConfig struct {
 	dispatchSignIn bool
 	// google is WithGoogleIssuer's issuer; nil configures no Google issuer, as a broker with
 	// BROKER_GOOGLE_OIDC_AUDIENCE unset has none.
-	google *oidctest.Issuer
+	google      *oidctest.Issuer
+	keysWaitArm oidc.WaitArm
+}
+
+// WithKeysWaitArm replaces the arm NewOAuthProvider gives key reads and the exchange's keys
+// deadline. The default is testwait.BoundArm(t); nil keeps production bounds for a test of them.
+func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
+	return func(c *providerConfig) { c.keysWaitArm = arm }
 }
 
 // WithGoogleIssuer gives the provider's token exchange google as its Google issuer, as a broker
@@ -513,7 +522,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer, nil)
+	arm := testwait.BoundArm(t)
+	identities := newIdentities(t, issuer, nil, arm)
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
@@ -590,8 +600,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
-		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
-		Hold:     gate,
+		Approval:    NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
+		Hold:        gate,
+		KeysWaitArm: arm,
+		Clock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	api.Register(mux, deps)
 	if config.edge {
@@ -642,7 +654,7 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
 // no sign-in domain.
-func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Registry {
+func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, arm oidc.WaitArm) *identity.Registry {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -662,7 +674,9 @@ func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Regi
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
 	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
-		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+		func(ctx context.Context, url string) (*oidc.Keys, error) {
+			return oidc.NewKeys(ctx, url, oidc.WithWaitArm(arm))
+		})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -676,7 +690,7 @@ func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Regi
 func Identities(t testing.TB) *identity.Registry {
 	t.Helper()
 	identities, err := identityboot.Open(context.Background(), identitySettings(t, nil), func(ctx context.Context, url string) (*oidc.Keys, error) {
-		return oidc.NewKeys(ctx, url)
+		return oidc.NewKeys(ctx, url, oidc.WithWaitArm(testwait.BoundArm(t)))
 	})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
@@ -706,7 +720,9 @@ func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
 	b, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience,
-	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	}), func(ctx context.Context, url string) (*oidc.Keys, error) {
+		return oidc.NewKeys(ctx, url, oidc.WithWaitArm(testwait.BoundArm(t)))
+	})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -749,7 +765,7 @@ const DeviceLifetime = 15 * time.Minute
 // WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
-	var config providerConfig
+	config := providerConfig{keysWaitArm: testwait.BoundArm(t)}
 	for _, opt := range opts {
 		opt(&config)
 	}
@@ -768,12 +784,13 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google)
+		identities = newIdentities(t, issuer, config.google, config.keysWaitArm)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
-		Registry: identities,
-		Projects: config.projectAccess,
-		Hold:     config.hold,
+		Registry:    identities,
+		Projects:    config.projectAccess,
+		Hold:        config.hold,
+		KeysWaitArm: config.keysWaitArm,
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()
