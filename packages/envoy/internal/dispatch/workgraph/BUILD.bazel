@@ -6,6 +6,7 @@ go_library(
         "consent.go",
         "operations.go",
         "read.go",
+        "records.go",
         "workgraph.go",
         "write.go",
     ],
@@ -13,7 +14,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -25,7 +25,6 @@ go_test(
     srcs = ["workgraph_test.go"],
     embed = [":workgraph"],
     deps = [
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",

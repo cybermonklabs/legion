@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "assigned_allocation": {
+      "type": "string"
+    },
+    "expected_assigned_allocation": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

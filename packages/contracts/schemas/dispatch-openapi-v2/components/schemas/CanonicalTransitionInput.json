@@ -1,16 +1,17 @@
 {
   "properties": {
-    "assigned_allocation": {
-      "type": "string"
+    "allocation_change": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CanonicalAllocationChange"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "composition_issue": {
       "type": "string"
-    },
-    "containing_workflow_id": {
-      "type": [
-        "null",
-        "string"
-      ]
     },
     "disposition": {
       "anyOf": [
@@ -53,6 +54,16 @@
     },
     "operation_id": {
       "type": "string"
+    },
+    "parent_change": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CanonicalParentChange"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "prepared_state": {}
   },
