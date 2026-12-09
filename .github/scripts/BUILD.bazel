@@ -788,6 +788,17 @@ harness_test(
     ],
 )
 
+# The lint preparation step fetches exact comparison objects before the isolated collector runs.
+harness_test(
+    name = "ci_lint_inputs_test",
+    src = "ci-lint-inputs.test.sh",
+    data = [
+        "ci-lint-inputs.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub):
 # dispatch-modules-mode.sh, which lint's boundary target (dispatch_envoy_boundary) runs first,
 # fetches through fetch-depth-if-shallow.sh.
@@ -1641,6 +1652,7 @@ harness_test(
 native_payload_check(
     name = "actionlint",
     check = "actionlint",
+    tags = ["manual"],
     visibility = ["//bazel/quality:__pkg__"],
 )
 

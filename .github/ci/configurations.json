@@ -39,6 +39,14 @@
           "patterns": ["//.github/ci/jobs:ci-images_steps"]
         },
         {
+          "from": "ci-filters/ci-filters",
+          "patterns": [
+            "//.github/scripts:check_workflow_files",
+            "//.github/scripts:testcontainers_links",
+            "//.github/ci/jobs:ci-filters_steps"
+          ]
+        },
+        {
           "from": "claude-envoy/claude-envoy",
           "patterns": [
             "//packages/claude-envoy:lint",
@@ -162,7 +170,6 @@
             "-//.github/scripts:release_push_fold_check",
             "-//.github/scripts:check_ci_images_package",
             "-//.github/scripts:check_workflow_files",
-            "-//.github/scripts:actionlint",
             "-//.github/scripts:testcontainers_links",
             "//.github/actions/architecture-check:check_test",
             "//.github/actions/setup-bazel:remote_cache_test",
@@ -195,7 +202,6 @@
             "//packages/claude-envoy:verify_build",
             "//packages/claude-envoy:bun_test_build_inputs",
             "//.github/scripts:release_push_fold_check",
-            "//scripts:bun_test_semantic_line_breaks_guides",
             "//scripts:typecheck_guide_layout",
             "//scripts/dispatch:lint",
             "//scripts/dispatch:typecheck",
@@ -207,27 +213,6 @@
             "//scripts/approval-eval:typecheck",
             "//scripts/e2e/lib:typecheck",
             "//.github/ci/jobs:tooling-checks_steps"
-          ]
-        }
-      ]
-    },
-    {
-      "name": "arm64-actionlint",
-      "architecture": "arm64",
-      "job": "shard",
-      "command": "test",
-      "flags": [
-        "--test_timeout=60,300,900,1800",
-        "--test_env=ACTIONLINT_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
-      ],
-      "pattern_sets": [
-        {
-          "from": "ci-filters/ci-filters",
-          "patterns": [
-            "//.github/scripts:check_workflow_files",
-            "//.github/scripts:actionlint",
-            "//.github/scripts:testcontainers_links",
-            "//.github/ci/jobs:ci-filters_steps"
           ]
         }
       ]
@@ -1447,7 +1432,7 @@
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": ["--test_timeout=60,300,900,2200"],
+      "flags": ["--test_timeout=60,300,900,2200", "--repo_env=LEGION_LINT_INPUTS_DIR"],
       "pattern_sets": [
         {
           "from": "lint/steps",
@@ -1476,6 +1461,9 @@
             "//.github/scripts:check_legion_release_paths",
             "//.github/scripts:go_release_notices",
             "//.github/scripts:quality_class_check",
+            "//.github/scripts:actionlint",
+            "//scripts:bun_test_semantic_line_breaks_guides",
+            "//:check_tool_pins",
             "//.github/scripts:check_private_names_public",
             "//packages/dispatch:census_names",
             "//packages/dispatch:census_guidance_scripts",
@@ -1505,7 +1493,7 @@
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": ["--test_env=CI_BASE_SHA"],
+      "flags": ["--test_env=CI_BASE_SHA", "--repo_env=LEGION_LINT_INPUTS_DIR"],
       "pattern_sets": [
         {
           "from": "lint/base-reading-steps",
