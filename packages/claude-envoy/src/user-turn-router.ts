@@ -40,6 +40,7 @@ import {
   recoverOnAttempt,
   recoverReservations,
   savedSendOutcome,
+  stopAnswerOwed,
   type UserTurnAcceptFrame,
   type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn"
@@ -485,6 +486,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  first has to ask Dispatch to post it (`post`). */
   const answered = new Set<string>()
   let recovering: Promise<void> | undefined
+  let recoverAgain = false
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
 
@@ -1027,19 +1029,37 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   return {
     recover() {
-      const actorId = options.sessionId()
+      // Coalesce overlapping heartbeats unless a withdrawal became due while the pass waited:
+      // its older recovery snapshot cannot answer that withdrawal, but the new heartbeat must.
+      recoverAgain = true
       recovering ??= (async () => {
-        await recoverCommandReplies(options, undefined, actorId)
-        await recoverReservations({
-          actorId,
-          dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
-          state,
-          recovery: { kind: "native-only" },
-          withdrawals,
-          commandRunning: (key) => state.command(key) === "started",
-          warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
-          queued: (step) => logQueuedRecovery(options.log, step),
-        })
+        for (;;) {
+          recoverAgain = false
+          const began = state.now()
+          const actorId = options.sessionId()
+          await recoverCommandReplies(options, undefined, actorId)
+          await recoverReservations({
+            actorId,
+            dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+            state,
+            recovery: { kind: "native-only" },
+            withdrawals,
+            commandRunning: (key) => state.command(key) === "started",
+            warn: (id, error) =>
+              warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
+            queued: (step) => logQueuedRecovery(options.log, step),
+          })
+          if (!recoverAgain) break
+          const now = state.now()
+          if (
+            !state.receiptAttempts().some((key) => {
+              const due = state.stopAnswerDue(key)
+              return !stopAnswerOwed(due, began) && stopAnswerOwed(due, now)
+            })
+          ) {
+            break
+          }
+        }
       })().finally(() => {
         recovering = undefined
       })

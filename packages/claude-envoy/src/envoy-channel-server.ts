@@ -1524,15 +1524,15 @@ export function createChannelDelivery(input: {
                 })
               }
             }
-            // Every other message the stop's own answer named, but those the host recorded itself
-            // (`named`), is a Send the Legion bridge withdrew after this server handed it over:
-            // its withdrawal is recorded here, before the answer names it, since the bridge keeps
-            // none, and the frame of a Send it leaves out is answered with the bridge's reason
-            // (`bridgeWithdrew`).
+            // Exclude withdrawals already covered by the host's record (`named`) or the queue
+            // and restored records above. A captured frame that was skipped covers no withdrawal:
+            // the bridge may still have withdrawn an earlier frame of the same attempt.
+            // Record those bridge withdrawals here before naming them, since the bridge keeps
+            // no record; any left unnamed are answered by `bridgeWithdrew`.
             const elsewhere = new Set([
               ...named,
-              ...captured.map((entry) => entry.delivery.id),
-              ...restored.map(({ id }) => id),
+              ...fromQueue.map(({ id }) => id),
+              ...fromRestored.map(({ id }) => id),
             ])
             const unidentified: string[] = []
             for (const id of new Set(stopped)) {

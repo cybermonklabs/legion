@@ -30,8 +30,8 @@ export interface StopQueueMark {
    *  did, it holds the ids the stop's own answer named, and the captured messages are withdrawn
    *  too. `named` are the ids of `stopped` whose withdrawal the host recorded itself (the mod's
    *  note of the unread rows it withdrew), which the answer names as they are; any other id of
-   *  `stopped`, but a captured or restored message's, is a Send the Legion bridge withdrew,
-   *  whose withdrawal this queue records, since the bridge keeps no record of it. Resolves once
+   *  `stopped` not covered by a captured or restored withdrawal record is a Send the Legion
+   *  bridge withdrew. This queue records it, since the bridge keeps none. Resolves once
    *  every record settled, to the other ids the answer names: each withdrawal whose record in
    *  the session's turn state is on disk, the bridge's first, while the answer, with `named`,
    *  holds fewer than `AGENT_STREAM_LIMITS.withdrawnMessages`. The stop answers only then,
