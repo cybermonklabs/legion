@@ -17,7 +17,7 @@ func TestAJudgeProfileOfAHumanSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, sourceName, secretType, sourceTier, tier, guidance, target, block, reason string
-		narrowed, second, ownSecond, admin                                  bool
+		narrowed, second, ownSecond, admin                                              bool
 	}{
 		{name: "candidate", tier: "human", guidance: "profile instruction", target: record.TargetGitHubRepository, narrowed: true, block: `"allow":[{"method":"GET","pathPrefix":"/repos/"}]`},
 		{name: "guidance, no narrowing", tier: "human", guidance: "profile instruction", target: record.TargetGitHubRepository, reason: "guidance-not-candidate"},
