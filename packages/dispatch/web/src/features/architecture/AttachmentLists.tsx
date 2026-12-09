@@ -31,6 +31,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
+import { useAttachmentRange } from "./useAttachmentRange";
 
 export type AttachmentView = "unassigned" | "none" | "retired";
 
@@ -115,8 +116,9 @@ export function AttachmentLists({
 
 /** Keeps a row in its list while its write is in flight (`ListSection` owns the set). */
 interface InFlightRegistry<Row> {
-  /** Lets the row leave once its write settles, landing the focus at its index when `owed`. */
-  finish: (key: string, owed: boolean) => void;
+  /** Lets the row leave once its write settles, landing the focus at its index when `owed`.
+   *  An accepted write with no landing keeps only scroll room the reader still needs. */
+  finish: (key: string, owed: boolean, accepted: boolean) => void;
   /** Whether `node` is inside the drawn row of the issue `key`. */
   inRow: (key: string, node: Node) => boolean;
   start: (row: Row) => void;
@@ -154,8 +156,12 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   // lands the focus nowhere.
   const pendingFocus = useRef<number | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const range = useAttachmentRange(testId);
   const registry: InFlightRegistry<Row> = {
-    finish: (key, owed) => {
+    finish: (key, owed, accepted) => {
+      // Hold the measured local box before React removes the saved row: even the first layout
+      // read after removal must still have room for the reader's current offsets.
+      if (accepted && !owed) range.retain();
       setInFlight((current) => {
         const { [key]: finished, ...rest } = current;
         if (finished !== undefined && owed) {
@@ -198,32 +204,35 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   });
   const headingId = `attachment-list-${testId}`;
   return (
-    <section
-      aria-labelledby={headingId}
-      className={`rounded-xl border p-4 ${card} ${borderDefault}`}
-      data-testid={testId}
-    >
-      <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
-        {heading} <span className={`text-sm font-normal ${textMutedOnSurface}`}>{rows.length}</span>
-      </h2>
-      {visible.length === 0 ? (
-        <p className={`mt-2 text-sm ${textMutedOnSurface}`}>{emptyMessage}</p>
-      ) : (
-        <ul className="mt-2 space-y-2" ref={listRef}>
-          {visible.map((row) => (
-            <li
-              className={`rounded-lg border px-3 py-2 ${borderDefault}`}
-              // The row's own mark of its issue, by which its write's watch finds it.
-              data-attachment-key={row.key}
-              data-testid={`attachment-${row.key}`}
-              key={row.key}
-            >
-              {children(row, registry)}
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    <div ref={range.ref}>
+      <section
+        aria-labelledby={headingId}
+        className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+        data-testid={testId}
+      >
+        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+          {heading}{" "}
+          <span className={`text-sm font-normal ${textMutedOnSurface}`}>{rows.length}</span>
+        </h2>
+        {visible.length === 0 ? (
+          <p className={`mt-2 text-sm ${textMutedOnSurface}`}>{emptyMessage}</p>
+        ) : (
+          <ul className="mt-2 space-y-2" ref={listRef}>
+            {visible.map((row) => (
+              <li
+                className={`rounded-lg border px-3 py-2 ${borderDefault}`}
+                // The row's own mark of its issue, by which its write's watch finds it.
+                data-attachment-key={row.key}
+                data-testid={`attachment-${row.key}`}
+                key={row.key}
+              >
+                {children(row, registry)}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
   );
 }
 
@@ -243,7 +252,7 @@ function useListWrite<Row extends ArchitectureTreeIssueRef>(
       leaving.start(true, (node) => registry.inRow(issue.key, node));
       registry.start(issue);
       const accepted = await write.submit(input);
-      registry.finish(issue.key, leaving.take() !== undefined);
+      registry.finish(issue.key, leaving.take() !== undefined, accepted);
       return accepted;
     },
   };

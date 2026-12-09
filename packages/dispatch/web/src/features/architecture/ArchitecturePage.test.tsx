@@ -14,6 +14,7 @@ import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -863,6 +864,286 @@ test("a write that settles after a live update took away the control the reader 
     expect(document.activeElement).toBe(document.body);
   } finally {
     pane.restore();
+  }
+});
+
+/**
+ * A side list's natural height and the range its local wrapper gives the window or an ancestor.
+ * happy-dom has no layout: these reads clamp exactly when the completed row makes the range too
+ * short, including the first read after its DOM removal. The values model two remaining rows at
+ * 278 px, one at 184 px, and a phone window whose old 574 px offset would otherwise clamp to 480.
+ */
+async function attachmentRangePage({
+  ancestor = false,
+  offset,
+  width = 390,
+  writes = 1,
+}: {
+  ancestor?: boolean;
+  offset?: number;
+  width?: number;
+  writes?: 1 | 2;
+} = {}) {
+  const user = userEvent.setup();
+  const unassigned: NonNullable<ArchitectureTree["unassigned"]> = [
+    { key: "CORE-7", status: "backlog", title: "Loose end" },
+    { key: "CORE-10", status: "backlog", title: "Other loose end" },
+    { key: "CORE-11", status: "backlog", title: "Last loose end" },
+    ...(writes === 2 ? [{ key: "CORE-12", status: "backlog", title: "Still loose" }] : []),
+  ];
+  const tree = fixture({
+    totals: { ...fixture().totals, unassigned: unassigned.length },
+    unassigned,
+  });
+  const pane = renderPane(tree, "?view=unassigned", { inMain: ancestor });
+  const list = await screen.findByTestId("unassigned-list");
+  const box = list.parentElement;
+  if (box === null) throw new Error("the side list has no local range box");
+  const sizes = installResizeObserver();
+  const root = document.documentElement;
+  const scroll = ancestor ? screen.getByRole("main") : root;
+  const properties = ["clientHeight", "scrollHeight", "scrollTop"] as const;
+  const restored = [root, ...(ancestor ? [scroll] : [])].map((element) => ({
+    element,
+    properties: properties.map(
+      (name) => [name, Object.getOwnPropertyDescriptor(element, name)] as const
+    ),
+  }));
+  let viewport = 664;
+  let y = 0;
+  let innerY = 0;
+  let growth = 0;
+  let outside = 960;
+  const natural = () => 90 + 94 * list.querySelectorAll("[data-attachment-key]").length + growth;
+  const height = () => Math.max(natural(), Number.parseFloat(box.style.minHeight) || 0);
+  const layout = () => {
+    y = Math.min(y, Math.max(0, (ancestor ? 2000 : outside + height()) - viewport));
+    innerY = Math.min(innerY, Math.max(0, 300 + height() - 500));
+    return y;
+  };
+  Object.defineProperties(root, {
+    clientHeight: { configurable: true, get: () => viewport },
+    scrollHeight: { configurable: true, get: () => (ancestor ? 2000 : outside + height()) },
+    scrollTop: {
+      configurable: true,
+      get: layout,
+      set: (value: number) => {
+        y = value;
+        layout();
+      },
+    },
+  });
+  if (ancestor) {
+    scroll.style.overflowY = "auto";
+    Object.defineProperties(scroll, {
+      clientHeight: { configurable: true, get: () => 500 },
+      scrollHeight: { configurable: true, get: () => 300 + height() },
+      scrollTop: {
+        configurable: true,
+        get: () => {
+          layout();
+          return innerY;
+        },
+        set: (value: number) => {
+          innerY = value;
+          layout();
+        },
+      },
+    });
+  }
+  const drawn = spyOn(list, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 800 - layout(), 390, natural())
+  );
+  const held = spyOn(box, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 800 - layout(), width, height())
+  );
+  const pending = ["CORE-7", ...(writes === 2 ? ["CORE-11"] : [])].map((key) => ({
+    key,
+    ...Promise.withResolvers<never>(),
+  }));
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    pane.restore();
+    drawn.mockRestore();
+    held.mockRestore();
+    sizes.restore();
+    for (const saved of restored) {
+      for (const [name, descriptor] of saved.properties) {
+        if (descriptor === undefined) Reflect.deleteProperty(saved.element, name);
+        else Object.defineProperty(saved.element, name, descriptor);
+      }
+    }
+  };
+  try {
+    for (const answer of pending) {
+      pane.patchIssue.mockImplementationOnce(() => answer.promise);
+      await user.click(screen.getByRole("button", { name: `Attach ${answer.key} to components` }));
+      await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
+      await user.keyboard("{Escape}");
+    }
+    const moved = within(list).getByRole("button", { name: "Attach CORE-10 to components" });
+    act(() => moved.focus());
+    const left = unassigned.filter((row) => row.key === (writes === 2 ? "CORE-12" : "CORE-11"));
+    const later = fixture({ totals: { ...tree.totals, unassigned: 1 }, unassigned: left });
+    pane.getArchitecture.mockResolvedValue(later);
+    await act(async () => {
+      await pane.queryClient.refetchQueries({ queryKey: ["architecture", "CORE"] });
+    });
+    expect(document.activeElement).toBe(document.body);
+    root.scrollTop = offset ?? (writes === 2 ? 668 : 574);
+    if (ancestor) scroll.scrollTop = 78;
+    return {
+      box,
+      close,
+      list,
+      offset: () => ({ ancestor: ancestor ? scroll.scrollTop : 0, window: root.scrollTop }),
+      resize: (next: number) => {
+        viewport = next;
+        act(() => window.dispatchEvent(new Event("resize")));
+      },
+      grow: (next: number, elsewhere = false) => {
+        if (elsewhere) outside += next;
+        else growth = next;
+        sizes.resize(elsewhere ? root : list);
+      },
+      move: (next: number, inAncestor = false) => {
+        const target = inAncestor ? scroll : root;
+        target.scrollTop = next;
+        act(() => target.dispatchEvent(new Event("scroll", { bubbles: false })));
+      },
+      navigate: () => user.click(screen.getByRole("button", { name: "2 not architectural" })),
+      settle: async (index = 0) => {
+        const answer = pending[index];
+        if (answer === undefined) throw new Error("no held write at that index");
+        answer.resolve({} as never);
+        await waitForElementToBeRemoved(() =>
+          within(list).queryByTestId(`attachment-${answer.key}`)
+        );
+        await afterFrameAndTasks();
+      },
+      sizes,
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+test.each(["scroll", "growth", "page growth", "resize"] as const)(
+  "an unsolicited completed row keeps local range until %s makes its removal safe",
+  async (release) => {
+    const page = await attachmentRangePage();
+    try {
+      await page.settle();
+      expect(page.box.style.minHeight).toBe("278px");
+      expect(page.offset()).toEqual({ ancestor: 0, window: 574 });
+      expect(document.activeElement).toBe(document.body);
+      expect(within(page.list).queryByRole("status")).toBeNull();
+      if (release === "scroll") {
+        page.move(500);
+        await afterFrameAndTasks();
+        expect(page.box.style.minHeight).toBe("278px");
+        page.move(400);
+        page.move(574);
+        await afterFrameAndTasks();
+        expect(page.box.style.minHeight).toBe("278px");
+        page.move(400);
+      } else if (release === "growth" || release === "page growth") {
+        page.grow(94, release === "page growth");
+      } else {
+        page.resize(630);
+        await afterFrameAndTasks();
+        expect(page.box.style.minHeight).toBe("278px");
+        expect(page.offset().window).toBe(574);
+        page.resize(500);
+      }
+      await afterFrameAndTasks();
+      expect(page.box.style.minHeight).toBe("");
+      expect(page.offset().window).toBe(release === "scroll" ? 400 : 574);
+      expect(page.sizes.live()).toBe(0);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test("a completed row keeps an ancestor's range even when the window needs no room", async () => {
+  const page = await attachmentRangePage({ ancestor: true });
+  try {
+    await page.settle();
+    expect(page.box.style.minHeight).toBe("278px");
+    expect(page.offset()).toEqual({ ancestor: 78, window: 574 });
+    page.move(0, true);
+    await afterFrameAndTasks();
+    expect(page.box.style.minHeight).toBe("");
+    expect(page.offset()).toEqual({ ancestor: 0, window: 574 });
+    expect(page.sizes.live()).toBe(0);
+  } finally {
+    page.close();
+  }
+});
+
+test.each(["navigation", "unmount"] as const)(
+  "%s releases a side list's retained range and its observers",
+  async (release) => {
+    const page = await attachmentRangePage();
+    try {
+      await page.settle();
+      expect(page.box.style.minHeight).toBe("278px");
+      if (release === "navigation") await page.navigate();
+      else page.close();
+      await afterFrameAndTasks();
+      expect(page.box.style.minHeight).toBe("");
+      expect(page.sizes.live()).toBe(0);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test("two completed writes share measured local room without accumulating floors", async () => {
+  const page = await attachmentRangePage({ writes: 2 });
+  try {
+    await page.settle();
+    expect(page.box.style.minHeight).toBe("372px");
+    expect(page.offset().window).toBe(668);
+    await page.settle(1);
+    expect(page.box.style.minHeight).toBe("372px");
+    expect(page.offset().window).toBe(668);
+    expect(within(page.list).getAllByRole("listitem")).toHaveLength(1);
+    page.move(400);
+    await afterFrameAndTasks();
+    expect(page.box.style.minHeight).toBe("");
+    expect(page.offset().window).toBe(400);
+    expect(page.sizes.live()).toBe(0);
+  } finally {
+    page.close();
+  }
+});
+
+test("an unmeasurable local box retains no speculative document floor", async () => {
+  const page = await attachmentRangePage({ width: 0 });
+  try {
+    await page.settle();
+    expect(page.box.style.minHeight).toBe("");
+    expect(page.offset().window).toBe(480);
+    expect(page.sizes.live()).toBe(0);
+  } finally {
+    page.close();
+  }
+});
+
+test("a completed row whose natural range covers the offset keeps no unnecessary floor", async () => {
+  const page = await attachmentRangePage({ offset: 400 });
+  try {
+    await page.settle();
+    expect(page.box.style.minHeight).toBe("");
+    expect(page.offset().window).toBe(400);
+    expect(page.sizes.live()).toBe(0);
+  } finally {
+    page.close();
   }
 });
 
