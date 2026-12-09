@@ -998,6 +998,7 @@ go_test(
         "comment_delivery_resolution_test.go",
         "comment_delivery_sender_test.go",
         "comment_delivery_silent_listener_test.go",
+        "comment_delivery_stream_refused_test.go",
         "comment_delivery_supersede_test.go",
         "comment_document_authors_test.go",
         "comment_follow_node_order_test.go",

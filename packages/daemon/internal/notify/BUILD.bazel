@@ -13,6 +13,7 @@ go_library(
     ],
     deps = [
         "//packages/daemon/internal/redact",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],

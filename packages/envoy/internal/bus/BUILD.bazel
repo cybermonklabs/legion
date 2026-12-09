@@ -132,7 +132,6 @@ go_test(
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
-        "kv_stored_keys_capture_test.go",
         "kv_stored_keys_test.go",
         "kv_unanswered_test.go",
         "kv_value_size_test.go",

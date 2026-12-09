@@ -1,6 +1,8 @@
 # Captured stop-rule delivery exception
 
-`delivery-failed.json` holds the raw `delivery_failed` exception envelope published by the listener process when stopped with a full stream (`TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnderTheStopRule`).
+`delivery-failed.json` holds the `delivery_failed` exception envelope published by the listener process when stopped with a full stream (`TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnderTheStopRule`).
+The file is that envelope as Biome formats it: only whitespace and the final newline differ from the captured bytes, and every field, every value and the `payload` string are as captured.
+The unformatted bytes the capture wrote stay the evidence of the capture, outside this repository.
 
 ## Capture command
 
@@ -14,4 +16,4 @@ env ROLE_STOP_CAPTURE_PATH=delivery-failed.json \
   ./cmd/listener/
 ```
 
-The same raw bytes are checked by `TestTheNoticeConsumerReadsTheListenersStopExceptions` in `packages/daemon/internal/daemon` (running `(*outbox).rehold`) and by `TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnderTheStopRule` in `packages/envoy/cmd/listener` (verifying field names, value types, `source`, `reason` and non-empty `event_id`).
+The same fields and values are checked by `TestTheNoticeConsumerReadsTheListenersStopExceptions` in `packages/daemon/internal/daemon` (running `(*outbox).rehold`) and by `TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnderTheStopRule` in `packages/envoy/cmd/listener` (verifying field names, value types, `source`, `reason` and non-empty `event_id`).

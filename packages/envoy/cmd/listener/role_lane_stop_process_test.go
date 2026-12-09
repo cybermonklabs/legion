@@ -25,10 +25,11 @@ import (
 // exceptions, and the delivery outcome counter, which the process's last line carries
 // (shutdownListener), since the stop counts its ends once /metrics no longer serves.
 //
-// The full-stream row compares its real exception with captured wire fields and
-// types. The daemon's separate notice-consumer test reads those captured bytes
-// through rehold; no process row copies that decoder. The unknown-outcome rows
-// require no exception publication, so there is nothing for a consumer to read.
+// The full-stream row compares its real exception with the committed fixture's field
+// names and value types: the captured exception as Biome formats it, with the same fields
+// and values. The daemon's separate notice-consumer test reads that fixture through
+// rehold; no process row copies that decoder. The unknown-outcome rows require no
+// exception publication, so there is nothing for a consumer to read.
 
 // stopRowMessages is how many role messages each row has the listener hold at the stop.
 const stopRowMessages = 12

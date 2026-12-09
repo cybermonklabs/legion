@@ -1,1 +1,11 @@
-{"event_id":"37fe7a8d63ffa3205356ea7382da19e7","source":"envoy","source_event_id":"evt-192644cb35f4b9282fb8bfa2030589a5","topic":"notifications.envoy.exceptions.notifications.role.stop-full-3f405d80a42d0941ac31d48e50338e09","dedupe_key":"envoy.exception.37fe7a8d63ffa3205356ea7382da19e7","issued_at":1796790634485,"payload_summary":"delivery exception: delivery_failed","payload":"{\"original_topic\":\"notifications.role.stop-full-3f405d80a42d0941ac31d48e50338e09\",\"event_id\":\"evt-192644cb35f4b9282fb8bfa2030589a5\",\"reason\":\"delivery_failed\",\"payload_summary\":\"stop row message 11\",\"payload\":\"stop row message 11\",\"dedupe_key\":\"live-topics-test.evt-192644cb35f4b9282fb8bfa2030589a5\",\"source\":\"agent\",\"source_session\":\"\"}","trace_id":"a9ce3cb60f6710dc4ccab0d036a2a7a4"}
+{
+  "event_id": "37fe7a8d63ffa3205356ea7382da19e7",
+  "source": "envoy",
+  "source_event_id": "evt-192644cb35f4b9282fb8bfa2030589a5",
+  "topic": "notifications.envoy.exceptions.notifications.role.stop-full-3f405d80a42d0941ac31d48e50338e09",
+  "dedupe_key": "envoy.exception.37fe7a8d63ffa3205356ea7382da19e7",
+  "issued_at": 1796790634485,
+  "payload_summary": "delivery exception: delivery_failed",
+  "payload": "{\"original_topic\":\"notifications.role.stop-full-3f405d80a42d0941ac31d48e50338e09\",\"event_id\":\"evt-192644cb35f4b9282fb8bfa2030589a5\",\"reason\":\"delivery_failed\",\"payload_summary\":\"stop row message 11\",\"payload\":\"stop row message 11\",\"dedupe_key\":\"live-topics-test.evt-192644cb35f4b9282fb8bfa2030589a5\",\"source\":\"agent\",\"source_session\":\"\"}",
+  "trace_id": "a9ce3cb60f6710dc4ccab0d036a2a7a4"
+}

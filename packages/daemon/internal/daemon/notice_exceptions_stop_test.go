@@ -15,9 +15,11 @@ import (
 )
 
 // TestTheNoticeConsumerReadsTheListenersStopExceptions runs the real (*outbox).rehold
-// consumer over the delivery_failed exception bytes captured from the listener's
-// full-stream stop process test. It proves the daemon reads the captured bytes
-// without errNoticeException and re-holds a notice carried in that exact wire shape.
+// consumer over the delivery_failed exception the listener's full-stream stop process
+// test published. The committed fixture is that capture as Biome formats it: only
+// whitespace and the final newline differ, and every field and value is as captured. It
+// proves the daemon reads that exception without errNoticeException and re-holds a notice
+// carried in its wire shape.
 func TestTheNoticeConsumerReadsTheListenersStopExceptions(t *testing.T) {
 	t.Parallel()
 	fixturePath := filepath.Join("testdata", "stop-exceptions", "delivery-failed.json")
@@ -43,12 +45,14 @@ func TestTheNoticeConsumerReadsTheListenersStopExceptions(t *testing.T) {
 		now:             func() time.Time { return clock },
 	}
 
-	// 1. Run (*outbox).rehold directly on the verbatim captured bytes from row 2.
+	// 1. Run (*outbox).rehold directly on the fixture: row 2's captured exception,
+	// Biome-formatted, with the same fields and values.
 	if err := runner.rehold(context.Background(), captured); err != nil {
 		t.Fatalf("rehold rejected captured stop-exception fixture: %v", err)
 	}
 
-	// 2. Verify the exact captured wire shape re-holds a daemon notice into Postgres.
+	// 2. Verify that a notice carried in the fixture's wire shape, the captured fields
+	// and values, re-holds into Postgres.
 	var outer map[string]any
 	if err := json.Unmarshal(captured, &outer); err != nil {
 		t.Fatalf("decode captured outer envelope: %v", err)
