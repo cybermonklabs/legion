@@ -41,10 +41,7 @@ type FrozenAuthority struct {
 }
 
 func (a FrozenAuthority) Equal(b FrozenAuthority) bool {
-	if a.Source != b.Source || a.ProfileDigest != b.ProfileDigest || !a.Target.Equal(b.Target) || a.GitHubAppField != b.GitHubAppField || (a.GitHubAppReadOnly == nil) != (b.GitHubAppReadOnly == nil) {
-		return false
-	}
-	if a.GitHubAppReadOnly != nil && *a.GitHubAppReadOnly != *b.GitHubAppReadOnly {
+	if a.Source != b.Source || a.ProfileDigest != b.ProfileDigest || !a.Target.Equal(b.Target) || a.GitHubAppField != b.GitHubAppField || !sameBool(a.GitHubAppReadOnly, b.GitHubAppReadOnly) {
 		return false
 	}
 	if a.Kind == nil || b.Kind == nil {

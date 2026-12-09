@@ -2932,9 +2932,10 @@ func (m *Machine) readRecordDecision(ctx context.Context, detail RecordDetail, a
 
 // RecordScope reads a record's scope without asking Dispatch, capturing one set for its
 // effective lifetime and every requested name's scope, and answers that set and the record's
-// ScopeDigest ("" for a record of another kind than an agent secret's): the digest the judge must
-// read before its model call and give back with either an approval or a denial, and the set it
-// builds its model input from, so both come from the same read.
+// ScopeDigest ("" for a record of another kind than an agent secret's), both from the same read:
+// for a whole-record request, the digest ReadRecord shows the approval page and a decision of it
+// gives back (ApplyPageDecision's shownDigest); for a per-key request, the digest over all of its
+// keys.
 func (m *Machine) RecordScope(ctx context.Context, recordID string) (*policy.Set, string, error) {
 	var canonical, kind string
 	var createdAt time.Time
@@ -3058,8 +3059,8 @@ const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, 
 		left join enrollments enr on enr.id=cr.enrollment_id
 		where g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 		and (g.approver=$1 or e.operator=$1 or g.approver=$2 or g.approver = any($5::text[])
-			or (r.decision_mode='per-key' and r.id in (select k.request_id from request_secrets k
-				where k.key_result='granted' and k.key_revoked_at is null and (k.key_approver=$1 or k.key_approver=$2 or k.key_approver=any($5::text[]))))
+			or (r.decision_mode='per-key' and exists (select 1 from request_secrets k
+				where k.request_id=r.id and k.key_result='granted' and k.key_revoked_at is null and (k.key_approver=$1 or k.key_approver=$2 or k.key_approver=any($5::text[]))))
 			or (g.approver is null and c.service is not null and (e.operator is null
 				or (e.kind='pod' and not exists (select 1 from unnest($3::text[], $4::text[]) as mapped(account, person)
 					where mapped.account=e.subject

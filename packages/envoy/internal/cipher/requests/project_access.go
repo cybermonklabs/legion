@@ -562,16 +562,16 @@ func privateProjects(secrets []SecretProject) []string {
 
 // JudgeDispatchBound is how long the model judge may wait on Dispatch at one point of a run: its
 // reads before the ask together — the policy check's (JudgePolicy), the project check's
-// (JudgeProject) and the issue read's two GETs, which package judge's Dispatch phase holds under
-// one JudgeDispatchOn, on the judge's clock — and, at the decision, the reads its approval makes
-// before its transaction (applyDecisionAttempt). The ask read the reason may cite has a bound of
-// its own of the same length (judge's dispatchBound), on the run's context. A read it cuts short
-// hands the request to its person.
+// (JudgeProject) and the issue read's GETs, which package judge's Dispatch phase holds under
+// one JudgeDispatchOn, on the judge's clock — and, at a key's decision, the reads its result makes
+// before its transaction (ApplyJudgeKeyResult's keyedFacts). The ask read the reason may cite has
+// a bound of its own of the same length (judge's dispatchBound), on the run's context. A read it
+// cuts short hands the request to its person.
 const JudgeDispatchBound = 5 * time.Second
 
 // JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatchOn
 // ends that long before the run's end, so a read Dispatch is slow to answer fails while there is
-// still time to write the run's request.judged row (judge.Runner.write).
+// still time to write the key's result (judge.Runner.writeKey).
 const JudgeRowReserve = time.Second
 
 // judgeDispatchKey marks a context JudgeDispatchOn made.

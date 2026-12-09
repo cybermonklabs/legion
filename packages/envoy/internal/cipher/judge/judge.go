@@ -34,7 +34,7 @@ const runBudget = 35 * time.Second
 
 // dispatchBound is how long one read of Dispatch has. The Dispatch phase is one: every read of
 // Dispatch before the ask — the policy check's (Requests.JudgePolicy reads what Dispatch holds of
-// a tagged name), the project check's (Requests.JudgeProject) and both of Runner.issue's GETs —
+// a tagged name), the project check's (Requests.JudgeProject) and each of Runner.issue's GETs —
 // runs under one requests.JudgeDispatchOn, armed on the run's clock, so they share one bound. It
 // is requests.JudgeDispatchBound, the bound the decision's own reads of Dispatch run under too.
 // Runner.ask's own GET gets a bound of its own, because it is a second read and not part of the
@@ -48,11 +48,11 @@ const runBudget = 35 * time.Second
 // use rowContext, so cancellation cannot turn an uncertain write into a false denial.
 //
 // The per-call bounds of the two clients are backstops under this and not the phase's bound:
-// cmd/cipherd's judgeDispatchTimeout is http.Client.Timeout, which is per Do, and Issue makes two
-// calls; the project-access client bounds each of its calls at 10 s, and a project read can make
-// one per project. Either client alone would let the phase run far past the arithmetic above, so
-// this deadline is the one that ends a stalled read of a run and the clients' are the backstops
-// behind it.
+// cmd/cipherd's judgeDispatchTimeout is http.Client.Timeout, which is per Do, and Issue makes up
+// to three calls; the project-access client bounds each of its calls at 10 s, and a project read
+// can make one per project. Either client alone would let the phase run far past the arithmetic
+// above, so this deadline is the one that ends a stalled read of a run and the clients' are the
+// backstops behind it.
 const dispatchBound = requests.JudgeDispatchBound
 
 // maxJudgedLifetime is the class bound the policy loader holds every judge-tier cap to.
@@ -147,11 +147,12 @@ type Requests interface {
 
 // Options are what a Runner judges with.
 type Options struct {
-	// Policy is the broker's live policy, whose tags say which keys the judge may decide at all,
-	// for how long, and on what guidance (policy.Set.JudgeSeconds, policy.Secret.Guidance). A run
-	// reads it once, before the model (beforeTheModel), for its judge-tag and lifetime checks; the
-	// data the model is shown of each key, its seconds and guidance, is read off the set the run's
-	// scope read captured (Requests.KeyScope), the one its verdict's digest binds.
+	// Policy is the broker's live policy, whose effective tier, max-grant and guidance say which
+	// keys the judge may decide at all, for how long, and on what guidance
+	// (policy.Set.JudgeSeconds, policy.Secret.Guidance). A run reads it once, before the model
+	// (beforeTheModel), for its tier and lifetime checks; the data the model is shown of each key,
+	// its seconds and guidance, is read off the set the run's scope read captured
+	// (Requests.KeyScope), the one its verdict's digest binds.
 	Policy *policy.Current
 	// Dispatch is the read of what a request's reason points at, and Model the one model the
 	// run asks.
@@ -230,6 +231,12 @@ func runEnd(ctx context.Context) time.Time {
 	return end
 }
 
+// askable reports whether the run may still put key to the model: an approval key the judge
+// controls, still pending, whose one model attempt is unspent.
+func askable(key requests.KeyDecisionState) bool {
+	return key.Decision == policy.Approval && key.Controller == "judge" && key.Result == "pending" && key.Attempt == ""
+}
+
 // consider never re-submits a spent attempt, including one whose claim's reply was lost.
 func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	if ctx.Err() != nil {
@@ -239,14 +246,7 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	if err != nil || state.State != "pending" || state.Expired || !state.JudgeHeld {
 		return
 	}
-	mayAsk := false
-	for _, key := range state.Keys {
-		if key.Decision == policy.Approval && key.Controller == "judge" && key.Result == "pending" && key.Attempt == "" {
-			mayAsk = true
-			break
-		}
-	}
-	if !mayAsk {
+	if !slices.ContainsFunc(state.Keys, askable) {
 		r.finish(ctx, p)
 		return
 	}
@@ -257,7 +257,7 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	var wg sync.WaitGroup
 	owned := make([]string, len(state.Keys))
 	for i, pending := range state.Keys {
-		if pending.Decision != policy.Approval || pending.Controller != "judge" || pending.Result != "pending" || pending.Attempt != "" {
+		if !askable(pending) {
 			continue
 		}
 		wg.Add(1)
@@ -322,14 +322,15 @@ type verdictRow struct {
 }
 
 func (v verdictRow) detail(name, model string) map[string]any {
-	call := map[string]any{"key": name, "verdict": v.verdict.Word, "purpose": v.verdict.Purpose, "reason": v.verdict.Reason}
-	if v.err != nil {
+	call := map[string]any{"key": name, "purpose": v.verdict.Purpose, "reason": v.verdict.Reason}
+	switch {
+	case v.err != nil:
 		call["verdict"] = callFailed
-	} else if v.verdict.Word == Grant {
+	case v.verdict.Word == Grant:
 		call["verdict"] = callGranted
-	} else if v.verdict.Word == Deny {
+	case v.verdict.Word == Deny:
 		call["verdict"] = callDenied
-	} else {
+	default:
 		call["verdict"] = callFailed
 	}
 	detail := map[string]any{"checks": v.checks, "model": model, "asked": v.asked, "priced": false,
@@ -622,7 +623,7 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	}
 
 	// The Dispatch phase: from here to the issue read, every read of Dispatch — the policy
-	// check's, the project check's and the issue's two GETs — runs under one
+	// check's, the project check's and the issue's GETs — runs under one
 	// requests.JudgeDispatchOn, armed on the run's clock and ended JudgeRowReserve before the
 	// run's end (runEnd) at the latest, so however slowly Dispatch answers, the ask read, the
 	// model call and the row's write keep the parts of runBudget the arithmetic gives them.
@@ -719,10 +720,10 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	return checks, data
 }
 
-// judgeTags is the first check: every key the judge decides carries a judge tag in the policy the
-// broker holds now. Create held the request for the judge on the policy it read then; a retag
-// since may have taken the tag away, and such a request is its person's to decide. A key the
-// session gets at once needs no decision, so no tag of it is asked for.
+// judgeTags is the first check: every key the judge decides is served at the effective judge tier
+// in the policy the broker holds now. Create held the request for the judge on the policy it read
+// then; a retag since may have moved a key off that tier, and such a request is its person's to
+// decide. A key the session gets at once needs no decision, so no tier of it is asked for.
 func judgeTags(set *policy.Set, p requests.PendingRequest) (bool, string) {
 	if len(p.Decided) == 0 {
 		return false, "the request names no key that needs a decision"
@@ -736,9 +737,10 @@ func judgeTags(set *policy.Set, p requests.PendingRequest) (bool, string) {
 }
 
 // lifetimeAllowed is the second check: the grant has a lifetime — the one the request signed,
-// else the broker's default, which for a judge key is its judge seconds — within the class's 15
-// minutes and within the judge seconds of every key the judge decides. Create refuses a request
-// that asks for longer, so a failure here is a judge tag that moved under the request.
+// else the broker's default, which for a judge key is its effective max-grant — within the
+// class's 15 minutes and within the effective max-grant of every key the judge decides. Create
+// refuses a request that asks for longer, so a failure here is a tier or max-grant that moved
+// under the request.
 func lifetimeAllowed(set *policy.Set, p requests.PendingRequest) (bool, string) {
 	switch {
 	case p.LifetimeSeconds == nil:
@@ -758,8 +760,8 @@ func lifetimeAllowed(set *policy.Set, p requests.PendingRequest) (bool, string) 
 	return true, ""
 }
 
-// decidesNothingFor is the sentence the first two checks write for a key whose tags give the
-// judge nothing of it.
+// decidesNothingFor is the sentence the first two checks write for a key that is not served at the
+// judge tier.
 func decidesNothingFor(name string) string {
 	return fmt.Sprintf("%s is not a judge-tier key, so the judge decides nothing of it", name)
 }
@@ -768,7 +770,7 @@ func decidesNothingFor(name string) string {
 // request.judged row of a request the judge handed over for naming a secret a person approves
 // every release of (policy.Secret.PersonApprovesEveryRelease). It says both halves of why: what
 // the key is, and that the promise is unconditional — every release of such a credential is
-// approved by a person, and no judge tag on the key can undo that
+// approved by a person, and no tier on the key can undo that
 // (policy.TagAdmin, the broker's concepts document).
 func decidedByAPerson(name string) string {
 	return fmt.Sprintf("%s is an administrator's secret or an Anthropic federation secret, and a person approves every release of one", name)
@@ -779,7 +781,7 @@ func decidedByAPerson(name string) string {
 // found; a read that failed answers false, and the run hands the request over.
 //
 // ctx is the Dispatch phase's, which the policy and project checks' reads have already spent part
-// of: its two GETs share what is left of one dispatchBound, so the phase costs the run what
+// of: its GETs share what is left of one dispatchBound, so the phase costs the run what
 // runBudget gave it however the reads go.
 func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Data) (bool, string) {
 	key := record.IssueKeyInReason(p.Reason)
@@ -798,7 +800,6 @@ func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Dat
 	data.Issue = &IssueData{
 		Key: issue.Key, Title: issue.Title, Status: issue.Status,
 		Spec: specExtract(issue.Spec), SpecPresent: issue.HasSpec, Found: true,
-		Approval: issue.Approval,
 	}
 	if issue.Approval != nil {
 		approval := *issue.Approval

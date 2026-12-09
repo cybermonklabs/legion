@@ -393,10 +393,11 @@ func (p Profiles) NamespaceFault(profile *Profile, source Secret) ProfileFault {
 // two rules that read no source (sourcelessRefusal). Its source is no stored secret set serves;
 // its name is another stored secret's; its dotted name's namespace does not take its owner, which
 // is its source's (namespaceFault), so a file cannot serve one person's source in another's
-// namespace; its github or google block does not fit the source; the tag rules (TagRules) refuse
-// its tags, the profile's own over its source's, so a profile of an admin source is held to the
-// admin rules; it is looser than its source; or it does not fit Cipher's proxy (proxied), which
-// holds the first label of its dotted name to its kind too.
+// namespace; its github or google block does not fit the source; or it has a fault at Cipher's
+// proxy (proxied, ProxyFaults), which weighs first the tag rules (TagRules) over its effective
+// policy, the profile's own tags over its source's, so a profile of an admin source is held to the
+// admin rules, and then whether it is looser than its source (looser), and holds the first label
+// of its dotted name to its kind too.
 func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	profile := &p.list[i]
 	source, ok := set.Secrets[profile.Source]
@@ -516,6 +517,11 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - its github or google block does not fit its source's type, or its github block has the
 //     value app on a source that is not a github-app (ReasonProfileBlockMismatch), which the load
 //     checks before its rules at the proxy (blockMismatch);
+//   - the tag rules refuse its effective policy, its own tier and maxGrant over its source's tags
+//     (TagRules, whose reason it is); with source nil it is left out;
+//   - it is looser than its source (ReasonProfileLooser, looser): a tier above its source's, a
+//     requester its source's requesters tag does not name, or a maxGrant above its source's
+//     max-grant; with source nil it is left out;
 //   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes

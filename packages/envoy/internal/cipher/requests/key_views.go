@@ -118,20 +118,27 @@ func (m *Machine) scopeKeyDiagnostics(ctx context.Context, s KeyRequestState, ke
 	type provenance struct {
 		attemptID, reasonScope, errorScope string
 	}
-	scopes := make(map[string]provenance, len(keys))
+	// Only the admitted keys' provenance is kept: a row of a hidden key is read and dropped.
+	admitted := make(map[string]int, len(keys))
+	for i := range keys {
+		admitted[keys[i].Name] = i
+	}
+	scopes := make([]provenance, len(keys))
 	for rows.Next() {
 		var name string
 		var scope provenance
 		if err := rows.Scan(&name, &scope.attemptID, &scope.reasonScope, &scope.errorScope); err != nil {
 			return err
 		}
-		scopes[name] = scope
+		if i, ok := admitted[name]; ok {
+			scopes[i] = scope
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for i := range keys {
-		scope := scopes[keys[i].Name]
+		scope := scopes[i]
 		key := s.Keys[keyIndex(s, keys[i].Name)]
 		matched := scope.attemptID != "" && scope.attemptID == key.AttemptID
 		if !matched || scope.reasonScope != "key" {

@@ -78,12 +78,13 @@ type SpecApproval struct {
 	Text          string `json:"text"`
 }
 
-// Issue reads one issue and its spec document. The issue itself must be there: a 404 is
+// Issue reads one issue, its spec document and, when the issue's primary spec records an approved
+// or stale approval, that approved version's text. The issue itself must be there: a 404 is
 // ErrNoIssue and every other answer that is not 200 is an error, since a judge that cannot tell
 // whether the issue is open decides nothing. The spec document need not be: a 404, and an answer
 // that is no document, leave HasSpec false and are no error at all.
 //
-// Both calls carry the token Account reads, which is asked for before the first of them: a
+// Every call carries the token Account reads, which is asked for before the first of them: a
 // deployment whose token cannot be read makes no call at all, and a token file that holds
 // nothing is that same refusal and never an empty bearer for Dispatch to turn down.
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {

@@ -103,12 +103,13 @@ select id, enrollment_id, record_id from ended`
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
 // tx, writing in the same statement each one's audit row and, for a request with a
 // credential-request record, the record's terminal event. A request no longer pending is left as
-// it is. It is how every writer but a decision of a person's or the judge's
-// (Machine.ApplyPageDecision and ApplyJudgeDecision, which write their own event) ends a pending
-// request: the requesting session's cancel (Cancel), the sweep's expiry and its denial of what a
-// broker with BROKER_SIGNIN=off can never put to a person (expirePending, and denyUndecidable in a
-// fenced transaction, naming its revision), Create's end of a request signed for another broker
-// address (endSignedForAnotherBroker), and an enrollment's end (PendingEnder). Each writes the
+// it is. It is how every writer but a decision ends a pending request — a person's on the
+// approval page (Machine.ApplyPageDecision) and a per-key request's key decisions (endKeyParent,
+// finalizeKeysTx), which write their own events: the requesting session's cancel (Cancel), the
+// sweep's expiry and its denial of what a broker with BROKER_SIGNIN=off can never put to a person
+// (expirePending, and denyUndecidable in a fenced transaction, naming its revision), Create's end
+// of a request signed for another broker address (endSignedForAnotherBroker), and an enrollment's
+// end (PendingEnder). Each writes the
 // record's event with the request's transition, but no reader relies on that event being there,
 // since a database can hold requests an older broker cancelled without one:
 // Machine.PendingForApprover and ReadRecord take an agent_secret record's state from its request

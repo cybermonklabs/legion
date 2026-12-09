@@ -11,11 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
+// actorLogin is the login of a person's audit actor (record.HumanActor), and any other actor as
+// it is.
 func actorLogin(actor string) string {
-	if strings.HasPrefix(actor, "human:") {
-		return strings.TrimPrefix(actor, "human:")
-	}
-	return actor
+	return strings.TrimPrefix(actor, "human:")
 }
 
 // grantAuthority verifies the actual aggregate and installs content-addressed
@@ -126,8 +125,8 @@ func (m *Machine) checkGrantedAuthority(ctx context.Context, tx *fencedTx, grant
 	return refusal
 }
 
-// grantedAuthorityError is the in-memory authority pass used both before reads
-// and beneath the final grant liveness lock. It performs no I/O and ends no row.
+// grantedAuthorityError is checkGrantedAuthority's pass over granted under set, in memory: it
+// answers the refusal and whether it ends the grant for good, performs no I/O and ends no row.
 func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []requestedSecret, lifetime *int, requester policy.Requester, recheck bool, groups record.Groups) (error, bool) {
 	var paused error
 	for _, g := range granted {

@@ -1783,11 +1783,11 @@ func (c Config) TimeUnit() time.Duration {
 // loadProxyChain holds the proxy chain's settings to their forms: the pool to its resource name,
 // the stand-in's URL to an absolute http or https URL, and the renewal margin (margin, which it
 // parses into cfg) to a duration of 0 or more. The stand-in and the margin need the pool, since
-// without one nothing asks a stand-in or renews. A broker in a cluster refuses each of the
-// local stack's three settings: KUBERNETES_SERVICE_HOST set to a non-empty value says it runs in
-// one (requireClusterRanges reads it the same way), and a cluster's broker that dialled a
-// stand-in, moved its own clock or kept an intermediate to its end would be a deployment no
-// operator configured.
+// without one nothing asks a stand-in or renews. A broker in a cluster refuses each of the local
+// stack's settings it reads here, the Directory reader's clock offset among them:
+// KUBERNETES_SERVICE_HOST set to a non-empty value says it runs in one (requireClusterRanges reads
+// it the same way), and a cluster's broker that dialled a stand-in, moved its own clock or kept
+// an intermediate to its end would be a deployment no operator configured.
 func loadProxyChain(cfg *Config, margin string) error {
 	margin = strings.TrimSpace(margin)
 	if cfg.ProxyCAPool != "" && !caPoolName.MatchString(cfg.ProxyCAPool) {

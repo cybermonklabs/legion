@@ -477,7 +477,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 	if d.DecisionMode == "per-key" {
 		v.MayDecide = len(d.Keys) > 0
 		v.Approver = "each key's authorized approver"
-		if len(d.Keys) > 0 && !slices.ContainsFunc(d.Keys, func(k wire.KeyDecisionResp) bool { return k.Approver != d.Keys[0].Approver }) {
+		if len(d.Keys) == 1 {
 			v.Approver = approverText(d.Keys[0].Approver)
 		}
 	}
@@ -507,7 +507,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 	v.JudgeDeciding = v.Pending && d.JudgeDeciding
 	v.Buttons = v.Pending && !v.MachineLogin && v.MayDecide && !v.JudgeDeciding
 	if d.DecisionMode == "per-key" {
-		v.Buttons = len(actionableKeys(d)) > 0
+		v.Buttons = slices.ContainsFunc(d.Keys, func(k wire.KeyDecisionResp) bool { return k.Actionable })
 		// A sibling still held by the judge does not disable an admitted key
 		// already handed to this person.
 		v.JudgeDeciding = v.JudgeDeciding && !v.Buttons

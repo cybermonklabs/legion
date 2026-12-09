@@ -21,8 +21,8 @@ func ListedSecret(name, owner, tier, requesters, value string) LocalSecret {
 	return fromMemory(policytest.ListedSecret(name, owner, tier, requesters, value))
 }
 
-// Judged is policytest.Judged of s: its judge tag of seconds, and its guidance tag unless
-// guidance is "".
+// Judged is policytest.Judged of s: judge-tier metadata with a max-grant of seconds and guidance,
+// the fixture's ordinary instruction where guidance is "".
 func Judged(s LocalSecret, seconds int, guidance string) LocalSecret {
 	s.Tags = policytest.Judged(memory.Secret{Tags: s.Tags}, seconds, guidance).Tags
 	return s

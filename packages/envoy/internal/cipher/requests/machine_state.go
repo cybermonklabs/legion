@@ -1006,15 +1006,15 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// the name (checkTarget, below).
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
-	// A key the judge decides grants at most its own judge seconds, but only when the judge
-	// decides the request: a request naming no lifetime gets the shortest judge seconds of the
-	// keys the judge decides, and one that asks for longer is refused here, before anyone is
-	// asked, as a max-grant tag refuses it. A key the session gets at once beside them is no key
-	// the judge decides, so its own judge tag bounds nothing. The bound comes before the
-	// max-grant tags, which then read the lifetime the judge would grant. Whether the judge will
-	// hold the request is read now off the same evaluation the transaction below makes; a request
-	// a person decides — a judge key beside a key with no judge tag, or any request on a broker
-	// that runs no judge — keeps the ordinary lifetime rules.
+	// A judge-tier key grants at most its effective max-grant, but only when the judge decides the
+	// request: a request naming no lifetime gets the shortest max-grant of the keys the judge
+	// decides, and one that asks for longer is refused here, before anyone is asked, as a
+	// max-grant tag refuses it. A key the session gets at once beside them is no key the judge
+	// decides, so it adds no judge bound. That bound comes before the max-grant check, which then
+	// reads the lifetime the judge would grant. Whether the judge will hold the request is read
+	// now off the same evaluation the transaction below makes; a request a person decides — a
+	// judge-tier key beside a human-tier key, or any request on a broker that runs no judge —
+	// keeps the ordinary lifetime rules.
 	// What Dispatch holds of the requested names' projects, read here on the pool, before the
 	// transaction below takes its locks, so no call to Dispatch holds one; a request holding no
 	// tagged name asks it nothing. Every evaluation of the request reads them: the judge's
@@ -2282,10 +2282,11 @@ var ErrJudgeHoldEnded = errors.New("the model judge no longer holds this request
 // that knows only that refusal reads it as one.
 var ErrRequestersGroupUnread = errors.New("who may ask for it names a Google group the broker has not read in the last two hours")
 
-// judgeKey reports whether the model judge decides a request for name, and for how long: its
-// judge tag gives the judge seconds of it (policy.Set.JudgeSeconds), and it is no secret a person
-// approves every release of — one tagged admin, or an anthropic-federation secret
-// (policy.Secret.PersonApprovesEveryRelease) — whatever the judge tag says.
+// judgeKey reports whether the model judge decides a request for name, and for how long: set
+// serves it at the effective judge tier, whose effective max-grant is the seconds answered
+// (policy.Set.JudgeSeconds), and it is no secret a person approves every release of — one tagged
+// admin, or an anthropic-federation secret (policy.Secret.PersonApprovesEveryRelease) — whatever
+// its tier says.
 func (m *Machine) judgeKey(set *policy.Set, name string) (uint32, bool) {
 	seconds, judged := set.JudgeSeconds(name)
 	if !judged || set.Secrets[name].PersonApprovesEveryRelease() {
@@ -2319,11 +2320,12 @@ func (m *Machine) judgeDecides(set *policy.Set, decisions []SecretDecision) bool
 	return needs > 0
 }
 
-// judgeLifetime bounds a request's lifetime by the judge seconds of each of names, the keys the
-// judge decides, as a max-grant tag bounds it: a request that named no lifetime gets the shortest
-// of them, when it is shorter than lifetime, the default it would otherwise get, and one that
-// asked for longer is refused, naming the --ttl that would do. Create calls it with the keys that
-// need a decision alone (decidedNames), before the max-grant tags are read.
+// judgeLifetime bounds a request's lifetime by the effective max-grant of each of names
+// (judgeKey), the keys the judge decides, as a max-grant tag bounds it: a request that named no
+// lifetime gets the shortest of them, when it is shorter than lifetime, the default it would
+// otherwise get, and one that asked for longer is refused, naming the --ttl that would do. Create
+// calls it with the keys that need a decision alone (decidedNames), before the max-grant tags are
+// read.
 func (m *Machine) judgeLifetime(set *policy.Set, names []string, signed, lifetime *int) (*int, error) {
 	bound, bounding := 0, ""
 	for _, name := range names {
@@ -2501,11 +2503,11 @@ const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enr
 const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (
 				` + enrollmentHoldsForItsSession + `)`
 
-// applyDecisionAttempt makes one of applyDecision's attempts for who — the person or the model
-// judge deciding this record — writing everything that decision writes or nothing at all. moved
-// is true when the request moved to another enrollment between the read that locks the
-// enrollment and the read that locks the request — an adoption committing in that window — in
-// which case the attempt has written nothing and applyDecision makes another, which reads the
+// applyDecisionAttempt makes one of applyDecision's attempts for who, the person deciding this
+// record on the broker's approval page, writing everything that decision writes or nothing at
+// all. moved is true when the request moved to another enrollment between the read that locks
+// the enrollment and the read that locks the request — an adoption committing in that window —
+// in which case the attempt has written nothing and applyDecision makes another, which reads the
 // enrollment the request names now.
 //
 // The enrollment row is locked before the request row — the same order every other
@@ -2535,9 +2537,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// tagged names is resolved against it there.
 	set := m.Policy.Get()
 	// What Dispatch holds, read on the pool before the transaction takes its locks, and whether
-	// the one deciding may decide this record at all (decisionFacts: the person rule for a person;
-	// for the model judge's grant its project rule, asked again afresh and under judgeDispatch).
-	// The transaction checks that the request still hangs off the enrollment read here, and makes
+	// the person deciding may decide this record at all (decisionFacts, the person rule). The
+	// transaction checks that the request still hangs off the enrollment read here, and makes
 	// another attempt when it moved.
 	pre, err := m.readRowFacts(ctx, decisionKey, recordID)
 	if err != nil {
@@ -2636,26 +2637,6 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err != nil {
 		return Decision{}, false, err
 	}
-	// obj is the record's embedded request object, verified once per attempt through
-	// verifyObject, by whichever of the two readers below comes first.
-	var obj record.RequestObject
-	objVerified := false
-	verifyObject := func() error {
-		if objVerified {
-			return nil
-		}
-		// now is reset to the record's own creation time: the request object's own iat/exp bound
-		// only how fresh it had to be when the broker first accepted it (up to 10 minutes), never
-		// how long the resulting decision window may stay open (PendingTTL, hours) — re-verifying
-		// it with the real current time would fail every decision made more than a few minutes
-		// after creation.
-		verified, err := record.VerifyStoredRequestObject(parsed.Request, m.Audience, m.EdgeAudience, m.Skew, createdAt)
-		if err != nil {
-			return fmt.Errorf("%w: request object no longer verifies: %s", ErrGrantChainInvalid, err)
-		}
-		obj, objVerified = verified, true
-		return nil
-	}
 	who.login, err = parsed.ApproverLogin(record.KindAgentSecret, "", who.login, m.Groups)
 	switch {
 	case err != nil:
@@ -2673,8 +2654,13 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	case state != "pending":
 		return Decision{}, false, ErrTerminal
 	}
-	if err := verifyObject(); err != nil {
-		return Decision{}, false, err
+	// now is reset to the record's own creation time: the request object's own iat/exp bound only
+	// how fresh it had to be when the broker first accepted it (up to 10 minutes), never how long
+	// the resulting decision window may stay open (PendingTTL, hours) — re-verifying it with the
+	// real current time would fail every decision made more than a few minutes after creation.
+	obj, err := record.VerifyStoredRequestObject(parsed.Request, m.Audience, m.EdgeAudience, m.Skew, createdAt)
+	if err != nil {
+		return Decision{}, false, fmt.Errorf("%w: request object no longer verifies: %s", ErrGrantChainInvalid, err)
 	}
 	// The revision fence, between the state read and the scope comparison: the head, for share and
 	// held until this commits, must be the one the decision captured its set from, so a decided
@@ -2692,13 +2678,12 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if who.scopeDigest != digest {
 		return Decision{}, false, ErrScopeChanged
 	}
-	// The names of an approval and of the judge's refusal, which a restricted member's denial,
-	// currentPolicyAdmits, record.MayJudge, the target check and decidedUnder all read from this
-	// one read. The requests row is locked `for update` from the read above until this transaction
-	// ends, so they are the rows the judge's check above read too. A person's denial reads none of
+	// The names of an approval, which a restricted member's denial, currentPolicyAdmits, the
+	// target check and decidedUnder all read from this one read. The requests row is locked `for
+	// update` from the read above until this transaction ends. A person's denial reads none of
 	// them.
 	var requested []requestedSecret
-	if approve || who.isJudge() {
+	if approve {
 		if requested, err = requestedSecrets(ctx, tx, requestID); err != nil {
 			return Decision{}, false, err
 		}
@@ -2706,7 +2691,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// Approval and denial bind the same effective lifetime, including its current default.
 	lifetime := defaultLifetime(set, identifiers, parsed.LifetimeSeconds)
 	var denied *policyDenial
-	if approve || who.isJudge() {
+	if approve {
 		if enr.Restricted {
 			denied = &policyDenial{name: requested[0].name, reason: policy.CallerReason(policy.ReasonRestrictedMember)}
 		}
@@ -2723,9 +2708,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			return Decision{}, false, err
 		}
 	}
-	// Who may decide a pending request is its hold's to say: while the judge holds it, the judge
-	// alone, and no person from any page or route; once the hold has ended — handed over, or run
-	// out — its person alone, and nothing the judge writes late.
+	// While the model judge holds the request, no person decides it, from any page or route; once
+	// the hold has ended, handed over or run out, its person does.
 	if held {
 		return Decision{}, false, fmt.Errorf("decide record %s: %w", recordID, ErrJudgeHolds)
 	}
@@ -2957,11 +2941,10 @@ const PolicyDeniedActor = "broker:policy"
 //
 // A withheld name is hard to reach, since only names granted automatically are withheld and the
 // name must have changed tier while the request waited. An admin secret is easier: its owner
-// adds the tag while the model is answering, or someone writes a judge tag on a secret that
-// already carries it, and the judge's own check — made against the policy snapshot of a moment
-// ago — would be the only thing refusing a credential whose tag promises that a person approves
-// every release of it (policy.TagAdmin). That promise outranks the judge tag, so no judge tag
-// undoes it here either. Both are one comparison to close.
+// adds the tag while the model is answering, and the judge's own check — made against the policy
+// snapshot of a moment ago — would be the only thing refusing a credential whose tag promises that
+// a person approves every release of it (policy.TagAdmin). That promise outranks the key's tier,
+// so no tier undoes it here either. Both are one comparison to close.
 //
 // A person's path never reaches either guard: a withheld name a person may approve is still
 // theirs to approve, and an admin secret is approved by the person its owner tag names, both on
@@ -3056,17 +3039,18 @@ func verifyRecordBody(recordID, body string) (record.Body, error) {
 
 // VerifyChain re-verifies a grant's whole approval chain against whatever is true right now, not
 // just what was true when the grant was minted, through the shared record.ChainVerifier
-// machinery (m.Chain, built by NewChainVerifier, whose judge tags are the live policy's): the
-// record's stored body still hashes to its own id, its embedded request object still verifies,
-// and it carries exactly one terminal decision, an approval by the login the record names as its
-// approver — a tampered row, a forged grant with no approval event, an approval naming another
-// login, or a second decision all fail here. An automatic grant (no record_id) needs none of this
-// and always passes. A genuine dependency failure inside the chain's Verify (a Postgres error from
-// FetchRecord or FetchDecisions) is returned as-is rather than folded into ErrGrantChainInvalid;
-// only record.ErrChainBroken — every reason the chain itself does not verify — is wrapped. It is
-// verifyChain without the record's id or a captured set; the releases (checkRelease, for Values
-// and AirlockValues) and reuseLiveGrant call verifyChain with the set they captured, and
-// chainVerdict logs a chain that fails (GrantChainInvalidMessage).
+// machinery (m.Chain, built by NewChainVerifier, whose judge tiers and caps are the live
+// policy's): the record's stored body still hashes to its own id, its embedded request object
+// still verifies, and it carries exactly one terminal decision, an approval by the login the
+// record names as its approver — a tampered row, a forged grant with no approval event, an
+// approval naming another login, or a second decision all fail here. An automatic grant (no
+// record_id) needs none of this and always passes. A genuine dependency failure inside the
+// chain's Verify (a Postgres error from FetchRecord or FetchDecisions) is returned as-is rather
+// than folded into ErrGrantChainInvalid; only record.ErrChainBroken — every reason the chain
+// itself does not verify — is wrapped. It is verifyChain without the record's id or a captured
+// set; the releases (releaseFacts, for Values and AirlockValues) and reuseLiveGrant read the same
+// authority through grantAuthority with the set they captured, and chainVerdict logs a chain that
+// fails (GrantChainInvalidMessage).
 func (m *Machine) VerifyChain(ctx context.Context, grantID string) error {
 	_, err := m.verifyChain(ctx, nil, grantID)
 	return err
@@ -3237,10 +3221,10 @@ func audit(ctx context.Context, tx pgx.Tx, kind, enrollmentID, requestID string,
 // It is called after the transaction has committed, never inside it, and once per audit row of a
 // logged kind rather than once per transaction: a writer that ends several grants in one
 // statement (withhold) writes one audit row per grant and so logs one line per grant. A request
-// decision, a request.judged row the model judge wrote, and a grant's end are logged — never a
-// grant.used row, of which one session writes one per release, and never an enrollment row,
-// which internal/cipher/enroll owns — so the volume is one line per decision, one per judge run
-// that reached a verdict, and one per grant end.
+// decision and a grant's end are logged — never a request.judged row, which the judge's run
+// writes per key and logs on a line of its own, never a grant.used row, of which one session
+// writes one per release, and never an enrollment row, which internal/cipher/enroll owns — so
+// the volume is one line per decision and one per grant end.
 //
 // A crash between the commit and the line loses the line and not the row.
 func grantLogEvent(kind, actor string, enr enrollmentRow) store.GrantLogEvent {

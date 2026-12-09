@@ -279,8 +279,9 @@ type keyedFacts struct {
 	restricted bool
 	facts      projectFacts
 	actors     map[string]keyActorFacts
-	grant      bool
-	aged       bool
+	// approve is whether the facts are an approval's: its fence needs the head's full validation
+	// (fence's aged), and a granted sibling whose actor the facts did not read is a retry.
+	approve bool
 }
 
 type keyActorFacts struct {
@@ -291,7 +292,7 @@ type keyActorFacts struct {
 // All calls that can reach Dispatch precede BeginTx. Each scoped actor is
 // checked on its own name, while requester facts cover automatic companions too.
 func (m *Machine) keyedFacts(ctx context.Context, s KeyRequestState, next map[string]decider, approve bool) (keyedFacts, error) {
-	f := keyedFacts{set: m.Policy.Get(), actors: make(map[string]keyActorFacts, len(s.Keys)), grant: approve, aged: approve}
+	f := keyedFacts{set: m.Policy.Get(), actors: make(map[string]keyActorFacts, len(s.Keys)), approve: approve}
 	var err error
 	f.pre, err = m.readRowFacts(ctx, decisionKey, s.RecordID)
 	if err != nil {
@@ -322,7 +323,7 @@ func (m *Machine) keyedFacts(ctx context.Context, s KeyRequestState, next map[st
 			if model, judge := record.JudgeLogin(k.Actor); judge {
 				who = byJudge(model)
 			} else {
-				who = decider{login: strings.TrimPrefix(k.Actor, "human:")}
+				who = decider{login: actorLogin(k.Actor)}
 			}
 		}
 		pre := f.pre
@@ -410,7 +411,7 @@ func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session 
 		}
 	}
 	if f.set != nil {
-		if err := m.fence(ctx, tx, f.set, f.aged); err != nil {
+		if err := m.fence(ctx, tx, f.set, f.approve); err != nil {
 			return KeyDecision{}, err
 		}
 		if err := m.factsHeld(f.facts); err != nil {
@@ -421,7 +422,7 @@ func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session 
 	// this transaction can be the finalizer. Retry before writing our own result.
 	for _, k := range s.Keys {
 		if k.Result == "granted" {
-			if facts, read := f.actors[k.Name]; f.grant && (!read || facts.actor != k.Actor) {
+			if facts, read := f.actors[k.Name]; f.approve && (!read || facts.actor != k.Actor) {
 				return KeyDecision{}, errKeyRetry
 			}
 		}
@@ -598,13 +599,13 @@ func (m *Machine) ApplyJudgeKeyResult(ctx context.Context, claim JudgeKeyClaim, 
 				}
 				out := KeyDecision{Decision: Decision{RequestID: s.RequestID, State: "pending"}, Key: *k, AdmissionError: admission}
 				if denied != nil {
-					err := endKeyParent(ctx, tx, s, "denied", PolicyDeniedActor, denied.Error(), f.set)
+					err := endKeyParent(ctx, tx, s, PolicyDeniedActor, denied.Error(), f.set)
 					out.State, out.Detail = "denied", denied.Error()
 					return out, err
 				}
 				if verdict == "deny" {
 					detail := judgeKeyRefusal(claim.Name, result.Reason)
-					err := endKeyParent(ctx, tx, s, "denied", who.actor(), detail, f.set)
+					err := endKeyParent(ctx, tx, s, who.actor(), detail, f.set)
 					out.State, out.Detail = "denied", detail
 					return out, err
 				}
@@ -821,21 +822,24 @@ func (m *Machine) writeScopedKey(ctx context.Context, tx pgx.Tx, s KeyRequestSta
 	return nil
 }
 
-func endKeyParent(ctx context.Context, tx pgx.Tx, s *KeyRequestState, state, actor, detail string, set *policy.Set) error {
-	tag, err := tx.Exec(ctx, `update requests set state=$2,decided_at=now(),decided_by=$3,decision_detail=$4,policy_revision=$5 where id=$1 and state='pending'`, s.RequestID, state, actor, nullable(detail), set.Head.Revision)
+// endKeyParent denies the per-key parent s in tx, once, as actor with detail: its requests row, its
+// record's denied event and its request.denied audit row. A parent no longer pending is
+// ErrTerminal.
+func endKeyParent(ctx context.Context, tx pgx.Tx, s *KeyRequestState, actor, detail string, set *policy.Set) error {
+	tag, err := tx.Exec(ctx, `update requests set state='denied',decided_at=now(),decided_by=$2,decision_detail=$3,policy_revision=$4 where id=$1 and state='pending'`, s.RequestID, actor, nullable(detail), set.Head.Revision)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrTerminal
 	}
-	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id,event,actor,detail) values ($1,$2,$3,$4)`, s.RecordID, map[string]string{"granted": "approved", "denied": "denied"}[state], actor, nullable(detail)); err != nil {
+	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id,event,actor,detail) values ($1,'denied',$2,$3)`, s.RecordID, actor, nullable(detail)); err != nil {
 		return err
 	}
-	if err := audit(ctx, tx, "request."+state, s.EnrollmentID, s.RequestID, nil, actor, auditDetail{"detail": detail, "record_id": s.RecordID, "policy_revision": revisionText(set.Head.Revision)}); err != nil {
+	if err := audit(ctx, tx, "request.denied", s.EnrollmentID, s.RequestID, nil, actor, auditDetail{"detail": detail, "record_id": s.RecordID, "policy_revision": revisionText(set.Head.Revision)}); err != nil {
 		return err
 	}
-	s.State, s.DecidedBy, s.Detail = state, actor, detail
+	s.State, s.DecidedBy, s.Detail = "denied", actor, detail
 	return nil
 }
 
@@ -848,7 +852,7 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 	}
 	if !mayGrant {
 		why := "the requesting enrollment is no longer live"
-		err := endKeyParent(ctx, tx, s, "denied", PolicyDeniedActor, why, f.set)
+		err := endKeyParent(ctx, tx, s, PolicyDeniedActor, why, f.set)
 		return Decision{RequestID: s.RequestID, State: "denied", Detail: why}, "", nil, err
 	}
 	var a record.Aggregate
@@ -867,14 +871,14 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 			}
 			a.Automatic = append(a.Automatic, record.AutomaticKey{Name: k.Name, Authority: k.Authority})
 		} else {
-			who := decider{login: strings.TrimPrefix(k.Actor, "human:")}
+			who := decider{login: actorLogin(k.Actor)}
 			if model, judge := record.JudgeLogin(k.Actor); judge {
 				who = byJudge(model)
 			}
 			if err := m.admitScopedKey(k, who, f, requester); err != nil {
 				var denied *policyDenial
 				if errors.As(err, &denied) {
-					endErr := endKeyParent(ctx, tx, s, "denied", PolicyDeniedActor, denied.Error(), f.set)
+					endErr := endKeyParent(ctx, tx, s, PolicyDeniedActor, denied.Error(), f.set)
 					return Decision{RequestID: s.RequestID, State: "denied", Detail: denied.Error()}, "", nil, endErr
 				}
 				return out, "", err, nil
@@ -1127,7 +1131,7 @@ func (m *Machine) applyPersonKeyDecision(ctx context.Context, recordID string, s
 					if err := m.admitScopedKey(*k, who, f, requester); err != nil {
 						var denied *policyDenial
 						if errors.As(err, &denied) {
-							endErr := endKeyParent(ctx, tx, s, "denied", PolicyDeniedActor, denied.Error(), f.set)
+							endErr := endKeyParent(ctx, tx, s, PolicyDeniedActor, denied.Error(), f.set)
 							return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: "denied", Detail: denied.Error()}}, endErr
 						}
 						return KeyDecision{}, err
@@ -1143,7 +1147,7 @@ func (m *Machine) applyPersonKeyDecision(ctx context.Context, recordID string, s
 			}
 			out := KeyDecision{Decision: Decision{RequestID: s.RequestID, State: s.State}, Key: last}
 			if !approve {
-				err := endKeyParent(ctx, tx, s, "denied", who.actor(), "refused by the key's person", f.set)
+				err := endKeyParent(ctx, tx, s, who.actor(), "refused by the key's person", f.set)
 				out.State = "denied"
 				return out, err
 			}

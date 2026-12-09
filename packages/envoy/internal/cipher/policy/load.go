@@ -277,10 +277,10 @@ const (
 	// google-service-account secret, or naming a scope the source's scopes tag does not. Its detail
 	// says which.
 	ReasonProfileBlockMismatch = "profile-block-mismatch"
-	// ReasonProfileLooser: a profile is looser than its source: agent tier on a human-tier source,
-	// a requester the source's requesters tag does not name (a source with no such tag serves
-	// every session and pod, so any list narrows it), or a maxGrant above the source's max-grant.
-	// Its detail says which.
+	// ReasonProfileLooser: a profile is looser than its source: a tier above its source's (agent
+	// or judge on a human-tier source, agent on a judge-tier source), a requester the source's
+	// requesters tag does not name (a source with no such tag serves every session and pod, so any
+	// list narrows it), or a maxGrant above the source's max-grant. Its detail says which.
 	ReasonProfileLooser = "profile-looser"
 	// ReasonProfileSourceNotProxied: a profile behind no kind - its source carries no proxy tag
 	// and it names no kind as its proxy string - whose source is a stored token, a google-login,
