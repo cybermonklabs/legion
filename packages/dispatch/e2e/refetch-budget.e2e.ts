@@ -899,7 +899,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
   const open = await createIssue({ project: "CORE", title: "Alice's open page" });
   const hers = await createIssue({ project: "CORE", title: "Alice's own" });
   await createAsk(hers.key, { question: "Alice's decision" }, bob);
-  // A create always lands on a person, so each issue nobody holds is created and then cleared.
   for (const project of ["CORE", "OPS"]) {
     const unheld = await createIssue({ project, title: `Nobody holds this in ${project}` }, bob);
     await patchIssue(unheld.key, { assignee: null }, bob);
