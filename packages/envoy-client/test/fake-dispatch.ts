@@ -137,7 +137,10 @@ let v1Document: DispatchDocument | undefined;
  *  read at the first canned answer, so a test that serves none reads no document. */
 function dispatchDocument(): DispatchDocument {
   v1Document ??= JSON.parse(
-    readFileSync(new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url), "utf8")
+    readFileSync(
+      new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url),
+      "utf8"
+    )
   ) as DispatchDocument;
   return v1Document;
 }

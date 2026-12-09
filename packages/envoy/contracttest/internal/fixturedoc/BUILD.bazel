@@ -7,7 +7,11 @@ go_library(
         "shapes.go",
     ],
     importpath = "github.com/sjawhar/envoy/contracttest/internal/fixturedoc",
-    visibility = ["//packages/envoy/contracttest:__subpackages__"],
+    # The module's source-only aggregates read this fixture without importing it.
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/contracttest:__subpackages__",
+    ],  # keep
     deps = [
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//:openapi-go",

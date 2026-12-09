@@ -240,7 +240,10 @@ const AUTH_PREFIX = "/auth/";
  *  that document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
  *  TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (packages/envoy/internal/dispatch/api/
  *  openapi_test.go), so a route the server mounts is a route here. */
-const OPENAPI_FILE = new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url);
+const OPENAPI_FILE = new URL(
+  "../../contracts/generated/dispatch-api-v1/openapi.json",
+  import.meta.url
+);
 const getRoutes: readonly (readonly string[])[] = Object.entries(
   plainObject(plainObject(JSON.parse(readFileSync(OPENAPI_FILE, "utf8")))?.paths) ?? {}
 )

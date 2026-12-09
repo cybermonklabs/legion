@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/programfile"
 )
 
 // TestNoRouteOrFieldTheForkPointServedIsGone is the half of c-no-regression that needs the fork
@@ -438,14 +439,8 @@ func baselineOpenAPI(t *testing.T, root, commit string) []byte {
 			}
 			switch header.Typeflag {
 			case tar.TypeReg:
-				file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, os.FileMode(header.Mode))
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, copyErr := io.Copy(file, archive)
-				closeErr := file.Close()
-				if copyErr != nil || closeErr != nil {
-					t.Fatalf("extract %s: copy=%v close=%v", header.Name, copyErr, closeErr)
+				if err := programfile.Write(path, os.O_EXCL, os.FileMode(header.Mode), archive); err != nil {
+					t.Fatalf("extract %s: %v", header.Name, err)
 				}
 			case tar.TypeSymlink:
 				if err := os.Symlink(header.Linkname, path); err != nil {

@@ -87,6 +87,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/openapifiles/comparisondata",
+		reason: "The shared corpus generator read only by the old-versus-new OpenAPI comparison tests.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},

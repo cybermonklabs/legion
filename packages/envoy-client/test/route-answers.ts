@@ -28,7 +28,10 @@ interface OpenApiDocument {
 }
 
 const document = JSON.parse(
-  readFileSync(new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url), "utf8")
+  readFileSync(
+    new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url),
+    "utf8"
+  )
 ) as OpenApiDocument;
 
 // The schema is reached by a JSON pointer into the document, as `stub-recordings.test.ts` of

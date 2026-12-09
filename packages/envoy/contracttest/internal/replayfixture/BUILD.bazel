@@ -4,6 +4,10 @@ go_library(
     name = "replayfixture",
     srcs = ["replayfixture.go"],
     importpath = "github.com/sjawhar/envoy/contracttest/internal/replayfixture",
-    visibility = ["//packages/envoy/contracttest:__subpackages__"],
+    # The module's source-only aggregates read this fixture without importing it.
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/contracttest:__subpackages__",
+    ],  # keep
     deps = ["//packages/envoy/contracttest"],
 )

@@ -1,8 +1,8 @@
 # Build context is the repo root (bun workspace + Go module in packages/envoy).
 
-# The Go toolchain, named once: the web stage copies its /usr/local/go to run `bun run contracts`,
-# whose emitter steps compile the Dispatch server (docs/contracts.md), and the build stage starts
-# from it. Go version must match go.mod.
+# The web stage copies this Go toolchain's /usr/local/go to run `bun run contracts`, whose emitter
+# steps compile the Dispatch server (docs/contracts.md). The build stage names the same pinned
+# image directly so the smoke job can pull every FROM as an image. Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
 
@@ -112,7 +112,7 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/dispatch
 RUN bun run build:web
 
-FROM go-toolchain AS build
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
 WORKDIR /src
 

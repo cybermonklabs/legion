@@ -11,5 +11,9 @@ go_library(
 go_binary(
     name = "emit",
     embed = [":emit_lib"],
-    visibility = ["//packages/envoy/contracttest:__subpackages__"],
+    # The module's source-only aggregates read this fixture command.
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/contracttest:__subpackages__",
+    ],  # keep
 )
